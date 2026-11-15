@@ -2,13 +2,16 @@
 
 What changed in each version of Pal Again. Device checks are listed in [Docs/PROTOCOL-STATUS.md](Docs/PROTOCOL-STATUS.md).
 
+## 2.0.1 (TestFlight beta)
+
+- **Opt-in testing statistics.** Pal Again periodically sends anonymous, allowlisted app-flow events with the app/build, device model and OS, so TestFlight usage, failures and problem stages are visible without waiting for a tester report. Chat text, call transcripts, tokens, names, files, photos and audio are excluded. Existing local diagnostic steps can be sent once after the new consent prompt.
+
 ## 2.0 (beta in TestFlight, branch `feature/2.0-video`)
 
 Tested through its own [TestFlight link](https://testflight.apple.com/join/C3nYXZ7W). Installing it replaces Pal Again 1.x on that device.
 
 ### Added
 
-- **Opt-in testing statistics.** Pal Again periodically sends anonymous, allowlisted app-flow events with the app/build, device model and OS, so TestFlight usage, failures and problem stages are visible without waiting for a tester report. Chat text, call transcripts, tokens, names, files, photos and audio are excluded. Existing local diagnostic steps can be sent once after the new consent prompt.
 - **Live Voice Calls with Muse (Beta).** A phone button beside the microphone opens a hands-free conversation: you speak and Muse answers in its own voice. It can be muted, interrupted and ended, and ends by itself after 45 seconds of silence or 15 minutes.
 - **Video Calls with Muse's Avatar (Beta)**, on by default while live conversation is on. The conversation becomes a video call through Meta's media server for Muse, about 1 Mbit/s, and Muse's face talks in sync with its voice.
 - **Muse Greets First**, on by default: Muse says hello once the conversation is connected.
