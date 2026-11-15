@@ -3,9 +3,9 @@ import Foundation
 import MetricKit
 import UIKit
 
-/// Opt-in crash diagnostics, asked once in both TestFlight and App Store builds. This service
-/// deliberately accepts only short, controlled event names. It never receives chat text, tokens,
-/// account details, gadget names, filenames, photos or audio.
+/// Opt-in product telemetry and crash diagnostics for TestFlight and App Store builds. Only short,
+/// controlled event names and bounded technical details are accepted. Chat text, transcripts,
+/// tokens, account details, gadget names, filenames, photos and audio never enter this service.
 final class MuseDiagnostics: NSObject, ObservableObject {
     enum Consent: Int {
         case unknown
@@ -34,6 +34,29 @@ final class MuseDiagnostics: NSObject, ObservableObject {
         let reason: String?
         let diagnostic: JSONValue
         let breadcrumbs: [Breadcrumb]
+    }
+
+    private struct TelemetryEvent: Codable, Equatable {
+        let id: UUID
+        let at: Date
+        let event: String
+        let detail: String?
+    }
+
+    private struct TelemetryBatch: Codable {
+        let schemaVersion: Int
+        let batchID: UUID
+        let installationID: UUID
+        let sessionID: UUID
+        let sentAt: Date
+        let appVersion: String
+        let build: String
+        let platform: String
+        let osVersion: String
+        let model: String
+        let locale: String
+        let testFlight: Bool
+        let events: [TelemetryEvent]
     }
 
     private enum JSONValue: Codable {
@@ -82,12 +105,26 @@ final class MuseDiagnostics: NSObject, ObservableObject {
     @Published private(set) var pendingReportCount = 0
     @Published private(set) var lastUploadStatus: String?
 
-    private static let consentKey = "palDiagnosticsConsent"
-    private static let endpoint = URL(string: "https://pal-again-diagnostics.exrector.workers.dev/v1/reports")!
+    private static let consentKey = "palUsageTelemetryConsentV2"
+    private static let installationIDKey = "palUsageTelemetryInstallationID"
+    private static let legacyMigrationKey = "palUsageTelemetryLegacyBreadcrumbsV2"
+    private static let reportEndpoint = URL(string: "https://pal-again-diagnostics.exrector.workers.dev/v1/reports")!
+    private static let telemetryEndpoint = URL(string: "https://pal-again-diagnostics.exrector.workers.dev/v1/events")!
+    static let allowedEvents: Set<String> = [
+        "app_launch", "app_foreground", "app_background", "diagnostics_consent",
+        "gadget_chat", "pairing_state", "runtime_state", "pairing_start", "pairing_stop",
+        "permission_request", "permission_result", "command_finish", "chat_send",
+        "photo_send", "document_send", "voice_record_start", "voice_record_finish",
+        "voice_send", "request_finish", "call", "history_sync", "reply_detached",
+        "late", "late_reply", "presentation", "chat_pruned"
+    ]
     /// A call notes its microphone every 5 s, so 100 steps covered barely a minute of one.
     private static let maxBreadcrumbs = 400
     /// The diagnostics backend refuses a report with more than 100 steps (DiagnosticsBackend/src/index.ts).
     private static let maxUploadedBreadcrumbs = 100
+    private static let maxTelemetryEvents = 1_000
+    private static let maxTelemetryBatch = 100
+    private static let telemetryUploadDelay: TimeInterval = 60
     private static let maxDiagnosticBytes = 192 * 1024
     private let queue = DispatchQueue(label: "com.exrector.palagain.diagnostics", qos: .utility)
     private let encoder: JSONEncoder = {
@@ -102,8 +139,13 @@ final class MuseDiagnostics: NSObject, ObservableObject {
         return decoder
     }()
     private var breadcrumbs: [Breadcrumb] = []
+    private var telemetryEvents: [TelemetryEvent] = []
     private var isUploading = false
+    private var isTelemetryUploading = false
+    private var telemetryUploadScheduled = false
     private var observers: [NSObjectProtocol] = []
+    private let installationID: UUID
+    private let sessionID = UUID()
 
     var sharingEnabled: Bool { consent == .enabled }
     var shouldAskForConsent: Bool { consent == .unknown }
@@ -112,23 +154,28 @@ final class MuseDiagnostics: NSObject, ObservableObject {
     override init() {
         isTestFlight = MuseAppVersion.isTestFlight
         consent = Consent(rawValue: UserDefaults.standard.integer(forKey: Self.consentKey)) ?? .unknown
+        installationID = Self.loadOrCreateInstallationID()
         super.init()
         prepareStorage()
         loadBreadcrumbs()
+        loadTelemetryEvents()
         MXMetricManager.shared.add(self)
         let center = NotificationCenter.default
         observers = [
             center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
                 self?.record("app_foreground")
                 self?.uploadPending()
+                self?.uploadTelemetry()
             },
             center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
                 self?.record("app_background")
+                self?.uploadTelemetry()
             }
         ]
         record("app_launch", detail: isTestFlight ? "testflight" : "direct")
         refreshPendingCount()
         uploadPending()
+        uploadTelemetry()
     }
 
     deinit {
@@ -147,20 +194,40 @@ final class MuseDiagnostics: NSObject, ObservableObject {
         consent = enabled ? .enabled : .disabled
         UserDefaults.standard.set(consent.rawValue, forKey: Self.consentKey)
         record("diagnostics_consent", detail: enabled ? "enabled" : "disabled")
-        if enabled { uploadPending() }
+        queue.async { [weak self] in
+            guard let self else { return }
+            if enabled {
+                migrateLegacyBreadcrumbsLocked()
+                uploadPendingLocked()
+                uploadTelemetryLocked()
+            } else {
+                telemetryEvents.removeAll()
+                persistTelemetryEvents()
+                pendingFiles.forEach { try? FileManager.default.removeItem(at: $0) }
+                refreshPendingCountLocked()
+            }
+        }
     }
 
     func record(_ event: String, detail: String? = nil) {
         let safeEvent = Self.safe(event, limit: 64)
-        guard !safeEvent.isEmpty else { return }
+        guard Self.allowedEvents.contains(safeEvent) else { return }
         let safeDetail = detail.map { Self.safe($0, limit: 160) }
         queue.async { [weak self] in
             guard let self else { return }
-            breadcrumbs.append(Breadcrumb(at: Date(), event: safeEvent, detail: safeDetail))
+            let now = Date()
+            breadcrumbs.append(Breadcrumb(at: now, event: safeEvent, detail: safeDetail))
             if breadcrumbs.count > Self.maxBreadcrumbs {
                 breadcrumbs.removeFirst(breadcrumbs.count - Self.maxBreadcrumbs)
             }
             persistBreadcrumbs()
+            guard consent == .enabled else { return }
+            appendTelemetryLocked(TelemetryEvent(id: UUID(), at: now, event: safeEvent, detail: safeDetail))
+            if telemetryEvents.count >= Self.maxTelemetryBatch {
+                uploadTelemetryLocked()
+            } else {
+                scheduleTelemetryUploadLocked()
+            }
         }
     }
 
@@ -169,6 +236,7 @@ final class MuseDiagnostics: NSObject, ObservableObject {
             guard let self else { return }
             persistReport(kind: "manual", reason: "user_requested", diagnostic: .object(["snapshot": .bool(true)]))
             uploadPendingLocked()
+            uploadTelemetryLocked()
         }
     }
 
@@ -176,7 +244,12 @@ final class MuseDiagnostics: NSObject, ObservableObject {
         queue.async { [weak self] in self?.uploadPendingLocked() }
     }
 
+    func uploadTelemetry() {
+        queue.async { [weak self] in self?.uploadTelemetryLocked() }
+    }
+
     private func persistDiagnosticPayload(_ payload: MXDiagnosticPayload) {
+        guard consent == .enabled else { return }
         let raw = payload.jsonRepresentation()
         let diagnostic: JSONValue
         if raw.count <= Self.maxDiagnosticBytes,
@@ -232,7 +305,7 @@ final class MuseDiagnostics: NSObject, ObservableObject {
             return
         }
         isUploading = true
-        var request = URLRequest(url: Self.endpoint)
+        var request = URLRequest(url: Self.reportEndpoint)
         request.httpMethod = "POST"
         request.httpBody = data
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -256,6 +329,85 @@ final class MuseDiagnostics: NSObject, ObservableObject {
         }.resume()
     }
 
+    private func appendTelemetryLocked(_ event: TelemetryEvent) {
+        telemetryEvents.append(event)
+        if telemetryEvents.count > Self.maxTelemetryEvents {
+            telemetryEvents.removeFirst(telemetryEvents.count - Self.maxTelemetryEvents)
+        }
+        persistTelemetryEvents()
+        refreshPendingCountLocked()
+    }
+
+    private func migrateLegacyBreadcrumbsLocked() {
+        guard !UserDefaults.standard.bool(forKey: Self.legacyMigrationKey) else { return }
+        for breadcrumb in breadcrumbs.suffix(Self.maxUploadedBreadcrumbs)
+        where breadcrumb.event != "diagnostics_consent" && Self.allowedEvents.contains(breadcrumb.event) {
+            appendTelemetryLocked(TelemetryEvent(
+                id: UUID(),
+                at: breadcrumb.at,
+                event: breadcrumb.event,
+                detail: breadcrumb.detail
+            ))
+        }
+        UserDefaults.standard.set(true, forKey: Self.legacyMigrationKey)
+    }
+
+    private func scheduleTelemetryUploadLocked() {
+        guard !telemetryUploadScheduled else { return }
+        telemetryUploadScheduled = true
+        queue.asyncAfter(deadline: .now() + Self.telemetryUploadDelay) { [weak self] in
+            guard let self else { return }
+            telemetryUploadScheduled = false
+            uploadTelemetryLocked()
+        }
+    }
+
+    private func uploadTelemetryLocked() {
+        guard consent == .enabled, !isTelemetryUploading, !telemetryEvents.isEmpty else { return }
+        let events = Array(telemetryEvents.prefix(Self.maxTelemetryBatch))
+        let batch = TelemetryBatch(
+            schemaVersion: 1,
+            batchID: UUID(),
+            installationID: installationID,
+            sessionID: sessionID,
+            sentAt: Date(),
+            appVersion: MuseAppVersion.current,
+            build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0",
+            platform: UIDevice.current.userInterfaceIdiom == .pad ? "ipados" : "ios",
+            osVersion: UIDevice.current.systemVersion,
+            model: MuseHapticRoute.machineIdentifier,
+            locale: Locale.current.identifier,
+            testFlight: isTestFlight,
+            events: events
+        )
+        guard let data = try? encoder.encode(batch) else { return }
+        isTelemetryUploading = true
+        var request = URLRequest(url: Self.telemetryEndpoint)
+        request.httpMethod = "POST"
+        request.httpBody = data
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 20
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.waitsForConnectivity = false
+        let sentIDs = Set(events.map(\.id))
+        URLSession(configuration: configuration).dataTask(with: request) { [weak self] _, response, error in
+            guard let self else { return }
+            self.queue.async {
+                self.isTelemetryUploading = false
+                let status = (response as? HTTPURLResponse)?.statusCode
+                if error == nil, let status, (200..<300).contains(status) {
+                    self.telemetryEvents.removeAll { sentIDs.contains($0.id) }
+                    self.persistTelemetryEvents()
+                    self.publishStatus("sent")
+                    self.refreshPendingCountLocked()
+                    self.uploadTelemetryLocked()
+                } else {
+                    self.publishStatus(status.map { "HTTP \($0)" } ?? "offline")
+                }
+            }
+        }.resume()
+    }
+
     private var supportDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("PalAgainDiagnostics", isDirectory: true)
@@ -263,6 +415,7 @@ final class MuseDiagnostics: NSObject, ObservableObject {
 
     private var pendingDirectory: URL { supportDirectory.appendingPathComponent("Pending", isDirectory: true) }
     private var breadcrumbsURL: URL { supportDirectory.appendingPathComponent("breadcrumbs.json") }
+    private var telemetryEventsURL: URL { supportDirectory.appendingPathComponent("telemetry-events.json") }
     private var pendingFiles: [URL] {
         ((try? FileManager.default.contentsOfDirectory(
             at: pendingDirectory,
@@ -290,9 +443,20 @@ final class MuseDiagnostics: NSObject, ObservableObject {
         try? data.write(to: breadcrumbsURL, options: .atomic)
     }
 
+    private func loadTelemetryEvents() {
+        guard let data = try? Data(contentsOf: telemetryEventsURL),
+              let decoded = try? decoder.decode([TelemetryEvent].self, from: data) else { return }
+        telemetryEvents = Array(decoded.suffix(Self.maxTelemetryEvents))
+    }
+
+    private func persistTelemetryEvents() {
+        guard let data = try? encoder.encode(telemetryEvents) else { return }
+        try? data.write(to: telemetryEventsURL, options: .atomic)
+    }
+
     private func refreshPendingCount() { queue.async { [weak self] in self?.refreshPendingCountLocked() } }
     private func refreshPendingCountLocked() {
-        let count = pendingFiles.count
+        let count = pendingFiles.count + telemetryEvents.count
         DispatchQueue.main.async { [weak self] in self?.pendingReportCount = count }
     }
 
@@ -305,6 +469,16 @@ final class MuseDiagnostics: NSObject, ObservableObject {
     static func label(_ value: Any) -> String {
         let text = String(describing: value)
         return String(text.prefix { $0 != "(" })
+    }
+
+    private static func loadOrCreateInstallationID() -> UUID {
+        if let stored = UserDefaults.standard.string(forKey: installationIDKey),
+           let id = UUID(uuidString: stored) {
+            return id
+        }
+        let id = UUID()
+        UserDefaults.standard.set(id.uuidString.lowercased(), forKey: installationIDKey)
+        return id
     }
 
     private static func safe(_ value: String, limit: Int) -> String {

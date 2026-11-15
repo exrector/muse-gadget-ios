@@ -1,14 +1,16 @@
 # Pal Again Privacy Policy
 
-Last updated: November 11, 2026
+Last updated: November 15, 2026
 
-Pal Again is an independent, open-source iOS and iPadOS client. It contains no advertising SDK, behavioral analytics or tracking.
+Pal Again is an independent, open-source iOS and iPadOS client. It contains no advertising SDK and does not track people across apps or websites.
 
-## Optional crash diagnostics
+## Optional testing statistics and crash diagnostics
 
-Pal Again asks once, after pairing, whether to send diagnostics. They stay off until you agree. If you agree, Pal Again sends Apple MetricKit crash and hang reports, the app version, build number, device model, operating-system version, language, and a short list of app-flow steps such as “pairing started” or “permission result.” These reports are not linked to your identity and never contain chat text, Muse tokens, account details, gadget names, filenames, photos, audio, or document contents. You can turn this off in Settings at any time.
+Pal Again asks once, after pairing, whether to send testing statistics. They stay off until you agree. If you agree, the app periodically sends an anonymous random installation identifier, a new random identifier for each app session, timestamps, app version and build number, device model, operating-system version, language, TestFlight status, and short technical events such as “pairing started,” “connection registered,” “voice note sent,” “command failed,” or call timing and transport counters. It also sends Apple MetricKit crash and hang reports when iOS provides them.
 
-Diagnostics are sent to a developer-operated Cloudflare Worker and stored in an EU-hosted Cloudflare D1 database for up to 30 days solely to find and fix defects. Raw IP addresses are not stored. A salted one-way hash of the source IP is retained for no more than 48 hours only to prevent abuse of the report endpoint.
+The random installation identifier is created by Pal Again and is not an Apple advertising or device identifier. These data are not linked to your identity and never contain chat text or call transcripts, Muse tokens, account details, gadget names, filenames, photos, audio, document contents, network addresses, Shortcut names or local-network targets. You can turn sharing off in Settings at any time; queued events and reports are then deleted from the device.
+
+Testing events are sent in small batches to a developer-operated Cloudflare Worker and stored in an EU-hosted Cloudflare D1 database for up to 90 days solely to understand testing, reproduce problems and improve the app. MetricKit reports are stored for up to 30 days. Raw IP addresses are not stored. A salted one-way hash of the source IP is retained for no more than 48 hours only to protect the receiver from abuse. Cleanup after accepted uploads enforces these limits.
 
 ## Data stored on your device
 
@@ -47,13 +49,15 @@ Pal Again has no developer-operated user-account database. For questions, bug re
 
 # Политика конфиденциальности Pal Again
 
-Обновлено: 11 ноября 2026 года
+Обновлено: 15 ноября 2026 года
 
-Pal Again — независимый клиент с открытым исходным кодом для iOS и iPadOS. В приложении нет рекламы, поведенческой аналитики и отслеживания пользователей.
+Pal Again — независимый клиент с открытым исходным кодом для iOS и iPadOS. В приложении нет рекламных SDK и отслеживания человека между приложениями или сайтами.
 
-После создания пары приложение один раз спрашивает разрешение на отправку диагностики; до согласия она выключена. При согласии отправляются отчёты Apple MetricKit о сбоях и зависаниях, версия приложения и сборки, модель устройства, версия системы, язык и короткий список технических этапов работы. Они не связаны с личностью пользователя и не содержат текст чата, токены Muse, данные аккаунта, имя гаджета, имена или содержимое файлов, фото и аудио. Отправку можно отключить в настройках.
+После создания пары приложение один раз спрашивает разрешение на отправку статистики тестирования; до согласия она выключена. При согласии периодически отправляются случайный анонимный идентификатор установки, новый случайный идентификатор каждого запуска, время, версия приложения и сборки, модель устройства, версия системы, язык, признак TestFlight и короткие технические события: этапы настройки и подключения, используемые функции, результаты команд, ошибки, длительность и параметры связи звонков. Когда iOS предоставляет отчёты Apple MetricKit о сбоях и зависаниях, они также отправляются.
 
-Диагностика хранится до 30 дней в размещённой в ЕС базе Cloudflare D1 и используется только для исправления ошибок. Исходные IP-адреса не сохраняются; их односторонний хеш живёт не более 48 часов исключительно для защиты приёмника отчётов от злоупотреблений.
+Идентификатор создаётся самим Pal Again и не является рекламным или аппаратным идентификатором Apple. Статистика не связана с личностью и не содержит текст чата или расшифровки звонков, токены Muse, данные аккаунта, имя гаджета, имена и содержимое файлов, фото, аудио, сетевые адреса, названия быстрых команд или локальные цели. Отправку можно отключить в настройках; очередь событий и отчётов на устройстве при этом удаляется.
+
+События тестирования хранятся до 90 дней в размещённой в ЕС базе Cloudflare D1, а отчёты MetricKit — до 30 дней. Они используются только для анализа тестирования, воспроизведения проблем и улучшения приложения. Исходные IP-адреса не сохраняются; их односторонний хеш живёт не более 48 часов исключительно для защиты приёмника от злоупотреблений. Ежедневная автоматическая очистка обеспечивает эти сроки.
 
 SDK Token и данные пары хранятся в iOS Keychain. История чата и настройки остаются на устройстве; при включённой синхронизации текст чата хранится в вашем личном iCloud. Фото, голос, сообщения и запрошенные данные устройства передаются Muse только при использовании соответствующей функции. В живом разговоре ваш голос уходит Muse, пока открыто окно разговора; с настройкой «Видеозвонки с аватаром Muse» это видеозвонок, и зашифрованные звук и видео идут напрямую между устройством и медиасервером Meta для Muse, как в Muse Gadget SDK. Разрешения можно отозвать в настройках iOS, а историю, синхронизацию и пару — удалить в настройках Pal Again.
 

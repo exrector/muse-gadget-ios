@@ -1600,9 +1600,9 @@ struct MuseAppView: View {
             set: { _ in }
         )) {
             Button(PalL10n.text("Не сейчас"), role: .cancel) { diagnostics.setSharingEnabled(false) }
-            Button(PalL10n.text("Отправлять диагностику")) { diagnostics.setSharingEnabled(true) }
+            Button(PalL10n.text("Отправлять статистику тестирования")) { diagnostics.setSharingEnabled(true) }
         } message: {
-            Text(PalL10n.text("Приложение может отправлять разработчику отчёты о сбоях и зависаниях с коротким журналом этапов работы, чтобы быстрее находить ошибки. Текст чата, токены, имя гаджета, файлы, фото и аудио никогда не отправляются. Это можно выключить в настройках."))
+            Text(PalL10n.text("Приложение может отправлять разработчику анонимную статистику использования: этапы настройки и подключения, используемые функции, результаты команд, ошибки, модель устройства, версию iOS и приложения, а также отчёты о сбоях. Текст чата, токены, имя гаджета, файлы, фото и аудио никогда не отправляются. Это можно выключить в настройках."))
         }
         // A sheet: a centred card on iPad, nearly the whole screen on an iPhone.
         .sheet(isPresented: Binding(
@@ -4040,10 +4040,10 @@ private struct MuseSettingsView: View {
                 .museCard()
 
                 VStack(alignment: .leading, spacing: 12) {
-                    SettingsSectionLabel(title: "ОТЧЁТЫ О СБОЯХ")
+                    SettingsSectionLabel(title: "ИСПОЛЬЗОВАНИЕ И СБОИ")
                     SettingsToggleRow(
-                        title: "Отправлять диагностику",
-                        detail: PalL10n.text("Только отчёты MetricKit о сбоях и зависаниях и безопасные этапы работы. Без текста чата, токенов, файлов, фото и аудио."),
+                        title: "Отправлять статистику тестирования",
+                        detail: PalL10n.text("Анонимные этапы работы, используемые функции, результаты и ошибки, модель устройства, версия iOS и приложения, а также отчёты MetricKit. Без текста чата, токенов, файлов, фото и аудио."),
                         isOn: Binding(
                             get: { diagnostics.sharingEnabled },
                             set: diagnostics.setSharingEnabled
@@ -4063,7 +4063,7 @@ private struct MuseSettingsView: View {
                             .font(.caption)
                             .foregroundColor(MuseTheme.secondary)
                     }
-                    Button("Отправить диагностику сейчас") { diagnostics.sendCurrentSnapshot() }
+                    Button("Отправить статистику сейчас") { diagnostics.sendCurrentSnapshot() }
                         .buttonStyle(MuseSecondaryButtonStyle())
                         .disabled(!diagnostics.sharingEnabled)
                 }
@@ -4356,7 +4356,7 @@ private struct PalAboutView: View {
 
                     VStack(alignment: .leading, spacing: 10) {
                         SettingsSectionLabel(title: "КОНФИДЕНЦИАЛЬНОСТЬ")
-                        Text("SDK Token и данные пары хранятся в системной Связке ключей. Сообщения, фото, голос и запрошенные данные устройства передаются Muse только для выбранных вами функций. В Pal Again нет рекламы, поведенческой аналитики и отслеживания; отчёты о сбоях отправляются только с вашего согласия.")
+                        Text("SDK Token и данные пары хранятся в системной Связке ключей. Сообщения, фото, голос и запрошенные данные устройства передаются Muse только для выбранных вами функций. В Pal Again нет рекламы и межсервисного отслеживания; анонимная статистика тестирования и отчёты о сбоях отправляются только с вашего согласия.")
                             .font(.subheadline)
                             .fixedSize(horizontal: false, vertical: true)
                         AboutExternalRow(icon: "hand.raised.fill", title: "Политика конфиденциальности", url: privacyURL)
