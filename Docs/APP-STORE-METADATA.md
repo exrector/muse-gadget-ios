@@ -53,9 +53,9 @@ Confirmed on iPhone 6s with iOS 15.8.8 and iPad (6th generation) with iPadOS 17.
 
 YOUR DATA
 
-Pal Again has no sign-up, advertising, behavioral analytics or tracking. Like a physical gadget built with the SDK, it talks directly to your Muse, and feature data goes there only when you or Muse use a feature. A physical gadget has its camera, microphone and sensors built in. Here iOS asks your permission first, and each feature stays off until you allow it. After that, your Muse can use it while the app is open on screen. Your token is kept in the iOS Keychain.
+Pal Again has no sign-up, advertising SDK or cross-app tracking. Like a physical gadget built with the SDK, it talks directly to your Muse, and feature data goes there only when you or Muse use a feature. A physical gadget has its camera, microphone and sensors built in. Here iOS asks your permission first, and each feature stays off until you allow it. After that, your Muse can use it while the app is open on screen. Your token is kept in the iOS Keychain.
 
-After pairing, the app asks once whether to send anonymous Apple MetricKit crash and hang reports to the developer, so problems are found sooner. They never include chat text, tokens, the gadget name, files, photos or audio, and can be turned off in Settings.
+After pairing, the app asks once whether to send anonymous testing statistics: app-flow steps, features used, results and errors, device and app versions, and Apple MetricKit crash and hang reports. They never include chat text or call transcripts, tokens, names, files, photos or audio, and can be turned off in Settings.
 
 WHY IT COSTS SOMETHING
 
@@ -112,7 +112,7 @@ ENCRYPTION
 The app uses standard algorithms through Apple's CryptoKit and system TLS, and contains no proprietary encryption.
 
 PURCHASES
-Paid download. There are no in-app purchases, subscriptions, advertising, behavioral analytics or tracking. Crash diagnostics are optional and disclosed in the privacy policy.
+Paid download. There are no in-app purchases, subscriptions, advertising SDKs or cross-app tracking. Optional first-party testing statistics and crash diagnostics are disclosed in the consent prompt and privacy policy.
 
 ## Xcode mapping
 

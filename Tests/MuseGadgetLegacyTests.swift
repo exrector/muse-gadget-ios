@@ -158,6 +158,14 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(MuseDiagnostics.label(MuseRuntimeState.registered), "registered")
     }
 
+    func testTelemetryAcceptsOnlyControlledEventNames() {
+        XCTAssertTrue(MuseDiagnostics.allowedEvents.contains("app_launch"))
+        XCTAssertTrue(MuseDiagnostics.allowedEvents.contains("pairing_state"))
+        XCTAssertTrue(MuseDiagnostics.allowedEvents.contains("call"))
+        XCTAssertFalse(MuseDiagnostics.allowedEvents.contains("chat_text"))
+        XCTAssertFalse(MuseDiagnostics.allowedEvents.contains("user@example.com"))
+    }
+
     func testOnlyTestFlightBuildsCallThemselvesBeta() {
         // Unit tests run without a sandbox receipt, like an App Store or Xcode install.
         XCTAssertFalse(MuseAppVersion.isTestFlight)

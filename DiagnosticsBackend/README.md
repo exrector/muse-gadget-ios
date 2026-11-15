@@ -1,8 +1,14 @@
-# Pal Again diagnostics
+# Pal Again testing telemetry and diagnostics
 
-Small Cloudflare Worker + D1 receiver for opt-in TestFlight crash diagnostics.
+Small Cloudflare Worker + D1 receiver for opt-in testing telemetry and crash diagnostics.
 
-It accepts only a bounded schema containing MetricKit crash or hang data and safe app-flow breadcrumbs. Chat text, SDK/device tokens, filenames, photos, audio, account details and the gadget name are not collected. Reports expire after 30 days. Public ingestion is rate-limited; reading reports requires the private `ADMIN_TOKEN` Worker secret.
+It accepts bounded, allowlisted app-flow events in batches, plus MetricKit crash or hang reports. Chat text or call transcripts, SDK/device tokens, filenames, photos, audio, account details, network targets and the gadget name are not collected. Usage events expire after 90 days and MetricKit reports after 30 days; cleanup runs after accepted uploads. Public ingestion is rate-limited. Reading raw events, summaries or reports requires the private `ADMIN_TOKEN` Worker secret.
+
+Authenticated endpoints:
+
+- `GET /v1/analytics/summary?days=30` — installations, sessions, builds, devices, event counts, problems and recent activity.
+- `GET /v1/events?limit=100` — recent raw allowlisted events.
+- `GET /v1/reports` — MetricKit and manual diagnostic reports.
 
 ## Operations
 
