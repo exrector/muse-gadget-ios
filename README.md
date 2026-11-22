@@ -62,6 +62,22 @@ Where it differs from the Linux SDK: iOS has no shell, so instead of `system.run
 - **English and Russian interface** selected by iOS, including localized permission prompts. The per-app language can be changed in iOS Settings; there is no separate language switch inside Pal Again.
 - **System appearance** with a turquoise-blue design that follows Light and Dark Mode on iOS 15 and newer.
 
+
+## A new role for an old device
+
+**A spare iPhone or iPad can do more than sit in a drawer. It can become someone's personal way to reach Muse.** Give it to an older family member, make it a shared household companion, or keep it as a dedicated gadget of your own.
+
+- **For parents and grandparents.** Set up Pal Again with their existing Muse account and their own SDK token. They can ask everyday questions, send voice notes, look things up and work through small tasks on a familiar device. Give their conversations a dedicated **Side Chat** so they are easy to find again. If they want your help, they can share a conversation with you.
+- **For adult children and other family members.** A spare device can offer a straightforward way to talk to Muse without needing a new phone. Each person can use their own Muse account, while a separate Side Chat keeps a particular topic or device organized.
+- **For a shared space.** Pair an old iPad or iPhone with **your own** Muse account and place it in the kitchen, study or workshop. Use a Side Chat for shopping ideas, plans, notes or whatever that device is there to help with.
+- **For your own collection of gadgets.** Keep one device by your desk, another by your bed and another in your workshop. Give each one its own Side Chat so conversations do not all pile up in **Main Chat**.
+
+### Give each gadget its own Side Chat
+
+Pal Again lets you choose between **Main Chat** and **Side Chats**, the separate conversation threads used by Muse. To create one, tap the **chat-bubble button** beside Muse's name, choose **New Chat**, and send the first message. That first message creates the Side Chat. You can also choose **Connect Chat** to attach an existing Muse conversation. See the [user guide](Docs/USER-GUIDE.md#main-and-side-chats).
+
+**A note about shared devices and privacy:** Side Chats organize conversations within a Muse account; they are not separate accounts or private spaces. If someone else uses a device connected to your account, explain that their conversation may be visible to the account holder and get their agreement first. Use each account holder's own credentials and SDK token when setting up a device for them. Muse is for users aged **18 and over**. Pal Again is a companion interface, not a parental-control or covert-monitoring tool.
+
 ## Documentation
 
 | Document | For |
