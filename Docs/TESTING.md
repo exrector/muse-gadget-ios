@@ -6,7 +6,7 @@ Pal Again is [available on the App Store](https://apps.apple.com/us/app/pal-agai
 
 Join through the public [TestFlight link](https://testflight.apple.com/join/jWYJWgHz) to get builds before they reach the App Store. TestFlight itself can no longer be installed on iOS or iPadOS older than 16, unfortunately. If it is already on an iOS 15 device such as the iPhone 6s, it keeps working, so do not delete it. Otherwise use the App Store version there. You can also build the current `main` branch by following [BUILDING.md](BUILDING.md).
 
-**Version 2.0.1** with opt-in testing statistics has its own [TestFlight link](https://testflight.apple.com/join/C3nYXZ7W). A build appears there after Apple's beta review. Installing it replaces the App Store version on that device, and its source is the `feature/2.0-video` branch.
+**Version 2.0.2** with opt-in testing statistics and the current Muse pairing compatibility fix has its own [TestFlight link](https://testflight.apple.com/join/C3nYXZ7W). A build appears there after Apple's beta review. Installing it replaces the App Store version on that device, and its source is the `feature/2.0-video` branch.
 
 ## What to test
 

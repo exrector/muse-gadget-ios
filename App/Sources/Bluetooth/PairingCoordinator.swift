@@ -77,7 +77,7 @@ final class PairingCoordinator: NSObject {
         stop(clearSessionOnly: true)
         let session = PairingSession(
             identity: identity,
-            firmwareVersion: "ios-\(MuseAppVersion.current)",
+            firmwareVersion: MuseAppVersion.pairingFirmware,
             sdkToken: sdkToken
         )
         let peripheral = MusePeripheral(localName: identity.bluetoothName)

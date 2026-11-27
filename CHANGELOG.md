@@ -2,6 +2,12 @@
 
 What changed in each version of Pal Again. Device checks are listed in [Docs/PROTOCOL-STATUS.md](Docs/PROTOCOL-STATUS.md).
 
+## 2.0.2
+
+- Fixed pairing with current Muse app versions when setup incorrectly stopped with “Couldn't connect to device — This gadget needs a firmware update before it can be set up. Update its firmware, then try again.”
+- Pal Again now advertises the official Muse Gadget service UUID and reports a semantic firmware version during pairing.
+- Setup now recommends enabling all permissions required for the corresponding Muse Gadget SDK features.
+
 ## 2.0.1 (TestFlight beta)
 
 - **Opt-in testing statistics.** Pal Again periodically sends anonymous, allowlisted app-flow events with the app/build, device model and OS, so TestFlight usage, failures and problem stages are visible without waiting for a tester report. Chat text, call transcripts, tokens, names, files, photos and audio are excluded. Existing local diagnostic steps can be sent once after the new consent prompt.

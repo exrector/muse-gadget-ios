@@ -17,7 +17,7 @@
 **Two ways to get Pal Again:**
 
 - **Stable: [Pal Again on the App Store](https://apps.apple.com/us/app/pal-again/id6830354776).** Install it and it just works, and updates arrive on their own. It is a one-time $1, which covers the Apple Developer Program needed to publish it.
-- **Beta: [Pal Again 2.0.1 on TestFlight](https://testflight.apple.com/join/C3nYXZ7W).** Free and ahead of the App Store, with the newest fixes and opt-in testing statistics, but expect rough edges. Installing it replaces the App Store version on that device, and you can go back to the App Store version at any time. New TestFlight installs need iOS 16 or newer, unfortunately: on iOS 15 keep TestFlight if it is already installed, otherwise use the App Store version.
+- **Beta: [Pal Again 2.0.2 on TestFlight](https://testflight.apple.com/join/C3nYXZ7W).** Free and ahead of the App Store, with the newest fixes and opt-in testing statistics, but expect rough edges. Installing it replaces the App Store version on that device, and you can go back to the App Store version at any time. New TestFlight installs need iOS 16 or newer, unfortunately: on iOS 15 keep TestFlight if it is already installed, otherwise use the App Store version.
 
 The old device becomes a screen, microphone, speaker, camera and sensor companion for Muse, with a chat you can type or talk into. Tested on an iPhone 6s from 2015 with iOS 15 and an iPad (6th generation) from 2018 with iPadOS 17.
 
@@ -35,7 +35,7 @@ This branch, `feature/2.0-video`, is version 2.0. It adds a live conversation wi
 
 > **In a video call the chat fills in only after you hang up.** A video call goes through Meta's media server, which sends Muse's voice and picture but no text, so the conversation appears in the chat once Muse records it at the end of the call. **With Video Calls with Muse's Avatar off, a voice call shows every sentence live**, both on the avatar and in the chat. This is a limit of Muse's video calls today, not of Pal Again, and it will change only when Muse's server and the [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk) add text to video calls.
 
-Both kinds of call were checked on an iPhone 6s with iOS 15.8.8 and an iPad (6th generation) with iPadOS 17.7.11. Version 2.0.1 is tested through its own [TestFlight link](https://testflight.apple.com/join/C3nYXZ7W); a build appears there after Apple's beta review, and installing it replaces the App Store version on that device. See the [user guide](Docs/USER-GUIDE.md#live-calls-with-muse), the [changelog](CHANGELOG.md) and [how the calls work](Docs/VIDEO-CALLS-PLAN.md).
+Both kinds of call were checked on an iPhone 6s with iOS 15.8.8 and an iPad (6th generation) with iPadOS 17.7.11. Version 2.0.2 is tested through its own [TestFlight link](https://testflight.apple.com/join/C3nYXZ7W); a build appears there after Apple's beta review, and installing it replaces the App Store version on that device. See the [user guide](Docs/USER-GUIDE.md#live-calls-with-muse), the [changelog](CHANGELOG.md) and [how the calls work](Docs/VIDEO-CALLS-PLAN.md).
 
 ## How it works
 
