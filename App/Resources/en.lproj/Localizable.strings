@@ -23,9 +23,9 @@
 "Получить ключ на gadgets.muse.ai ↗" = "Get a key at gadgets.muse.ai ↗";
 "Дальше" = "Continue";
 "Шаг 3" = "Step 3";
-"Разрешите только нужное" = "Allow only what you need";
-"Нажимайте по одному. iOS покажет системное окно и объяснит, что именно получает приложение. Всё можно изменить позже в Настройках." = "Go one by one. iOS will show a system prompt explaining what the app can access. You can change everything later in Settings.";
-"Для создания пары нужны Bluetooth, локальная сеть и геопозиция. Камеру, микрофон и датчики можно разрешить позже, когда они понадобятся." = "Pairing needs Bluetooth, Local Network, and Location. You can allow the camera, microphone, and motion sensors later when you need them.";
+"Разрешите всё для полной работы" = "Allow everything for full functionality";
+"Рекомендуем разрешить все возможности: они нужны для функций Muse Gadget SDK. Без отдельного разрешения соответствующая функция или команда Muse работать не будет. Всё можно изменить позже в Настройках." = "We recommend allowing every capability: Muse Gadget SDK features use them. Without a permission, the corresponding feature or Muse command will not work. You can change everything later in Settings.";
+"Для создания пары уже сейчас нужны Bluetooth, локальная сеть и геопозиция. Камера, микрофон и датчики нужны для соответствующих команд Muse." = "Pairing needs Bluetooth, Local Network, and Location now. Camera, microphone, and motion access are needed for the corresponding Muse commands.";
 "Шаг 4" = "Step 4";
 "Проверьте сеть Wi‑Fi" = "Check your Wi-Fi network";
 "Muse и этот iPhone должны видеть одну сеть. Мы подставим её имя автоматически, когда iOS это разрешает." = "Muse and this iPhone must be able to see the same network. We fill in its name automatically when iOS permits it.";

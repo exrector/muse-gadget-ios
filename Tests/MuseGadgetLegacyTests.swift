@@ -172,6 +172,16 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(MuseAppVersion.display, MuseAppVersion.current)
     }
 
+    func testPairingAdvertisesANumericFirmwareVersion() {
+        XCTAssertEqual(MuseAppVersion.pairingFirmware, MuseAppVersion.current)
+        XCTAssertNotNil(
+            MuseAppVersion.pairingFirmware.range(
+                of: #"^\d+(?:\.\d+){1,2}$"#,
+                options: .regularExpression
+            )
+        )
+    }
+
     func testFreshInstallClearsKeychainButAnUpdateKeepsIt() throws {
         let suite = "FreshInstallReset.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

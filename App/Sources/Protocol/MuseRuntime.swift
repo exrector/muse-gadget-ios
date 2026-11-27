@@ -8,6 +8,10 @@ enum MuseAppVersion {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
 
+    /// Pairing's firmware field is parsed as a semantic version by the Muse app.
+    /// Keep the platform name in the HTTP user agent, not in this wire value.
+    static var pairingFirmware: String { current }
+
     static var userAgent: String { "muse-gadget-ios/\(current)" }
 
     /// TestFlight installs carry a sandbox receipt. Version numbers cannot hold letters, so this

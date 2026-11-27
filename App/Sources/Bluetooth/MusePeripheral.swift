@@ -123,9 +123,13 @@ extension MusePeripheral: CBPeripheralManagerDelegate {
             return
         }
         guard shouldAdvertise else { return }
-        // The working macOS adapter found name-only advertising more reliable:
-        // the 128-bit service remains discoverable after connection.
-        peripheral.startAdvertising([CBAdvertisementDataLocalNameKey: localName])
+        // Match the official SDK advertisement. Current Muse builds use the
+        // advertised service to recognize a setup-capable community gadget
+        // before they read its public device_info over GATT.
+        peripheral.startAdvertising([
+            CBAdvertisementDataLocalNameKey: localName,
+            CBAdvertisementDataServiceUUIDsKey: [Self.serviceUUID]
+        ])
     }
 
     func peripheralManagerDidStartAdvertising(_ peripheral: CBPeripheralManager, error: Error?) {
