@@ -70,6 +70,7 @@ Where it differs from the Linux SDK: iOS has no shell, so instead of `system.run
 | [Building and installing](Docs/BUILDING.md) | Getting the app onto your device |
 | [Command reference](Docs/COMMANDS.md) | What Muse can call, with parameters and errors |
 | [Protocol status](Docs/PROTOCOL-STATUS.md) | What has been verified, and how |
+| [Upstream SDK migration plan](Docs/UPSTREAM-SDK-MIGRATION-PLAN.md) | The next compatibility work, exact code changes, tests and release gates |
 | [Voice and video calls](Docs/VIDEO-CALLS-PLAN.md) | The call protocol, how it was ported and what was measured |
 | [Changelog](CHANGELOG.md) | What changed in each version |
 | [Security](SECURITY.md) | Secrets, command boundaries and pairing limits |
