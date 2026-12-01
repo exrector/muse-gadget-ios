@@ -122,6 +122,12 @@
 		B20000000000000000000002 /* ru Localizable.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ru; path = ru.lproj/Localizable.strings; sourceTree = "<group>"; };
 		B20000000000000000000003 /* en InfoPlist.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		B20000000000000000000004 /* ru InfoPlist.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ru; path = ru.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		B20000000000000000000005 /* es Localizable.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = es.lproj/Localizable.strings; sourceTree = "<group>"; };
+		B20000000000000000000006 /* zh-Hans Localizable.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = zh-Hans.lproj/Localizable.strings; sourceTree = "<group>"; };
+		B20000000000000000000007 /* ja Localizable.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/Localizable.strings; sourceTree = "<group>"; };
+		B20000000000000000000008 /* es InfoPlist.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = es.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		B20000000000000000000009 /* zh-Hans InfoPlist.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = zh-Hans.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		B2000000000000000000000A /* ja InfoPlist.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ja; path = ja.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		B10000000000000000000F10 /* MuseWidgetContent.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/MuseWidgetContent.swift; sourceTree = "<group>"; };
 		B10000000000000000000F11 /* MuseWidgetPublisher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/MuseWidgetPublisher.swift; sourceTree = "<group>"; };
 		B10000000000000000000F12 /* MuseWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseWidget.swift; sourceTree = "<group>"; };
@@ -226,7 +232,7 @@
 			compatibilityVersion = "Xcode 15.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
-			knownRegions = (en, ru, Base);
+			knownRegions = (en, es, ja, ru, zh-Hans, Base);
 			mainGroup = G10000000000000000000001;
 			productRefGroup = G10000000000000000000006;
 			projectDirPath = "";
@@ -257,13 +263,13 @@
 /* Begin PBXVariantGroup section */
 		C20000000000000000000001 /* Localizable.strings */ = {
 			isa = PBXVariantGroup;
-			children = (B20000000000000000000001, B20000000000000000000002);
+			children = (B20000000000000000000001, B20000000000000000000005, B20000000000000000000007, B20000000000000000000002, B20000000000000000000006);
 			name = Localizable.strings;
 			sourceTree = "<group>";
 		};
 		C20000000000000000000002 /* InfoPlist.strings */ = {
 			isa = PBXVariantGroup;
-			children = (B20000000000000000000003, B20000000000000000000004);
+			children = (B20000000000000000000003, B20000000000000000000008, B2000000000000000000000A, B20000000000000000000004, B20000000000000000000009);
 			name = InfoPlist.strings;
 			sourceTree = "<group>";
 		};
