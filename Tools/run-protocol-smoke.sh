@@ -8,6 +8,7 @@ BINARY=${TMPDIR:-/tmp}/muse-gadget-protocol-smoke
 cd "$ROOT"
 swiftc -module-cache-path "$CACHE" \
   App/Sources/Protocol/DeviceIdentity.swift \
+  App/Sources/Protocol/MuseExtensionCore.swift \
   App/Sources/Protocol/BLEFraming.swift \
   App/Sources/Protocol/PairingCrypto.swift \
   Tools/ProtocolSmoke/main.swift \
