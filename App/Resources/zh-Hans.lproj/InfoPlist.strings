@@ -1,0 +1,7 @@
+"CFBundleDisplayName" = "Pal Again";
+"NSBluetoothAlwaysUsageDescription" = "仅在将此设备配对为 Muse 社区设备期间使用蓝牙。";
+"NSCameraUsageDescription" = "允许访问相机后，您可以发送照片；已配对的 Muse 也可以在 App 显示于屏幕时拍照。";
+"NSLocalNetworkUsageDescription" = "允许访问局域网后，此设备可以发现 Muse 设备和附近的配套服务并与之通信。";
+"NSLocationWhenInUseUsageDescription" = "位置用于在配对期间识别当前 Wi-Fi 网络；已配对的 Muse 也可以在 App 显示于屏幕时读取此设备的位置。";
+"NSMicrophoneUsageDescription" = "允许访问麦克风后，您可以录制语音消息；已配对的 Muse 也可以在 App 显示于屏幕时录制简短的语音片段。";
+"NSMotionUsageDescription" = "允许访问运动传感器后，已配对的 Muse 可以在 App 显示于屏幕时读取此设备运动传感器的简短数据。";
