@@ -1,0 +1,351 @@
+import Foundation
+
+enum MuseExtensionError: Error, Equatable {
+    case invalid, unsupported, limit, stale, disabled, uncertain
+}
+
+/// An extension must be locally enabled AND have a verified adapter before exposure to Muse.
+enum MuseExtension: String, CaseIterable, Codable, Hashable {
+    case gadgetAPI, replyOptions, nativeApps, wasmApps, wakeWord, duplexAudio
+    case proxy, bleRelay, offlineVoice, mirror, commandGuard, avatarSync, newNodeID
+    case capabilityDiscovery, networkRecovery, audioRoute, feedbackPush
+}
+struct MuseExtensionGate {
+    private let enabled: Set<MuseExtension>
+    private let supported: Set<MuseExtension>
+    init(enabled: Set<MuseExtension> = [], supported: Set<MuseExtension> = []) {
+        self.enabled = enabled
+        self.supported = supported
+    }
+    func allows(_ feature: MuseExtension) -> Bool {
+        enabled.contains(feature) && supported.contains(feature)
+    }
+}
+
+/// Identifiers of an established pairing are immutable; only a genuinely new pairing may opt in.
+enum MuseNodeIdentity {
+    static func resolve(mac: String, stored: String?, hasCredentials: Bool, newPrefix: Bool) throws -> String {
+        guard mac.range(of: #"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$"#, options: .regularExpression) != nil else {
+            throw MuseExtensionError.invalid
+        }
+        let suffix = String(mac.replacingOccurrences(of: ":", with: "").suffix(6))
+        let old = "homelink-" + suffix
+        let new = "gadget-" + suffix
+        if let stored {
+            guard stored == old || stored == new else { throw MuseExtensionError.invalid }
+            return stored
+        }
+        return hasCredentials || !newPrefix ? old : new
+    }
+}
+
+/// API routes are not arbitrary external URLs. The caller must use the Gadget service, not the
+/// daemon service, and must bind responses to the active pairing generation.
+enum MuseGadgetRoute {
+    static let serviceType = 6
+    static let control = "/api/gadget/control"
+    static let identity = "/api/gadget/identity"
+    static let me = "/api/gadget/me"
+    static func avatar(_ path: String) -> Bool {
+        guard path.utf8.count <= 511,
+              path.hasPrefix("/api/gadget/identity/avatar?"),
+              let url = URLComponents(string: path),
+              url.scheme == nil, url.host == nil, url.user == nil, url.password == nil,
+              url.fragment == nil, url.percentEncodedPath == "/api/gadget/identity/avatar",
+              let query = url.percentEncodedQuery, !query.isEmpty,
+              !path.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) else { return false }
+        return true
+    }
+}
+
+struct MuseGadgetRequest {
+    let method: String
+    let path: String
+    let headers: [String: String]
+    let body: Data?
+    init(method: String, path: String, headers: [String: String] = [:], body: Data? = nil) throws {
+        let valid = (method == "GET" && ([MuseGadgetRoute.identity, MuseGadgetRoute.me].contains(path) || MuseGadgetRoute.avatar(path)))
+            || (method == "POST" && path == MuseGadgetRoute.control)
+        guard valid, (body?.count ?? 0) <= 64 * 1024 else { throw MuseExtensionError.invalid }
+        self.method = method; self.path = path; self.headers = headers; self.body = body
+    }
+}
+struct MuseGadgetResponse {
+    let status: Int
+    let headers: [String: String]
+    let body: Data
+}
+protocol MuseGadgetTransport {
+    // The implementation owns credential binding, cancellation and Noise stream framing.
+    func request(_ request: MuseGadgetRequest) async throws -> MuseGadgetResponse
+}
+
+struct MuseAvatarReference: Equatable {
+    let path: String
+    let revision: String?
+    let etag: String?
+    init(path: String, revision: String?, etag: String?) throws {
+        guard MuseGadgetRoute.avatar(path) else { throw MuseExtensionError.invalid }
+        self.path = path
+        self.revision = revision
+        self.etag = Self.strongETag(etag)
+    }
+    static func strongETag(_ value: String?) -> String? {
+        guard let value, value.utf8.count <= 256, value.hasPrefix("\""), value.hasSuffix("\""),
+              value.count >= 2, !value.dropFirst().dropLast().contains("\""),
+              value.unicodeScalars.allSatisfy({ $0.value >= 33 && $0.value != 127 }) else { return nil }
+        return value
+    }
+    func conditionalHeaders(for nextPath: String) -> [String: String] {
+        guard path == nextPath, let etag else { return [:] }
+        return ["If-None-Match": etag]
+    }
+    func acceptsRange(etag candidate: String?) -> Bool {
+        guard let etag else { return false }
+        return Self.strongETag(candidate) == etag
+    }
+    static func retryDelay(_ header: String?) -> TimeInterval {
+        let seconds = header.flatMap(Double.init) ?? 5
+        return seconds.isFinite ? min(60, max(2, seconds)) : 5
+    }
+    static func rendition(for pixels: Int, sizes: [Int]) -> Int? {
+        let available = sizes.filter { (1...4096).contains($0) }.sorted()
+        return available.first(where: { $0 >= pixels }) ?? available.last
+    }
+}
+
+enum MuseRedirectPolicy {
+    static func allows(from: URL, to: URL, method: String, status: Int, hops: Int) -> Bool {
+        func origin(_ url: URL) -> String? {
+            guard let scheme = url.scheme?.lowercased(), ["https", "wss"].contains(scheme),
+                  let host = url.host?.lowercased(), url.user == nil, url.password == nil else { return nil }
+            return "\(scheme)://\(host):\(url.port ?? 443)"
+        }
+        guard hops >= 0, hops < 5, let a = origin(from), a == origin(to),
+              [301, 302, 303, 307, 308].contains(status) else { return false }
+        return ["GET", "HEAD"].contains(method.uppercased()) || [307, 308].contains(status)
+    }
+}
+enum MuseProxyKind: String, Codable { case httpConnect, socks5 }
+struct MuseProxyProfile: Codable, Equatable {
+    let kind: MuseProxyKind
+    let host: String
+    let port: Int
+    let credentialReference: UUID?
+    init(kind: MuseProxyKind, host: String, port: Int, credentialReference: UUID? = nil) throws {
+        guard !host.isEmpty, host.utf8.count <= 253, (1...65535).contains(port),
+              host.range(of: #"^[A-Za-z0-9.:\-]+$"#, options: .regularExpression) != nil else {
+            throw MuseExtensionError.invalid
+        }
+        self.kind = kind; self.host = host; self.port = port; self.credentialReference = credentialReference
+    }
+}
+enum MuseNetworkRoute: Equatable { case directLAN, directCloud, proxy(MuseProxyProfile) }
+enum MuseNetworkPolicy {
+    // LAN must be explicitly classified by the caller, not guessed from a server-supplied URL.
+    static func route(isLAN: Bool, proxy: MuseProxyProfile?) -> MuseNetworkRoute {
+        if isLAN { return .directLAN }
+        return proxy.map(MuseNetworkRoute.proxy) ?? .directCloud
+    }
+}
+
+/// Preserves original labels and associates each question with the exact chat/message/widget.
+struct MuseReplyQuestion: Equatable {
+    let chatID: String
+    let messageID: String
+    let widgetID: String
+    let title: String
+    let choices: [String]
+    let baseVersion: Int?
+    init(chatID: String, messageID: String, widget: [String: Any], fallbackTitle: String) throws {
+        func object(_ value: Any?) -> [String: Any]? {
+            if let dict = value as? [String: Any] { return dict }
+            guard let raw = value as? String, raw.utf8.count <= 8192,
+                  let data = raw.data(using: .utf8),
+                  let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+            return dict
+        }
+        guard widget["kind"] as? String == "option",
+              let id = (widget["id"] ?? widget["widget_id"]) as? String,
+              !chatID.isEmpty, !messageID.isEmpty, !id.isEmpty,
+              [chatID, messageID, id].allSatisfy({ $0.utf8.count <= 256 }),
+              let data = object(widget["data"]), let choices = data["options"] as? [String],
+              (1...8).contains(choices.count),
+              choices.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.utf8.count <= 191 }) else {
+            throw MuseExtensionError.invalid
+        }
+        let title = (widget["title"] as? String) ?? (data["title"] as? String) ?? ""
+        self.chatID = chatID; self.messageID = messageID; self.widgetID = id
+        self.title = String((title.isEmpty ? fallbackTitle : title).prefix(2048))
+        self.choices = choices
+        self.baseVersion = (widget["state_version"] as? Int) ?? (widget["version"] as? Int)
+    }
+}
+struct MuseReplySelection {
+    let label: String
+    let messageOrigin: [String: Any]
+    let stateMutation: [String: Any]?
+}
+struct MuseReplySelectionGate {
+    private(set) var question: MuseReplyQuestion
+    private(set) var submitted = false
+    init(question: MuseReplyQuestion) { self.question = question }
+    mutating func select(index: Int, chatID: String) throws -> MuseReplySelection {
+        guard chatID == question.chatID, question.choices.indices.contains(index), !submitted else {
+            throw MuseExtensionError.stale
+        }
+        submitted = true // An ambiguous acknowledgement cannot authorize a second send.
+        let label = question.choices[index]
+        let origin: [String: Any] = [
+            "kind": "options_widget", "widget_id": question.widgetID,
+            "message_id": question.messageID, "option_index": index,
+            "interaction_id": UUID().uuidString.lowercased()
+        ]
+        let mutation: [String: Any]? = question.baseVersion.map { version in
+            ["widget_id": question.widgetID, "base_version": version,
+             "mutation_id": UUID().uuidString.lowercased(), "state": ["selectedText": label]]
+        }
+        return MuseReplySelection(label: label, messageOrigin: origin, stateMutation: mutation)
+    }
+}
+
+/// A local native document format. It is deliberately not an upstream WASM manifest.
+struct MuseNativeApp: Codable, Equatable, Identifiable {
+    struct Element: Codable, Equatable, Identifiable {
+        enum Kind: String, Codable { case text, timer, progress, button, gauge }
+        let id: String
+        let kind: Kind
+        let title: String
+        let value: Double?
+    }
+    let id: String
+    let title: String
+    let elements: [Element]
+    static func decode(_ data: Data) throws -> MuseNativeApp {
+        guard data.count <= 64 * 1024 else { throw MuseExtensionError.limit }
+        let app = try JSONDecoder().decode(Self.self, from: data)
+        guard validID(app.id), !app.title.isEmpty, app.title.utf8.count <= 256,
+              (1...32).contains(app.elements.count),
+              Set(app.elements.map(\.id)).count == app.elements.count,
+              app.elements.allSatisfy({ validID($0.id) && $0.title.utf8.count <= 2048 && ($0.value?.isFinite ?? true) }) else {
+            throw MuseExtensionError.invalid
+        }
+        return app
+    }
+    static func validID(_ id: String) -> Bool {
+        id.range(of: #"^[A-Za-z0-9_-]{1,64}$"#, options: .regularExpression) != nil
+    }
+}
+struct MuseNativeAppSession {
+    let app: MuseNativeApp
+    private(set) var values: [String: Double] = [:]
+    private(set) var running = true
+    init(app: MuseNativeApp) {
+        self.app = app
+        for element in app.elements { values[element.id] = element.value ?? 0 }
+    }
+    mutating func update(id: String, value: Double) throws {
+        guard running, values[id] != nil, value.isFinite else { throw MuseExtensionError.invalid }
+        values[id] = value
+    }
+    mutating func stop() { running = false }
+}
+
+/// A bounded, owner-scoped outbox. No automatic retry after an ambiguous transmission.
+struct MuseVoiceOutbox: Codable {
+    struct Entry: Codable, Equatable, Identifiable {
+        enum State: String, Codable { case pending, sending, uncertain }
+        let id: UUID
+        let chatID: String
+        let wav: Data
+        var state: State
+    }
+    let pairingID: UUID
+    private(set) var entries: [Entry] = []
+    static let maxBytes = 8 * 1024 * 1024
+    static let maxEntries = 16
+    mutating func enqueue(chatID: String, wav: Data) throws -> UUID {
+        guard !chatID.isEmpty, chatID.utf8.count <= 256, wav.count >= 44,
+              wav.prefix(4) == Data("RIFF".utf8), wav.dropFirst(8).prefix(4) == Data("WAVE".utf8) else {
+            throw MuseExtensionError.invalid
+        }
+        guard entries.count < Self.maxEntries, wav.count <= Self.maxBytes,
+              entries.reduce(0, { $0 + $1.wav.count }) <= Self.maxBytes - wav.count else {
+            throw MuseExtensionError.limit
+        }
+        let id = UUID()
+        entries.append(Entry(id: id, chatID: chatID, wav: wav, state: .pending))
+        return id
+    }
+    mutating func begin(id: UUID, pairingID: UUID) throws -> Entry {
+        guard pairingID == self.pairingID, let index = entries.firstIndex(where: { $0.id == id }),
+              entries[index].state == .pending else { throw MuseExtensionError.stale }
+        entries[index].state = .sending
+        return entries[index]
+    }
+    mutating func finish(id: UUID, acknowledged: Bool) {
+        guard let i = entries.firstIndex(where: { $0.id == id && $0.state == .sending }) else { return }
+        if acknowledged { entries.remove(at: i) } else { entries[i].state = .uncertain }
+    }
+    mutating func recoverInterruptedSends() {
+        for i in entries.indices where entries[i].state == .sending { entries[i].state = .uncertain }
+    }
+    mutating func clear() { entries.removeAll() }
+}
+
+enum MuseExtensionPermission: String, Codable, Hashable {
+    case chatRead, chatSend, localFiles, sensors, audio, remoteInput
+}
+struct MuseCapabilityDescriptor: Codable, Equatable {
+    let name: String
+    let operations: [String]
+    let permission: MuseExtensionPermission?
+}
+struct MuseCapabilityRegistry {
+    private(set) var devices: [MuseCapabilityDescriptor] = []
+    mutating func register(_ device: MuseCapabilityDescriptor) throws {
+        guard MuseNativeApp.validID(device.name), (1...16).contains(device.operations.count),
+              device.operations.allSatisfy(MuseNativeApp.validID),
+              devices.count < 32, !devices.contains(where: { $0.name == device.name }) else {
+            throw MuseExtensionError.invalid
+        }
+        devices.append(device)
+    }
+    func available(granted: Set<MuseExtensionPermission>) -> [MuseCapabilityDescriptor] {
+        devices.filter { $0.permission.map(granted.contains) ?? true }
+    }
+}
+enum MuseCommandDecision: String, Codable { case allow, confirm, block }
+struct MuseExtensionCommandPolicy {
+    let rules: [String: MuseCommandDecision]
+    func evaluate(_ name: String, registered: Set<String>) -> MuseCommandDecision {
+        guard registered.contains(name) else { return .block }
+        return rules[name] ?? .confirm
+    }
+}
+
+protocol MuseWakeWordDetector: AnyObject {
+    // PCM format and preprocessing belong to the selected model adapter.
+    func reset()
+    func consumePCM(_ pcm: Data) throws -> Bool
+}
+protocol MuseDuplexAudioProcessor: AnyObject {
+    func reset()
+    func speakerReference(_ pcm: Data)
+    func processMicrophone(_ pcm: Data) throws -> Data
+}
+protocol MuseRelayTransport: AnyObject {
+    // A relay must establish an authenticated session before transferring bytes.
+    func send(_ payload: Data) async throws
+    func close()
+}
+enum MuseMirrorInput: Codable, Equatable {
+    case tap(x: Double, y: Double)
+    case text(String)
+    var valid: Bool {
+        switch self {
+        case .tap(let x, let y): return x.isFinite && y.isFinite && (0...1).contains(x) && (0...1).contains(y)
+        case .text(let text): return text.utf8.count <= 1024
+        }
+    }
+}
