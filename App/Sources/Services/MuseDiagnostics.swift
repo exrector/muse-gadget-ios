@@ -471,6 +471,36 @@ final class MuseDiagnostics: NSObject, ObservableObject {
         return String(text.prefix { $0 != "(" })
     }
 
+    static func runtimeFailureDetail(_ reason: MuseRuntimeFailure, willRetry: Bool) -> String {
+        "failed:\(reason.rawValue):\(willRetry ? "retry" : "stop")"
+    }
+
+    static func voiceRecordingFailureDetail(_ result: CommandResult) -> String {
+        if let reason = result.recordingFailure { return "failure:\(reason.rawValue)" }
+        switch result.value["error"] as? String {
+        case "busy": return "failure:busy"
+        case "foreground_required": return "failure:foreground_required"
+        case "permission_required": return "failure:permission_required"
+        case "unavailable": return "failure:microphone_unavailable"
+        case "timeout": return "failure:timeout"
+        case "payload_too_large": return "failure:payload_too_large"
+        default: return "failure:unknown"
+        }
+    }
+
+    static func requestFailureDetail(_ error: Error) -> String {
+        switch error {
+        case MuseRuntimeError.notConnected: return "failure:not_connected"
+        case MuseRuntimeError.requestTimedOut: return "failure:timeout"
+        case MuseRuntimeError.requestFailed(let status) where (100...599).contains(status):
+            return "failure:http_\(status)"
+        case MuseRuntimeError.connectionEnded: return "failure:connection_ended"
+        case MuseRuntimeError.invalidResponse: return "failure:invalid_response"
+        case MuseRuntimeError.payloadTooLarge: return "failure:payload_too_large"
+        default: return "failure:unknown"
+        }
+    }
+
     private static func loadOrCreateInstallationID() -> UUID {
         if let stored = UserDefaults.standard.string(forKey: installationIDKey),
            let id = UUID(uuidString: stored) {

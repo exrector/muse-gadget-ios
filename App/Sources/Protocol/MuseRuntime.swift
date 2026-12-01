@@ -148,6 +148,26 @@ enum MuseRuntimeState: Equatable {
     case failed(String)
 }
 
+enum MuseRuntimeFailure: String {
+    case noUsableVM = "no_usable_vm"
+    case vmLookup = "vm_lookup"
+    case deviceTokenRejected = "device_token_rejected"
+    case pairingRevoked = "pairing_revoked"
+    case invalidHost = "invalid_host"
+    case connectTimeout = "connect_timeout"
+    case handshakeStart = "handshake_start"
+    case handshake
+    case controlStream = "control_stream"
+    case registrationEncoding = "registration_encoding"
+    case connectionEnded = "connection_ended"
+    case registrationRejected = "registration_rejected"
+    case commandResult = "command_result"
+    case webSocketSend = "websocket_send"
+    case pingTimeout = "ping_timeout"
+    case pingFailed = "ping_failed"
+    case webSocketClosed = "websocket_closed"
+}
+
 enum MuseRuntimeError: Error {
     case notConnected
     case requestTimedOut
@@ -304,6 +324,7 @@ final class MuseRuntime: NSObject {
     private var connectTimeout: DispatchWorkItem?
     static let connectTimeoutSeconds: TimeInterval = 30
     var onStateChange: ((MuseRuntimeState) -> Void)?
+    var onDiagnosticFailure: ((MuseRuntimeFailure, Bool) -> Void)?
     var onLog: ((String) -> Void)?
     var onUnpaired: (() -> Void)?
     var onChatRecord: (([String: Any]) -> Void)?
@@ -837,14 +858,14 @@ final class MuseRuntime: NSObject {
                 case .success(let vms):
                     self.tokenRejected = false
                     guard let vm = vms.first(where: { $0.isDefault }) ?? vms.first else {
-                        self.fail("Muse returned no usable VM", reconnect: true)
+                        self.fail(.noUsableVM, "Muse returned no usable VM", reconnect: true)
                         return
                     }
                     self.connect(vm: vm, credentials: credentials, generation: generation)
                 case .failure(MuseAPIError.unauthorized):
                     self.handleRejectedAccessToken(generation: generation)
                 case .failure(let error):
-                    self.fail("VM lookup failed: \(self.safeError(error))", reconnect: true)
+                    self.fail(.vmLookup, "VM lookup failed: \(self.safeError(error))", reconnect: true)
                 }
             }
         }
@@ -861,7 +882,7 @@ final class MuseRuntime: NSObject {
             if refreshed, !alreadyRejected {
                 self.lookUpVM(generation: generation)
             } else {
-                self.fail("Muse rejected the device token", reconnect: true, floor: Self.authBackoffFloor)
+                self.fail(.deviceTokenRejected, "Muse rejected the device token", reconnect: true, floor: Self.authBackoffFloor)
             }
         }
     }
@@ -898,7 +919,7 @@ final class MuseRuntime: NSObject {
                     }
                     completion(true)
                 case .failure(MuseAPIError.unauthorized):
-                    self.fail("Muse revoked this pairing; pair the device again", reconnect: false)
+                    self.fail(.pairingRevoked, "Muse revoked this pairing; pair the device again", reconnect: false)
                 case .failure(let error):
                     self.log("Device token refresh failed: \(self.safeError(error))")
                     completion(false)
@@ -926,7 +947,7 @@ final class MuseRuntime: NSObject {
             components.queryItems?.append(URLQueryItem(name: "app_id", value: "hatch-web"))
         }
         guard let url = components.url else {
-            fail("Invalid Noise host", reconnect: false)
+            fail(.invalidHost, "Invalid Noise host", reconnect: false)
             return
         }
 
@@ -950,7 +971,7 @@ final class MuseRuntime: NSObject {
             switch self.state {
             case .connecting, .handshaking, .registering:
                 self.connectivity.note("connect_timeout")
-                self.fail("Muse VM connection timed out", reconnect: true)
+                self.fail(.connectTimeout, "Muse VM connection timed out", reconnect: true)
                 self.checkInternet()
             default:
                 break
@@ -970,7 +991,7 @@ final class MuseRuntime: NSObject {
                 self?.receiveHandshakeMessage2()
             }
         } catch {
-            fail("Noise handshake could not start", reconnect: true)
+            fail(.handshakeStart, "Noise handshake could not start", reconnect: true)
         }
     }
 
@@ -989,7 +1010,7 @@ final class MuseRuntime: NSObject {
                 self.connectivity.note("noise_ok")
                 try self.sendBinary(message3) { [weak self] in self?.openControlStream() }
             } catch {
-                self.fail("Noise handshake failed: \(self.safeError(error))", reconnect: true)
+                self.fail(.handshake, "Noise handshake failed: \(self.safeError(error))", reconnect: true)
             }
         }
     }
@@ -1003,7 +1024,7 @@ final class MuseRuntime: NSObject {
                 self?.sendRegistration()
             }
         } catch {
-            fail("Control stream failed: \(safeError(error))", reconnect: true)
+            fail(.controlStream, "Control stream failed: \(safeError(error))", reconnect: true)
         }
     }
 
@@ -1035,7 +1056,7 @@ final class MuseRuntime: NSObject {
                 self?.log("Sent link.register")
             }
         } catch {
-            fail("link.register could not be encoded", reconnect: true)
+            fail(.registrationEncoding, "link.register could not be encoded", reconnect: true)
         }
     }
 
@@ -1049,7 +1070,7 @@ final class MuseRuntime: NSObject {
                 }
                 self.receiveLoop()
             } catch {
-                self.fail("Muse VM connection ended: \(self.safeError(error))", reconnect: true)
+                self.fail(.connectionEnded, "Muse VM connection ended: \(self.safeError(error))", reconnect: true)
             }
         }
     }
@@ -1357,7 +1378,7 @@ final class MuseRuntime: NSObject {
     private func handleControl(_ message: [String: Any]) {
         if message["id"] as? String == registerID, message["method"] == nil {
             if message["error"] != nil || message["ok"] as? Bool == false {
-                fail("Muse rejected link.register", reconnect: false)
+                fail(.registrationRejected, "Muse rejected link.register", reconnect: false)
             } else {
                 state = .registered
                 registeredAt = Date()
@@ -1451,7 +1472,7 @@ final class MuseRuntime: NSObject {
                 try sendEncrypted(chunk, completion: {})
             }
         } catch {
-            fail("Could not send link.result", reconnect: true)
+            fail(.commandResult, "Could not send link.result", reconnect: true)
         }
     }
 
@@ -1760,7 +1781,7 @@ final class MuseRuntime: NSObject {
                       message.generation == self.generation else { return }
                 self.isSendingMessage = false
                 if !self.outboundMessages.isEmpty { self.outboundMessages.removeFirst() }
-                if let error { self.fail("WebSocket send failed: \(self.safeError(error))", reconnect: true) }
+                if let error { self.fail(.webSocketSend, "WebSocket send failed: \(self.safeError(error))", reconnect: true) }
                 else {
                     message.completion()
                     self.drainOutboundMessages()
@@ -1803,7 +1824,7 @@ final class MuseRuntime: NSObject {
         let timeout = DispatchWorkItem { [weak self] in
             guard let self, socket === self.webSocket, pingGeneration == self.generation else { return }
             self.connectivity.note("ping_timeout")
-            self.fail("Muse VM ping timed out", reconnect: true)
+            self.fail(.pingTimeout, "Muse VM ping timed out", reconnect: true)
             self.checkInternet()
         }
         pingTimeout = timeout
@@ -1814,7 +1835,7 @@ final class MuseRuntime: NSObject {
                 self.pingTimeout?.cancel()
                 self.pingTimeout = nil
                 if let error {
-                    self.fail("Muse VM ping failed: \(self.safeError(error))", reconnect: true)
+                    self.fail(.pingFailed, "Muse VM ping failed: \(self.safeError(error))", reconnect: true)
                     self.checkInternet()
                 } else { self.schedulePing() }
             }
@@ -1825,7 +1846,14 @@ final class MuseRuntime: NSObject {
 
     func stopPathMonitor() { pathMonitor.cancel() }
 
-    private func fail(_ message: String, reconnect shouldReconnect: Bool, floor: TimeInterval = 0) {
+    private func fail(
+        _ reason: MuseRuntimeFailure,
+        _ message: String,
+        reconnect shouldReconnect: Bool,
+        floor: TimeInterval = 0
+    ) {
+        let willRetry = shouldReconnect && credentials != nil
+        DispatchQueue.main.async { [weak self] in self?.onDiagnosticFailure?(reason, willRetry) }
         log(message)
         // The reason with its error codes, and how long the session lasted after registering.
         let lasted = registeredAt.map { " after=\(Int(Date().timeIntervalSince($0)))s" } ?? ""
@@ -1836,7 +1864,7 @@ final class MuseRuntime: NSObject {
         }
         registeredAt = nil
         resetConnection()
-        guard shouldReconnect, credentials != nil else { return }
+        guard willRetry else { return }
         let generation = self.generation
         let work = DispatchWorkItem { [weak self] in self?.fetchVM(generation: generation) }
         reconnect = work
@@ -1923,7 +1951,7 @@ extension MuseRuntime: URLSessionWebSocketDelegate {
     ) {
         queue.async {
             guard webSocketTask === self.webSocket, self.credentials != nil else { return }
-            self.fail("Muse VM closed the connection: ws_close=\(closeCode.rawValue) reason_bytes=\(reason?.count ?? 0)", reconnect: true)
+            self.fail(.webSocketClosed, "Muse VM closed the connection: ws_close=\(closeCode.rawValue) reason_bytes=\(reason?.count ?? 0)", reconnect: true)
         }
     }
 }

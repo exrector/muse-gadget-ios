@@ -471,9 +471,19 @@ enum MuseHapticRoute: Equatable {
     }
 }
 
+enum MuseVoiceRecordingFailure: String {
+    case audioSession = "audio_session"
+    case recorderSetup = "recorder_setup"
+    case recorderStart = "recorder_start"
+    case recorderUnsuccessful = "recorder_finished_unsuccessfully"
+    case encoding
+    case unreadableFile = "unreadable_file"
+    case emptyFile = "empty_file"
+}
+
 private extension CommandResult {
-    static func failure(_ code: String) -> CommandResult {
-        CommandResult(success: false, value: ["error": code])
+    static func failure(_ code: String, recordingFailure: MuseVoiceRecordingFailure? = nil) -> CommandResult {
+        CommandResult(success: false, value: ["error": code], recordingFailure: recordingFailure)
     }
 }
 
@@ -938,10 +948,15 @@ private final class NativeVoiceRecorderService: NSObject, AVAudioRecorderDelegat
             .appendingPathComponent("muse-voice-\(UUID().uuidString.lowercased()).wav")
         fileURL = url
 
+        let session = AVAudioSession.sharedInstance()
         do {
-            let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker])
             try session.setActive(true)
+        } catch {
+            finish(.failure("recording_failed", recordingFailure: .audioSession), gate: gate)
+            return
+        }
+        do {
             let settings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM,
                 AVSampleRateKey: 24_000,
@@ -955,7 +970,8 @@ private final class NativeVoiceRecorderService: NSObject, AVAudioRecorderDelegat
             recorder.delegate = self
             self.recorder = recorder
             guard recorder.prepareToRecord(), recorder.record(forDuration: durationSeconds) else {
-                throw NativeServiceError.unavailable
+                finish(.failure("recording_failed", recordingFailure: .recorderStart), gate: gate)
+                return
             }
             let work = DispatchWorkItem { [weak self, weak gate] in
                 guard let self, let gate else { return }
@@ -964,7 +980,7 @@ private final class NativeVoiceRecorderService: NSObject, AVAudioRecorderDelegat
             timeout = work
             DispatchQueue.main.asyncAfter(deadline: .now() + durationSeconds + 2, execute: work)
         } catch {
-            finish(.failure("recording_failed"), gate: gate)
+            finish(.failure("recording_failed", recordingFailure: .recorderSetup), gate: gate)
         }
     }
 
@@ -974,10 +990,21 @@ private final class NativeVoiceRecorderService: NSObject, AVAudioRecorderDelegat
     }
 
     func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
-        guard let gate else { return }
-        guard flag, let url = fileURL, let data = try? Data(contentsOf: url),
-              !data.isEmpty, data.count <= maxBytes else {
-            finish(.failure(flag ? "payload_too_large" : "recording_failed"), gate: gate)
+        guard recorder === self.recorder, let gate else { return }
+        guard flag else {
+            finish(.failure("recording_failed", recordingFailure: .recorderUnsuccessful), gate: gate)
+            return
+        }
+        guard let url = fileURL, let data = try? Data(contentsOf: url) else {
+            finish(.failure("payload_too_large", recordingFailure: .unreadableFile), gate: gate)
+            return
+        }
+        guard !data.isEmpty else {
+            finish(.failure("payload_too_large", recordingFailure: .emptyFile), gate: gate)
+            return
+        }
+        guard data.count <= maxBytes else {
+            finish(.failure("payload_too_large"), gate: gate)
             return
         }
         finish(CommandResult(success: true, value: [
@@ -991,8 +1018,8 @@ private final class NativeVoiceRecorderService: NSObject, AVAudioRecorderDelegat
     }
 
     func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
-        guard let gate else { return }
-        finish(.failure("recording_failed"), gate: gate)
+        guard recorder === self.recorder, let gate else { return }
+        finish(.failure("recording_failed", recordingFailure: .encoding), gate: gate)
     }
 
     private func finish(_ result: CommandResult, gate: NativeCompletionGate) {

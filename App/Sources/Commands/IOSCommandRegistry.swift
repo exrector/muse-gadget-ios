@@ -12,6 +12,7 @@ struct CommandDefinition {
 struct CommandResult {
     let success: Bool
     let value: [String: Any]
+    var recordingFailure: MuseVoiceRecordingFailure? = nil
 }
 
 typealias CommandHandler = ([String: Any], @escaping (CommandResult) -> Void) -> Void
