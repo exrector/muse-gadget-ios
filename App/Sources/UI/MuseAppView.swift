@@ -554,7 +554,13 @@ final class MuseAppModel: ObservableObject {
         environment.runtime.onStateChange = { [weak self] state in
             guard let self else { return }
             self.runtimeState = state
-            self.environment.diagnostics.record("runtime_state", detail: MuseDiagnostics.label(state))
+            switch state {
+            case .failed:
+                // The runtime reports the cause at the failure site, before the state can change again.
+                break
+            default:
+                self.environment.diagnostics.record("runtime_state", detail: MuseDiagnostics.label(state))
+            }
             if state == .registered {
                 self.sendGadgetGreetingIfNeeded()
                 self.pruneDeletedChats()
@@ -564,6 +570,11 @@ final class MuseAppModel: ObservableObject {
                 }
             }
             self.updateCallReadiness(state)
+        }
+        environment.runtime.onDiagnosticFailure = { [weak self] reason, willRetry in
+            self?.environment.diagnostics.record(
+                "runtime_state", detail: MuseDiagnostics.runtimeFailureDetail(reason, willRetry: willRetry)
+            )
         }
         environment.runtime.onLog = { [weak self] message in
             guard let self else { return }
@@ -1014,18 +1025,22 @@ final class MuseAppModel: ObservableObject {
         recordingTimer?.invalidate()
         recordingTimer = nil
         isRecordingVoice = false
-        environment.diagnostics.record("voice_record_finish", detail: result.success ? "success" : "failure")
         guard result.success,
               let encoded = result.value["data_base64"] as? String,
               let wav = Data(base64Encoded: encoded) else {
+            let detail = result.success ? "failure:invalid_audio" : MuseDiagnostics.voiceRecordingFailureDetail(result)
+            environment.diagnostics.record("voice_record_finish", detail: detail)
             chatItems.append(MuseChatItem(author: .system, text: PalL10n.text("Не удалось записать голосовую заметку.")))
             return
         }
         let durationMS = result.value["duration_ms"] as? Int ?? 0
         guard durationMS >= 500, canSendToMuse else {
+            let detail = durationMS < 500 ? "discarded:too_short" : "failure:send_unavailable"
+            environment.diagnostics.record("voice_record_finish", detail: detail)
             if voiceRecordMode == .hold { showVoiceHint(PalL10n.text("Удерживайте кнопку, чтобы говорить")) }
             return
         }
+        environment.diagnostics.record("voice_record_finish", detail: "success")
         let note = MusePendingVoiceNote(wav: wav, seconds: max(durationMS / 1_000, 1))
         if confirmsVoiceNotes {
             pendingVoiceNote = note
@@ -1137,7 +1152,7 @@ final class MuseAppModel: ObservableObject {
             apply(chatTimeline.acknowledge(response))
             if isAwaitingReply { scheduleReplyTimeout() }
         case .failure(let error):
-            environment.diagnostics.record("request_finish", detail: "failure")
+            environment.diagnostics.record("request_finish", detail: MuseDiagnostics.requestFailureDetail(error))
             pendingUserItemID = nil
             chatTimeline.abandonRequest()
             finishWaitingForReply()
@@ -1159,13 +1174,19 @@ final class MuseAppModel: ObservableObject {
         let detach = DispatchWorkItem { [weak self] in
             guard let self, generation == self.requestGeneration, self.isAwaitingReply,
                   self.chatTimeline.isMuseWorking else { return }
-            self.letGoOfReply(note: "Muse ещё работает над этим. Ответ появится здесь, когда будет готов.")
+            self.letGoOfReply(
+                note: "Muse ещё работает над этим. Ответ появится здесь, когда будет готов.",
+                detail: "muse_still_working"
+            )
         }
         replyDetach = detach
         DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: detach)
         let work = DispatchWorkItem { [weak self] in
             guard let self, generation == self.requestGeneration, self.isAwaitingReply else { return }
-            self.letGoOfReply(note: "Muse пока не ответил. Если ответ придёт позже, он появится здесь.")
+            self.letGoOfReply(
+                note: "Muse пока не ответил. Если ответ придёт позже, он появится здесь.",
+                detail: "reply_timeout"
+            )
         }
         replyTimeout = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 120, execute: work)
@@ -1185,11 +1206,11 @@ final class MuseAppModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
     }
 
-    private func letGoOfReply(note: String) {
+    private func letGoOfReply(note: String, detail: String) {
         let bound = chatTimeline.detachCurrentRequest()
         finishWaitingForReply()
         guard bound else { return }
-        environment.diagnostics.record("reply_detached")
+        environment.diagnostics.record("reply_detached", detail: detail)
         chatItems.append(MuseChatItem(author: .system, text: PalL10n.text(note), sessionID: activeChatSessionID))
         checkHistoryForLateReply(attempt: 0, since: Date())
     }
@@ -1302,7 +1323,10 @@ final class MuseAppModel: ObservableObject {
         pendingUserItemID = nil
         isSendingChat = false
         if chatTimeline.hasBoundRequest {
-            letGoOfReply(note: "Ожидание остановлено. Если Muse всё же ответит, ответ появится здесь.")
+            letGoOfReply(
+                note: "Ожидание остановлено. Если Muse всё же ответит, ответ появится здесь.",
+                detail: "user_stopped_waiting"
+            )
         } else {
             chatTimeline.stopCurrentReply()
             finishWaitingForReply()
@@ -4072,7 +4096,7 @@ private struct MuseSettingsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Button("Отправить отчёт") { showReport = true }
                         .buttonStyle(MuseSecondaryButtonStyle())
-                    Text("Письмо на \(MuseProblemReport.address) с журналом подключения, версией и моделью устройства. Вы увидите его до отправки. Чат и токены в него не входят.")
+                    Text(PalL10n.format("report.email_hint_format", MuseProblemReport.address))
                         .font(.caption)
                         .foregroundColor(MuseTheme.secondary)
                 }

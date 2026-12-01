@@ -158,6 +158,23 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(MuseDiagnostics.label(MuseRuntimeState.registered), "registered")
     }
 
+    func testDiagnosticsFailureDetailsUseOnlyKnownCodes() {
+        let recording = CommandResult(
+            success: false,
+            value: ["error": "recording_failed"],
+            recordingFailure: .audioSession
+        )
+        XCTAssertEqual(MuseDiagnostics.voiceRecordingFailureDetail(recording), "failure:audio_session")
+        XCTAssertEqual(recording.value["error"] as? String, "recording_failed")
+        let unknown = CommandResult(success: false, value: ["error": "sensitive text"])
+        XCTAssertEqual(MuseDiagnostics.voiceRecordingFailureDetail(unknown), "failure:unknown")
+        XCTAssertEqual(MuseDiagnostics.runtimeFailureDetail(.pingTimeout, willRetry: true), "failed:ping_timeout:retry")
+        XCTAssertEqual(MuseDiagnostics.runtimeFailureDetail(.registrationRejected, willRetry: false), "failed:registration_rejected:stop")
+        XCTAssertEqual(MuseDiagnostics.requestFailureDetail(MuseRuntimeError.requestFailed(503)), "failure:http_503")
+        XCTAssertEqual(MuseDiagnostics.requestFailureDetail(MuseRuntimeError.requestFailed(600)), "failure:unknown")
+        XCTAssertEqual(MuseDiagnostics.requestFailureDetail(NSError(domain: "sensitive text", code: 42)), "failure:unknown")
+    }
+
     func testTelemetryAcceptsOnlyControlledEventNames() {
         XCTAssertTrue(MuseDiagnostics.allowedEvents.contains("app_launch"))
         XCTAssertTrue(MuseDiagnostics.allowedEvents.contains("pairing_state"))
