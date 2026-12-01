@@ -35,7 +35,7 @@ This branch, `feature/2.0-video`, is version 2.0. It adds a live conversation wi
 
 > **In a video call the chat fills in only after you hang up.** A video call goes through Meta's media server, which sends Muse's voice and picture but no text, so the conversation appears in the chat once Muse records it at the end of the call. **With Video Calls with Muse's Avatar off, a voice call shows every sentence live**, both on the avatar and in the chat. This is a limit of Muse's video calls today, not of Pal Again, and it will change only when Muse's server and the [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk) add text to video calls.
 
-Both kinds of call were checked on an iPhone 6s with iOS 15.8.8 and an iPad (6th generation) with iPadOS 17.7.11. Version 2.0.2 is tested through its own [TestFlight link](https://testflight.apple.com/join/C3nYXZ7W); a build appears there after Apple's beta review, and installing it replaces the App Store version on that device. See the [user guide](Docs/USER-GUIDE.md#live-calls-with-muse), the [changelog](CHANGELOG.md) and [how the calls work](Docs/VIDEO-CALLS-PLAN.md).
+Both kinds of call were checked on an iPhone 6s with iOS 15.8.8 and an iPad (6th generation) with iPadOS 17.7.11. Version 2.0.2 is tested through its own [TestFlight link](https://testflight.apple.com/join/C3nYXZ7W); a build appears there after Apple's beta review, and installing it replaces the App Store version on that device. See the [user guide](Docs/USER-GUIDE.md#live-calls-with-muse) and the [changelog](CHANGELOG.md).
 
 ## How it works
 
@@ -86,8 +86,6 @@ Pal Again lets you choose between **Main Chat** and **Side Chats**, the separate
 | [Building and installing](Docs/BUILDING.md) | Getting the app onto your device |
 | [Command reference](Docs/COMMANDS.md) | What Muse can call, with parameters and errors |
 | [Protocol status](Docs/PROTOCOL-STATUS.md) | What has been verified, and how |
-| [Upstream SDK migration plan](Docs/UPSTREAM-SDK-MIGRATION-PLAN.md) | The next compatibility work, exact code changes, tests and release gates |
-| [Voice and video calls](Docs/VIDEO-CALLS-PLAN.md) | The call protocol, how it was ported and what was measured |
 | [Changelog](CHANGELOG.md) | What changed in each version |
 | [Security](SECURITY.md) | Secrets, command boundaries and pairing limits |
 | [Testing](Docs/TESTING.md) | Join the beta and report device-specific results |
