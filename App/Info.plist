@@ -58,6 +58,8 @@
 		<string>_mieleathome._tcp</string>
 		<string>_spotify-connect._tcp</string>
 	</array>
+	<key>NSHomeKitUsageDescription</key>
+	<string>Apple Home access lets you choose lights and control them on this device.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Camera access lets you send a photo, and lets your paired Muse take a photo while this app is open on screen.</string>
 	<key>NSLocalNetworkUsageDescription</key>
