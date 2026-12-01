@@ -58,6 +58,7 @@ final class AppEnvironment {
     let shortcuts: MuseShortcutsBridge
     let vmImages: MuseVMImageService
     let commands: IOSCommandRegistry
+    let homeKit: MuseHomeKit
     let pairing: PairingCoordinator
     let runtime: MuseRuntime
     let chatStore = MuseChatStore()
@@ -86,6 +87,8 @@ final class AppEnvironment {
             lan: lan,
             images: vmImages
         )
+        let homeKit = MuseHomeKit()
+        homeKit.register(in: commands)
         let pairing = PairingCoordinator(identity: identity, credentials: credentialStore)
         let runtime = MuseRuntime(identity: identity, commands: commands, credentialStore: credentialStore)
         vmImages.readVMFile = { [weak runtime] path, maxBytes, completion in
@@ -107,6 +110,7 @@ final class AppEnvironment {
         self.shortcuts = shortcuts
         self.vmImages = vmImages
         self.commands = commands
+        self.homeKit = homeKit
         self.pairing = pairing
         self.runtime = runtime
 

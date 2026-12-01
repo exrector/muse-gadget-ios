@@ -2508,6 +2508,10 @@ private struct MuseChatView: View {
                 MuseChatHeader(model: model, card: phoneLandscape ? model.card : nil)
             }
 
+            if MuseHomeKit.enabled {
+                MuseHomeKitStatus(service: model.environment.homeKit)
+            }
+
             if screenInChat, !phoneLandscape, let card = model.card {
                 MuseWidgetCard(card: card, compact: true) { model.card = nil }
                     .padding(.horizontal, 16)
@@ -4001,6 +4005,11 @@ private struct MuseSettingsView: View {
                     .tint(MuseTheme.accent)
                 }
                 .museCard()
+
+                if MuseHomeKit.enabled {
+                    MuseHomeKitPanel(service: model.environment.homeKit)
+                        .museCard()
+                }
 
                 VStack(alignment: .leading, spacing: 13) {
                     SettingsSectionLabel(title: "РАЗРЕШЕНИЯ")
