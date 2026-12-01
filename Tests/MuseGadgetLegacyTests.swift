@@ -5,6 +5,23 @@ import XCTest
 
 final class MuseGadgetLegacyTests: XCTestCase {
 
+    func testHomeKitLocalNameMatching() {
+        XCTAssertTrue(MuseHomeMatch.matches("КУХНЯ", names: ["Кухня"]))
+        XCTAssertTrue(MuseHomeMatch.matches("Kitchen", names: ["Main Kitchen"]))
+        XCTAssertFalse(MuseHomeMatch.matches("Kitchen", names: ["Kitchenette"]))
+        XCTAssertFalse(MuseHomeMatch.matches(" ", names: ["Kitchen"]))
+        XCTAssertFalse(MuseHomeMatch.matches("bedroom", names: ["Living room"]))
+        XCTAssertTrue(MuseHomeMatch.matches(nil, names: []))
+    }
+
+    func testHomeKitSelectorValidation() {
+        XCTAssertNotNil(MuseHomeKit.Query(["room": "Кухня", "service": "light", "characteristic": "power", "all": true]))
+        XCTAssertNil(MuseHomeKit.Query(["characteristic": "power"]))
+        XCTAssertNil(MuseHomeKit.Query(["room": "", "characteristic": "power"]))
+        XCTAssertNil(MuseHomeKit.Query(["room": "Kitchen", "characteristic": "power", "all": "true"]))
+    }
+
+
     func testReplyQuestionIsBoundToAcknowledgedSideChat() throws {
         let timeline = MuseChatTimeline()
         timeline.expectRequest()
