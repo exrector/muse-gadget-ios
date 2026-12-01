@@ -8,6 +8,7 @@ enum MuseChatUpdate: Equatable {
     case presentation(id: String, text: String, late: Bool)
     /// A finished message of Muse's in this chat that answers no request of this gadget.
     case otherMessage
+    case replyQuestion(MuseReplyQuestion)
     case activity(String?)
     case finished
 }
@@ -286,7 +287,15 @@ final class MuseChatTimeline {
 
         current = Self.updated(current, name: name, messageID: messageID, payload: payload)
         replies[messageID] = current
-        return [.reply(messageID: messageID, text: current.text, done: current.done)]
+        var updates: [MuseChatUpdate] = [.reply(messageID: messageID, text: current.text, done: current.done)]
+        if current.done, let sessionID, !sessionID.isEmpty,
+           let widgets = payload["widgets"] as? [[String: Any]],
+           let widget = widgets.first(where: { $0["kind"] as? String == "option" }),
+           let question = try? MuseReplyQuestion(chatID: sessionID, messageID: messageID,
+                                                 widget: widget, fallbackTitle: current.text) {
+            updates.append(.replyQuestion(question))
+        }
+        return updates
     }
 
     private static func updated(_ reply: Reply, name: String, messageID: String, payload: [String: Any]) -> Reply {

@@ -513,6 +513,21 @@ final class MuseRuntime: NSObject {
         postChat(["message": clean, "output_modality": "text"], sessionID: sessionID, completion: completion)
     }
 
+    func sendReplyOption(
+        _ selection: MuseReplySelection,
+        sessionID: String,
+        completion: @escaping (Result<[String: Any], Error>) -> Void
+    ) {
+        guard !sessionID.isEmpty, !selection.label.isEmpty else {
+            completion(.failure(MuseRuntimeError.invalidResponse)); return
+        }
+        postChat([
+            "message": selection.label,
+            "output_modality": "text",
+            "metadata": ["message_origin": selection.messageOrigin]
+        ], sessionID: sessionID, completion: completion)
+    }
+
     func sendImage(
         jpeg: Data,
         message: String = "",

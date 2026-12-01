@@ -4,6 +4,37 @@ import XCTest
 @testable import MuseGadgetLegacy
 
 final class MuseGadgetLegacyTests: XCTestCase {
+
+    func testReplyQuestionIsBoundToAcknowledgedSideChat() throws {
+        let timeline = MuseChatTimeline()
+        timeline.expectRequest()
+        _ = timeline.acknowledge(["result": ["message_id": "user", "session_id": "side"]])
+        let updates = timeline.feed([
+            "type": "event", "event": "message.assistant",
+            "payload": [
+                "message_id": "assistant", "reply_to_message_id": "user",
+                "session_id": "side", "role": "assistant", "display_text": "Choose",
+                "widgets": [["kind": "option", "id": "w1", "data": ["options": ["A", "B"]]]]
+            ]
+        ])
+        let questions = updates.compactMap { update -> MuseReplyQuestion? in
+            if case .replyQuestion(let question) = update { return question }
+            return nil
+        }
+        XCTAssertEqual(questions.count, 1)
+        XCTAssertEqual(questions.first?.chatID, "side")
+        XCTAssertEqual(questions.first?.choices, ["A", "B"])
+        let foreign = timeline.feed([
+            "type": "event", "event": "message.assistant",
+            "payload": [
+                "message_id": "other", "session_id": "elsewhere",
+                "reply_to_message_id": "user", "role": "assistant",
+                "widgets": [["kind": "option", "id": "w2", "data": ["options": ["X"]]]]
+            ]
+        ])
+        XCTAssertTrue(foreign.isEmpty)
+    }
+
     func testIdentityConventionsMatchMuseApps() {
         let identity = DeviceIdentity(mac: "02:11:22:aa:bb:cc")
         XCTAssertEqual(identity.suffix, "aabbcc")
