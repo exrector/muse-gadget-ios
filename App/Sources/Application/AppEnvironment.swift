@@ -87,7 +87,7 @@ final class AppEnvironment {
             lan: lan,
             images: vmImages
         )
-        let homeKit = MuseHomeKit()
+        let homeKit = MuseHomeKit(approvals: approvals)
         homeKit.register(in: commands)
         let pairing = PairingCoordinator(identity: identity, credentials: credentialStore)
         let runtime = MuseRuntime(identity: identity, commands: commands, credentialStore: credentialStore)
