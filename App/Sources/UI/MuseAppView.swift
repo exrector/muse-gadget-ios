@@ -182,6 +182,45 @@ final class MuseAppModel: ObservableObject {
     }
     @Published var chatSessions: [MuseChatSession] = []
     @Published var activeChatSessionID: String?
+    @Published private(set) var experimentalReplyQuestion: MuseReplyQuestion?
+    private var experimentalOptionGate: MuseReplySelectionGate?
+    private var consumedOptionKeys: Set<String> = []
+    private static var experimentalOptionsEnabled: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains("--pal-reply-options")
+        #else
+        return false
+        #endif
+    }
+    private func optionKey(_ question: MuseReplyQuestion) -> String {
+        [question.chatID, question.messageID, question.widgetID].joined(separator: "\u{1F}")
+    }
+    private func clearExperimentalOptions() {
+        experimentalReplyQuestion = nil
+        experimentalOptionGate = nil
+    }
+    var canChooseExperimentalOption: Bool {
+        Self.experimentalOptionsEnabled && canSendToMuse && !isAwaitingReply &&
+        !isVoiceCallOpen && !isRecordingVoice &&
+        experimentalReplyQuestion?.chatID == activeChatSessionID &&
+        experimentalOptionGate?.submitted == false
+    }
+    func chooseExperimentalOption(_ index: Int) {
+        guard canChooseExperimentalOption, var gate = experimentalOptionGate,
+              let chat = activeChatSessionID,
+              let selection = try? gate.select(index: index, chatID: chat) else { return }
+        // Retain the key for this process, including ambiguous acknowledgements.
+        guard consumedOptionKeys.count < 1024 else { clearExperimentalOptions(); return }
+        consumedOptionKeys.insert(optionKey(gate.question))
+        experimentalOptionGate = gate
+        let item = MuseChatItem(author: .user, text: selection.label, sessionID: chat)
+        chatItems.append(item)
+        pendingUserItemID = item.id
+        let generation = beginRequest()
+        environment.runtime.sendReplyOption(selection, sessionID: chat) { [weak self] result in
+            self?.finishRequest(result, generation: generation)
+        }
+    }
     @Published var isRefreshingChats = false
     @Published var isConnectChatOpen = false
     @Published var connectChatReference = ""
@@ -421,6 +460,7 @@ final class MuseAppModel: ObservableObject {
 
     func selectChat(_ sessionID: String?) {
         guard !isSendingChat, !isAwaitingReply, activeChatSessionID != sessionID else { return }
+        clearExperimentalOptions()
         activeChatSessionID = sessionID
         if let sessionID { UserDefaults.standard.set(sessionID, forKey: Self.activeChatSessionKey) }
         else { UserDefaults.standard.removeObject(forKey: Self.activeChatSessionKey) }
@@ -1128,6 +1168,7 @@ final class MuseAppModel: ObservableObject {
 
     @discardableResult
     private func beginRequest() -> Int {
+        clearExperimentalOptions()
         requestGeneration += 1
         chatTimeline.expectRequest()
         isSendingChat = true
@@ -1306,6 +1347,12 @@ final class MuseAppModel: ObservableObject {
                 replyItemIDs[id] = item.id
                 chatItems.append(item)
                 environment.diagnostics.record("presentation", detail: late ? "late" : "current")
+            case .replyQuestion(let question):
+                guard Self.experimentalOptionsEnabled, question.chatID == activeChatSessionID,
+                      consumedOptionKeys.count < 1024,
+                      !consumedOptionKeys.contains(optionKey(question)) else { break }
+                experimentalReplyQuestion = question
+                experimentalOptionGate = MuseReplySelectionGate(question: question)
             case .otherMessage:
                 scheduleHistorySync()
             case .activity(let text):
@@ -2493,6 +2540,26 @@ private struct MuseChatView: View {
                             isMuse: item.author != .user,
                             image: item.image
                         )
+                    }
+
+                    if let question = model.experimentalReplyQuestion,
+                       model.canChooseExperimentalOption {
+                        VStack(alignment: .leading, spacing: 10) {
+                            if !question.title.isEmpty {
+                                Text(question.title).font(.subheadline)
+                            }
+                            ForEach(question.choices.indices, id: \.self) { index in
+                                Button {
+                                    model.chooseExperimentalOption(index)
+                                } label: {
+                                    Text(question.choices[index])
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .buttonStyle(.bordered)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
                     }
 
                     if model.isAwaitingReply {
