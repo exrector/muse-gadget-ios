@@ -1186,7 +1186,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
         let uploadInParts = body.count > Self.maxInlineRequestBytes
         let timeout = DispatchWorkItem { [weak self] in
-            self?.resetStream(streamID, reason: "request ended")
+            self?.resetStream(streamID, reason: "request ended", serviceType: serviceType)
             self?.finishRequest(streamID: streamID, result: .failure(MuseRuntimeError.requestTimedOut))
         }
         pendingRequests[streamID] = PendingHTTPRequest(
@@ -1216,9 +1216,13 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
     }
 
-    private func resetStream(_ streamID: Int64, reason: String) {
+    private func resetStream(_ streamID: Int64, reason: String, serviceType: Int? = nil) {
         guard transport != nil else { return }
-        try? sendEncrypted(MuseNoiseWire.reset(streamID: streamID, reason: reason), completion: {})
+        try? sendEncrypted(
+            MuseNoiseWire.reset(streamID: streamID, reason: reason),
+            serviceType: serviceType,
+            completion: {}
+        )
     }
 
     private func openChatSubscription() {
