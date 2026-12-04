@@ -372,6 +372,31 @@ final class MuseGadgetLegacyTests: XCTestCase {
         )
     }
 
+    func testGadgetServiceEnvelopeMatchesProtocolServiceID() throws {
+        let payload = Data([0x08, 0x01])
+        XCTAssertEqual(
+            try MuseNoiseWire.serviceRequestEnvelope(serviceType: MuseGadgetRoute.serviceType, payload: payload).hex,
+            "080612020801"
+        )
+        XCTAssertThrowsError(try MuseNoiseWire.serviceRequestEnvelope(serviceType: 5, payload: payload))
+    }
+
+    func testGadgetResponsePreservesHeadersForConditionalRequests() throws {
+        let frame = Data([
+            0x0a, 0x1a, 0x08, 0x02, 0x1a, 0x16, 0x08, 0xc8, 0x01,
+            0x12, 0x0c, 0x0a, 0x04, 0x45, 0x54, 0x61, 0x67, 0x12,
+            0x04, 0x22, 0x76, 0x31, 0x22, 0x1a, 0x01, 0x78, 0x20, 0x01
+        ])
+        guard case let .response(streamID, response)? = try MuseNoiseWire.decodeServiceFrame(frame) else {
+            return XCTFail("Expected an HTTP response frame")
+        }
+        XCTAssertEqual(streamID, 2)
+        XCTAssertEqual(response.status, 200)
+        XCTAssertEqual(response.headers.first?.name, "etag")
+        XCTAssertEqual(response.headers.first?.value, "\"v1\"")
+        XCTAssertEqual(response.body, Data("x".utf8))
+    }
+
     func testNDJSONDecoderHandlesFragmentedUTF8AndFinalRecord() throws {
         let decoder = MuseNDJSONDecoder()
         let event = #"{"type":"event","event":"delta.text_append","payload":{"text":"café"}}"#
@@ -1101,8 +1126,53 @@ final class MuseGadgetLegacyTests: XCTestCase {
 
     func testAgentIdentityReadsTheWrappedNameAndRejectsAnEmptyOne() {
         XCTAssertEqual(MuseAgentIdentity.parse(Data(#"{"ok":true,"result":{"name":"Muse"}}"#.utf8))?.name, "Muse")
+        XCTAssertEqual(MuseAgentIdentity.parse(Data(#"{"ok":true,"result":{"muse_name":"Muse from Gadget API"}}"#.utf8))?.name,
+                       "Muse from Gadget API")
         XCTAssertNil(MuseAgentIdentity.parse(Data(#"{"result":{"name":"  "}}"#.utf8)))
         XCTAssertNil(MuseAgentIdentity.parse(Data("route not allowed".utf8)))
+    }
+
+    func testGadgetRequestsAreLimitedToDocumentedRoutes() throws {
+        XCTAssertNoThrow(try MuseGadgetRequest(method: "GET", path: MuseGadgetRoute.me))
+        XCTAssertNoThrow(try MuseGadgetRequest(method: "GET", path: MuseGadgetRoute.identity))
+        XCTAssertNoThrow(try MuseGadgetRequest(
+            method: "GET",
+            path: "/api/gadget/identity/avatar?variant=idle&media=video&appearance=light"
+        ))
+        XCTAssertThrowsError(try MuseGadgetRequest(method: "GET", path: "/identity"))
+        XCTAssertThrowsError(try MuseGadgetRequest(method: "GET", path: "/api/gadget/control"))
+    }
+
+    func testGadgetAvatarIdentitySelectsSafeStillAndAnimationURLs() throws {
+        let body = Data(#"{"ok":true,"result":{"updated_ms":42,"avatar":{"image":{"light":"/api/gadget/identity/avatar?variant=still&appearance=light","dark":"/api/gadget/identity/avatar?variant=still&appearance=dark"},"still_renditions":{"sizes":[128,512,1024],"formats":["jpeg","webp"]},"video_variants":{"idle":{"light":"/api/gadget/identity/avatar?variant=idle&media=video&appearance=light"},"working":{"dark":"/api/gadget/identity/avatar?variant=working&media=video&appearance=dark"},"untrusted":{"light":"/fs/raw/private.gif"}}}}}"#.utf8)
+        let identity = try XCTUnwrap(MuseGadgetAvatarIdentity.parse(body))
+        XCTAssertEqual(identity.revision, "42")
+        XCTAssertEqual(
+            identity.stillPath,
+            "/api/gadget/identity/avatar?variant=still&appearance=light&size=512&format=webp"
+        )
+        XCTAssertEqual(identity.animationPaths["idle"], "/api/gadget/identity/avatar?variant=idle&media=video&appearance=light")
+        XCTAssertEqual(identity.animationPaths["thinking"], "/api/gadget/identity/avatar?variant=working&media=video&appearance=dark")
+        XCTAssertNil(identity.animationPaths["untrusted"])
+        XCTAssertNil(MuseGadgetAvatarIdentity.parse(Data(#"{"ok":false,"result":{}}"#.utf8)))
+    }
+
+    func testGadgetStillETagCacheIsInvalidatedWhenTheImageChanges() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MuseGadgetAvatarCache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = MuseAvatarStore(directory: directory)
+        _ = try store.save(imageData: samplePNG())
+        let reference = try MuseAvatarReference(
+            path: "/api/gadget/identity/avatar?variant=still&appearance=light",
+            revision: "1",
+            etag: "\"strong\""
+        )
+        store.setGadgetStillReference(reference)
+        XCTAssertEqual(store.gadgetStillReference(), reference)
+
+        _ = try store.save(imageData: samplePNG(side: 24))
+        XCTAssertNil(store.gadgetStillReference())
     }
 
     func testAvatarPathMustBeRelativeAndInsideTheVM() {

@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 
 enum MuseExtensionError: Error, Equatable {
     case invalid, unsupported, limit, stale, disabled, uncertain
@@ -58,6 +59,18 @@ enum MuseGadgetRoute {
     }
 }
 
+enum MuseAvatarAnimationName {
+    static func canonical(_ value: String) -> String? {
+        let name = value.lowercased()
+        switch name {
+        case "working": return "thinking"
+        case "talking": return "speaking"
+        default: break
+        }
+        return name.range(of: "^[a-z0-9_-]{1,32}$", options: .regularExpression) == nil ? nil : name
+    }
+}
+
 struct MuseGadgetRequest {
     let method: String
     let path: String
@@ -76,7 +89,7 @@ struct MuseGadgetResponse {
     let body: Data
 }
 protocol MuseGadgetTransport {
-    // The implementation owns credential binding, cancellation and Noise stream framing.
+    // The implementation binds requests to the active pairing and owns Noise stream framing.
     func request(_ request: MuseGadgetRequest) async throws -> MuseGadgetResponse
 }
 
@@ -90,6 +103,7 @@ struct MuseAvatarReference: Equatable {
         self.revision = revision
         self.etag = Self.strongETag(etag)
     }
+
     static func strongETag(_ value: String?) -> String? {
         guard let value, value.utf8.count <= 256, value.hasPrefix("\""), value.hasSuffix("\""),
               value.count >= 2, !value.dropFirst().dropLast().contains("\""),
@@ -111,6 +125,65 @@ struct MuseAvatarReference: Equatable {
     static func rendition(for pixels: Int, sizes: [Int]) -> Int? {
         let available = sizes.filter { (1...4096).contains($0) }.sorted()
         return available.first(where: { $0 >= pixels }) ?? available.last
+    }
+}
+
+struct MuseGadgetAvatarIdentity: Equatable {
+    let revision: String?
+    let stillPath: String?
+    let animationPaths: [String: String]
+
+    static func parse(_ data: Data) -> MuseGadgetAvatarIdentity? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              root["ok"] as? Bool == true,
+              let result = root["result"] as? [String: Any] else { return nil }
+        let revision = (result["updated_ms"] as? NSNumber).flatMap { number -> String? in
+            guard CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+            let value = number.doubleValue
+            guard value >= 0, value < 9_007_199_254_740_992, value.rounded() == value else { return nil }
+            return String(format: "%.0f", value)
+        }
+
+        var stillPath: String?
+        if let avatar = result["avatar"] as? [String: Any],
+           let image = avatar["image"] as? [String: Any] {
+            let candidate = (image["light"] as? String).flatMap(validAvatarPath)
+                ?? (image["dark"] as? String).flatMap(validAvatarPath)
+            if let candidate {
+                stillPath = stillRenditionPath(candidate, avatar: avatar)
+            }
+        }
+
+        var animationPaths: [String: String] = [:]
+        if let avatar = result["avatar"] as? [String: Any],
+           let variants = avatar["video_variants"] as? [String: Any] {
+            for (rawName, value) in variants {
+                guard let name = MuseAvatarAnimationName.canonical(rawName),
+                      let appearances = value as? [String: Any] else { continue }
+                let path = (appearances["light"] as? String).flatMap(validAvatarPath)
+                    ?? (appearances["dark"] as? String).flatMap(validAvatarPath)
+                if let path { animationPaths[name] = path }
+            }
+        }
+        return MuseGadgetAvatarIdentity(
+            revision: revision,
+            stillPath: stillPath,
+            animationPaths: animationPaths
+        )
+    }
+
+    private static func validAvatarPath(_ path: String) -> String? {
+        MuseGadgetRoute.avatar(path) ? path : nil
+    }
+
+    private static func stillRenditionPath(_ path: String, avatar: [String: Any]) -> String {
+        guard let renditions = avatar["still_renditions"] as? [String: Any],
+              let formats = renditions["formats"] as? [String],
+              formats.contains("webp"),
+              let sizes = renditions["sizes"] as? [Int],
+              let size = MuseAvatarReference.rendition(for: 512, sizes: sizes) else { return path }
+        let candidate = "\(path)&size=\(size)&format=webp"
+        return candidate.utf8.count <= 511 && MuseGadgetRoute.avatar(candidate) ? candidate : path
     }
 }
 

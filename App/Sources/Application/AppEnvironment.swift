@@ -98,6 +98,10 @@ final class AppEnvironment {
             }
             runtime.readVMFile(path: path, maxBytes: maxBytes, completion: completion)
         }
+        vmImages.requestGadgetAPI = { [weak runtime] request in
+            guard let runtime else { throw MuseRuntimeError.notConnected }
+            return try await runtime.request(request)
+        }
 
         self.diagnostics = diagnostics
         self.identity = identity

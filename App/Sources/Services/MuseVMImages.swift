@@ -23,13 +23,7 @@ enum MuseAvatarState: String, CaseIterable {
 
     /// The stored name for what Muse calls an animation, or nil if it cannot be a file name.
     static func animationName(_ value: String) -> String? {
-        let name = value.lowercased()
-        switch name {
-        case "working": return thinking.rawValue
-        case "talking": return speaking.rawValue
-        default: break
-        }
-        return name.range(of: "^[a-z0-9_-]{1,32}$", options: .regularExpression) == nil ? nil : name
+        MuseAvatarAnimationName.canonical(value)
     }
 }
 
@@ -172,8 +166,7 @@ struct MuseAvatarAnimationInfo {
     }
 }
 
-/// Keeps the picture Muse gave this device. Muse has no route for reading an agent's avatar, so it
-/// draws one on request, as the SDK's avatar recipe does, and the gadget keeps the result.
+/// Keeps the current Muse avatar on device for Gadget API sync and local display operations.
 final class MuseAvatarStore {
     enum Failure: Error {
         case notAnImage
@@ -184,6 +177,13 @@ final class MuseAvatarStore {
 
     private let directory: URL
     private var file: URL { directory.appendingPathComponent("avatar.png") }
+    private var gadgetStillCacheFile: URL { directory.appendingPathComponent("gadget-still.json") }
+
+    private struct GadgetClipCache: Codable {
+        let path: String
+        let revision: String?
+        let etag: String?
+    }
 
     init(directory: URL? = nil) {
         self.directory = directory ?? FileManager.default
@@ -202,6 +202,7 @@ final class MuseAvatarStore {
         }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try? FileManager.default.removeItem(at: gadgetStillCacheFile)
             try png.write(to: file, options: .atomic)
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
@@ -275,6 +276,7 @@ final class MuseAvatarStore {
             if name == MuseAvatarState.idle.rawValue, let poster = Self.firstFrame(ofVideoAt: trial) {
                 _ = try save(imageData: poster)
             }
+            try? FileManager.default.removeItem(at: gadgetClipCacheFile(name))
             try write(data, to: videoFile(name))
             try? FileManager.default.removeItem(at: animationFile(name))
             return info
@@ -282,6 +284,7 @@ final class MuseAvatarStore {
         guard let info = MuseAvatarAnimationInfo(data: data) else { throw Failure.notAnImage }
         if (try? Data(contentsOf: animationFile(name))) == data { return info }
         if name == MuseAvatarState.idle.rawValue { _ = try save(imageData: data) }
+        try? FileManager.default.removeItem(at: gadgetClipCacheFile(name))
         try write(data, to: animationFile(name))
         return info
     }
@@ -328,6 +331,40 @@ final class MuseAvatarStore {
         )
     }
 
+    func gadgetStillReference() -> MuseAvatarReference? {
+        guard FileManager.default.fileExists(atPath: file.path),
+              let data = try? Data(contentsOf: gadgetStillCacheFile),
+              let cache = try? JSONDecoder().decode(GadgetClipCache.self, from: data) else { return nil }
+        return try? MuseAvatarReference(path: cache.path, revision: cache.revision, etag: cache.etag)
+    }
+
+    func setGadgetStillReference(_ reference: MuseAvatarReference) {
+        guard let data = try? JSONEncoder().encode(GadgetClipCache(
+            path: reference.path,
+            revision: reference.revision,
+            etag: reference.etag
+        )) else { return }
+        try? write(data, to: gadgetStillCacheFile)
+    }
+
+    func gadgetClipReference(of name: String) -> MuseAvatarReference? {
+        guard MuseAvatarState.animationName(name) == name,
+              availableAnimations.contains(name),
+              let data = try? Data(contentsOf: gadgetClipCacheFile(name)),
+              let cache = try? JSONDecoder().decode(GadgetClipCache.self, from: data) else { return nil }
+        return try? MuseAvatarReference(path: cache.path, revision: cache.revision, etag: cache.etag)
+    }
+
+    func setGadgetClipReference(_ reference: MuseAvatarReference, for name: String) {
+        guard MuseAvatarState.animationName(name) == name,
+              let data = try? JSONEncoder().encode(GadgetClipCache(
+                  path: reference.path,
+                  revision: reference.revision,
+                  etag: reference.etag
+              )) else { return }
+        try? write(data, to: gadgetClipCacheFile(name))
+    }
+
     func videoFiles() -> [String: URL] {
         var files: [String: URL] = [:]
         for name in names(withExtension: ".mp4") { files[name] = videoFile(name) }
@@ -341,18 +378,25 @@ final class MuseAvatarStore {
     func clear() {
         try? FileManager.default.removeItem(at: directory)
     }
+
+    private func gadgetClipCacheFile(_ name: String) -> URL {
+        directory.appendingPathComponent("\(name).gadget.json")
+    }
 }
 
 /// Backs the commands that show a VM file. The file comes only from the paired VM, never from a
 /// URL, so these commands cannot make the device reach anywhere new.
 final class MuseVMImageService {
     typealias FileReader = (String, Int, @escaping (Result<Data, Error>) -> Void) -> Void
+    typealias GadgetRequester = (MuseGadgetRequest) async throws -> MuseGadgetResponse
 
     static let maxFileBytes = 32 * 1024 * 1024
+    private static let maxGadgetAvatarBytes = 8 * 1024 * 1024
     static let maxDrawnPixelSize = 1600
 
     /// Set once the runtime exists; the command registry has to be built before it.
     var readVMFile: FileReader?
+    var requestGadgetAPI: GadgetRequester?
     /// Asks Muse to set up its avatar, with nothing shown in the chat. Called when the VM has no list.
     var askMuseForAvatar: (() -> Void)?
 
@@ -391,7 +435,7 @@ final class MuseVMImageService {
         }
     }
 
-    /// Where Muse lists its animations, so that every gadget on the account finds them by itself.
+    /// Legacy VM manifest retained as a fallback for older Muse versions without Gadget avatar routes.
     static let manifestPath = "workspace/pal-again/avatars.json"
     private static let syncOffKey = "avatarSyncOff"
     private static let lastAskedKey = "avatarLastAsked"
@@ -424,6 +468,19 @@ final class MuseVMImageService {
 
     /// Fetches what is new on the VM. Needs no chat message and costs nothing when all is current.
     func syncFromVM() {
+        guard !UserDefaults.standard.bool(forKey: Self.syncOffKey) else { return }
+        guard let requestGadgetAPI else {
+            syncLegacyManifest()
+            return
+        }
+        Task { [weak self] in
+            guard let self else { return }
+            let gadgetAnimations = await self.syncGadgetAvatar(using: requestGadgetAPI)
+            self.syncLegacyManifest(excluding: gadgetAnimations ?? [])
+        }
+    }
+
+    private func syncLegacyManifest(excluding gadgetAnimations: Set<String> = []) {
         guard !UserDefaults.standard.bool(forKey: Self.syncOffKey), let readVMFile else { return }
         readVMFile(Self.manifestPath, 256 * 1024) { [weak self] result in
             guard let self else { return }
@@ -439,9 +496,140 @@ final class MuseVMImageService {
                let name = root["name"] as? String {
                 MuseAgentName.save(name)
             }
-            let pending = entries.filter { self.store.fingerprint(of: $0.name) != $0.fingerprint }
+            let pending = entries.filter {
+                !gadgetAnimations.contains($0.name) && self.store.fingerprint(of: $0.name) != $0.fingerprint
+            }
             Self.logger.info("Avatar list: \(entries.count, privacy: .public) entries, \(pending.count, privacy: .public) new")
             self.download(pending)
+        }
+    }
+
+    private func syncGadgetAvatar(using request: GadgetRequester) async -> Set<String>? {
+        guard let identityRequest = try? MuseGadgetRequest(method: "GET", path: MuseGadgetRoute.identity) else {
+            return nil
+        }
+        do {
+            let response = try await request(identityRequest)
+            guard (200..<300).contains(response.status),
+                  response.body.count <= 64 * 1024,
+                  let identity = MuseGadgetAvatarIdentity.parse(response.body) else {
+                Self.logger.info("Gadget avatar identity unavailable, HTTP \(response.status, privacy: .public)")
+                return nil
+            }
+            let syncedAnimations = await syncGadgetAnimations(identity, request: request)
+            if let path = identity.stillPath {
+                await syncGadgetStill(path, revision: identity.revision, request: request)
+            }
+            return syncedAnimations
+        } catch {
+            Self.logger.info("Gadget avatar identity request failed")
+            return nil
+        }
+    }
+
+    private func syncGadgetAnimations(
+        _ identity: MuseGadgetAvatarIdentity,
+        request: GadgetRequester
+    ) async -> Set<String> {
+        var synced = Set<String>()
+        var changed = false
+        for (name, path) in identity.animationPaths.sorted(by: { $0.key < $1.key }) {
+            guard !UserDefaults.standard.bool(forKey: Self.syncOffKey),
+                  let gadgetRequest = try? MuseGadgetRequest(
+                    method: "GET",
+                    path: path,
+                    headers: store.gadgetClipReference(of: name)?.conditionalHeaders(for: path) ?? [:]
+                  ) else { continue }
+            do {
+                let response = try await request(gadgetRequest)
+                if response.status == 304 {
+                    if let cached = store.gadgetClipReference(of: name), cached.path == path {
+                        let updated = try MuseAvatarReference(path: path, revision: identity.revision, etag: cached.etag)
+                        store.setGadgetClipReference(updated, for: name)
+                        synced.insert(name)
+                    }
+                    continue
+                }
+                guard response.status == 200,
+                      !response.body.isEmpty,
+                      response.body.count <= Self.maxGadgetAvatarBytes else { continue }
+                do {
+                    _ = try store.saveAnimation(response.body, name: name)
+                    if let reference = try? MuseAvatarReference(
+                        path: path,
+                        revision: identity.revision,
+                        etag: response.headers["etag"]
+                    ) {
+                        store.setGadgetClipReference(reference, for: name)
+                    }
+                    synced.insert(name)
+                    changed = true
+                } catch {
+                    Self.logger.info("Gadget avatar animation was invalid")
+                }
+            } catch {
+                Self.logger.info("Gadget avatar animation request failed")
+            }
+        }
+        if changed {
+            Self.post(.museAvatarChanged, nil)
+            buildAvatarVideos()
+        }
+        return synced
+    }
+
+    private func syncGadgetStill(
+        _ path: String,
+        revision: String?,
+        request: GadgetRequester
+    ) async {
+        let cached = store.gadgetStillReference()
+        let headers = cached?.conditionalHeaders(for: path) ?? [:]
+        var pendingRetries = 0
+        while !UserDefaults.standard.bool(forKey: Self.syncOffKey) {
+            guard let gadgetRequest = try? MuseGadgetRequest(method: "GET", path: path, headers: headers) else { return }
+            do {
+                let response = try await request(gadgetRequest)
+                if response.status == 304 {
+                    guard let cached, cached.path == path, cached.etag != nil, !headers.isEmpty else {
+                        Self.logger.info("Gadget avatar returned an unexpected not-modified response")
+                        return
+                    }
+                    if let updated = try? MuseAvatarReference(path: path, revision: revision, etag: cached.etag) {
+                        store.setGadgetStillReference(updated)
+                    }
+                    return
+                }
+                if response.status == 202, pendingRetries < 3 {
+                    pendingRetries += 1
+                    let delay = MuseAvatarReference.retryDelay(response.headers["retry-after"])
+                    try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                    continue
+                }
+                guard response.status == 200,
+                      !response.body.isEmpty,
+                      response.body.count <= Self.maxGadgetAvatarBytes else {
+                    Self.logger.info("Gadget avatar image unavailable, HTTP \(response.status, privacy: .public)")
+                    return
+                }
+                do {
+                    _ = try store.save(imageData: response.body)
+                    if let updated = try? MuseAvatarReference(
+                        path: path,
+                        revision: revision,
+                        etag: response.headers["etag"]
+                    ) {
+                        store.setGadgetStillReference(updated)
+                    }
+                    Self.post(.museAvatarChanged, nil)
+                } catch {
+                    Self.logger.info("Gadget avatar image was invalid")
+                }
+                return
+            } catch {
+                Self.logger.info("Gadget avatar image request failed")
+                return
+            }
         }
     }
 
