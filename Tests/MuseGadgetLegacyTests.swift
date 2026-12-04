@@ -1996,6 +1996,71 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertNotNil(spec)
     }
 
+    func testSensorExtensionsAreAdditiveToLegacyCommands() {
+        let registry = IOSCommandRegistry.defaultRegistry(
+            nativeServices: NativeCommandServices(permissions: PermissionCenter()),
+            shortcuts: MuseShortcutsBridge(grants: MuseGrantStore(), approvals: MuseApprovalCenter()),
+            grants: MuseGrantStore(),
+            lan: MuseLANServices(permissions: PermissionCenter(), grants: MuseGrantStore(), approvals: MuseApprovalCenter()),
+            images: MuseVMImageService()
+        )
+        let names = Set(registry.names)
+        let legacyCommandNames: Set<String> = [
+            "device.guide", "device.health", "display.set_caption", "audio.speak",
+            "haptics.impact", "display.set_brightness", "display.show_card", "display.clear_card",
+            "display.set_avatar", "display.set_name", "display.play_avatar", "display.clear_avatar",
+            "display.draw_file", "display.clear_image", "voice.configure", "torch.set",
+            "shortcuts.run", "shortcuts.list", "lan.discover", "lan.request", "camera.capture",
+            "location.current", "motion.snapshot", "voice.record"
+        ]
+        XCTAssertTrue(legacyCommandNames.isSubset(of: names))
+        XCTAssertTrue(["haptics.play", "motion.sample"].allSatisfy(names.contains))
+    }
+
+    func testMotionSampleBoundsAndDefaults() throws {
+        XCTAssertEqual(MuseMotionSampleRequest(["rate_hz": 30, "duration_ms": 2_000])?.sampleLimit, 60)
+        XCTAssertEqual(MuseMotionSampleRequest([:]), MuseMotionSampleRequest(["rate_hz": 10, "duration_ms": 1_000]))
+        XCTAssertNil(MuseMotionSampleRequest(["rate_hz": 0]))
+        XCTAssertNil(MuseMotionSampleRequest(["rate_hz": 31]))
+        XCTAssertNil(MuseMotionSampleRequest(["rate_hz": 10.5]))
+        XCTAssertNil(MuseMotionSampleRequest(["rate_hz": true]))
+        XCTAssertNil(MuseMotionSampleRequest(["duration_ms": 99]))
+        XCTAssertNil(MuseMotionSampleRequest(["duration_ms": 2_001]))
+    }
+
+    func testHapticPatternValidationAndDefaults() {
+        XCTAssertEqual(MuseHapticPlayRequest(["pattern": "double"]), MuseHapticPlayRequest(["pattern": "double", "intensity": 0.7]))
+        XCTAssertNil(MuseHapticPlayRequest(["pattern": "unknown"]))
+        XCTAssertNil(MuseHapticPlayRequest(["pattern": "tap", "intensity": true]))
+        XCTAssertNil(MuseHapticPlayRequest(["pattern": "tap", "intensity": "1"]))
+        XCTAssertNil(MuseHapticPlayRequest(["pattern": "tap", "intensity": 0]))
+        XCTAssertNil(MuseHapticPlayRequest(["pattern": "tap", "intensity": 1.1]))
+    }
+
+    func testStructuredCapabilitiesDescribeOnlyAvailableHardware() throws {
+        let ipad = MuseDeviceCapabilities.make(
+            modelName: "iPad (6th generation)",
+            screen: CGSize(width: 768, height: 1024),
+            motionAvailable: true, hapticAvailable: false, patternHapticsAvailable: false
+        )
+        let ipadDevices = try XCTUnwrap(ipad["devices"] as? [[String: Any]])
+        XCTAssertEqual(Set(ipadDevices.compactMap { $0["name"] as? String }), ["accel", "gyro"])
+
+        let iphone = MuseDeviceCapabilities.make(
+            modelName: "iPhone",
+            screen: CGSize(width: 393, height: 852),
+            motionAvailable: false, hapticAvailable: true, patternHapticsAvailable: false
+        )
+        let iphoneDevices = try XCTUnwrap(iphone["devices"] as? [[String: Any]])
+        XCTAssertEqual(iphoneDevices.compactMap { $0["name"] as? String }, ["vibration"])
+        let actions = try XCTUnwrap(iphoneDevices.first?["actions"] as? [[String: Any]])
+        XCTAssertEqual(actions.compactMap { $0["name"] as? String }, ["impact"])
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(ipad))
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(iphone))
+        XCTAssertNil(ipad["wasm"])
+        XCTAssertNil(iphone["wasm"])
+    }
+
     func testSubjectBoundsFindsTheAvatarOnWhite() {
         let width = 40, height = 80
         var luma = [UInt8](repeating: 250, count: width * height)

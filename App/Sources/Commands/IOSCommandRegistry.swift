@@ -70,6 +70,8 @@ A screen, speaker, microphone, camera and set of sensors next to the owner, with
 - `display.set_caption` and `display.show_card` put text on the screen; a card stays until `display.clear_card`. `display.draw_file` shows a picture from the VM above the chat until `display.clear_image`.
 - `display.set_avatar`, `display.set_name` and `display.play_avatar` set Muse's own face and name on this gadget. Change them only when the owner asks.
 - `audio.speak` uses the device's speaker. `voice.record` records about two seconds from its microphone, only while the app is on screen.
+- `motion.snapshot` returns one motion reading. `motion.sample` adds a bounded series without changing the snapshot command.
+- `haptics.impact` remains the broadly compatible one-shot vibration. On supported iPhones, `haptics.play` adds named patterns.
 - `shortcuts.run` runs an Apple Shortcut by its exact name. The first time a name is used the owner must tap Allow on the device; until then it fails. `shortcuts.list` returns only names already allowed: iOS does not let apps see the owner's shortcuts.
 - `lan.discover` lists devices that announce themselves on the local network. `lan.request` sends one HTTP or HTTPS request, only to private IPv4 addresses and `.local` names, and the first request to each device needs the owner's tap. WebSocket, MQTT, UDP and raw sockets are not available.
 
@@ -85,6 +87,72 @@ A screen, speaker, microphone, camera and set of sensors next to the owner, with
 - Up to four commands run at once; more are refused with `device busy`.
 - If the gadget stops answering, the owner reopens Pal Again; it reconnects by itself.
 """
+}
+
+enum MuseDeviceCapabilities {
+    static func make(
+        modelName: String,
+        screen: CGSize,
+        motionAvailable: Bool,
+        hapticAvailable: Bool,
+        patternHapticsAvailable: Bool
+    ) -> [String: Any] {
+        var devices: [[String: Any]] = []
+        if motionAvailable {
+            devices.append([
+                "name": "accel",
+                "desc": "Device motion acceleration while Pal Again is in the foreground",
+                "fields": [
+                    ["name": "x", "unit": "g"],
+                    ["name": "y", "unit": "g"],
+                    ["name": "z", "unit": "g"]
+                ],
+                "rate": 30,
+                "actions": [],
+                "events": []
+            ])
+            devices.append([
+                "name": "gyro",
+                "desc": "Device rotation rate while Pal Again is in the foreground",
+                "fields": [
+                    ["name": "x", "unit": "rad/s"],
+                    ["name": "y", "unit": "rad/s"],
+                    ["name": "z", "unit": "rad/s"]
+                ],
+                "rate": 30,
+                "actions": [],
+                "events": []
+            ])
+        }
+        if hapticAvailable {
+            var actions: [[String: Any]] = [["name": "impact", "params": []]]
+            if patternHapticsAvailable {
+                actions.append(["name": "pattern", "params": [
+                    ["name": "pattern"], ["name": "intensity", "min": 0.1, "max": 1.0]
+                ]])
+            }
+            devices.append([
+                "name": "vibration",
+                "desc": "iPhone haptic feedback",
+                "fields": [],
+                "rate": 0,
+                "actions": actions,
+                "events": []
+            ])
+        }
+        return [
+            "board": [
+                "name": modelName,
+                "width": Int(screen.width.rounded()),
+                "height": Int(screen.height.rounded()),
+                "round": false,
+                "touch": true,
+                "safe_inset": 0,
+                "buttons": []
+            ],
+            "devices": devices
+        ]
+    }
 }
 
 final class IOSCommandRegistry {
@@ -161,7 +229,13 @@ final class IOSCommandRegistry {
             parameters: [:],
             timeoutMS: 5_000
         )) { _, completion in
-            completion(CommandResult(success: true, value: ["format": "markdown", "guide": MuseDeviceDescription.guide]))
+            DispatchQueue.main.async {
+                completion(CommandResult(success: true, value: [
+                    "format": "markdown",
+                    "guide": MuseDeviceDescription.guide,
+                    "capabilities": nativeServices.deviceCapabilities()
+                ]))
+            }
         }
 
         registry.register(CommandDefinition(
@@ -207,6 +281,19 @@ final class IOSCommandRegistry {
             parameters: [:]
         )) { _, completion in
             nativeServices.playHaptic(completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "haptics.play",
+            summary: "Play a named Core Haptics pattern on supported iPhones; haptics.impact remains available for a simple compatible impact.",
+            parameters: ["pattern": ["type": "string", "description": "tap, double, success, warning, or long."]],
+            optional: ["intensity": ["type": "number", "description": "Strength from 0.1 to 1.0. Default 0.7."]]
+        )) { arguments, completion in
+            guard let request = MuseHapticPlayRequest(arguments) else {
+                completion(CommandResult(success: false, value: ["error": "invalid_haptic_pattern"]))
+                return
+            }
+            nativeServices.playHapticPattern(request.pattern, intensity: request.intensity, completion: completion)
         }
 
         registry.register(CommandDefinition(
@@ -459,6 +546,21 @@ final class IOSCommandRegistry {
             parameters: [:]
         )) { _, completion in
             nativeServices.motionSnapshot(completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "motion.sample",
+            summary: "Collect a bounded series of motion readings while the app is visible; motion.snapshot remains available for one reading.",
+            parameters: [:],
+            optional: [
+                "rate_hz": ["type": "integer", "description": "Sampling rate from 1 to 30 Hz. Default 10."],
+                "duration_ms": ["type": "integer", "description": "Duration from 100 to 2000 ms. Default 1000; at most 60 samples."]
+            ]
+        )) { arguments, completion in
+            guard let request = MuseMotionSampleRequest(arguments) else {
+                completion(CommandResult(success: false, value: ["error": "invalid_motion_sample"])); return
+            }
+            nativeServices.motionSample(request, completion: completion)
         }
 
         registry.register(CommandDefinition(
