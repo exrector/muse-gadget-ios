@@ -299,6 +299,17 @@
 "Текст чата хранится только на этом устройстве." = "Chat text is stored only on this device.";
 "Запрос в локальную сеть" = "Local network request";
 "Подтверждать отправку" = "Confirm before sending";
+"Очередь голосовых заметок офлайн (бета)" = "Offline voice note queue (Beta)";
+"Сохраняет записи в зашифрованном виде на устройстве и отправляет при восстановлении соединения. Неопределённые отправки автоматически не повторяются." = "Keeps recordings encrypted on this device and sends them when the connection returns. Sends with an unknown result are never retried automatically.";
+"voice.outbox_status_format" = "Queued: %d · Sending: %d · Unconfirmed: %d";
+"Защищённое хранилище очереди недоступно." = "Protected queue storage is unavailable.";
+"Удалить сохранённые голосовые заметки" = "Delete saved voice notes";
+"Удалить очередь голосовых заметок?" = "Delete queued voice notes?";
+"Удалятся ожидающие заметки и записи с неопределённым результатом отправки." = "Pending notes and notes with an unconfirmed send result will be deleted.";
+"Голосовая заметка добавлена в очередь." = "Voice note added to the queue.";
+"Не удалось сохранить голосовую заметку в защищённую очередь." = "Could not save the voice note to the protected queue.";
+"Не удалось очистить очередь голосовых заметок." = "Could not clear the voice note queue.";
+"Сохранить в очередь голосовых заметок" = "Save to voice note queue";
 "Подключение к Muse" = "Connecting to Muse";
 "Сообщения и вложения" = "Messages and Attachments";
 "Всё важное собрано здесь. Технические подробности спрятаны внизу." = "Everything important is collected here. Technical details stay at the bottom.";

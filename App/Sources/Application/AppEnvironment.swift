@@ -51,6 +51,7 @@ final class AppEnvironment {
     let diagnostics: MuseDiagnostics
     let identity: DeviceIdentity
     let credentialStore: CredentialStore
+    let voiceOutbox: MuseVoiceOutboxStore
     let permissions: PermissionCenter
     let nativeServices: NativeCommandServices
     let grants: MuseGrantStore
@@ -73,6 +74,7 @@ final class AppEnvironment {
         let credentialStore = CredentialStore()
         FreshInstallReset.runIfNeeded { credentialStore.clearAll() }
         let identity = DeviceIdentityStore().loadOrCreate()
+        let voiceOutbox = MuseVoiceOutboxStore(pairingID: identity.nodeID, credentialStore: credentialStore)
         let permissions = PermissionCenter()
         let nativeServices = NativeCommandServices(permissions: permissions)
         let grants = MuseGrantStore()
@@ -107,6 +109,7 @@ final class AppEnvironment {
         self.identity = identity
         chatPeers = MuseChatPeerSync(serviceName: identity.nodeID)
         self.credentialStore = credentialStore
+        self.voiceOutbox = voiceOutbox
         self.permissions = permissions
         self.nativeServices = nativeServices
         self.grants = grants
@@ -143,7 +146,11 @@ final class AppEnvironment {
         }
 
         pairing.onCredentialsStored = { credentials in runtime.start(credentials: credentials) }
-        runtime.onUnpaired = { pairing.forgetPairing() }
+        runtime.onUnpaired = {
+            do { try voiceOutbox.clear() }
+            catch { diagnostics.record("voice_outbox", detail: "failure:clear_on_unpair") }
+            pairing.forgetPairing()
+        }
         if let credentials = credentialStore.loadDeviceCredentials() {
             runtime.start(credentials: credentials)
         }

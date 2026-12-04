@@ -247,6 +247,15 @@ final class MuseAppModel: ObservableObject {
     @Published var confirmsVoiceNotes = UserDefaults.standard.bool(forKey: "confirmsVoiceNotes") {
         didSet { UserDefaults.standard.set(confirmsVoiceNotes, forKey: "confirmsVoiceNotes") }
     }
+    @Published var offlineVoiceQueueEnabled = UserDefaults.standard.bool(forKey: "offlineVoiceQueueEnabled") {
+        didSet {
+            UserDefaults.standard.set(offlineVoiceQueueEnabled, forKey: "offlineVoiceQueueEnabled")
+            if offlineVoiceQueueEnabled { drainVoiceOutbox() }
+        }
+    }
+    @Published private(set) var voiceOutboxPendingCount = 0
+    @Published private(set) var voiceOutboxSendingCount = 0
+    @Published private(set) var voiceOutboxUncertainCount = 0
     /// Version 2.0: voice notes carry the SDK's spoken-turn hint, so Muse answers them briefly.
     /// Off restores the 1.0 behaviour, full replies as for typed messages.
     @Published var shortVoiceReplies = UserDefaults.standard.object(forKey: "shortVoiceReplies") as? Bool ?? true {
@@ -369,6 +378,7 @@ final class MuseAppModel: ObservableObject {
     private var replyTimeout: DispatchWorkItem?
     private var replyDetach: DispatchWorkItem?
     private var recordingTimer: Timer?
+    private var isDrainingVoiceOutbox = false
     private var requestGeneration = 0
     private var pendingUserItemID: UUID?
     private var serverHistorySyncInFlight = false
@@ -408,6 +418,7 @@ final class MuseAppModel: ObservableObject {
         setupStep = hasToken ? 2 : 0
 
         refreshPermissions()
+        refreshVoiceOutbox()
         bindServices()
         heyMuseService.onWakeWord = { [weak self] in self?.openVoiceCall() }
         heyMuseService.$status
@@ -610,7 +621,16 @@ final class MuseAppModel: ObservableObject {
                 self.applyIdleTimerPolicy()
             }
         }
-        environment.pairing.onNewPairing = { [weak self] in self?.ensureGadgetChat() }
+        environment.pairing.onNewPairing = { [weak self] in
+            guard let self else { return }
+            do {
+                try self.environment.voiceOutbox.clear()
+                self.refreshVoiceOutbox()
+            } catch {
+                self.environment.diagnostics.record("voice_outbox", detail: "failure:clear_on_pair")
+            }
+            self.ensureGadgetChat()
+        }
         environment.pairing.onLog = { [weak self] message in
             guard let self else { return }
             self.diagnostics.append(message)
@@ -630,6 +650,7 @@ final class MuseAppModel: ObservableObject {
                 self.sendGadgetGreetingIfNeeded()
                 self.pruneDeletedChats()
                 self.syncServerHistory()
+                self.drainVoiceOutbox()
                 self.environment.runtime.probeFileAccess { [weak self] allowed in
                     if let allowed { self?.vmFilesAllowed = allowed }
                 }
@@ -679,6 +700,7 @@ final class MuseAppModel: ObservableObject {
             self?.showToast(for: command, succeeded: succeeded)
             self?.environment.diagnostics.record("command_finish", detail: "\(command.prefix(96)):\(succeeded ? "success" : "failure")")
         }
+        if runtimeState == .registered { drainVoiceOutbox() }
         agentAvatar = environment.vmImages.currentAvatar()
         reloadAvatarAnimations()
         refreshBattery()
@@ -954,6 +976,75 @@ final class MuseAppModel: ObservableObject {
         }
     }
 
+    func clearVoiceOutbox() {
+        do {
+            try environment.voiceOutbox.clear()
+            refreshVoiceOutbox()
+            environment.diagnostics.record("voice_outbox", detail: "cleared_by_user")
+        } catch {
+            environment.diagnostics.record("voice_outbox", detail: "failure:clear_by_user")
+            alertMessage = PalL10n.text("Не удалось очистить очередь голосовых заметок.")
+        }
+    }
+
+    private func refreshVoiceOutbox() {
+        do {
+            let outbox = try environment.voiceOutbox.snapshot()
+            voiceOutboxPendingCount = outbox.entries.filter { $0.state == .pending }.count
+            voiceOutboxSendingCount = outbox.entries.filter { $0.state == .sending }.count
+            voiceOutboxUncertainCount = outbox.entries.filter { $0.state == .uncertain }.count
+        } catch {
+            voiceOutboxPendingCount = 0
+            voiceOutboxSendingCount = 0
+            voiceOutboxUncertainCount = 0
+            environment.diagnostics.record("voice_outbox", detail: "failure:load")
+        }
+    }
+
+    private func drainVoiceOutbox() {
+        guard offlineVoiceQueueEnabled, runtimeState == .registered, !isSendingChat, !isDrainingVoiceOutbox,
+              environment.voiceOutbox.isAvailable else { return }
+        do {
+            guard let next = try environment.voiceOutbox.snapshot().entries.first(where: { $0.state == .pending }) else {
+                return
+            }
+            let entry = try environment.voiceOutbox.begin(id: next.id)
+            isDrainingVoiceOutbox = true
+            refreshVoiceOutbox()
+            let item = MuseChatItem(
+                author: .user,
+                text: PalL10n.format("voice.note_format", entry.durationSeconds),
+                sessionID: entry.chatID.isEmpty ? nil : entry.chatID
+            )
+            chatItems.append(item)
+            pendingUserItemID = item.id
+            let generation = beginRequest()
+            environment.runtime.sendVoiceNote(
+                wav: entry.wav,
+                sessionID: entry.chatID.isEmpty ? nil : entry.chatID,
+                shortReply: shortVoiceReplies
+            ) { [weak self] result in
+                guard let self else { return }
+                DispatchQueue.main.async {
+                    let acknowledged: Bool
+                    if case .success = result { acknowledged = true } else { acknowledged = false }
+                    do {
+                        try self.environment.voiceOutbox.finish(id: entry.id, acknowledged: acknowledged)
+                    } catch {
+                        self.environment.diagnostics.record("voice_outbox", detail: "failure:save_result")
+                    }
+                    self.isDrainingVoiceOutbox = false
+                    self.refreshVoiceOutbox()
+                    self.finishRequest(result, generation: generation)
+                    self.drainVoiceOutbox()
+                }
+            }
+        } catch {
+            environment.diagnostics.record("voice_outbox", detail: "failure:send_pending")
+            refreshVoiceOutbox()
+        }
+    }
+
     func sendPhoto(_ image: UIImage, caption: String) {
         guard canSendToMuse else { return }
         environment.diagnostics.record("photo_send")
@@ -1024,6 +1115,26 @@ final class MuseAppModel: ObservableObject {
         runtimeState == .registered && !isSendingChat
     }
 
+    var canRecordVoiceNote: Bool {
+        canSendToMuse || (offlineVoiceQueueEnabled && environment.voiceOutbox.isAvailable)
+    }
+
+    var canSubmitVoiceNote: Bool {
+        canSendToMuse || (offlineVoiceQueueEnabled && environment.voiceOutbox.isAvailable)
+    }
+
+    var voiceOutboxStatus: String {
+        guard environment.voiceOutbox.isAvailable else {
+            return PalL10n.text("Защищённое хранилище очереди недоступно.")
+        }
+        return PalL10n.format(
+            "voice.outbox_status_format",
+            voiceOutboxPendingCount,
+            voiceOutboxSendingCount,
+            voiceOutboxUncertainCount
+        )
+    }
+
     var canUseCamera: Bool {
         UIImagePickerController.isSourceTypeAvailable(.camera)
             && environment.permissions.status(for: .camera) != .denied
@@ -1035,7 +1146,7 @@ final class MuseAppModel: ObservableObject {
     }
 
     func beginHeldVoiceRecording() {
-        guard canSendToMuse, !isRecordingVoice else { return }
+        guard canRecordVoiceNote, !isRecordingVoice else { return }
         switch environment.permissions.status(for: .microphone) {
         case .granted:
             startVoiceRecording()
@@ -1059,7 +1170,7 @@ final class MuseAppModel: ObservableObject {
             environment.nativeServices.stopVoiceRecording()
             return
         }
-        guard canSendToMuse else { return }
+        guard canRecordVoiceNote else { return }
         switch environment.permissions.status(for: .microphone) {
         case .granted:
             startVoiceRecording()
@@ -1099,7 +1210,7 @@ final class MuseAppModel: ObservableObject {
             return
         }
         let durationMS = result.value["duration_ms"] as? Int ?? 0
-        guard durationMS >= 500, canSendToMuse else {
+        guard durationMS >= 500, canSubmitVoiceNote else {
             let detail = durationMS < 500 ? "discarded:too_short" : "failure:send_unavailable"
             environment.diagnostics.record("voice_record_finish", detail: detail)
             if voiceRecordMode == .hold { showVoiceHint(PalL10n.text("Удерживайте кнопку, чтобы говорить")) }
@@ -1109,18 +1220,41 @@ final class MuseAppModel: ObservableObject {
         let note = MusePendingVoiceNote(wav: wav, seconds: max(durationMS / 1_000, 1))
         if confirmsVoiceNotes {
             pendingVoiceNote = note
-        } else {
-            send(note)
+        } else if !submit(note) {
+            pendingVoiceNote = note
         }
     }
 
     func sendPendingVoiceNote() {
-        guard let note = pendingVoiceNote, canSendToMuse else { return }
+        guard let note = pendingVoiceNote, canSubmitVoiceNote, submit(note) else { return }
         pendingVoiceNote = nil
-        send(note)
     }
 
-    private func send(_ note: MusePendingVoiceNote) {
+    private func submit(_ note: MusePendingVoiceNote) -> Bool {
+        if offlineVoiceQueueEnabled, environment.voiceOutbox.isAvailable {
+            do {
+                _ = try environment.voiceOutbox.enqueue(
+                    chatID: activeChatSessionID ?? "",
+                    wav: note.wav,
+                    durationSeconds: note.seconds
+                )
+                environment.diagnostics.record("voice_outbox", detail: "queued")
+                refreshVoiceOutbox()
+                showVoiceHint(PalL10n.text("Голосовая заметка добавлена в очередь."))
+                drainVoiceOutbox()
+                return true
+            } catch {
+                environment.diagnostics.record("voice_outbox", detail: "failure:enqueue")
+                alertMessage = PalL10n.text("Не удалось сохранить голосовую заметку в защищённую очередь.")
+                return false
+            }
+        }
+        guard canSendToMuse else { return false }
+        sendImmediately(note)
+        return true
+    }
+
+    private func sendImmediately(_ note: MusePendingVoiceNote) {
         environment.diagnostics.record("voice_send")
         let item = MuseChatItem(
             author: .user,
@@ -1228,6 +1362,7 @@ final class MuseAppModel: ObservableObject {
                 sessionID: activeChatSessionID
             ))
         }
+        drainVoiceOutbox()
     }
 
     /// As the SDK's ESP32 firmware does (b4bee64): 20 s after Muse took the request, if it still says
@@ -2713,13 +2848,15 @@ private struct MuseChatView: View {
                     Button(action: model.sendPendingVoiceNote) {
                         Image(systemName: "arrow.up")
                             .font(.headline.weight(.bold))
-                            .foregroundColor(model.canSendToMuse ? .white : MuseTheme.secondary)
+                            .foregroundColor(model.canSubmitVoiceNote ? .white : MuseTheme.secondary)
                             .frame(width: 44, height: 44)
-                            .background(model.canSendToMuse ? MuseTheme.accent : MuseTheme.elevated)
+                            .background(model.canSubmitVoiceNote ? MuseTheme.accent : MuseTheme.elevated)
                             .clipShape(Circle())
                     }
-                    .disabled(!model.canSendToMuse)
-                    .accessibilityLabel(PalL10n.text("Отправить"))
+                    .disabled(!model.canSubmitVoiceNote)
+                    .accessibilityLabel(PalL10n.text(
+                        model.canSendToMuse ? "Отправить" : "Сохранить в очередь голосовых заметок"
+                    ))
                 // Stays the same view across recording, or a held press would be cancelled.
                 } else if hasDraft && !model.isRecordingVoice {
                     Button(action: sendDraft) {
@@ -3799,14 +3936,14 @@ private struct VoiceRecordButton: View {
             .frame(width: 44, height: 44)
             .background(model.isRecordingVoice ? Color.red : MuseTheme.elevated)
             .clipShape(Circle())
-            .opacity(model.canSendToMuse || model.isRecordingVoice ? 1 : 0.4)
+            .opacity(model.canRecordVoiceNote || model.isRecordingVoice ? 1 : 0.4)
     }
 
     var body: some View {
         switch model.voiceRecordMode {
         case .tap:
             Button(action: model.toggleVoiceRecording) { face }
-                .disabled(!model.canSendToMuse && !model.isRecordingVoice)
+                .disabled(!model.canRecordVoiceNote && !model.isRecordingVoice)
                 .accessibilityLabel(model.isRecordingVoice ? "Остановить и отправить" : "Записать голосовую заметку")
         case .hold:
             face
@@ -3908,6 +4045,7 @@ private struct MuseSettingsView: View {
     @State private var showForgetConfirmation = false
     @State private var showResetConfirmation = false
     @State private var showClearHistoryConfirmation = false
+    @State private var showClearVoiceOutboxConfirmation = false
     @State private var showAbout = false
     @State private var showHelp = false
     @State private var showReport = false
@@ -4110,6 +4248,17 @@ private struct MuseSettingsView: View {
                         isOn: $model.confirmsVoiceNotes
                     )
                     SettingsToggleRow(
+                        title: "Очередь голосовых заметок офлайн (бета)",
+                        detail: model.voiceOutboxStatus + ". " + PalL10n.text("Сохраняет записи в зашифрованном виде на устройстве и отправляет при восстановлении соединения. Неопределённые отправки автоматически не повторяются."),
+                        isOn: $model.offlineVoiceQueueEnabled
+                    )
+                    if model.voiceOutboxPendingCount + model.voiceOutboxSendingCount + model.voiceOutboxUncertainCount > 0 {
+                        Button("Удалить сохранённые голосовые заметки", role: .destructive) {
+                            showClearVoiceOutboxConfirmation = true
+                        }
+                        .font(.subheadline.weight(.semibold))
+                    }
+                    SettingsToggleRow(
                         title: "Живые голосовые звонки с Muse (бета)",
                         detail: PalL10n.text("Кнопка с телефоном рядом с микрофоном: вы говорите, Muse отвечает своим голосом. Голосовые заметки остаются как были. При переключении приложение переподключается к Muse"),
                         isOn: $model.liveVoiceCalls
@@ -4267,6 +4416,15 @@ private struct MuseSettingsView: View {
             Text(PalL10n.key(model.isCloudSyncEnabled || model.isPeerSyncEnabled
                  ? "Сообщения удалятся с этого устройства и с других ваших гаджетов, с которыми включена синхронизация. Переписка в самом Muse останется."
                  : "Сообщения и фото удалятся с этого устройства. Переписка в самом Muse останется."))
+        }
+        .alert(
+            "Удалить очередь голосовых заметок?",
+            isPresented: $showClearVoiceOutboxConfirmation
+        ) {
+            Button("Удалить", role: .destructive) { model.clearVoiceOutbox() }
+            Button("Отмена", role: .cancel) {}
+        } message: {
+            Text("Удалятся ожидающие заметки и записи с неопределённым результатом отправки.")
         }
         // An alert rather than a confirmation dialog: on iPad the dialog becomes a popover
         // anchored to this whole screen and may never appear.

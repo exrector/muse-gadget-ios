@@ -363,18 +363,24 @@ struct MuseNativeAppSession {
 /// A bounded, owner-scoped outbox. No automatic retry after an ambiguous transmission.
 struct MuseVoiceOutbox: Codable {
     struct Entry: Codable, Equatable, Identifiable {
-        enum State: String, Codable { case pending, sending, uncertain }
+        enum State: String, Codable, Equatable { case pending, sending, uncertain }
         let id: UUID
         let chatID: String
         let wav: Data
+        let durationSeconds: Int
         var state: State
     }
-    let pairingID: UUID
+    let pairingID: String
     private(set) var entries: [Entry] = []
     static let maxBytes = 8 * 1024 * 1024
     static let maxEntries = 16
-    mutating func enqueue(chatID: String, wav: Data) throws -> UUID {
-        guard !chatID.isEmpty, chatID.utf8.count <= 256, wav.count >= 44,
+    init(pairingID: String) {
+        self.pairingID = pairingID
+    }
+
+    mutating func enqueue(chatID: String, wav: Data, durationSeconds: Int) throws -> UUID {
+        guard chatID.utf8.count <= 256, wav.count >= 44,
+              (1...600).contains(durationSeconds),
               wav.prefix(4) == Data("RIFF".utf8), wav.dropFirst(8).prefix(4) == Data("WAVE".utf8) else {
             throw MuseExtensionError.invalid
         }
@@ -383,10 +389,10 @@ struct MuseVoiceOutbox: Codable {
             throw MuseExtensionError.limit
         }
         let id = UUID()
-        entries.append(Entry(id: id, chatID: chatID, wav: wav, state: .pending))
+        entries.append(Entry(id: id, chatID: chatID, wav: wav, durationSeconds: durationSeconds, state: .pending))
         return id
     }
-    mutating func begin(id: UUID, pairingID: UUID) throws -> Entry {
+    mutating func begin(id: UUID, pairingID: String) throws -> Entry {
         guard pairingID == self.pairingID, let index = entries.firstIndex(where: { $0.id == id }),
               entries[index].state == .pending else { throw MuseExtensionError.stale }
         entries[index].state = .sending
@@ -396,9 +402,21 @@ struct MuseVoiceOutbox: Codable {
         guard let i = entries.firstIndex(where: { $0.id == id && $0.state == .sending }) else { return }
         if acknowledged { entries.remove(at: i) } else { entries[i].state = .uncertain }
     }
-    mutating func recoverInterruptedSends() {
-        for i in entries.indices where entries[i].state == .sending { entries[i].state = .uncertain }
+    mutating func recoverInterruptedSends() -> Bool {
+        var recovered = false
+        for i in entries.indices where entries[i].state == .sending {
+            entries[i].state = .uncertain
+            recovered = true
+        }
+        return recovered
     }
+
+    mutating func remove(id: UUID) throws {
+        guard let index = entries.firstIndex(where: { $0.id == id }),
+              entries[index].state != .sending else { throw MuseExtensionError.stale }
+        entries.remove(at: index)
+    }
+
     mutating func clear() { entries.removeAll() }
 }
 
