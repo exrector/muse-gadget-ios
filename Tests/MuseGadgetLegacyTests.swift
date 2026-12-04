@@ -12,6 +12,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
             runtimeReady: Bool = true,
             voiceCallsEnabled: Bool = true,
             callActive: Bool = false,
+            mainScreenVisible: Bool = true,
             audioInterrupted: Bool = false
         ) -> Bool {
             MuseWakeWordPolicy.shouldListen(
@@ -20,6 +21,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
                 runtimeReady: runtimeReady,
                 voiceCallsEnabled: voiceCallsEnabled,
                 callActive: callActive,
+                mainScreenVisible: mainScreenVisible,
                 audioInterrupted: audioInterrupted
             )
         }
@@ -30,6 +32,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertFalse(listens(runtimeReady: false))
         XCTAssertFalse(listens(voiceCallsEnabled: false))
         XCTAssertFalse(listens(callActive: true))
+        XCTAssertFalse(listens(mainScreenVisible: false))
         XCTAssertFalse(listens(audioInterrupted: true))
     }
 
@@ -431,6 +434,18 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(MuseDiagnostics.label(MuseRuntimeState.registered), "registered")
     }
 
+    func testLocalNetworkPermissionNeverRestoresAStaleGrantedFlag() {
+        let key = "MuseGadgetLegacy.localNetworkPermission"
+        let previous = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let previous { UserDefaults.standard.set(previous, forKey: key) }
+            else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        UserDefaults.standard.set(PermissionState.granted.rawValue, forKey: key)
+
+        XCTAssertEqual(PermissionCenter().status(for: .localNetwork), .notDetermined)
+    }
+
     func testDiagnosticsFailureDetailsUseOnlyKnownCodes() {
         let recording = CommandResult(
             success: false,
@@ -457,7 +472,11 @@ final class MuseGadgetLegacyTests: XCTestCase {
     }
 
     func testOnlyTestFlightBuildsCallThemselvesBeta() {
-        // Unit tests run without a sandbox receipt, like an App Store or Xcode install.
+        XCTAssertTrue(MuseAppVersion.testFlight(receiptName: "sandboxReceipt", debugBuild: false))
+        XCTAssertFalse(MuseAppVersion.testFlight(receiptName: "sandboxReceipt", debugBuild: true))
+        XCTAssertFalse(MuseAppVersion.testFlight(receiptName: "receipt", debugBuild: false))
+        XCTAssertFalse(MuseAppVersion.testFlight(receiptName: nil, debugBuild: false))
+        // Xcode can install a sandbox receipt, but a DEBUG build must never label itself TestFlight.
         XCTAssertFalse(MuseAppVersion.isTestFlight)
         XCTAssertEqual(MuseAppVersion.display, MuseAppVersion.current)
     }
@@ -937,7 +956,8 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(value("name"), "Кино & свет")
         XCTAssertEqual(value("input"), "text")
         XCTAssertEqual(value("text"), "a=1&b")
-        XCTAssertEqual(value("x-success"), "musegadget://shortcut/success?token=T")
+        let callbackScheme = MuseShortcutLink.callbackScheme
+        XCTAssertEqual(value("x-success"), "\(callbackScheme)://shortcut/success?token=T")
 
         let noInput = try XCTUnwrap(MuseShortcutLink.runURL(name: "A", input: nil, token: "T"))
         XCTAssertFalse(noInput.absoluteString.contains("input="))
@@ -945,12 +965,12 @@ final class MuseGadgetLegacyTests: XCTestCase {
         func parsed(_ text: String) -> (String, MuseShortcutCallback)? {
             URL(string: text).flatMap(MuseShortcutLink.parse).map { ($0.token, $0.callback) }
         }
-        XCTAssertEqual(parsed("musegadget://shortcut/success?token=T&result=ok")?.1, .success(result: "ok"))
-        XCTAssertEqual(parsed("musegadget://shortcut/success?token=T")?.1, .success(result: nil))
-        XCTAssertEqual(parsed("musegadget://shortcut/cancel?token=T")?.1, .cancelled)
-        XCTAssertEqual(parsed("musegadget://shortcut/error?token=T&errorMessage=x")?.1, .failed(message: "x"))
-        XCTAssertNil(parsed("musegadget://shortcut/success"))
-        XCTAssertNil(parsed("musegadget://other/success?token=T"))
+        XCTAssertEqual(parsed("\(callbackScheme)://shortcut/success?token=T&result=ok")?.1, .success(result: "ok"))
+        XCTAssertEqual(parsed("\(callbackScheme)://shortcut/success?token=T")?.1, .success(result: nil))
+        XCTAssertEqual(parsed("\(callbackScheme)://shortcut/cancel?token=T")?.1, .cancelled)
+        XCTAssertEqual(parsed("\(callbackScheme)://shortcut/error?token=T&errorMessage=x")?.1, .failed(message: "x"))
+        XCTAssertNil(parsed("\(callbackScheme)://shortcut/success"))
+        XCTAssertNil(parsed("\(callbackScheme)://other/success?token=T"))
         XCTAssertNil(parsed("https://shortcut/success?token=T"))
     }
 
@@ -1279,11 +1299,13 @@ final class MuseGadgetLegacyTests: XCTestCase {
         wait(for: [leftReceived, rightReceived], timeout: 60)
     }
 
-    func testEnglishAndRussianLocalizationsAreBundled() throws {
-        let englishPath = try XCTUnwrap(Bundle.main.path(forResource: "en", ofType: "lproj"))
-        let russianPath = try XCTUnwrap(Bundle.main.path(forResource: "ru", ofType: "lproj"))
-        let english = try XCTUnwrap(Bundle(path: englishPath))
-        let russian = try XCTUnwrap(Bundle(path: russianPath))
+    func testAllSupportedLocalizationsAreBundled() throws {
+        let bundles = try Dictionary(uniqueKeysWithValues: ["en", "ru", "es", "ja", "zh-Hans"].map { language in
+            let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
+            return (language, try XCTUnwrap(Bundle(path: path)))
+        })
+        let english = try XCTUnwrap(bundles["en"])
+        let russian = try XCTUnwrap(bundles["ru"])
 
         XCTAssertEqual(
             english.localizedString(forKey: "Настройки", value: nil, table: "Localizable"),
@@ -1300,6 +1322,15 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(
             russian.localizedString(forKey: "pairing.choose_device_format", value: nil, table: "Localizable"),
             "Нажмите + и выберите %@."
+        )
+        for language in ["en", "ru", "es", "ja", "zh-Hans"] {
+            let bundle = try XCTUnwrap(bundles[language])
+            XCTAssertFalse(bundle.localizedString(forKey: "Не проверено", value: "", table: "Localizable").isEmpty)
+            XCTAssertFalse(bundle.localizedString(forKey: "Подключить Apple Home", value: "", table: "Localizable").isEmpty)
+        }
+        XCTAssertEqual(
+            russian.localizedString(forKey: "Не проверено", value: nil, table: "Localizable"),
+            "Не проверено"
         )
     }
 

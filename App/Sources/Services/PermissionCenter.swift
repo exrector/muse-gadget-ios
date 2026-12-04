@@ -2,7 +2,6 @@ import AVFoundation
 import CoreBluetooth
 import CoreLocation
 import CoreMotion
-import dnssd
 import Foundation
 import Network
 
@@ -44,15 +43,18 @@ final class PermissionCenter: NSObject {
     }()
     private var locationCompletion: ((PermissionState) -> Void)?
     private var localNetworkBrowser: NWBrowser?
+    private var localNetworkService: NetService?
     private var localNetworkCompletion: ((PermissionState) -> Void)?
     private var localNetworkTimeout: DispatchWorkItem?
+    private var localNetworkBrowserReady = false
+    private var localNetworkServicePublished = false
     private var localNetworkState: PermissionState
     private var motionManager: CMMotionActivityManager?
 
     override init() {
-        let saved = UserDefaults.standard.string(forKey: "MuseGadgetLegacy.localNetworkPermission")
-        let restored = saved.flatMap(PermissionState.init(rawValue:))
-        localNetworkState = restored == .unavailable ? .notDetermined : (restored ?? .notDetermined)
+        // iOS has no public API that returns the Local Network privacy state. Never restore a
+        // previous answer as current truth: the user can change it in Settings at any time.
+        localNetworkState = .notDetermined
         super.init()
     }
 
@@ -130,20 +132,19 @@ final class PermissionCenter: NSObject {
         }
     }
 
-    func resetLocalNetworkStatusForRecheck() {
-        guard localNetworkState != .granted else { return }
-        localNetworkState = .notDetermined
-        UserDefaults.standard.removeObject(forKey: "MuseGadgetLegacy.localNetworkPermission")
-    }
-
     private func requestLocalNetwork(completion: @escaping (PermissionState) -> Void) {
         localNetworkBrowser?.cancel()
+        localNetworkService?.stop()
         localNetworkTimeout?.cancel()
+        localNetworkBrowserReady = false
+        localNetworkServicePublished = false
         localNetworkCompletion = completion
         let parameters = NWParameters.tcp
         parameters.includePeerToPeer = true
+        let serviceName = "Pal Again permission \(UUID().uuidString)"
+        let serviceType = "_pal-local-permission._tcp"
         let browser = NWBrowser(
-            for: .bonjour(type: "_muse-gadget._tcp", domain: nil),
+            for: .bonjour(type: serviceType, domain: "local."),
             using: parameters
         )
         localNetworkBrowser = browser
@@ -152,20 +153,38 @@ final class PermissionCenter: NSObject {
                 guard let self, self.localNetworkCompletion != nil else { return }
                 switch state {
                 case .ready:
-                    self.finishLocalNetworkRequest(.granted)
-                case .waiting(let error):
-                    self.finishLocalNetworkRequest(self.isLocalNetworkPolicyDenied(error) ? .denied : .unavailable)
-                case .failed(let error):
-                    self.finishLocalNetworkRequest(self.isLocalNetworkPolicyDenied(error) ? .denied : .unavailable)
+                    self.localNetworkBrowserReady = true
+                    self.completeLocalNetworkProbeIfReady()
+                case .waiting:
+                    self.finishLocalNetworkRequest(.denied)
+                case .failed:
+                    self.finishLocalNetworkRequest(.denied)
                 default:
                     break
                 }
             }
         }
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            guard results.contains(where: { result in
+                guard case let .service(name, _, _, _) = result.endpoint else { return false }
+                return name == serviceName
+            }) else { return }
+            DispatchQueue.main.async {
+                self?.localNetworkServicePublished = true
+                self?.completeLocalNetworkProbeIfReady()
+            }
+        }
         browser.start(queue: DispatchQueue(label: "MuseGadgetLegacy.local-network-permission"))
 
+        // Browsing and publishing a Bonjour service is Apple's supported way to exercise the
+        // Local Network privacy gate. Both operations must succeed before access is shown as allowed.
+        let service = NetService(domain: "local.", type: serviceType + ".", name: serviceName, port: 9)
+        service.delegate = self
+        localNetworkService = service
+        service.publish()
+
         let timeout = DispatchWorkItem { [weak self] in
-            self?.finishLocalNetworkRequest(.unavailable)
+            self?.finishLocalNetworkRequest(.denied)
         }
         localNetworkTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: timeout)
@@ -173,23 +192,23 @@ final class PermissionCenter: NSObject {
 
     private func finishLocalNetworkRequest(_ state: PermissionState) {
         localNetworkState = state
-        if state == .unavailable {
-            UserDefaults.standard.removeObject(forKey: "MuseGadgetLegacy.localNetworkPermission")
-        } else {
-            UserDefaults.standard.set(state.rawValue, forKey: "MuseGadgetLegacy.localNetworkPermission")
-        }
         let completion = localNetworkCompletion
         localNetworkCompletion = nil
         localNetworkTimeout?.cancel()
         localNetworkTimeout = nil
         localNetworkBrowser?.cancel()
         localNetworkBrowser = nil
+        localNetworkService?.stop()
+        localNetworkService?.delegate = nil
+        localNetworkService = nil
         completion?(state)
     }
 
-    private func isLocalNetworkPolicyDenied(_ error: NWError) -> Bool {
-        guard case .dns(let code) = error else { return false }
-        return code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied)
+    private func completeLocalNetworkProbeIfReady() {
+        guard localNetworkCompletion != nil,
+              localNetworkBrowserReady,
+              localNetworkServicePublished else { return }
+        finishLocalNetworkRequest(.granted)
     }
 
     private func map(_ status: AVAuthorizationStatus) -> PermissionState {
@@ -209,6 +228,21 @@ final class PermissionCenter: NSObject {
         case .undetermined: return .notDetermined
         @unknown default: return .unavailable
         }
+    }
+}
+
+extension PermissionCenter: NetServiceDelegate {
+    func netServiceDidPublish(_ sender: NetService) {
+        guard localNetworkCompletion != nil else { return }
+        localNetworkServicePublished = true
+        completeLocalNetworkProbeIfReady()
+    }
+
+    func netService(_ sender: NetService, didNotPublish errorDict: [String: NSNumber]) {
+        // Policy denial normally arrives through NWBrowser. Other publication failures mean the
+        // probe could not establish the permission state, so they must never be shown as granted.
+        guard localNetworkCompletion != nil else { return }
+        finishLocalNetworkRequest(.denied)
     }
 }
 

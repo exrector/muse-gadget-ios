@@ -278,6 +278,7 @@ final class MuseAppModel: ObservableObject {
         }
     }
     @Published private(set) var heyMuseStatus = PalL10n.text("Hey Muse выключен")
+    @Published private(set) var heyMuseListening = false
     @Published var videoCallsWithAvatar = UserDefaults.standard.object(forKey: MuseVoiceCall.videoCallsKey) as? Bool ?? true {
         didSet { UserDefaults.standard.set(videoCallsWithAvatar, forKey: MuseVoiceCall.videoCallsKey) }
     }
@@ -343,7 +344,9 @@ final class MuseAppModel: ObservableObject {
     @Published var avatarFiles: [String: URL] = [:]
     @Published var avatarOneShot: String?
     @Published var avatarsPreparing = 0
-    @Published var isSettingsOpen = false
+    @Published var isSettingsOpen = false {
+        didSet { syncHeyMuse() }
+    }
     @Published var avatarVersion = UUID()
     @Published var avatarRequested = false
     @Published var drawnImage: UIImage?
@@ -421,9 +424,16 @@ final class MuseAppModel: ObservableObject {
         refreshVoiceOutbox()
         bindServices()
         heyMuseService.onWakeWord = { [weak self] in self?.openVoiceCall() }
+        heyMuseService.onDiagnostic = { [weak self] detail in
+            self?.environment.diagnostics.record("wake_word", detail: detail)
+        }
         heyMuseService.$status
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.heyMuseStatus = $0 }
+            .store(in: &heyMuseSubscriptions)
+        heyMuseService.$isListening
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.heyMuseListening = $0 }
             .store(in: &heyMuseSubscriptions)
         voiceCall.$phase
             .receive(on: DispatchQueue.main)
@@ -604,6 +614,12 @@ final class MuseAppModel: ObservableObject {
     var pairedAccount: String? {
         let value = environment.credentialStore.loadDeviceCredentials()?.username ?? ""
         return value.isEmpty ? nil : value
+    }
+
+    /// The UI can be opened in a debug history-only mode without a real Muse pairing.
+    /// Settings must describe the stored credentials, never that temporary navigation state.
+    var hasStoredPairing: Bool {
+        environment.credentialStore.loadDeviceCredentials() != nil
     }
 
     var currentSSIDWasDetected: Bool {
@@ -806,7 +822,6 @@ final class MuseAppModel: ObservableObject {
             self.startPeerSyncIfAllowed()
             guard self.waitingForSettingsReturn else { return }
             self.waitingForSettingsReturn = false
-            self.environment.permissions.resetLocalNetworkStatusForRecheck()
             self.refreshPermissions()
         }
     }
@@ -1686,8 +1701,18 @@ final class MuseAppModel: ObservableObject {
             enabled: heyMuseEnabled,
             runtimeReady: isCallReady && runtimeState == .registered,
             voiceCallsEnabled: liveVoiceCalls,
-            callActive: voiceCall.phase.isActive || (isVoiceCallOpen && voiceCall.phase == .idle) || isRecordingVoice
+            callActive: voiceCall.phase.isActive || (isVoiceCallOpen && voiceCall.phase == .idle) || isRecordingVoice,
+            mainScreenVisible: !isSettingsOpen
         )
+    }
+
+    func toggleHeyMuseFromMainScreen() {
+        if heyMuseEnabled {
+            heyMuseEnabled = false
+        } else {
+            if !liveVoiceCalls { liveVoiceCalls = true }
+            heyMuseEnabled = true
+        }
     }
 
     func openVoiceCall() {
@@ -3059,12 +3084,20 @@ private struct MusePortraitIdentityControls: View {
     }
 }
 
-/// Two compact chat actions shared by every layout. Files belong to the composer's + menu.
+/// Compact actions shared by every main-screen layout. Files belong to the composer's + menu.
 private struct MuseCompactChatTools: View {
     @ObservedObject var model: MuseAppModel
 
     var body: some View {
         HStack(spacing: 0) {
+            Button(action: model.toggleHeyMuseFromMainScreen) {
+                Image(systemName: heyMuseIcon)
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(heyMuseColor)
+                    .frame(width: 40, height: 44)
+            }
+            .accessibilityLabel(heyMuseLabel)
+
             Menu {
                 Button { model.selectChat(nil) } label: {
                     Label(PalL10n.text("Основной чат"), systemImage: model.activeChatSessionID == nil ? "checkmark" : "bubble.left")
@@ -3103,6 +3136,23 @@ private struct MuseCompactChatTools: View {
             .disabled(model.latestMuseReply == nil)
             .accessibilityLabel(PalL10n.text("Ответ на весь экран"))
         }
+    }
+
+    private var heyMuseIcon: String {
+        if model.heyMuseListening { return "waveform.circle.fill" }
+        return model.heyMuseEnabled ? "waveform.circle" : "mic.slash.circle"
+    }
+
+    private var heyMuseColor: Color {
+        if model.heyMuseListening { return MuseTheme.mint }
+        return model.heyMuseEnabled ? .orange : MuseTheme.secondary
+    }
+
+    private var heyMuseLabel: String {
+        if model.heyMuseListening { return PalL10n.text("Hey Muse слушает") }
+        return model.heyMuseEnabled
+            ? PalL10n.text("Hey Muse включён, но сейчас не слушает")
+            : PalL10n.text("Hey Muse выключен")
     }
 }
 
@@ -4074,7 +4124,12 @@ private struct MuseSettingsView: View {
                 )
 
                 VStack(spacing: 15) {
-                    SettingsLine(icon: "checkmark.seal.fill", title: "Пара Muse", value: PalL10n.text("Создана"), tint: MuseTheme.mint)
+                    SettingsLine(
+                        icon: model.hasStoredPairing ? "checkmark.seal.fill" : "exclamationmark.circle.fill",
+                        title: "Пара Muse",
+                        value: model.hasStoredPairing ? PalL10n.text("Сохранена на устройстве") : PalL10n.text("Не создана"),
+                        tint: model.hasStoredPairing ? MuseTheme.mint : .orange
+                    )
                     SettingsLine(
                         icon: "network",
                         title: "Muse VM",
@@ -4082,7 +4137,12 @@ private struct MuseSettingsView: View {
                         tint: model.runtimeState == .registered ? MuseTheme.mint : .yellow
                     )
                     SettingsLine(icon: "iphone", title: "Имя устройства", value: model.deviceName, tint: MuseTheme.blue)
-                    SettingsLine(icon: "wifi", title: "Сеть", value: CurrentWiFi.preferredSSID() ?? PalL10n.text("Не указана"), tint: MuseTheme.blue)
+                    SettingsLine(
+                        icon: "wifi",
+                        title: "Сеть",
+                        value: model.networkName.isEmpty ? PalL10n.text("Не определена") : model.networkName,
+                        tint: model.networkName.isEmpty ? .orange : MuseTheme.blue
+                    )
                     if let account = model.pairedAccount {
                         SettingsLine(icon: "person.crop.circle", title: "Аккаунт", value: account, tint: MuseTheme.accent)
                     }
@@ -4196,18 +4256,13 @@ private struct MuseSettingsView: View {
                 VStack(alignment: .leading, spacing: 13) {
                     SettingsSectionLabel(title: "РАЗРЕШЕНИЯ")
                     ForEach(AppPermission.allCases, id: \.self) { permission in
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: permission.icon).frame(width: 24).foregroundColor(MuseTheme.blue)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(permission.localizedTitle).font(.subheadline.weight(.semibold))
-                                Text(permission.explanation)
-                                    .font(.caption)
-                                    .foregroundColor(MuseTheme.secondary)
-                            }
-                            Spacer()
-                            Text((model.permissionStates[permission] ?? .notDetermined).shortTitle)
-                                .font(.caption.weight(.semibold))
-                                .foregroundColor((model.permissionStates[permission] ?? .notDetermined) == .granted ? MuseTheme.mint : MuseTheme.secondary)
+                        PermissionRow(
+                            permission: permission,
+                            state: model.permissionStates[permission] ?? .notDetermined,
+                            action: { model.request(permission) }
+                        )
+                        if permission != AppPermission.allCases.last {
+                            Divider().overlay(MuseTheme.stroke)
                         }
                     }
                     Button("Открыть системные настройки") {
@@ -4265,7 +4320,7 @@ private struct MuseSettingsView: View {
                     )
                     SettingsToggleRow(
                         title: "Автоматический запуск по фразе Hey Muse",
-                        detail: model.heyMuseStatus + ". " + PalL10n.text("Работает локально только на переднем плане; аудио до обнаружения фразы не отправляется."),
+                        detail: model.heyMuseStatus + ". " + PalL10n.text("Слушает только на главном экране. Индикатор под аватаром показывает реальную активность и выключает режим; аудио до обнаружения фразы не отправляется."),
                         isOn: $model.heyMuseEnabled
                     )
                     .disabled(!model.liveVoiceCalls)
@@ -4389,6 +4444,7 @@ private struct MuseSettingsView: View {
 
                 Button("Удалить пару с Muse", role: .destructive) { showForgetConfirmation = true }
                     .buttonStyle(MuseSecondaryButtonStyle(destructive: true))
+                    .disabled(!model.hasStoredPairing)
 
                 Button("Сбросить приложение", role: .destructive) { showResetConfirmation = true }
                     .buttonStyle(MuseSecondaryButtonStyle(destructive: true))
@@ -4494,9 +4550,19 @@ private struct PalHelpView: View {
             "Пишите в нижнем поле. Через плюс можно сделать или выбрать фотографию и отправить небольшой документ. Кнопка справа записывает голосовую заметку или отправляет подготовленное сообщение."
         ),
         (
+            "house.fill",
+            "Apple Home и системные разрешения",
+            "Каждое разрешение проверяется у iOS. Локальная сеть считается доступной только после реальной Bonjour-проверки. Apple Home подключается отдельно в Настройках; список дома остаётся на устройстве, а команды Muse выключены, пока вы их явно не разрешите."
+        ),
+        (
             "mic.fill",
             "Голосовые заметки",
             "В настройках можно выбрать запись нажатием или удержанием. Если включено подтверждение, после записи на месте микрофона появляется круглая кнопка отправки."
+        ),
+        (
+            "waveform.circle.fill",
+            "Автоматический запуск по фразе Hey Muse",
+            "Слушает только на главном экране. Индикатор под аватаром показывает реальную активность и выключает режим; аудио до обнаружения фразы не отправляется."
         ),
         (
             "phone.fill",
@@ -4905,10 +4971,10 @@ private extension AppPermission {
     var explanation: String {
         switch self {
         case .bluetooth: return PalL10n.text("Найти устройство во время создания пары")
-        case .localNetwork: return PalL10n.text("Обнаруживать сервисы Muse рядом")
+        case .localNetwork: return PalL10n.text("Нужна для связи с устройствами и сервисами Muse в домашней сети. Без неё не работают локальные команды, поиск устройств и синхронизация по Wi‑Fi. Имя текущей Wi‑Fi сети определяется отдельно через геопозицию.")
         case .camera: return PalL10n.text("Отправлять фото и снимать для Muse, пока приложение открыто")
         case .microphone: return PalL10n.text("Записывать заметки и голос для Muse, пока приложение открыто")
-        case .location: return PalL10n.text("Определить Wi‑Fi и выполнять команды геопозиции")
+        case .location: return PalL10n.text("Определить имя текущей Wi‑Fi сети и выполнять команды геопозиции. От разрешения локальной сети это не зависит.")
         case .motion: return PalL10n.text("Использовать акселерометр и движение")
         }
     }

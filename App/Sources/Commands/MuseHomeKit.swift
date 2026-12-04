@@ -114,7 +114,9 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
     }
 
     static var enabled: Bool {
-        #if DEBUG
+        #if PAL_DEVICE_TEST
+        return true
+        #elseif DEBUG
         return ProcessInfo.processInfo.arguments.contains("--pal-homekit")
         #else
         return false
@@ -132,10 +134,26 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
     private var manager: HMHomeManager?
     private var generation = UUID()
     private let approvals: MuseApprovalCenter
+    private var remotePreference: Bool
+    private var foregroundObserver: NSObjectProtocol?
+    private static let remotePreferenceKey = "MuseHomeKit.remoteAllowed"
 
     init(approvals: MuseApprovalCenter) {
         self.approvals = approvals
+        remotePreference = UserDefaults.standard.bool(forKey: Self.remotePreferenceKey)
         super.init()
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.remotePreference else { return }
+            self.connect()
+        }
+    }
+
+    deinit {
+        if let foregroundObserver { NotificationCenter.default.removeObserver(foregroundObserver) }
     }
 
     func connect() {
@@ -154,6 +172,8 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
         manager = nil
         connected = false; authorized = false; loaded = false
         entries = []; scenes = []
+        remotePreference = false
+        UserDefaults.standard.removeObject(forKey: Self.remotePreferenceKey)
         remoteAllowed = false; busy = false; status = ""
     }
 
@@ -192,11 +212,14 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
             }
         }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         scenes = manager.homes.flatMap(\.actionSets)
+        remoteAllowed = remotePreference && loaded
     }
 
     func setRemoteAllowed(_ allowed: Bool) {
         refresh()
-        remoteAllowed = allowed && authorized && loaded
+        remotePreference = allowed && authorized && loaded
+        UserDefaults.standard.set(remotePreference, forKey: Self.remotePreferenceKey)
+        remoteAllowed = remotePreference
     }
 
     private func admission() -> Bool {
@@ -294,19 +317,27 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
         return true
     }
 
-    private func control(_ query: Query, value: Any) {
+    private func control(_ query: Query, value: Any, completion: @escaping (CommandResult) -> Void) {
         refresh()
-        guard admission(), let targets = resolve(query, writing: true) else { return }
+        guard admission() else {
+            completion(CommandResult(success: false, value: ["error": "local_action_not_admitted"])); return
+        }
+        guard let targets = resolve(query, writing: true) else {
+            completion(CommandResult(success: false, value: ["error": "homekit_no_unique_match", "status": status])); return
+        }
         let writes = targets.compactMap { entry -> (Entry, Any)? in
             Self.validated(value, for: entry).map { (entry, $0) }
         }
         guard writes.count == targets.count else {
             status = "The requested value is not supported by the matching characteristics."
+            completion(CommandResult(success: false, value: ["error": "unsupported_value", "status": status]))
             return
         }
         let id = beginOperation()
         status = "HomeKit: processing local request…"
-        let execute = { [weak self] in self?.writeNext(writes, index: 0, verified: 0, acknowledgedOnly: 0, id: id) }
+        let execute = { [weak self] in
+            self?.writeNext(writes, index: 0, verified: 0, acknowledgedOnly: 0, id: id, completion: completion)
+        }
         if writes.allSatisfy({ Self.routineWrite($0.0) }) {
             execute()
         } else {
@@ -316,16 +347,25 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
             approvals.ask(title: "Apple Home", message: "\(display)\nValue: \(valueText)\nApply this change?") { [weak self] decision in
                 guard let self, self.active(id) else { return }
                 if decision == .granted { execute() }
-                else { self.busy = false; self.status = "HomeKit change was not approved." }
+                else {
+                    self.busy = false; self.status = "HomeKit change was not approved."
+                    completion(CommandResult(success: false, value: ["error": "user_denied_home_change"]))
+                }
             }
         }
     }
 
-    private func writeNext(_ writes: [(Entry, Any)], index: Int, verified: Int, acknowledgedOnly: Int, id: UUID) {
+    private func writeNext(_ writes: [(Entry, Any)], index: Int, verified: Int, acknowledgedOnly: Int, id: UUID,
+                           completion: @escaping (CommandResult) -> Void) {
         guard active(id) else { return }
         guard index < writes.count else {
             busy = false
             status = "HomeKit: \(verified) verified, \(acknowledgedOnly) acknowledged without read-back."
+            completion(CommandResult(success: true, value: [
+                "verified": verified,
+                "acknowledged_without_readback": acknowledgedOnly,
+                "targets": writes.map { $0.0.title }
+            ]))
             return
         }
         let (entry, value) = writes[index]
@@ -336,10 +376,12 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
                 guard error == nil else {
                     self.busy = false
                     self.status = "HomeKit write not confirmed. \(verified) verified before stopping."
+                    completion(CommandResult(success: false, value: ["error": "homekit_write_failed", "status": self.status]))
                     return
                 }
                 guard entry.readable else {
-                    self.writeNext(writes, index: index + 1, verified: verified, acknowledgedOnly: acknowledgedOnly + 1, id: id)
+                    self.writeNext(writes, index: index + 1, verified: verified, acknowledgedOnly: acknowledgedOnly + 1,
+                                   id: id, completion: completion)
                     return
                 }
                 characteristic.readValue { [weak self] error in
@@ -348,26 +390,39 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
                         guard error == nil, Self.equalValue(characteristic.value, value) else {
                             self.busy = false
                             self.status = "HomeKit read-back did not verify the requested state. \(verified) verified before stopping."
+                            completion(CommandResult(success: false, value: ["error": "homekit_readback_failed", "status": self.status]))
                             return
                         }
-                        self.writeNext(writes, index: index + 1, verified: verified + 1, acknowledgedOnly: acknowledgedOnly, id: id)
+                        self.writeNext(writes, index: index + 1, verified: verified + 1, acknowledgedOnly: acknowledgedOnly,
+                                       id: id, completion: completion)
                     }
                 }
             }
         }
     }
 
-    private func read(_ query: Query) {
+    private func read(_ query: Query, completion: @escaping (CommandResult) -> Void) {
         refresh()
-        guard admission(), let targets = resolve(query, writing: false) else { return }
+        guard admission() else {
+            completion(CommandResult(success: false, value: ["error": "local_action_not_admitted"])); return
+        }
+        guard let targets = resolve(query, writing: false) else {
+            completion(CommandResult(success: false, value: ["error": "homekit_no_unique_match", "status": status])); return
+        }
         let id = beginOperation()
         status = "HomeKit: reading locally…"
-        readNext(targets, index: 0, values: [], id: id)
+        readNext(targets, index: 0, values: [], id: id, completion: completion)
     }
 
-    private func readNext(_ targets: [Entry], index: Int, values: [String], id: UUID) {
+    private func readNext(_ targets: [Entry], index: Int, values: [[String: Any]], id: UUID,
+                          completion: @escaping (CommandResult) -> Void) {
         guard active(id) else { return }
-        guard index < targets.count else { busy = false; status = values.joined(separator: "\n"); return }
+        guard index < targets.count else {
+            busy = false
+            status = values.map { "\($0["target"] ?? ""): \($0["value"] ?? "")" }.joined(separator: "\n")
+            completion(CommandResult(success: true, value: ["results": values]))
+            return
+        }
         let entry = targets[index]
         entry.characteristic.readValue { [weak self] error in
             DispatchQueue.main.async {
@@ -379,12 +434,14 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
                     displayed = CFGetTypeID(number) == CFBooleanGetTypeID()
                         ? (number.boolValue ? "On" : "Off") : number.stringValue
                 } else { displayed = "Non-numeric value (not displayed)" }
-                self.readNext(targets, index: index + 1, values: values + ["\(entry.title): \(displayed)"], id: id)
+                self.readNext(targets, index: index + 1,
+                              values: values + [["target": entry.title, "value": displayed]],
+                              id: id, completion: completion)
             }
         }
     }
 
-    private func runScene(name: String, home: String?) {
+    private func runScene(name: String, home: String?, completion: @escaping (CommandResult) -> Void) {
         refresh()
         guard admission(), let manager else { return }
         let matches = manager.homes.filter { MuseHomeMatch.matches(home, names: [$0.name]) }.flatMap { h in
@@ -392,24 +449,87 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
         }
         guard matches.count == 1, let (targetHome, scene) = matches.first else {
             status = "Scene not found or ambiguous. Specify the home and scene name."
+            completion(CommandResult(success: false, value: ["error": "scene_not_found_or_ambiguous", "status": status]))
             return
         }
         let id = beginOperation()
         approvals.ask(title: "Apple Home", message: "Run scene \(MuseDisplayText.sanitized(scene.name))?") { [weak self] decision in
             guard let self, self.active(id) else { return }
-            guard decision == .granted else { self.busy = false; self.status = "Scene not approved."; return }
+            guard decision == .granted else {
+                self.busy = false; self.status = "Scene not approved."
+                completion(CommandResult(success: false, value: ["error": "user_denied_scene"])); return
+            }
             targetHome.executeActionSet(scene) { [weak self] error in
                 DispatchQueue.main.async {
                     guard let self, self.active(id) else { return }
                     self.busy = false
                     self.status = error == nil ? "HomeKit accepted the scene. Individual accessory states are not verified." : "HomeKit did not confirm the scene."
+                    completion(CommandResult(
+                        success: error == nil,
+                        value: error == nil
+                            ? ["scene": scene.name, "home": targetHome.name, "accepted": true]
+                            : ["error": "homekit_scene_failed"]
+                    ))
                 }
             }
         }
     }
 
+    /// A bounded, name-only inventory explicitly shared with Muse after the owner enables remote
+    /// Home commands. It contains no HomeKit UUIDs, values, automations, people, addresses or logs.
+    private func inventoryValue() -> [String: Any] {
+        refresh()
+        guard let manager else { return ["homes": [], "devices": [], "scenes": []] }
+        var devices: [[String: Any]] = []
+        for home in manager.homes {
+            for accessory in home.accessories where devices.count < 128 {
+                let services = accessory.services
+                let readable = Set(services.flatMap { service in
+                    service.characteristics.filter { $0.properties.contains(HMCharacteristicPropertyReadable) }
+                        .map(\.localizedDescription)
+                }).filter { !$0.isEmpty }.sorted()
+                let writable = Set(services.flatMap { service in
+                    service.characteristics.filter { $0.properties.contains(HMCharacteristicPropertyWritable) }
+                        .map(\.localizedDescription)
+                }).filter { !$0.isEmpty }.sorted()
+                devices.append([
+                    "home": MuseDisplayText.sanitized(home.name, maxLength: 120),
+                    "room": MuseDisplayText.sanitized(accessory.room?.name ?? "", maxLength: 120),
+                    "name": MuseDisplayText.sanitized(accessory.name, maxLength: 120),
+                    "services": Array(Set(services.map(\.localizedDescription).filter { !$0.isEmpty })).sorted(),
+                    "readable": Array(readable.prefix(32)),
+                    "writable": Array(writable.prefix(32))
+                ])
+            }
+        }
+        let scenes = manager.homes.flatMap { home in
+            home.actionSets.prefix(64).map { ["home": home.name, "name": $0.name] }
+        }
+        return [
+            "homes": manager.homes.map(\.name),
+            "devices": devices,
+            "scenes": scenes,
+            "truncated": manager.homes.reduce(0) { $0 + $1.accessories.count } > devices.count
+        ]
+    }
+
     func register(in registry: IOSCommandRegistry) {
         guard Self.enabled else { return }
+        registry.register(CommandDefinition(
+            name: "home.inventory",
+            summary: "List the Apple Home names the owner explicitly allowed this gadget to share: homes, rooms, devices, services, readable/writable characteristics and scenes. Call this before home.read, home.control or home.scene whenever exact names are unknown. It returns no values or HomeKit identifiers.",
+            parameters: [:]
+        )) { [weak self] args, completion in
+            guard args.isEmpty else {
+                completion(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
+            }
+            DispatchQueue.main.async {
+                guard let self, self.admission() else {
+                    completion(CommandResult(success: false, value: ["error": "local_action_not_admitted"])); return
+                }
+                completion(CommandResult(success: true, value: self.inventoryValue()))
+            }
+        }
         let selectors: [String: Any] = [
             "home": ["type": "string", "description": "Home name if specified by the user."],
             "room": ["type": "string", "description": "Room name from the user's request."],
@@ -427,7 +547,7 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
             }
             registry.register(CommandDefinition(
                 name: name,
-                summary: "Apple Home request. Pass user-supplied selectors and the characteristic, without guessing HomeKit inventory. The iPhone resolves names locally. Receipt only acknowledges dispatch, not actual success or state. The result is displayed on the device. Do not claim completion from receipt.",
+                summary: "Apple Home request. Use exact names from home.inventory. The command completes only after the iPhone reads the value or writes and verifies it; never claim success when success=false.",
                 parameters: required, optional: selectors, timeoutMS: 30_000
             )) { [weak self] args, completion in
                 let keys = writing ? allowed.union(["value"]) : allowed
@@ -448,19 +568,17 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
                 }
                 let requestedValue = value
                 DispatchQueue.main.async {
-                    guard let self, self.admission() else {
-                        completion(CommandResult(success: false, value: ["error": "local_action_not_admitted"])); return
+                    guard let self else {
+                        completion(CommandResult(success: false, value: ["error": "service_unavailable"])); return
                     }
-                    // No HomeKit inventory, identifiers, values or verification outcomes leave the device.
-                    completion(CommandResult(success: true, value: ["requested": true]))
-                    if let requestedValue { self.control(query, value: requestedValue) }
-                    else { self.read(query) }
+                    if let requestedValue { self.control(query, value: requestedValue, completion: completion) }
+                    else { self.read(query, completion: completion) }
                 }
             }
         }
         registry.register(CommandDefinition(
             name: "home.scene",
-            summary: "Request a named Apple Home scene. The iPhone matches it locally and asks for confirmation. Receipt is not proof of execution.",
+            summary: "Run an Apple Home scene by an exact name from home.inventory. Completes only after HomeKit accepts or rejects it.",
             parameters: ["name": ["type": "string", "description": "Scene name from the user's request."]],
             optional: ["home": ["type": "string", "description": "Home name if specified."]]
         )) { [weak self] args, completion in
@@ -470,11 +588,13 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
                 completion(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
             }
             DispatchQueue.main.async {
-                guard let self, self.admission() else {
+                guard let self else {
+                    completion(CommandResult(success: false, value: ["error": "service_unavailable"])); return
+                }
+                guard self.admission() else {
                     completion(CommandResult(success: false, value: ["error": "local_action_not_admitted"])); return
                 }
-                completion(CommandResult(success: true, value: ["requested": true]))
-                self.runScene(name: name, home: args["home"] as? String)
+                self.runScene(name: name, home: args["home"] as? String, completion: completion)
             }
         }
     }
@@ -485,22 +605,26 @@ struct MuseHomeKitPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Apple Home").font(.headline)
-            Text("HomeKit discovers homes, accessories, services and characteristics automatically. Device names and results stay on this iPhone or iPad.")
+            Text(PalL10n.text("Apple Home")).font(.headline)
+            Text(PalL10n.text("HomeKit находит дома, комнаты, устройства и сцены автоматически. После включения команд их названия и доступные функции передаются Muse, но значения, идентификаторы и автоматизации остаются на устройстве."))
                 .font(.caption)
             if !service.connected {
-                Button("Connect Apple Home") { service.connect() }
+                Button(PalL10n.text("Подключить Apple Home")) { service.connect() }
             } else {
                 if service.authorized && service.loaded {
-                    Toggle("Allow Muse Home commands", isOn: Binding(
+                    Toggle(PalL10n.text("Разрешить Muse команды для дома"), isOn: Binding(
                         get: { service.remoteAllowed }, set: { service.setRemoteAllowed($0) }
                     ))
-                    Text("\(service.entries.count) characteristics · \(service.scenes.count) scenes").font(.caption)
-                    DisclosureGroup("Available characteristics (local)") {
+                    Text(PalL10n.text("Muse сможет запросить список разрешённых названий и получит окончательный результат каждой команды, включая ошибку или подтверждение изменения."))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Text(PalL10n.format("homekit.inventory_format", service.entries.count, service.scenes.count)).font(.caption)
+                    DisclosureGroup(PalL10n.text("Доступные характеристики (локально)")) {
                         ForEach(service.entries) { entry in
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(entry.title).font(.caption)
-                                Text([entry.readable ? "Read" : nil, entry.writable ? "Write" : nil]
+                                Text([entry.readable ? PalL10n.text("Чтение") : nil,
+                                      entry.writable ? PalL10n.text("Запись") : nil]
                                     .compactMap { $0 }.joined(separator: " · "))
                                     .font(.caption2).foregroundColor(.secondary)
                             }
@@ -508,17 +632,17 @@ struct MuseHomeKitPanel: View {
                         }
                     }
                     if !service.scenes.isEmpty {
-                        DisclosureGroup("Scenes (local)") {
+                        DisclosureGroup(PalL10n.text("Сцены (локально)")) {
                             ForEach(service.scenes, id: \.uniqueIdentifier) { scene in
                                 Text(scene.name).font(.caption)
                             }
                         }
                     }
                 } else {
-                    Text("Waiting for Apple Home access. Check permissions in iOS Settings.").font(.caption)
+                    Text(PalL10n.text("Ожидаем доступ к Apple Home. Проверьте разрешение в настройках iOS.")).font(.caption)
                 }
-                Button("Refresh") { service.refresh() }
-                Button("Disconnect Apple Home", role: .destructive) { service.disconnect() }
+                Button(PalL10n.text("Обновить")) { service.refresh() }
+                Button(PalL10n.text("Отключить Apple Home"), role: .destructive) { service.disconnect() }
             }
             if !service.status.isEmpty { Text(service.status).font(.caption) }
         }

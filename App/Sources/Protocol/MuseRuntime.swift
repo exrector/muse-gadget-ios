@@ -17,7 +17,22 @@ enum MuseAppVersion {
     /// TestFlight installs carry a sandbox receipt. Version numbers cannot hold letters, so this
     /// is how a beta tells itself apart from the App Store release.
     static var isTestFlight: Bool {
-        Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
+        testFlight(
+            receiptName: Bundle.main.appStoreReceiptURL?.lastPathComponent,
+            debugBuild: isDebugBuild
+        )
+    }
+
+    static func testFlight(receiptName: String?, debugBuild: Bool) -> Bool {
+        !debugBuild && receiptName == "sandboxReceipt"
+    }
+
+    private static var isDebugBuild: Bool {
+#if DEBUG
+        true
+#else
+        false
+#endif
     }
 
     /// The version as people see it: "1.0.2 beta" for TestFlight, "1.0.1" for the App Store.

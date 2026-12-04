@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import Foundation
+import OSLog
 import UIKit
 
 enum MuseWakeWordPolicy {
@@ -10,15 +11,25 @@ enum MuseWakeWordPolicy {
         runtimeReady: Bool,
         voiceCallsEnabled: Bool,
         callActive: Bool,
+        mainScreenVisible: Bool = true,
         audioInterrupted: Bool = false
     ) -> Bool {
-        enabled && foreground && runtimeReady && voiceCallsEnabled && !callActive && !audioInterrupted
+        enabled && foreground && runtimeReady && voiceCallsEnabled && mainScreenVisible && !callActive && !audioInterrupted
     }
+}
+
+private func museWakeWordScoreHook(_ context: UnsafeMutableRawPointer?, _ probability: Float) {
+    guard let context else { return }
+    Unmanaged<MuseWakeWordService>.fromOpaque(context).takeUnretainedValue().receiveScore(probability)
 }
 
 final class MuseWakeWordService: ObservableObject {
     @Published private(set) var status = PalL10n.text("Hey Muse выключен")
+    @Published private(set) var isListening = false
     var onWakeWord: (() -> Void)?
+    var onDiagnostic: ((String) -> Void)?
+
+    private static let logger = Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "hey-muse")
 
     private let engine = AVAudioEngine()
     private let processingQueue = DispatchQueue(label: "MuseWakeWordService.processing", qos: .userInitiated)
@@ -37,6 +48,7 @@ final class MuseWakeWordService: ObservableObject {
     private var runtimeReady = false
     private var voiceCallsEnabled = false
     private var callActive = false
+    private var mainScreenVisible = true
     private var foreground = UIApplication.shared.applicationState == .active
     private var audioInterrupted = false
     private var preparingRunner = false
@@ -44,6 +56,9 @@ final class MuseWakeWordService: ObservableObject {
     private var hasDetectedWakeWord = false
     private var captureSessionActive = false
     private var observers: [NSObjectProtocol] = []
+    private var diagnosticPeakScore: Float = 0
+    private var diagnosticPeakPCM: Int16 = 0
+    private var lastDiagnosticAt = Date.distantPast
 
     init() {
         processingQueue.setSpecific(key: processingQueueKey, value: 1)
@@ -104,11 +119,12 @@ final class MuseWakeWordService: ObservableObject {
         }
     }
 
-    func configure(enabled: Bool, runtimeReady: Bool, voiceCallsEnabled: Bool, callActive: Bool) {
+    func configure(enabled: Bool, runtimeReady: Bool, voiceCallsEnabled: Bool, callActive: Bool, mainScreenVisible: Bool) {
         self.enabled = enabled
         self.runtimeReady = runtimeReady
         self.voiceCallsEnabled = voiceCallsEnabled
         self.callActive = callActive
+        self.mainScreenVisible = mainScreenVisible
         refresh()
     }
 
@@ -119,6 +135,7 @@ final class MuseWakeWordService: ObservableObject {
             runtimeReady: runtimeReady,
             voiceCallsEnabled: voiceCallsEnabled,
             callActive: callActive,
+            mainScreenVisible: mainScreenVisible,
             audioInterrupted: audioInterrupted
         )
     }
@@ -161,7 +178,21 @@ final class MuseWakeWordService: ObservableObject {
         processingQueue.async { [weak self] in
             guard let self else { return }
             if self.runner == nil {
-                self.runner = ww_runner_create(nil)
+                var config = ww_config_t(
+                    model: nil,
+                    model_len: 0,
+                    sample_rate_hz: 16_000,
+                    sensitivity: WW_SENSITIVITY_HIGH,
+                    vad: WW_VAD_ENERGY
+                )
+                self.runner = withUnsafePointer(to: &config) { ww_runner_create($0) }
+                if let runner = self.runner {
+                    ww_runner_set_score_hook(
+                        runner,
+                        museWakeWordScoreHook,
+                        Unmanaged.passUnretained(self).toOpaque()
+                    )
+                }
             }
             let ready = self.runner.map { ww_runner_ok($0) } ?? false
             if ready, let runner = self.runner {
@@ -188,27 +219,38 @@ final class MuseWakeWordService: ObservableObject {
             try session.setActive(true)
             captureSessionActive = true
             let input = engine.inputNode
-            let format = input.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0,
-                  let converter = AVAudioConverter(from: format, to: outputFormat) else {
+            let hardwareFormat = input.inputFormat(forBus: 0)
+            guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 else {
                 throw MuseWakeWordAudioError.inputUnavailable
             }
-            inputFormat = format
-            self.converter = converter
-            input.installTap(onBus: 0, bufferSize: 1_024, format: format) { [weak self] buffer, _ in
+            inputFormat = nil
+            converter = nil
+            // Do not ask the input I/O node to adopt its own reported output format. On older
+            // devices (observed on iPad7,5 / iPadOS 17.7) AVAudioEngine can report a valid-looking
+            // format here but abort inside SetOutputFormat when that same format is supplied to
+            // installTap. A nil tap format preserves the hardware format and still delivers it in
+            // each AVAudioPCMBuffer; the converter above uses the corresponding reported format.
+            input.installTap(onBus: 0, bufferSize: 1_024, format: nil) { [weak self] buffer, _ in
                 self?.process(buffer)
             }
             tapInstalled = true
             engine.prepare()
             try engine.start()
+            isListening = true
             status = PalL10n.text("Hey Muse слушает локально")
         } catch {
+            Self.logger.error("Audio capture failed: \(String(describing: error), privacy: .public)")
             stopCapture()
             status = PalL10n.text("Не удалось запустить Hey Muse")
         }
     }
 
     private func process(_ input: AVAudioPCMBuffer) {
+        let format = input.format
+        if inputFormat?.isEqual(format) != true {
+            inputFormat = format
+            converter = AVAudioConverter(from: format, to: outputFormat)
+        }
         guard let converter, let inputFormat,
               let output = AVAudioPCMBuffer(
                 pcmFormat: outputFormat,
@@ -241,9 +283,16 @@ final class MuseWakeWordService: ObservableObject {
         let pcm = Array(UnsafeBufferPointer(start: samples, count: Int(output.frameLength)))
         processingQueue.async { [weak self] in
             guard let self, let runner = self.runner, !self.hasDetectedWakeWord else { return }
+            self.diagnosticPeakPCM = max(
+                self.diagnosticPeakPCM,
+                pcm.reduce(Int16(0)) { current, sample in
+                    max(current, Int16(clamping: abs(Int32(sample))))
+                }
+            )
             let event = pcm.withUnsafeBufferPointer { buffer in
                 ww_runner_feed(runner, buffer.baseAddress, buffer.count)
             }
+            self.publishDiagnosticIfNeeded()
             guard event == WW_EVENT_WAKE else { return }
             self.hasDetectedWakeWord = true
             DispatchQueue.main.async {
@@ -255,7 +304,22 @@ final class MuseWakeWordService: ObservableObject {
         }
     }
 
+    fileprivate func receiveScore(_ probability: Float) {
+        diagnosticPeakScore = max(diagnosticPeakScore, probability)
+    }
+
+    private func publishDiagnosticIfNeeded() {
+        let now = Date()
+        guard now.timeIntervalSince(lastDiagnosticAt) >= 5 else { return }
+        lastDiagnosticAt = now
+        let detail = String(format: "pcm_peak=%d,score=%.3f", diagnosticPeakPCM, diagnosticPeakScore)
+        diagnosticPeakPCM = 0
+        diagnosticPeakScore = 0
+        DispatchQueue.main.async { [weak self] in self?.onDiagnostic?(detail) }
+    }
+
     private func stopCapture() {
+        isListening = false
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false

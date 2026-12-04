@@ -9,7 +9,11 @@ enum MuseShortcutCallback: Equatable {
 
 /// Builds and reads the documented `shortcuts://x-callback-url` links.
 enum MuseShortcutLink {
-    static let callbackScheme = "musegadget"
+    static var callbackScheme: String {
+        let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]]
+        let schemes = types?.first?["CFBundleURLSchemes"] as? [String]
+        return schemes?.first ?? "musegadget"
+    }
     private static let callbackHost = "shortcut"
 
     static func runURL(name: String, input: String?, token: String) -> URL? {
