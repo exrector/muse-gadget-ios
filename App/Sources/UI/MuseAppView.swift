@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Combine
 import QuickLook
 import UniformTypeIdentifiers
 
@@ -258,15 +259,25 @@ final class MuseAppModel: ObservableObject {
             guard oldValue != liveVoiceCalls else { return }
             UserDefaults.standard.set(liveVoiceCalls, forKey: MuseRuntime.liveVoiceCallsKey)
             environment.runtime.restartConnection()
+            syncHeyMuse()
         }
     }
+    @Published var heyMuseEnabled = UserDefaults.standard.bool(forKey: "heyMuseEnabled") {
+        didSet {
+            UserDefaults.standard.set(heyMuseEnabled, forKey: "heyMuseEnabled")
+            syncHeyMuse()
+        }
+    }
+    @Published private(set) var heyMuseStatus = PalL10n.text("Hey Muse выключен")
     @Published var videoCallsWithAvatar = UserDefaults.standard.object(forKey: MuseVoiceCall.videoCallsKey) as? Bool ?? true {
         didSet { UserDefaults.standard.set(videoCallsWithAvatar, forKey: MuseVoiceCall.videoCallsKey) }
     }
     @Published var museGreetsFirst = MuseVoiceCall.greets {
         didSet { UserDefaults.standard.set(museGreetsFirst, forKey: MuseVoiceCall.greetingKey) }
     }
-    @Published var isVoiceCallOpen = false
+    @Published var isVoiceCallOpen = false {
+        didSet { syncHeyMuse() }
+    }
     /// True when the chat has room to show a call beside it (an iPad), so no card is presented.
     @Published var callIsInline = false
     /// The call button wakes up 2 s after Muse is connected, so a tap right after launch or a
@@ -334,7 +345,9 @@ final class MuseAppModel: ObservableObject {
     @Published var speechVolume = Double(MuseSpeechVolume.current)
     @Published var approvedShortcuts: [String] = []
     @Published var approvedDevices: [MuseLANGrant] = []
-    @Published var isRecordingVoice = false
+    @Published var isRecordingVoice = false {
+        didSet { syncHeyMuse() }
+    }
     @Published var recordingSeconds = 0
     @Published var keepScreenAwake: Bool {
         didSet {
@@ -359,6 +372,8 @@ final class MuseAppModel: ObservableObject {
     private var requestGeneration = 0
     private var pendingUserItemID: UUID?
     private var serverHistorySyncInFlight = false
+    private var heyMuseSubscriptions = Set<AnyCancellable>()
+    lazy var heyMuseService = MuseWakeWordService()
 
     init(environment: AppEnvironment) {
         self.environment = environment
@@ -394,6 +409,16 @@ final class MuseAppModel: ObservableObject {
 
         refreshPermissions()
         bindServices()
+        heyMuseService.onWakeWord = { [weak self] in self?.openVoiceCall() }
+        heyMuseService.$status
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.heyMuseStatus = $0 }
+            .store(in: &heyMuseSubscriptions)
+        voiceCall.$phase
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.syncHeyMuse() }
+            .store(in: &heyMuseSubscriptions)
+        syncHeyMuse()
         refreshDocuments()
         environment.runtime.setChatSession(activeChatSessionID)
     }
@@ -1504,11 +1529,24 @@ final class MuseAppModel: ObservableObject {
         callReadiness?.cancel()
         guard state == .registered else {
             isCallReady = false
+            syncHeyMuse()
             return
         }
-        let work = DispatchWorkItem { [weak self] in self?.isCallReady = true }
+        let work = DispatchWorkItem { [weak self] in
+            self?.isCallReady = true
+            self?.syncHeyMuse()
+        }
         callReadiness = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
+    private func syncHeyMuse() {
+        heyMuseService.configure(
+            enabled: heyMuseEnabled,
+            runtimeReady: isCallReady && runtimeState == .registered,
+            voiceCallsEnabled: liveVoiceCalls,
+            callActive: voiceCall.phase.isActive || (isVoiceCallOpen && voiceCall.phase == .idle) || isRecordingVoice
+        )
     }
 
     func openVoiceCall() {
@@ -4070,6 +4108,12 @@ private struct MuseSettingsView: View {
                         detail: PalL10n.text("Кнопка с телефоном рядом с микрофоном: вы говорите, Muse отвечает своим голосом. Голосовые заметки остаются как были. При переключении приложение переподключается к Muse"),
                         isOn: $model.liveVoiceCalls
                     )
+                    SettingsToggleRow(
+                        title: "Автоматический запуск по фразе Hey Muse",
+                        detail: model.heyMuseStatus + ". " + PalL10n.text("Работает локально только на переднем плане; аудио до обнаружения фразы не отправляется."),
+                        isOn: $model.heyMuseEnabled
+                    )
+                    .disabled(!model.liveVoiceCalls)
                     if model.liveVoiceCalls {
                         SettingsToggleRow(
                             title: "Видеозвонки с аватаром Muse (бета)",

@@ -385,3 +385,15 @@
 "Удалить" = "Delete";
 "report.email_hint_format" = "An email to %@ with the connection log, app version, and device model. You can review it before sending. Chats and tokens are never included.";
 "Документ не найден в сборке." = "The document was not found in the app bundle.";
+"Автоматический запуск по фразе Hey Muse" = "Start a call when you say Hey Muse";
+"Работает локально только на переднем плане; аудио до обнаружения фразы не отправляется." = "Runs locally only in the foreground; audio is not sent before the wake phrase is detected.";
+"Hey Muse выключен" = "Hey Muse is off";
+"Hey Muse приостановлен" = "Hey Muse is paused";
+"Нет доступа к микрофону для Hey Muse" = "Microphone access for Hey Muse is unavailable";
+"Запрос доступа к микрофону" = "Requesting microphone access";
+"Микрофон недоступен" = "Microphone unavailable";
+"Не удалось загрузить модель Hey Muse" = "Could not load the Hey Muse model";
+"Hey Muse слушает локально" = "Hey Muse is listening locally";
+"Не удалось запустить Hey Muse" = "Could not start Hey Muse";
+"Ошибка обработки аудио Hey Muse" = "Hey Muse audio processing failed";
+"Hey Muse приостановлен аудиопрерыванием" = "Hey Muse paused because of an audio interruption";

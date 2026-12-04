@@ -385,3 +385,15 @@
 "Удалить" = "Eliminar";
 "report.email_hint_format" = "Un correo a %@ con el registro de conexión, la versión y el modelo del dispositivo. Podrás revisarlo antes de enviarlo. El chat y los tokens no se incluyen.";
 "Документ не найден в сборке." = "No se encontró el documento en el paquete de la app.";
+"Автоматический запуск по фразе Hey Muse" = "Iniciar una llamada al decir Hey Muse";
+"Работает локально только на переднем плане; аудио до обнаружения фразы не отправляется." = "Funciona localmente solo en primer plano; el audio no se envía antes de detectar la frase.";
+"Hey Muse выключен" = "Hey Muse está desactivado";
+"Hey Muse приостановлен" = "Hey Muse está en pausa";
+"Нет доступа к микрофону для Hey Muse" = "Hey Muse no tiene acceso al micrófono";
+"Запрос доступа к микрофону" = "Solicitando acceso al micrófono";
+"Микрофон недоступен" = "Micrófono no disponible";
+"Не удалось загрузить модель Hey Muse" = "No se pudo cargar el modelo Hey Muse";
+"Hey Muse слушает локально" = "Hey Muse escucha localmente";
+"Не удалось запустить Hey Muse" = "No se pudo iniciar Hey Muse";
+"Ошибка обработки аудио Hey Muse" = "Error al procesar el audio de Hey Muse";
+"Hey Muse приостановлен аудиопрерыванием" = "Hey Muse se pausó por una interrupción de audio";
