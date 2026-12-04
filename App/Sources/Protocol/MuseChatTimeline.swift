@@ -54,6 +54,8 @@ final class MuseChatTimeline {
     private var holding = false
     private var late: LateRequest?
     private var presented: Set<String> = []
+    private var replyQuestions: [String: MuseReplyQuestion] = [:]
+    private var replyQuestionOrder: [String] = []
     /// Messages of the current turn, which a late reply may answer instead of the request itself.
     private var turnMessages: Set<String> = []
     private var lateEventNotes = 0
@@ -164,6 +166,9 @@ final class MuseChatTimeline {
         }
         expireLateRequest()
         guard let name = event["event"] as? String else { return [] }
+        if name == "widget.state_updated" {
+            return widgetStateUpdated(payload)
+        }
         let finishedMessage = (name == "message.assistant" && payload["display_text_ready"] as? Bool != false)
             && payload["role"] as? String != "user"
         // Nothing to bind to: the message came from elsewhere, so the app reads the chat's history.
@@ -291,11 +296,38 @@ final class MuseChatTimeline {
         if current.done, let sessionID, !sessionID.isEmpty,
            let widgets = payload["widgets"] as? [[String: Any]],
            let widget = widgets.first(where: { $0["kind"] as? String == "option" }),
-           let question = try? MuseReplyQuestion(chatID: sessionID, messageID: messageID,
+           var question = try? MuseReplyQuestion(chatID: sessionID, messageID: messageID,
                                                  widget: widget, fallbackTitle: current.text) {
+            let key = questionKey(sessionID, messageID, question.widgetID)
+            if let previous = replyQuestions[key] { question.preserveState(from: previous) }
+            retain(question, for: key)
             updates.append(.replyQuestion(question))
         }
         return updates
+    }
+
+    private func widgetStateUpdated(_ payload: [String: Any]) -> [MuseChatUpdate] {
+        let hostMessageID = Self.nonEmpty(payload["host_message_id"]) ?? Self.nonEmpty(payload["message_id"])
+        let widgetID = Self.nonEmpty(payload["widget_id"])
+        guard let sessionID, !sessionID.isEmpty, let hostMessageID, let widgetID,
+              let state = payload["state"] as? [String: Any] else { return [] }
+        let key = questionKey(sessionID, hostMessageID, widgetID)
+        guard var question = replyQuestions[key] else { return [] }
+        question.updateState(state)
+        retain(question, for: key)
+        return [.replyQuestion(question)]
+    }
+
+    private func retain(_ question: MuseReplyQuestion, for key: String) {
+        if replyQuestions[key] == nil { replyQuestionOrder.append(key) }
+        replyQuestions[key] = question
+        while replyQuestionOrder.count > Self.maxTrackedMessages {
+            replyQuestions.removeValue(forKey: replyQuestionOrder.removeFirst())
+        }
+    }
+
+    private func questionKey(_ chatID: String, _ messageID: String, _ widgetID: String) -> String {
+        [chatID, messageID, widgetID].joined(separator: "\u{1F}")
     }
 
     private static func updated(_ reply: Reply, name: String, messageID: String, payload: [String: Any]) -> Reply {

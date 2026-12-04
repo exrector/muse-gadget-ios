@@ -229,7 +229,9 @@ struct MuseReplyQuestion: Equatable {
     let widgetID: String
     let title: String
     let choices: [String]
-    let baseVersion: Int?
+    var baseVersion: Int?
+    private(set) var selectedText: String?
+    private(set) var hasSelection: Bool
     init(chatID: String, messageID: String, widget: [String: Any], fallbackTitle: String) throws {
         func object(_ value: Any?) -> [String: Any]? {
             if let dict = value as? [String: Any] { return dict }
@@ -237,6 +239,13 @@ struct MuseReplyQuestion: Equatable {
                   let data = raw.data(using: .utf8),
                   let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
             return dict
+        }
+        func version(_ value: Any?) -> Int? {
+            guard let number = value as? NSNumber,
+                  CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+            let raw = number.doubleValue
+            guard raw >= 0, raw <= 9_007_199_254_740_991, raw.rounded() == raw else { return nil }
+            return number.intValue
         }
         guard widget["kind"] as? String == "option",
               let id = (widget["id"] ?? widget["widget_id"]) as? String,
@@ -248,10 +257,37 @@ struct MuseReplyQuestion: Equatable {
             throw MuseExtensionError.invalid
         }
         let title = (widget["title"] as? String) ?? (data["title"] as? String) ?? ""
+        let state = object(widget["state"])
+        let stateData = object(state?["data"]) ?? state ?? [:]
+        let selected = stateData["selectedText"] as? String
         self.chatID = chatID; self.messageID = messageID; self.widgetID = id
         self.title = String((title.isEmpty ? fallbackTitle : title).prefix(2048))
         self.choices = choices
-        self.baseVersion = (widget["state_version"] as? Int) ?? (widget["version"] as? Int)
+        self.baseVersion = version(widget["state_version"]) ?? version(widget["version"])
+            ?? version(state?["version"])
+        self.selectedText = selected.flatMap { choices.contains($0) ? $0 : nil }
+        self.hasSelection = selected?.isEmpty == false
+    }
+
+    mutating func updateState(_ state: [String: Any]) {
+        let data = (state["data"] as? [String: Any]) ?? state
+        if let number = state["version"] as? NSNumber,
+           CFGetTypeID(number) != CFBooleanGetTypeID(),
+           number.doubleValue >= 0, number.doubleValue <= 9_007_199_254_740_991,
+           number.doubleValue.rounded() == number.doubleValue {
+            baseVersion = number.intValue
+        }
+        if let selected = data["selectedText"] as? String, !selected.isEmpty {
+            hasSelection = true
+            selectedText = choices.contains(selected) ? selected : nil
+        }
+    }
+
+    mutating func preserveState(from previous: MuseReplyQuestion) {
+        guard previous.hasSelection else { return }
+        hasSelection = true
+        selectedText = previous.selectedText
+        if let version = previous.baseVersion, version > (baseVersion ?? -1) { baseVersion = version }
     }
 }
 struct MuseReplySelection {

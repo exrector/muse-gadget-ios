@@ -531,7 +531,22 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             "message": selection.label,
             "output_modality": "text",
             "metadata": ["message_origin": selection.messageOrigin]
-        ], sessionID: sessionID, completion: completion)
+        ], sessionID: sessionID) { result in
+            if case .success = result, let mutation = selection.stateMutation {
+                self.requestJSON(method: "POST", path: "/widgets/state", fields: mutation) { [weak self] stateResult in
+                    guard let self else { return }
+                    switch stateResult {
+                    case .success(let response) where (200..<300).contains(response.status):
+                        self.connectivity.note("widget_state_saved")
+                    case .success(let response):
+                        self.connectivity.note("widget_state_http_\(response.status)")
+                    case .failure:
+                        self.connectivity.note("widget_state_failed")
+                    }
+                }
+            }
+            completion(result)
+        }
     }
 
     func sendImage(
