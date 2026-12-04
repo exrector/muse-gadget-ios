@@ -179,23 +179,24 @@ enum MuseRuntimeError: Error {
 
 private struct MuseHTTPResult {
     let status: Int
+    let headers: [String: String]
     let body: Data
 }
 
 struct MuseAgentIdentity: Equatable {
     let name: String
 
-    /// The daemon wraps the identity as `{"ok":true,"result":{"name":...}}`.
+    /// The Gadget API exposes `muse_name`; accept the daemon's `name` for older responses.
     static func parse(_ data: Data) -> MuseAgentIdentity? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         let result = root["result"] as? [String: Any] ?? root
-        let name = (result["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = ((result["muse_name"] as? String) ?? (result["name"] as? String))?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return name.isEmpty ? nil : MuseAgentIdentity(name: name)
     }
 }
 
-/// The name Muse gave itself, kept on the device. /identity refuses this gadget's credential, so
-/// Muse sets it by command instead, or through its list on the VM.
+/// The human-readable Muse name, retained locally across link sessions and populated by Gadget API.
 enum MuseAgentName {
     private static let key = "agentName"
 
@@ -225,7 +226,9 @@ enum MuseVMFileError: Error {
 
 private struct PendingHTTPRequest {
     var status: Int?
+    var headers: [String: String] = [:]
     var body = Data()
+    let maxResponseBytes: Int
     let timeout: DispatchWorkItem
     let completion: (Result<MuseHTTPResult, Error>) -> Void
 }
@@ -247,8 +250,11 @@ private final class MuseNoiseTransport {
         self.receive = receive
     }
 
-    func encrypt(_ serviceRequest: Data) throws -> Data {
-        try send.encrypt(ad: Data(), plaintext: MuseNoiseWire.noiseFrame(payload: serviceRequest))
+    func encrypt(_ serviceRequest: Data, serviceType: Int? = nil) throws -> Data {
+        let payload = try serviceType.map {
+            try MuseNoiseWire.serviceRequestEnvelope(serviceType: $0, payload: serviceRequest)
+        } ?? serviceRequest
+        return try send.encrypt(ad: Data(), plaintext: MuseNoiseWire.noiseFrame(payload: payload))
     }
 
     func decrypt(_ ciphertext: Data) throws -> MuseInboundServiceFrame? {
@@ -316,7 +322,7 @@ final class MuseConnectivityLog {
     }
 }
 
-final class MuseRuntime: NSObject {
+final class MuseRuntime: NSObject, MuseGadgetTransport {
     let connectivity = MuseConnectivityLog()
     private let pathMonitor = NWPathMonitor()
     private var lastPath: String?
@@ -805,6 +811,30 @@ final class MuseRuntime: NSObject {
         }
     }
 
+    func request(_ request: MuseGadgetRequest) async throws -> MuseGadgetResponse {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<MuseGadgetResponse, Error>) in
+            queue.async {
+                guard self.state == .registered else {
+                    continuation.resume(throwing: MuseRuntimeError.notConnected)
+                    return
+                }
+                let headers = request.headers.map { MuseHTTPHeader(name: $0.key, value: $0.value) }
+                self.performRequest(
+                    method: request.method,
+                    path: request.path,
+                    body: request.body ?? Data(),
+                    headers: headers,
+                    serviceType: MuseGadgetRoute.serviceType,
+                    maxResponseBytes: 8 * 1024 * 1024
+                ) { result in
+                    continuation.resume(with: result.map {
+                        MuseGadgetResponse(status: $0.status, headers: $0.headers, body: $0.body)
+                    })
+                }
+            }
+        }
+    }
+
     private func postChat(
         _ fields: [String: Any],
         sessionID: String? = nil,
@@ -1121,10 +1151,16 @@ final class MuseRuntime: NSObject {
         body: Data,
         headers: [MuseHTTPHeader],
         includeStandardHeaders: Bool = true,
+        serviceType: Int? = nil,
+        maxResponseBytes: Int = 1024 * 1024,
         completion: @escaping (Result<MuseHTTPResult, Error>) -> Void
     ) {
         guard transport != nil else {
             completion(.failure(MuseRuntimeError.notConnected))
+            return
+        }
+        guard (1...8 * 1024 * 1024).contains(maxResponseBytes) else {
+            completion(.failure(MuseRuntimeError.payloadTooLarge))
             return
         }
         let streamID = allocateStreamID()
@@ -1138,7 +1174,11 @@ final class MuseRuntime: NSObject {
             self?.resetStream(streamID, reason: "request ended")
             self?.finishRequest(streamID: streamID, result: .failure(MuseRuntimeError.requestTimedOut))
         }
-        pendingRequests[streamID] = PendingHTTPRequest(timeout: timeout, completion: completion)
+        pendingRequests[streamID] = PendingHTTPRequest(
+            maxResponseBytes: maxResponseBytes,
+            timeout: timeout,
+            completion: completion
+        )
         // The SDK's 60 s starts after the upload; slow links must not lose the reply to a long send.
         queue.asyncAfter(deadline: .now() + (uploadInParts ? 240 : 60), execute: timeout)
         do {
@@ -1150,10 +1190,10 @@ final class MuseRuntime: NSObject {
                 body: uploadInParts ? Data() : body,
                 endBody: !uploadInParts
             )
-            try sendEncrypted(start) { [weak self] in self?.log("Sent Muse chat request") }
+            try sendEncrypted(start, serviceType: serviceType) { [weak self] in self?.log("Sent Muse chat request") }
             if uploadInParts {
                 for chunk in MuseNoiseWire.bodyChunks(streamID: streamID, data: body, endBody: true) {
-                    try sendEncrypted(chunk, completion: {})
+                    try sendEncrypted(chunk, serviceType: serviceType, completion: {})
                 }
             }
         } catch {
@@ -1222,12 +1262,16 @@ final class MuseRuntime: NSObject {
         }
         guard var pending = pendingRequests[streamID] else { return }
         pending.status = response.status
+        pending.headers = Dictionary(
+            response.headers.map { ($0.name.lowercased(), $0.value) },
+            uniquingKeysWith: { _, latest in latest }
+        )
         try append(response.body, to: &pending)
         pendingRequests[streamID] = pending
         if response.endBody {
             finishRequest(
                 streamID: streamID,
-                result: .success(MuseHTTPResult(status: response.status, body: pending.body))
+                result: .success(MuseHTTPResult(status: response.status, headers: pending.headers, body: pending.body))
             )
         }
     }
@@ -1325,7 +1369,7 @@ final class MuseRuntime: NSObject {
         if chunk.endBody {
             finishRequest(
                 streamID: streamID,
-                result: .success(MuseHTTPResult(status: pending.status ?? 0, body: pending.body))
+                result: .success(MuseHTTPResult(status: pending.status ?? 0, headers: pending.headers, body: pending.body))
             )
         }
     }
@@ -1341,7 +1385,7 @@ final class MuseRuntime: NSObject {
     }
 
     private func append(_ data: Data, to request: inout PendingHTTPRequest) throws {
-        guard request.body.count + data.count <= 1024 * 1024 else { throw MuseWireError.oversized }
+        guard request.body.count + data.count <= request.maxResponseBytes else { throw MuseWireError.oversized }
         request.body.append(data)
     }
 
@@ -1491,15 +1535,14 @@ final class MuseRuntime: NSObject {
         }
     }
 
-    /// Asks for the agent's name once, as the SDK's firmware does. A refusal only leaves the name
-    /// unknown: Muse answers 403 to this gadget's credential, and the route carries no avatar anyway.
+    /// Fetches the Muse name through the SDK's Gadget service, not the daemon identity route.
     private func fetchAgentIdentity() {
         performRequest(
             method: "GET",
-            path: "/identity",
+            path: MuseGadgetRoute.me,
             body: Data(),
             headers: [],
-            includeStandardHeaders: false
+            serviceType: MuseGadgetRoute.serviceType
         ) { [weak self] result in
             guard let self else { return }
             guard case .success(let response) = result else {
@@ -1765,9 +1808,13 @@ final class MuseRuntime: NSObject {
         return allowed
     }()
 
-    private func sendEncrypted(_ plaintext: Data, completion: @escaping () -> Void) throws {
+    private func sendEncrypted(
+        _ plaintext: Data,
+        serviceType: Int? = nil,
+        completion: @escaping () -> Void
+    ) throws {
         guard let transport else { throw MuseNoiseError.invalidState }
-        try sendBinary(transport.encrypt(plaintext), completion: completion)
+        try sendBinary(transport.encrypt(plaintext, serviceType: serviceType), completion: completion)
     }
 
     private func sendBinary(_ data: Data, completion: @escaping () -> Void) throws {

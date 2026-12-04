@@ -7,6 +7,7 @@ enum MuseWireError: Error {
 
 struct MuseApplicationResponse {
     let status: Int
+    let headers: [MuseHTTPHeader]
     let body: Data
     let endBody: Bool
 }
@@ -107,6 +108,13 @@ private struct MuseProtoReader {
 }
 
 enum MuseNoiseWire {
+    static func serviceRequestEnvelope(serviceType: Int, payload: Data) throws -> Data {
+        guard [0, 1, 2, 3, MuseGadgetRoute.serviceType].contains(serviceType) else {
+            throw MuseWireError.malformed
+        }
+        return MuseProto.field(1, varint: UInt64(serviceType)) + MuseProto.field(2, bytes: payload)
+    }
+
     static func startControlStream(streamID: Int64) -> Data {
         applicationRequest(streamID: streamID, method: "POST", path: "/link-control")
     }
@@ -247,18 +255,45 @@ enum MuseNoiseWire {
     private static func decodeApplicationResponse(_ data: Data) throws -> MuseApplicationResponse {
         var reader = MuseProtoReader(data: data)
         var status = 0
+        var headers: [MuseHTTPHeader] = []
         var body = Data()
         var end = false
         while reader.offset < data.count {
             let (field, wire) = try reader.key()
             switch field {
             case 1 where wire == 0: status = Int(try reader.varint())
+            case 2 where wire == 2: headers.append(try decodeHTTPHeader(reader.delimited()))
             case 3 where wire == 2: body = try reader.delimited()
             case 4 where wire == 0: end = try reader.varint() != 0
             default: try reader.skip(wire: wire)
             }
         }
-        return MuseApplicationResponse(status: status, body: body, endBody: end)
+        return MuseApplicationResponse(status: status, headers: headers, body: body, endBody: end)
+    }
+
+    private static func decodeHTTPHeader(_ data: Data) throws -> MuseHTTPHeader {
+        var reader = MuseProtoReader(data: data)
+        var name = ""
+        var value = ""
+        while reader.offset < data.count {
+            let (field, wire) = try reader.key()
+            switch field {
+            case 1 where wire == 2:
+                guard let decoded = String(data: try reader.delimited(), encoding: .utf8) else {
+                    throw MuseWireError.malformed
+                }
+                name = decoded.lowercased()
+            case 2 where wire == 2:
+                guard let decoded = String(data: try reader.delimited(), encoding: .utf8) else {
+                    throw MuseWireError.malformed
+                }
+                value = decoded
+            default:
+                try reader.skip(wire: wire)
+            }
+        }
+        guard !name.isEmpty else { throw MuseWireError.malformed }
+        return MuseHTTPHeader(name: name, value: value)
     }
 
     private static func decodeBodyChunk(_ data: Data) throws -> MuseBodyChunk {
