@@ -299,6 +299,17 @@
 "Текст чата хранится только на этом устройстве." = "El texto del chat se guarda solo en este dispositivo.";
 "Запрос в локальную сеть" = "Petición de red local";
 "Подтверждать отправку" = "Confirmar antes de enviar";
+"Очередь голосовых заметок офлайн (бета)" = "Cola de notas de voz sin conexión (Beta)";
+"Сохраняет записи в зашифрованном виде на устройстве и отправляет при восстановлении соединения. Неопределённые отправки автоматически не повторяются." = "Guarda las grabaciones cifradas en este dispositivo y las envía cuando vuelve la conexión. Los envíos con resultado desconocido nunca se reintentan automáticamente.";
+"voice.outbox_status_format" = "En cola: %d · Enviando: %d · Sin confirmar: %d";
+"Защищённое хранилище очереди недоступно." = "El almacenamiento protegido de la cola no está disponible.";
+"Удалить сохранённые голосовые заметки" = "Eliminar notas de voz guardadas";
+"Удалить очередь голосовых заметок?" = "¿Eliminar las notas de voz en cola?";
+"Удалятся ожидающие заметки и записи с неопределённым результатом отправки." = "Se eliminarán las notas pendientes y las que tengan un resultado de envío sin confirmar.";
+"Голосовая заметка добавлена в очередь." = "Nota de voz añadida a la cola.";
+"Не удалось сохранить голосовую заметку в защищённую очередь." = "No se pudo guardar la nota de voz en la cola protegida.";
+"Не удалось очистить очередь голосовых заметок." = "No se pudo borrar la cola de notas de voz.";
+"Сохранить в очередь голосовых заметок" = "Guardar en la cola de notas de voz";
 "Подключение к Muse" = "Conexión con Muse";
 "Сообщения и вложения" = "Mensajes y archivos adjuntos";
 "Всё важное собрано здесь. Технические подробности спрятаны внизу." = "Todo lo importante está reunido aquí. Los detalles técnicos quedan abajo.";

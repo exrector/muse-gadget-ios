@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 
 struct DeviceCredentials: Codable, Equatable {
     let accessToken: String
@@ -20,6 +21,7 @@ final class CredentialStore {
     private let service = "com.exrector.MuseGadgetLegacy"
     private let sdkTokenAccount = "sdk-token"
     private let deviceCredentialsAccount = "device-credentials"
+    private let voiceOutboxKeyAccount = "voice-outbox-key"
 
     func saveSDKToken(_ token: String) throws {
         try save(Data(token.utf8), account: sdkTokenAccount)
@@ -39,6 +41,20 @@ final class CredentialStore {
     func loadDeviceCredentials() -> DeviceCredentials? {
         guard let data = load(account: deviceCredentialsAccount) else { return nil }
         return try? JSONDecoder().decode(DeviceCredentials.self, from: data)
+    }
+
+    func loadOrCreateVoiceOutboxKey() throws -> Data {
+        if let key = load(account: voiceOutboxKeyAccount) {
+            guard key.count == 32 else { throw CredentialStoreError.encoding }
+            return key
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw CredentialStoreError.encoding
+        }
+        let key = Data(bytes)
+        try save(key, account: voiceOutboxKeyAccount)
+        return key
     }
 
     func clearPairing() {
@@ -85,6 +101,148 @@ final class CredentialStore {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
+    }
+}
+
+enum MuseVoiceOutboxStoreError: Error {
+    case unavailable
+    case invalidArchive
+    case wrongOwner
+}
+
+/// Stores voice recordings only as authenticated ciphertext, with the key held in ThisDeviceOnly
+/// Keychain storage. A send left in flight by process termination is recovered as uncertain.
+final class MuseVoiceOutboxStore {
+    private static let maxArchiveBytes = 12 * 1024 * 1024
+    private let pairingID: String
+    private let lock = NSLock()
+    private var archiveURL: URL?
+    private var encryptionKey: SymmetricKey?
+    private var outbox: MuseVoiceOutbox?
+    private var initializationError: Error?
+
+    init(pairingID: String, credentialStore: CredentialStore, fileURL: URL? = nil, keyData: Data? = nil) {
+        self.pairingID = pairingID
+        do {
+            let url: URL
+            if let fileURL {
+                url = fileURL
+            } else {
+                guard let supportDirectory = FileManager.default.urls(
+                    for: .applicationSupportDirectory, in: .userDomainMask
+                ).first else {
+                    throw MuseVoiceOutboxStoreError.unavailable
+                }
+                url = supportDirectory
+                    .appendingPathComponent("MuseVoiceOutbox", isDirectory: true)
+                    .appendingPathComponent("outbox.bin", isDirectory: false)
+            }
+            archiveURL = url
+            let rawKey: Data
+            if let keyData {
+                rawKey = keyData
+            } else {
+                rawKey = try credentialStore.loadOrCreateVoiceOutboxKey()
+            }
+            guard rawKey.count == 32 else { throw MuseVoiceOutboxStoreError.unavailable }
+            let key = SymmetricKey(data: rawKey)
+            encryptionKey = key
+
+            if FileManager.default.fileExists(atPath: url.path) {
+                let ciphertext = try Data(contentsOf: url, options: .mappedIfSafe)
+                guard ciphertext.count <= Self.maxArchiveBytes,
+                      let sealedBox = try? AES.GCM.SealedBox(combined: ciphertext),
+                      let plaintext = try? AES.GCM.open(sealedBox, using: key),
+                      var restored = try? JSONDecoder().decode(MuseVoiceOutbox.self, from: plaintext) else {
+                    throw MuseVoiceOutboxStoreError.invalidArchive
+                }
+                guard restored.pairingID == pairingID else { throw MuseVoiceOutboxStoreError.wrongOwner }
+                let recovered = restored.recoverInterruptedSends()
+                outbox = restored
+                if recovered { try persist(restored) }
+            } else {
+                outbox = MuseVoiceOutbox(pairingID: pairingID)
+            }
+        } catch {
+            initializationError = error
+        }
+    }
+
+    var isAvailable: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return outbox != nil
+    }
+
+    func snapshot() throws -> MuseVoiceOutbox {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let outbox else { throw initializationError ?? MuseVoiceOutboxStoreError.unavailable }
+        return outbox
+    }
+
+    @discardableResult
+    func enqueue(chatID: String, wav: Data, durationSeconds: Int) throws -> UUID {
+        try update { try $0.enqueue(chatID: chatID, wav: wav, durationSeconds: durationSeconds) }
+    }
+
+    func begin(id: UUID) throws -> MuseVoiceOutbox.Entry {
+        try update { try $0.begin(id: id, pairingID: pairingID) }
+    }
+
+    func finish(id: UUID, acknowledged: Bool) throws {
+        try update { $0.finish(id: id, acknowledged: acknowledged) }
+    }
+
+    func remove(id: UUID) throws {
+        try update { try $0.remove(id: id) }
+    }
+
+    func clear() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let archiveURL, encryptionKey != nil else {
+            throw initializationError ?? MuseVoiceOutboxStoreError.unavailable
+        }
+        if FileManager.default.fileExists(atPath: archiveURL.path) {
+            try FileManager.default.removeItem(at: archiveURL)
+        }
+        outbox = MuseVoiceOutbox(pairingID: pairingID)
+        initializationError = nil
+    }
+
+    private func update<T>(_ body: (inout MuseVoiceOutbox) throws -> T) throws -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        guard var updated = outbox else {
+            throw initializationError ?? MuseVoiceOutboxStoreError.unavailable
+        }
+        let result = try body(&updated)
+        try persist(updated)
+        outbox = updated
+        return result
+    }
+
+    private func persist(_ outbox: MuseVoiceOutbox) throws {
+        guard let archiveURL, let encryptionKey else {
+            throw MuseVoiceOutboxStoreError.unavailable
+        }
+        let plaintext = try JSONEncoder().encode(outbox)
+        let sealedBox = try AES.GCM.seal(plaintext, using: encryptionKey)
+        guard let ciphertext = sealedBox.combined, ciphertext.count <= Self.maxArchiveBytes else {
+            throw MuseVoiceOutboxStoreError.unavailable
+        }
+        let directory = archiveURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+        )
+        try ciphertext.write(to: archiveURL, options: .atomic)
+        try FileManager.default.setAttributes(
+            [.protectionKey: FileProtectionType.completeUnlessOpen],
+            ofItemAtPath: archiveURL.path
+        )
     }
 }
 

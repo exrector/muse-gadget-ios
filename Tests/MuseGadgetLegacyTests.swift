@@ -33,6 +33,103 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertFalse(listens(audioInterrupted: true))
     }
 
+    func testVoiceOutboxRecoversInFlightEntriesWithoutRetryingThem() throws {
+        var outbox = MuseVoiceOutbox(pairingID: "gadget-owner")
+        let id = try outbox.enqueue(chatID: "side-chat", wav: validWAV(), durationSeconds: 4)
+        let entry = try outbox.begin(id: id, pairingID: "gadget-owner")
+        XCTAssertEqual(entry.durationSeconds, 4)
+        XCTAssertThrowsError(try outbox.begin(id: id, pairingID: "another-owner"))
+
+        XCTAssertTrue(outbox.recoverInterruptedSends())
+        XCTAssertEqual(outbox.entries.first?.state, .uncertain)
+        XCTAssertFalse(outbox.recoverInterruptedSends())
+        XCTAssertThrowsError(try outbox.begin(id: id, pairingID: "gadget-owner"))
+        try outbox.remove(id: id)
+        XCTAssertTrue(outbox.entries.isEmpty)
+    }
+
+    func testVoiceOutboxStoreEncryptsAndRecoversPersistedAudio() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MuseVoiceOutboxTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let archive = directory.appendingPathComponent("outbox.bin")
+        let key = Data(repeating: 0x5A, count: 32)
+        let wav = validWAV()
+        let first = MuseVoiceOutboxStore(
+            pairingID: "gadget-owner",
+            credentialStore: CredentialStore(),
+            fileURL: archive,
+            keyData: key
+        )
+        let id = try first.enqueue(chatID: "side-chat", wav: wav, durationSeconds: 7)
+        _ = try first.begin(id: id)
+
+        let ciphertext = try Data(contentsOf: archive)
+        XCTAssertNil(ciphertext.range(of: wav))
+        let restored = MuseVoiceOutboxStore(
+            pairingID: "gadget-owner",
+            credentialStore: CredentialStore(),
+            fileURL: archive,
+            keyData: key
+        )
+        let entry = try XCTUnwrap(restored.snapshot().entries.first)
+        XCTAssertEqual(entry.id, id)
+        XCTAssertEqual(entry.wav, wav)
+        XCTAssertEqual(entry.durationSeconds, 7)
+        XCTAssertEqual(entry.state, .uncertain)
+        XCTAssertThrowsError(try restored.begin(id: id))
+    }
+
+    func testVoiceOutboxAcknowledgementRemovesEntryPersistently() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MuseVoiceOutboxTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let archive = directory.appendingPathComponent("outbox.bin")
+        let key = Data(repeating: 0x3C, count: 32)
+        let store = MuseVoiceOutboxStore(
+            pairingID: "gadget-owner",
+            credentialStore: CredentialStore(),
+            fileURL: archive,
+            keyData: key
+        )
+        let id = try store.enqueue(chatID: "", wav: validWAV(), durationSeconds: 1)
+        _ = try store.begin(id: id)
+        try store.finish(id: id, acknowledged: true)
+        XCTAssertTrue(try store.snapshot().entries.isEmpty)
+    }
+
+    func testVoiceOutboxCannotLoadAnotherPairingAndCanBeClearedForANewPairing() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MuseVoiceOutboxTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let archive = directory.appendingPathComponent("outbox.bin")
+        let key = Data(repeating: 0xC3, count: 32)
+        let oldOwner = MuseVoiceOutboxStore(
+            pairingID: "old-owner",
+            credentialStore: CredentialStore(),
+            fileURL: archive,
+            keyData: key
+        )
+        _ = try oldOwner.enqueue(chatID: "chat", wav: validWAV(), durationSeconds: 2)
+
+        let newOwner = MuseVoiceOutboxStore(
+            pairingID: "new-owner",
+            credentialStore: CredentialStore(),
+            fileURL: archive,
+            keyData: key
+        )
+        XCTAssertThrowsError(try newOwner.snapshot())
+        try newOwner.clear()
+        XCTAssertTrue(try newOwner.snapshot().entries.isEmpty)
+    }
+
+    private func validWAV() -> Data {
+        var data = Data(repeating: 0xA7, count: 128)
+        data.replaceSubrange(0..<4, with: Data("RIFF".utf8))
+        data.replaceSubrange(8..<12, with: Data("WAVE".utf8))
+        return data
+    }
+
     func testHomeKitLocalNameMatching() {
         XCTAssertTrue(MuseHomeMatch.matches("КУХНЯ", names: ["Кухня"]))
         XCTAssertTrue(MuseHomeMatch.matches("Kitchen", names: ["Main Kitchen"]))
