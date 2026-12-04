@@ -33,6 +33,34 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertFalse(listens(audioInterrupted: true))
     }
 
+    func testHeyMuseRunnerLoadsEmbeddedModelAndProcessesSilence() throws {
+        let runner = try XCTUnwrap(ww_runner_create(nil))
+        defer { ww_runner_destroy(runner) }
+        XCTAssertTrue(ww_runner_ok(runner))
+        ww_runner_set_listening(runner, true)
+        var silence = [Int16](repeating: 0, count: 1_600)
+        let event = silence.withUnsafeMutableBufferPointer { samples in
+            ww_runner_feed(runner, samples.baseAddress, samples.count)
+        }
+        XCTAssertEqual(event, WW_EVENT_NONE)
+    }
+
+    func testNewIdentityUsesGadgetPrefixAndLegacyIdentityKeepsHomelinkPrefix() throws {
+        let suite = "DeviceIdentityTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = DeviceIdentityStore(defaults: defaults)
+
+        let fresh = store.loadOrCreate()
+        XCTAssertTrue(fresh.nodeID.hasPrefix("gadget-"))
+        XCTAssertEqual(store.loadOrCreate().nodeID, fresh.nodeID)
+
+        defaults.set(Data(#"{"mac":"02:11:22:aa:bb:cc"}"#.utf8), forKey: "MuseGadgetLegacy.deviceIdentity.v1")
+        let migrated = store.loadOrCreate()
+        XCTAssertEqual(migrated.nodeID, "homelink-aabbcc")
+        XCTAssertEqual(store.loadOrCreate().nodeID, "homelink-aabbcc")
+    }
+
     func testVoiceOutboxRecoversInFlightEntriesWithoutRetryingThem() throws {
         var outbox = MuseVoiceOutbox(pairingID: "gadget-owner")
         let id = try outbox.enqueue(chatID: "side-chat", wav: validWAV(), durationSeconds: 4)
