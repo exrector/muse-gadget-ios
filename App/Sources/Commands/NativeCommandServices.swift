@@ -1,5 +1,6 @@
 import AudioToolbox
 @preconcurrency import AVFoundation
+import CoreHaptics
 import CoreLocation
 import CoreMotion
 import Darwin
@@ -14,6 +15,7 @@ final class NativeCommandServices {
     var connectivityEvents: (() -> [[String: Any]])?
     private let permissions: PermissionCenter
     private let speech: NativeSpeechService
+    private let haptics = NativeHapticService()
     private let location = NativeLocationService()
     private let motion = NativeMotionService()
     private let camera = NativeCameraService()
@@ -172,6 +174,17 @@ final class NativeCommandServices {
         }
     }
 
+    func playHapticPattern(
+        _ pattern: MuseHapticPattern,
+        intensity: Double,
+        completion: @escaping (CommandResult) -> Void
+    ) {
+        onMain {
+            guard Self.requireForeground(completion) else { return }
+            self.haptics.play(pattern, intensity: intensity, completion: completion)
+        }
+    }
+
     func currentLocation(completion: @escaping (CommandResult) -> Void) {
         onMain {
             guard Self.requireForeground(completion),
@@ -186,6 +199,25 @@ final class NativeCommandServices {
                   self.requirePermission(.motion, completion: completion) else { return }
             self.motion.snapshot(completion: completion)
         }
+    }
+
+    func motionSample(_ request: MuseMotionSampleRequest, completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            guard Self.requireForeground(completion),
+                  self.requirePermission(.motion, completion: completion) else { return }
+            self.motion.sample(request, completion: completion)
+        }
+    }
+
+    func deviceCapabilities() -> [String: Any] {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        return MuseDeviceCapabilities.make(
+            modelName: MuseDeviceDescription.modelName(machine: Self.modelIdentifier(), isPad: isPad),
+            screen: UIScreen.main.bounds.size,
+            motionAvailable: motion.isAvailable,
+            hapticAvailable: MuseHapticRoute.current != .unavailable,
+            patternHapticsAvailable: CHHapticEngine.capabilitiesForHardware().supportsHaptics
+        )
     }
 
     func capturePhoto(
@@ -471,6 +503,128 @@ enum MuseHapticRoute: Equatable {
     }
 }
 
+enum MuseHapticPattern: String, CaseIterable {
+    case tap
+    case double
+    case success
+    case warning
+    case long
+}
+
+struct MuseHapticPlayRequest: Equatable {
+    let pattern: MuseHapticPattern
+    let intensity: Double
+
+    init?(_ arguments: [String: Any]) {
+        guard let rawPattern = arguments["pattern"] as? String,
+              let pattern = MuseHapticPattern(rawValue: rawPattern) else { return nil }
+        let intensity: Double
+        if let raw = arguments["intensity"] {
+            guard let number = raw as? NSNumber,
+                  CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+            intensity = number.doubleValue
+        } else {
+            intensity = 0.7
+        }
+        guard intensity.isFinite, (0.1...1).contains(intensity) else { return nil }
+        self.pattern = pattern
+        self.intensity = intensity
+    }
+}
+
+private final class NativeHapticService {
+    private var engine: CHHapticEngine?
+
+    func play(_ pattern: MuseHapticPattern, intensity: Double, completion: @escaping (CommandResult) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else {
+            completion(.failure("haptics_unavailable"))
+            return
+        }
+        do {
+            let engine: CHHapticEngine
+            if let existing = self.engine {
+                engine = existing
+            } else {
+                engine = try CHHapticEngine()
+                engine.isAutoShutdownEnabled = true
+                self.engine = engine
+            }
+            try engine.start()
+            let strength = Float(min(max(intensity, 0.1), 1))
+            let events = Self.events(for: pattern, intensity: strength)
+            let player = try engine.makePlayer(with: CHHapticPattern(events: events, parameters: []))
+            try player.start(atTime: CHHapticTimeImmediate)
+            completion(CommandResult(success: true, value: [
+                "played": true,
+                "method": "core_haptics",
+                "pattern": pattern.rawValue,
+                "intensity": Double(strength)
+            ]))
+        } catch {
+            completion(.failure("haptics_failed"))
+        }
+    }
+
+    private static func events(for pattern: MuseHapticPattern, intensity: Float) -> [CHHapticEvent] {
+        let sharp = CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.55)
+        func transient(_ time: TimeInterval, _ scale: Float = 1) -> CHHapticEvent {
+            CHHapticEvent(
+                eventType: .hapticTransient,
+                parameters: [
+                    CHHapticEventParameter(parameterID: .hapticIntensity, value: intensity * scale),
+                    sharp
+                ],
+                relativeTime: time
+            )
+        }
+        switch pattern {
+        case .tap:
+            return [transient(0)]
+        case .double:
+            return [transient(0), transient(0.12)]
+        case .success:
+            return [transient(0, 0.55), transient(0.10, 0.8), transient(0.22)]
+        case .warning:
+            return [transient(0), transient(0.18, 0.75)]
+        case .long:
+            return [CHHapticEvent(
+                eventType: .hapticContinuous,
+                parameters: [
+                    CHHapticEventParameter(parameterID: .hapticIntensity, value: intensity),
+                    CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.25)
+                ],
+                relativeTime: 0,
+                duration: 0.45
+            )]
+        }
+    }
+}
+
+struct MuseMotionSampleRequest: Equatable {
+    let rateHz: Int
+    let durationMS: Int
+
+    init?(_ arguments: [String: Any]) {
+        guard let rate = Self.integer(arguments["rate_hz"], default: 10, range: 1...30),
+              let duration = Self.integer(arguments["duration_ms"], default: 1_000, range: 100...2_000) else { return nil }
+        rateHz = rate
+        durationMS = duration
+    }
+
+    var sampleLimit: Int { min(60, max(1, Int(ceil(Double(rateHz * durationMS) / 1_000)))) }
+
+    private static func integer(_ raw: Any?, default fallback: Int, range: ClosedRange<Int>) -> Int? {
+        guard let raw else { return fallback }
+        guard let number = raw as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let value = number.doubleValue
+        guard value.isFinite, value.rounded() == value,
+              value >= Double(range.lowerBound), value <= Double(range.upperBound) else { return nil }
+        return Int(value)
+    }
+}
+
 enum MuseVoiceRecordingFailure: String {
     case audioSession = "audio_session"
     case recorderSetup = "recorder_setup"
@@ -664,6 +818,8 @@ private final class NativeMotionService {
     private var timeout: DispatchWorkItem?
     private var samples = 0
 
+    var isAvailable: Bool { manager.isDeviceMotionAvailable }
+
     func snapshot(completion: @escaping (CommandResult) -> Void) {
         dispatchPrecondition(condition: .onQueue(.main))
         guard gate == nil else {
@@ -707,6 +863,48 @@ private final class NativeMotionService {
                         "w": attitude.quaternion.w
                     ]
                 ]
+            ]))
+        }
+    }
+
+    func sample(_ request: MuseMotionSampleRequest, completion: @escaping (CommandResult) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard gate == nil else {
+            NativeCommandServices.deliver(.failure("busy"), to: completion)
+            return
+        }
+        guard manager.isDeviceMotionAvailable else {
+            NativeCommandServices.deliver(.failure("unavailable"), to: completion)
+            return
+        }
+
+        gate = NativeCompletionGate(completion)
+        var readings: [[String: Any]] = []
+        manager.deviceMotionUpdateInterval = 1.0 / Double(request.rateHz)
+        let work = DispatchWorkItem { [weak self] in self?.finish(.failure("timeout")) }
+        timeout = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + .milliseconds(request.durationMS + 1_000),
+            execute: work
+        )
+        manager.startDeviceMotionUpdates(to: .main) { [weak self] data, error in
+            guard let self else { return }
+            if error != nil {
+                self.finish(.failure("motion_failed"))
+                return
+            }
+            guard let data else { return }
+            readings.append([
+                "timestamp_s": data.timestamp,
+                "gravity": Self.vector(data.gravity),
+                "user_acceleration": Self.vector(data.userAcceleration),
+                "rotation_rate": Self.vector(data.rotationRate)
+            ])
+            guard readings.count >= request.sampleLimit else { return }
+            self.finish(CommandResult(success: true, value: [
+                "rate_hz": request.rateHz,
+                "duration_ms": request.durationMS,
+                "samples": readings
             ]))
         }
     }
