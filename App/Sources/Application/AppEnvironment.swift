@@ -168,6 +168,7 @@ final class AppEnvironment {
         vmImages.askMuseForAvatar = nil
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
         activeObserver = nil
+        homeKit.disconnect()
         runtime.stop()
         pairing.stop()
         chatPeers.stop()

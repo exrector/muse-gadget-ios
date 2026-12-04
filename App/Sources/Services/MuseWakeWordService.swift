@@ -22,6 +22,7 @@ final class MuseWakeWordService: ObservableObject {
 
     private let engine = AVAudioEngine()
     private let processingQueue = DispatchQueue(label: "MuseWakeWordService.processing", qos: .userInitiated)
+    private let processingQueueKey = DispatchSpecificKey<UInt8>()
     private var runner: OpaquePointer?
     private var converter: AVAudioConverter?
     private var inputFormat: AVAudioFormat?
@@ -45,6 +46,7 @@ final class MuseWakeWordService: ObservableObject {
     private var observers: [NSObjectProtocol] = []
 
     init() {
+        processingQueue.setSpecific(key: processingQueueKey, value: 1)
         let center = NotificationCenter.default
         observers.append(center.addObserver(
             forName: UIApplication.willResignActiveNotification,
@@ -89,11 +91,16 @@ final class MuseWakeWordService: ObservableObject {
         if captureSessionActive {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
-        processingQueue.sync {
-            if let runner {
+        let destroyRunner = { [self] in
+            if let runner = self.runner {
                 ww_runner_destroy(runner)
                 self.runner = nil
             }
+        }
+        if DispatchQueue.getSpecific(key: processingQueueKey) != nil {
+            destroyRunner()
+        } else {
+            processingQueue.sync(execute: destroyRunner)
         }
     }
 
