@@ -146,7 +146,7 @@ Muse can find devices on your Wi-Fi and send them web requests. The [skills in t
 
 ### Apple Home (test feature)
 
-In the test build, open Settings → Apple Home and tap **Connect Apple Home**. iOS presents its own system prompt. Even after iOS grants access, Muse Home commands remain off until you separately enable **Allow Muse Home commands**. Muse can then request a bounded inventory of home, room, device, service, available-characteristic and scene names. HomeKit UUIDs, current values, automations, people and addresses are not shared. A command now finishes only after an actual read or a write plus read-back verification; a dispatch receipt is no longer reported as success. Disconnect access in the Apple Home panel, and change the system permission in iOS Settings.
+In the test build, open Settings → Apple Home (or the **Home (Apple Home)** row under **Permissions**) and tap **Connect Apple Home**. iOS presents its own system prompt. Once connected, **Muse controls home** is enabled and Muse gets full access to your home: rooms, accessories with their values, scenes, and automations. Locks, garage doors, and security systems still ask for on-screen confirmation. A command succeeds only when HomeKit applies the write without error and returns the current state when readable; the menu shows a compact summary rather than a full device catalog. Disconnect access in the Apple Home panel, and change the system permission in iOS Settings.
 
 ## Settings
 
@@ -155,7 +155,7 @@ The gear button opens **Settings**: under the avatar on an iPad, and in the head
 | Setting | What it does |
 |---|---|
 | **Permissions** | Shows what iOS has allowed, with a link to system settings |
-| **Apple Home** (test build) | Requests system access separately and enables Muse commands only after a second explicit switch |
+| **Apple Home** (test build) | Connects system Apple Home access and lets Muse control devices, scenes, and automations; also listed under **Permissions** |
 | **Approved for Muse** | Lists shortcuts and network devices you allowed. Tap **Remove** to withdraw one |
 | **Muse name and avatar** | Asks Muse to update them. They normally arrive by themselves, see [Muse's avatar and name](#muses-avatar-and-name) |
 | **This device** | Battery and free space |

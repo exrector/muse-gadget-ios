@@ -2292,6 +2292,72 @@ private struct PermissionsStep: View {
     }
 }
 
+/// Apple Home is not an AppPermission (it lives in MuseHomeKit), but it belongs in the same list.
+private struct HomeKitPermissionRow: View {
+    @ObservedObject var service: MuseHomeKit
+    let openSettings: () -> Void
+
+    private var state: PermissionState {
+        guard service.connected else { return .notDetermined }
+        if service.authorized { return .granted }
+        return service.loaded ? .denied : .notDetermined
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "house.fill")
+                        .foregroundColor(state == .granted ? MuseTheme.mint : MuseTheme.blue)
+                        .frame(width: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(PalL10n.text("Дом (Apple Home)")).font(.subheadline.weight(.semibold))
+                        Text(PalL10n.text("Muse управляет светом, розетками, климатом, сценами и автоматизациями из приложения «Дом»."))
+                            .font(.caption).foregroundColor(MuseTheme.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                Button(state.buttonTitle) {
+                    switch state {
+                    case .notDetermined: service.connect()
+                    case .denied: openSettings()
+                    default: break
+                    }
+                }
+                .font(.caption.weight(.bold))
+                .buttonStyle(.bordered)
+                .tint(state == .granted ? MuseTheme.mint : MuseTheme.blue)
+                .disabled(state == .granted)
+            }
+            if service.connected {
+                VStack(alignment: .leading, spacing: 8) {
+                    if service.authorized {
+                        Toggle(PalL10n.text("Muse управляет домом"), isOn: Binding(
+                            get: { service.remoteAllowed }, set: { service.setRemoteAllowed($0) }
+                        ))
+                        .font(.subheadline.weight(.medium))
+                        .tint(MuseTheme.accent)
+                        Text(service.loaded
+                            ? PalL10n.format("homekit.summary_format", service.roomCount, service.accessoryCount, service.scenes.count, service.automationCount)
+                            : PalL10n.text("Загружаю дом…"))
+                            .font(.caption)
+                            .foregroundColor(MuseTheme.secondary)
+                    } else if service.loaded {
+                        Text(PalL10n.text("Нет доступа к Apple Home. Разрешите «Дом» для приложения в настройках iOS."))
+                            .font(.caption)
+                            .foregroundColor(MuseTheme.secondary)
+                    }
+                    Button(PalL10n.text("Отключить Apple Home"), role: .destructive) { service.disconnect() }
+                        .font(.caption.weight(.semibold))
+                }
+                .padding(.leading, 42)
+            }
+        }
+        .padding(.vertical, 9)
+        .onAppear { if service.connected { service.refresh() } }
+    }
+}
+
 private struct PermissionRow: View {
     let permission: AppPermission
     let state: PermissionState
@@ -4092,6 +4158,7 @@ private struct CognitiveLabsLockup: View {
 private struct MuseSettingsView: View {
     @ObservedObject var model: MuseAppModel
     @ObservedObject var diagnostics: MuseDiagnostics
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showForgetConfirmation = false
     @State private var showResetConfirmation = false
     @State private var showClearHistoryConfirmation = false
@@ -4248,11 +4315,6 @@ private struct MuseSettingsView: View {
                 }
                 .museCard()
 
-                if MuseHomeKit.enabled {
-                    MuseHomeKitPanel(service: model.environment.homeKit)
-                        .museCard()
-                }
-
                 VStack(alignment: .leading, spacing: 13) {
                     SettingsSectionLabel(title: "РАЗРЕШЕНИЯ")
                     ForEach(AppPermission.allCases, id: \.self) { permission in
@@ -4265,6 +4327,10 @@ private struct MuseSettingsView: View {
                             Divider().overlay(MuseTheme.stroke)
                         }
                     }
+                    if MuseHomeKit.enabled {
+                        Divider().overlay(MuseTheme.stroke)
+                        HomeKitPermissionRow(service: model.environment.homeKit) { model.openSystemSettings() }
+                    }
                     Button("Открыть системные настройки") {
                         model.openSystemSettings()
                     }
@@ -4275,19 +4341,38 @@ private struct MuseSettingsView: View {
 
                 VStack(alignment: .leading, spacing: 14) {
                     SettingsSectionLabel(title: "ПОВЕДЕНИЕ И СИНХРОНИЗАЦИЯ")
-                    SettingsSliderRow(
-                        title: "Яркость экрана",
-                        detail: "Muse тоже может её менять, здесь видно текущее значение",
-                        value: Binding(get: { model.screenBrightness }, set: model.setScreenBrightness),
-                        range: 0...1
-                    )
-                    Divider().overlay(MuseTheme.stroke)
-                    SettingsSliderRow(
-                        title: "Громкость речи",
-                        detail: "Для того, что Muse произносит вслух. Кнопки громкости устройства тоже действуют",
-                        value: Binding(get: { model.speechVolume }, set: model.setSpeechVolume),
-                        range: 0...100
-                    )
+                    if horizontalSizeClass == .regular {
+                        HStack(alignment: .top, spacing: 20) {
+                            SettingsSliderRow(
+                                title: "Яркость экрана",
+                                detail: "Muse тоже может её менять, здесь видно текущее значение",
+                                value: Binding(get: { model.screenBrightness }, set: model.setScreenBrightness),
+                                range: 0...1
+                            )
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            SettingsSliderRow(
+                                title: "Громкость речи",
+                                detail: "Для того, что Muse произносит вслух. Кнопки громкости устройства тоже действуют",
+                                value: Binding(get: { model.speechVolume }, set: model.setSpeechVolume),
+                                range: 0...100
+                            )
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    } else {
+                        SettingsSliderRow(
+                            title: "Яркость экрана",
+                            detail: "Muse тоже может её менять, здесь видно текущее значение",
+                            value: Binding(get: { model.screenBrightness }, set: model.setScreenBrightness),
+                            range: 0...1
+                        )
+                        Divider().overlay(MuseTheme.stroke)
+                        SettingsSliderRow(
+                            title: "Громкость речи",
+                            detail: "Для того, что Muse произносит вслух. Кнопки громкости устройства тоже действуют",
+                            value: Binding(get: { model.speechVolume }, set: model.setSpeechVolume),
+                            range: 0...100
+                        )
+                    }
                     Divider().overlay(MuseTheme.stroke)
                     SettingsChoiceRow(
                         title: "Запись голоса",

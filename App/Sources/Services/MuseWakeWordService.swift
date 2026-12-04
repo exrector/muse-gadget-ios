@@ -31,7 +31,7 @@ final class MuseWakeWordService: ObservableObject {
 
     private static let logger = Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "hey-muse")
 
-    private let engine = AVAudioEngine()
+    private var engine = AVAudioEngine()
     private let processingQueue = DispatchQueue(label: "MuseWakeWordService.processing", qos: .userInitiated)
     private let processingQueueKey = DispatchSpecificKey<UInt8>()
     private var runner: OpaquePointer?
@@ -59,6 +59,8 @@ final class MuseWakeWordService: ObservableObject {
     private var diagnosticPeakScore: Float = 0
     private var diagnosticPeakPCM: Int16 = 0
     private var lastDiagnosticAt = Date.distantPast
+    private var retryWorkItem: DispatchWorkItem?
+    private var retryCount = 0
 
     init() {
         processingQueue.setSpecific(key: processingQueueKey, value: 1)
@@ -90,10 +92,22 @@ final class MuseWakeWordService: ObservableObject {
             forName: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance(),
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
             guard let self, self.shouldListen, self.engine.isRunning else { return }
+            let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            let reason = raw.flatMap(AVAudioSession.RouteChangeReason.init(rawValue:))
+            guard reason == .newDeviceAvailable || reason == .oldDeviceUnavailable else { return }
             self.stopCapture()
-            self.refresh()
+            self.scheduleRetry(delay: 0.25, resetCounter: true)
+        })
+        observers.append(center.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let self, note.object as AnyObject? === self.engine, self.shouldListen else { return }
+            self.stopCapture()
+            self.scheduleRetry(delay: 0.25, resetCounter: true)
         })
     }
 
@@ -142,8 +156,15 @@ final class MuseWakeWordService: ObservableObject {
 
     private func refresh() {
         guard shouldListen else {
+            retryWorkItem?.cancel()
+            retryWorkItem = nil
+            retryCount = 0
             stopCapture()
             status = enabled ? PalL10n.text("Hey Muse приостановлен") : PalL10n.text("Hey Muse выключен")
+            if enabled {
+                let reason = "blocked[fg=\(foreground),rt=\(runtimeReady),vc=\(voiceCallsEnabled),call=\(callActive),main=\(mainScreenVisible),int=\(audioInterrupted)]"
+                Self.logger.notice("Hey Muse not listening: \(reason, privacy: .public)")
+            }
             return
         }
         guard !engine.isRunning, !preparingRunner else { return }
@@ -204,6 +225,8 @@ final class MuseWakeWordService: ObservableObject {
                 self.preparingRunner = false
                 guard self.shouldListen else { return }
                 guard ready else {
+                    Self.logger.error("Hey Muse runner not ready (model failed to load)")
+                    self.onDiagnostic?("runner_not_ready")
                     self.status = PalL10n.text("Не удалось загрузить модель Hey Muse")
                     return
                 }
@@ -215,7 +238,7 @@ final class MuseWakeWordService: ObservableObject {
     private func startCapture() {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement, options: [])
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
             try session.setActive(true)
             captureSessionActive = true
             let input = engine.inputNode
@@ -237,12 +260,38 @@ final class MuseWakeWordService: ObservableObject {
             engine.prepare()
             try engine.start()
             isListening = true
+            retryCount = 0
+            retryWorkItem?.cancel()
+            retryWorkItem = nil
             status = PalL10n.text("Hey Muse слушает локально")
+            let info = "listening[sr=\(Int(hardwareFormat.sampleRate)),ch=\(hardwareFormat.channelCount)]"
+            Self.logger.notice("Hey Muse \(info, privacy: .public)")
+            onDiagnostic?(info)
         } catch {
-            Self.logger.error("Audio capture failed: \(String(describing: error), privacy: .public)")
+            let sr = Int(engine.inputNode.inputFormat(forBus: 0).sampleRate)
+            let inputs = AVAudioSession.sharedInstance().currentRoute.inputs.map(\.portType.rawValue).joined(separator: "+")
+            Self.logger.error("Audio capture failed: \(String(describing: error), privacy: .public) sr=\(sr) in=\(inputs, privacy: .public)")
+            onDiagnostic?("capture_error:\(error.localizedDescription)[sr=\(sr),in=\(inputs)]")
             stopCapture()
-            status = PalL10n.text("Не удалось запустить Hey Muse")
+            if shouldListen && retryCount < 6 {
+                let delay = retryCount < 4 ? 0.4 : 1.5
+                scheduleRetry(delay: delay, resetCounter: false)
+            } else {
+                status = PalL10n.text("Не удалось запустить Hey Muse")
+            }
         }
+    }
+
+    private func scheduleRetry(delay: TimeInterval, resetCounter: Bool) {
+        retryWorkItem?.cancel()
+        if resetCounter { retryCount = 0 }
+        retryCount += 1
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.shouldListen else { return }
+            self.refresh()
+        }
+        retryWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func process(_ input: AVAudioPCMBuffer) {
@@ -327,6 +376,7 @@ final class MuseWakeWordService: ObservableObject {
         if engine.isRunning {
             engine.stop()
         }
+        engine = AVAudioEngine()
         converter = nil
         inputFormat = nil
         if captureSessionActive {
