@@ -3,5 +3,5 @@
 "NSCameraUsageDescription" = "El acceso a la cámara te permite enviar una foto, y permite que tu Muse emparejado haga una foto mientras esta app está abierta en pantalla.";
 "NSLocalNetworkUsageDescription" = "El acceso a la red local permite a este dispositivo detectar gadgets de Muse y servicios cercanos, y comunicarse con ellos.";
 "NSLocationWhenInUseUsageDescription" = "La ubicación identifica la red Wi-Fi actual durante el emparejamiento, y permite que tu Muse emparejado lea la ubicación de este dispositivo mientras esta app está abierta en pantalla.";
-"NSMicrophoneUsageDescription" = "El acceso al micrófono te permite grabar un mensaje de voz, y permite que tu Muse emparejado grabe una muestra corta mientras esta app está abierta en pantalla.";
+"NSMicrophoneUsageDescription" = "El micrófono permite grabar mensajes y llamadas de voz. Si activas Hey Muse, la app analiza el audio localmente para detectar la frase mientras está en primer plano; no se envía audio a Muse antes de detectarla.";
 "NSMotionUsageDescription" = "El acceso a los sensores de movimiento permite que tu Muse emparejado lea una muestra corta de los sensores de movimiento de este dispositivo mientras esta app está abierta en pantalla.";

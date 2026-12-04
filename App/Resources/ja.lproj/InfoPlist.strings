@@ -3,5 +3,5 @@
 "NSCameraUsageDescription" = "カメラへのアクセスにより、写真を送信したり、ペアリング済みのMuseがこのアプリを開いている間に写真を撮ったりできるようになります。";
 "NSLocalNetworkUsageDescription" = "ローカルネットワークへのアクセスにより、このデバイスはMuseガジェットや付近のコンパニオンサービスを検出して通信できます。";
 "NSLocationWhenInUseUsageDescription" = "位置情報はペアリング時に現在のWi-Fiネットワークを特定し、ペアリング済みのMuseがこのアプリを開いている間にこのデバイスの位置情報を読み取ることを可能にします。";
-"NSMicrophoneUsageDescription" = "マイクへのアクセスにより、音声メッセージを録音したり、ペアリング済みのMuseがこのアプリを開いている間に短いサンプルを録音したりできるようになります。";
+"NSMicrophoneUsageDescription" = "マイクは音声メッセージと通話に使用します。Hey Museを有効にすると、アプリが前面にある間、起動フレーズをローカルで解析します。検出前に音声がMuseへ送信されることはありません。";
 "NSMotionUsageDescription" = "モーションへのアクセスにより、ペアリング済みのMuseがこのアプリを開いている間にこのデバイスのモーションセンサーの短いサンプルを読み取ることができます。";

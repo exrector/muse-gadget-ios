@@ -5,6 +5,34 @@ import XCTest
 
 final class MuseGadgetLegacyTests: XCTestCase {
 
+    func testHeyMuseRequiresOptInForegroundReadyRuntimeAndIdleCallState() {
+        func listens(
+            enabled: Bool = true,
+            foreground: Bool = true,
+            runtimeReady: Bool = true,
+            voiceCallsEnabled: Bool = true,
+            callActive: Bool = false,
+            audioInterrupted: Bool = false
+        ) -> Bool {
+            MuseWakeWordPolicy.shouldListen(
+                enabled: enabled,
+                foreground: foreground,
+                runtimeReady: runtimeReady,
+                voiceCallsEnabled: voiceCallsEnabled,
+                callActive: callActive,
+                audioInterrupted: audioInterrupted
+            )
+        }
+
+        XCTAssertTrue(listens())
+        XCTAssertFalse(listens(enabled: false))
+        XCTAssertFalse(listens(foreground: false))
+        XCTAssertFalse(listens(runtimeReady: false))
+        XCTAssertFalse(listens(voiceCallsEnabled: false))
+        XCTAssertFalse(listens(callActive: true))
+        XCTAssertFalse(listens(audioInterrupted: true))
+    }
+
     func testHomeKitLocalNameMatching() {
         XCTAssertTrue(MuseHomeMatch.matches("КУХНЯ", names: ["Кухня"]))
         XCTAssertTrue(MuseHomeMatch.matches("Kitchen", names: ["Main Kitchen"]))
