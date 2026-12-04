@@ -1373,9 +1373,15 @@ final class MuseAppModel: ObservableObject {
                 chatItems.append(item)
                 environment.diagnostics.record("presentation", detail: late ? "late" : "current")
             case .replyQuestion(let question):
+                let key = optionKey(question)
+                if question.hasSelection {
+                    if consumedOptionKeys.count < 1024 { consumedOptionKeys.insert(key) }
+                    if experimentalReplyQuestion.map({ optionKey($0) }) == key { clearExperimentalOptions() }
+                    break
+                }
                 guard Self.experimentalOptionsEnabled, question.chatID == activeChatSessionID,
                       consumedOptionKeys.count < 1024,
-                      !consumedOptionKeys.contains(optionKey(question)) else { break }
+                      !consumedOptionKeys.contains(key) else { break }
                 experimentalReplyQuestion = question
                 experimentalOptionGate = MuseReplySelectionGate(question: question)
             case .otherMessage:

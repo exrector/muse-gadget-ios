@@ -80,6 +80,78 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertTrue(foreign.isEmpty)
     }
 
+    func testReplyOptionStateUpdatesLockTheMatchingSideChatQuestion() throws {
+        let timeline = MuseChatTimeline()
+        timeline.expectRequest()
+        _ = timeline.acknowledge(["result": ["message_id": "user", "session_id": "side"]])
+        let message = [
+            "type": "event", "event": "message.assistant",
+            "payload": [
+                "message_id": "assistant", "reply_to_message_id": "user",
+                "session_id": "side", "role": "assistant", "display_text": "Choose",
+                "widgets": [[
+                    "kind": "option", "id": "w1", "data": ["options": ["A", "B"]],
+                    "state": ["version": 1, "data": [:]]
+                ]]
+            ]
+        ] as [String: Any]
+        let initial = try XCTUnwrap(timeline.feed(message).compactMap { update -> MuseReplyQuestion? in
+            if case .replyQuestion(let question) = update { return question }
+            return nil
+        }.first)
+        XCTAssertEqual(initial.baseVersion, 1)
+        XCTAssertFalse(initial.hasSelection)
+
+        let update = timeline.feed([
+            "type": "event", "event": "widget.state_updated",
+            "payload": [
+                "session_id": "side", "host_message_id": "assistant", "widget_id": "w1",
+                "state": ["version": 2, "data": ["selectedText": "B"]]
+            ]
+        ])
+        let selected = try XCTUnwrap(update.compactMap { item -> MuseReplyQuestion? in
+            if case .replyQuestion(let question) = item { return question }
+            return nil
+        }.first)
+        XCTAssertTrue(selected.hasSelection)
+        XCTAssertEqual(selected.selectedText, "B")
+        XCTAssertEqual(selected.baseVersion, 2)
+
+        let repeated = timeline.feed(message).compactMap { item -> MuseReplyQuestion? in
+            if case .replyQuestion(let question) = item { return question }
+            return nil
+        }.first
+        XCTAssertTrue(repeated?.hasSelection == true)
+        XCTAssertTrue(timeline.feed([
+            "type": "event", "event": "widget.state_updated",
+            "payload": [
+                "session_id": "other", "host_message_id": "assistant", "widget_id": "w1",
+                "state": ["version": 3, "data": ["selectedText": "A"]]
+            ]
+        ]).isEmpty)
+    }
+
+    func testReplyOptionSelectionIncludesStateMutationAndCannotBeRepeated() throws {
+        let question = try MuseReplyQuestion(
+            chatID: "side",
+            messageID: "question",
+            widget: [
+                "kind": "option", "id": "widget",
+                "data": ["options": ["Red", "Green"]],
+                "state": ["version": 7, "data": [:]]
+            ],
+            fallbackTitle: "Pick"
+        )
+        var gate = MuseReplySelectionGate(question: question)
+        let selection = try gate.select(index: 1, chatID: "side")
+        XCTAssertEqual(selection.label, "Green")
+        XCTAssertEqual(selection.messageOrigin["option_index"] as? Int, 1)
+        XCTAssertEqual(selection.messageOrigin["message_id"] as? String, "question")
+        XCTAssertEqual(selection.stateMutation?["base_version"] as? Int, 7)
+        XCTAssertEqual(selection.stateMutation?["state"] as? [String: String], ["selectedText": "Green"])
+        XCTAssertThrowsError(try gate.select(index: 1, chatID: "side"))
+    }
+
     func testIdentityConventionsMatchMuseApps() {
         let identity = DeviceIdentity(mac: "02:11:22:aa:bb:cc")
         XCTAssertEqual(identity.suffix, "aabbcc")
