@@ -2014,7 +2014,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
             "location.current", "motion.snapshot", "voice.record"
         ]
         XCTAssertTrue(legacyCommandNames.isSubset(of: names))
-        XCTAssertTrue(["haptics.play", "motion.sample"].allSatisfy(names.contains))
+        XCTAssertTrue(["haptics.play", "motion.sample", "motion.steps"].allSatisfy(names.contains))
     }
 
     func testMotionSampleBoundsAndDefaults() throws {
@@ -2037,11 +2037,23 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertNil(MuseHapticPlayRequest(["pattern": "tap", "intensity": 1.1]))
     }
 
+    func testStepSampleBoundsAndDefaults() {
+        XCTAssertEqual(MuseStepSampleRequest([:]), MuseStepSampleRequest(["duration_seconds": 5]))
+        XCTAssertNotNil(MuseStepSampleRequest(["duration_seconds": 1]))
+        XCTAssertNotNil(MuseStepSampleRequest(["duration_seconds": 10]))
+        XCTAssertNil(MuseStepSampleRequest(["duration_seconds": 0]))
+        XCTAssertNil(MuseStepSampleRequest(["duration_seconds": 11]))
+        XCTAssertNil(MuseStepSampleRequest(["duration_seconds": 1.5]))
+        XCTAssertNil(MuseStepSampleRequest(["duration_seconds": true]))
+        XCTAssertNil(MuseStepSampleRequest(["duration_seconds": Double.greatestFiniteMagnitude]))
+    }
+
     func testStructuredCapabilitiesDescribeOnlyAvailableHardware() throws {
         let ipad = MuseDeviceCapabilities.make(
             modelName: "iPad (6th generation)",
             screen: CGSize(width: 768, height: 1024),
-            motionAvailable: true, hapticAvailable: false, patternHapticsAvailable: false
+            motionAvailable: true, stepAvailable: false,
+            hapticAvailable: false, patternHapticsAvailable: false
         )
         let ipadDevices = try XCTUnwrap(ipad["devices"] as? [[String: Any]])
         XCTAssertEqual(Set(ipadDevices.compactMap { $0["name"] as? String }), ["accel", "gyro"])
@@ -2049,11 +2061,13 @@ final class MuseGadgetLegacyTests: XCTestCase {
         let iphone = MuseDeviceCapabilities.make(
             modelName: "iPhone",
             screen: CGSize(width: 393, height: 852),
-            motionAvailable: false, hapticAvailable: true, patternHapticsAvailable: false
+            motionAvailable: false, stepAvailable: true,
+            hapticAvailable: true, patternHapticsAvailable: false
         )
         let iphoneDevices = try XCTUnwrap(iphone["devices"] as? [[String: Any]])
-        XCTAssertEqual(iphoneDevices.compactMap { $0["name"] as? String }, ["vibration"])
-        let actions = try XCTUnwrap(iphoneDevices.first?["actions"] as? [[String: Any]])
+        XCTAssertEqual(iphoneDevices.compactMap { $0["name"] as? String }, ["steps", "vibration"])
+        let vibration = try XCTUnwrap(iphoneDevices.first { ($0["name"] as? String) == "vibration" })
+        let actions = try XCTUnwrap(vibration["actions"] as? [[String: Any]])
         XCTAssertEqual(actions.compactMap { $0["name"] as? String }, ["impact"])
         XCTAssertTrue(JSONSerialization.isValidJSONObject(ipad))
         XCTAssertTrue(JSONSerialization.isValidJSONObject(iphone))

@@ -18,6 +18,7 @@ final class NativeCommandServices {
     private let haptics = NativeHapticService()
     private let location = NativeLocationService()
     private let motion = NativeMotionService()
+    private let pedometer = NativePedometerService()
     private let camera = NativeCameraService()
     private let recorder: NativeVoiceRecorderService
 
@@ -209,12 +210,21 @@ final class NativeCommandServices {
         }
     }
 
+    func motionSteps(_ request: MuseStepSampleRequest, completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            guard Self.requireForeground(completion),
+                  self.requirePermission(.motion, completion: completion) else { return }
+            self.pedometer.sample(request, completion: completion)
+        }
+    }
+
     func deviceCapabilities() -> [String: Any] {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         return MuseDeviceCapabilities.make(
             modelName: MuseDeviceDescription.modelName(machine: Self.modelIdentifier(), isPad: isPad),
             screen: UIScreen.main.bounds.size,
             motionAvailable: motion.isAvailable,
+            stepAvailable: pedometer.isAvailable,
             hapticAvailable: MuseHapticRoute.current != .unavailable,
             patternHapticsAvailable: CHHapticEngine.capabilitiesForHardware().supportsHaptics
         )
@@ -625,6 +635,24 @@ struct MuseMotionSampleRequest: Equatable {
     }
 }
 
+struct MuseStepSampleRequest: Equatable {
+    let durationSeconds: Int
+
+    init?(_ arguments: [String: Any]) {
+        guard let duration = Self.integer(arguments["duration_seconds"], default: 5) else { return nil }
+        durationSeconds = duration
+    }
+
+    private static func integer(_ raw: Any?, default fallback: Int) -> Int? {
+        guard let raw else { return fallback }
+        guard let number = raw as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let value = number.doubleValue
+        guard value.isFinite, value.rounded() == value, value >= 1, value <= 10 else { return nil }
+        return Int(value)
+    }
+}
+
 enum MuseVoiceRecordingFailure: String {
     case audioSession = "audio_session"
     case recorderSetup = "recorder_setup"
@@ -921,6 +949,71 @@ private final class NativeMotionService {
         guard let gate else { return }
         manager.stopDeviceMotionUpdates()
         timeout?.cancel()
+        timeout = nil
+        self.gate = nil
+        gate.finish(result)
+    }
+}
+
+private final class NativePedometerService {
+    private let pedometer = CMPedometer()
+    private var gate: NativeCompletionGate?
+    private var queryWork: DispatchWorkItem?
+    private var timeout: DispatchWorkItem?
+
+    var isAvailable: Bool { CMPedometer.isStepCountingAvailable() }
+
+    func sample(_ request: MuseStepSampleRequest, completion: @escaping (CommandResult) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard gate == nil else {
+            NativeCommandServices.deliver(.failure("busy"), to: completion)
+            return
+        }
+        guard isAvailable else {
+            NativeCommandServices.deliver(.failure("unavailable"), to: completion)
+            return
+        }
+
+        gate = NativeCompletionGate(completion)
+        let start = Date()
+        let end = start.addingTimeInterval(TimeInterval(request.durationSeconds))
+        let query = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pedometer.queryPedometerData(from: start, to: end) { [weak self] data, error in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if error != nil {
+                        self.finish(.failure("steps_failed"))
+                        return
+                    }
+                    guard let data else {
+                        self.finish(.failure("steps_unavailable"))
+                        return
+                    }
+                    var value: [String: Any] = [
+                        "duration_seconds": request.durationSeconds,
+                        "steps": data.numberOfSteps.intValue
+                    ]
+                    if let distance = data.distance { value["distance_m"] = distance.doubleValue }
+                    if let floors = data.floorsAscended { value["floors_ascended"] = floors.intValue }
+                    if let floors = data.floorsDescended { value["floors_descended"] = floors.intValue }
+                    self.finish(CommandResult(success: true, value: value))
+                }
+            }
+        }
+        queryWork = query
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(request.durationSeconds), execute: query)
+
+        let timeout = DispatchWorkItem { [weak self] in self?.finish(.failure("timeout")) }
+        self.timeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(request.durationSeconds + 5), execute: timeout)
+    }
+
+    private func finish(_ result: CommandResult) {
+        guard let gate else { return }
+        queryWork?.cancel()
+        timeout?.cancel()
+        queryWork = nil
         timeout = nil
         self.gate = nil
         gate.finish(result)

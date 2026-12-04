@@ -98,7 +98,7 @@ Ask Muse in the chat, or from your main phone. If you have several gadgets, say 
 | Screen brightness | Changes the brightness |
 | Take a photo | The rear camera takes a small photo |
 | Where is it | Reports its location |
-| Motion | Reports a single reading from the motion sensors |
+| Motion | Reports one reading, a short bounded series, or steps counted during a new 1–10 second foreground interval |
 | Battery and system version | Reports device health |
 | Run a shortcut | Runs an Apple Shortcut by name |
 | Find devices on my network | Lists devices that announce themselves on your Wi-Fi |
