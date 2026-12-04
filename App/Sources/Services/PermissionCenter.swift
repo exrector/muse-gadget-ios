@@ -48,13 +48,15 @@ final class PermissionCenter: NSObject {
     private var localNetworkTimeout: DispatchWorkItem?
     private var localNetworkBrowserReady = false
     private var localNetworkServicePublished = false
+    private var localNetworkTimedOut = false
     private var localNetworkState: PermissionState
     private var motionManager: CMMotionActivityManager?
 
     override init() {
-        // iOS has no public API that returns the Local Network privacy state. Never restore a
-        // previous answer as current truth: the user can change it in Settings at any time.
-        localNetworkState = .notDetermined
+        // iOS has no public API that returns the Local Network privacy state, so the last real
+        // probe result is remembered. Tapping the row probes again (no prompt once decided).
+        let saved = UserDefaults.standard.string(forKey: Self.localNetworkKey)
+        localNetworkState = saved.flatMap(PermissionState.init(rawValue:)) ?? .notDetermined
         super.init()
     }
 
@@ -184,14 +186,22 @@ final class PermissionCenter: NSObject {
         service.publish()
 
         let timeout = DispatchWorkItem { [weak self] in
+            self?.localNetworkTimedOut = true
             self?.finishLocalNetworkRequest(.denied)
         }
         localNetworkTimeout = timeout
         DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: timeout)
     }
 
+    static let localNetworkKey = "MuseGadgetLegacy.localNetworkPermission"
+
     private func finishLocalNetworkRequest(_ state: PermissionState) {
-        localNetworkState = state
+        // A timed-out probe must not erase an earlier confirmed grant.
+        if !(state == .denied && localNetworkState == .granted && localNetworkTimedOut) {
+            localNetworkState = state
+            UserDefaults.standard.set(state.rawValue, forKey: Self.localNetworkKey)
+        }
+        localNetworkTimedOut = false
         let completion = localNetworkCompletion
         localNetworkCompletion = nil
         localNetworkTimeout?.cancel()

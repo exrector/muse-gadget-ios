@@ -48,6 +48,67 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(event, WW_EVENT_NONE)
     }
 
+    #if !targetEnvironment(simulator)
+    func testHeyMuseServiceCapturesAndFeedsAudioOnDevice() throws {
+        try XCTSkipUnless(
+            AVAudioSession.sharedInstance().recordPermission == .granted,
+            "Requires granted microphone permission on device"
+        )
+        let service = MuseWakeWordService()
+        var diagnostics: [String] = []
+        let gotDiagnostic = expectation(description: "WakeWord service starts listening")
+        var fulfilled = false
+        service.onDiagnostic = { detail in
+            diagnostics.append(detail)
+            if !fulfilled && (detail.hasPrefix("listening[") || detail.hasPrefix("capture_error:") || detail == "runner_not_ready") {
+                fulfilled = true
+                gotDiagnostic.fulfill()
+            }
+        }
+        service.configure(
+            enabled: true,
+            runtimeReady: true,
+            voiceCallsEnabled: true,
+            callActive: false,
+            mainScreenVisible: true
+        )
+        wait(for: [gotDiagnostic], timeout: 5.0)
+        XCTAssertTrue(service.isListening, "status=\(service.status) diagnostics=\(diagnostics)")
+
+        let gotPCM = expectation(description: "Audio tap feeds PCM to runner")
+        var gotPCMDiagnostic = false
+        service.onDiagnostic = { detail in
+            diagnostics.append(detail)
+            if !gotPCMDiagnostic && detail.hasPrefix("pcm_peak=") {
+                gotPCMDiagnostic = true
+                gotPCM.fulfill()
+            }
+        }
+        wait(for: [gotPCM], timeout: 7.0)
+        service.configure(enabled: false, runtimeReady: false, voiceCallsEnabled: false, callActive: false, mainScreenVisible: true)
+
+        let restarted = expectation(description: "WakeWord service restarts after stop")
+        var restartedFulfilled = false
+        service.onDiagnostic = { detail in
+            diagnostics.append(detail)
+            if !restartedFulfilled && detail.hasPrefix("listening[") {
+                restartedFulfilled = true
+                restarted.fulfill()
+            }
+        }
+        service.configure(
+            enabled: true,
+            runtimeReady: true,
+            voiceCallsEnabled: true,
+            callActive: false,
+            mainScreenVisible: true
+        )
+        wait(for: [restarted], timeout: 5.0)
+        XCTAssertTrue(service.isListening, "restart failed: status=\(service.status) diagnostics=\(diagnostics)")
+        service.configure(enabled: false, runtimeReady: false, voiceCallsEnabled: false, callActive: false, mainScreenVisible: true)
+    }
+    #endif
+
     func testNewIdentityUsesGadgetPrefixAndLegacyIdentityKeepsHomelinkPrefix() throws {
         let suite = "DeviceIdentityTests-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -434,7 +495,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(MuseDiagnostics.label(MuseRuntimeState.registered), "registered")
     }
 
-    func testLocalNetworkPermissionNeverRestoresAStaleGrantedFlag() {
+    func testLocalNetworkPermissionIsRemembered() {
         let key = "MuseGadgetLegacy.localNetworkPermission"
         let previous = UserDefaults.standard.object(forKey: key)
         defer {
@@ -443,7 +504,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
         }
         UserDefaults.standard.set(PermissionState.granted.rawValue, forKey: key)
 
-        XCTAssertEqual(PermissionCenter().status(for: .localNetwork), .notDetermined)
+        XCTAssertEqual(PermissionCenter().status(for: .localNetwork), .granted)
     }
 
     func testDiagnosticsFailureDetailsUseOnlyKnownCodes() {

@@ -433,3 +433,15 @@
 "Hey Muse включён, но сейчас не слушает" = "Hey Muse está activado, pero ahora no escucha";
 "HomeKit находит дома, комнаты, устройства и сцены автоматически. После включения команд их названия и доступные функции передаются Muse, но значения, идентификаторы и автоматизации остаются на устройстве." = "HomeKit encuentra automáticamente hogares, habitaciones, dispositivos y escenas. Al activar los comandos, Muse recibe sus nombres y funciones disponibles, mientras que los valores, identificadores y automatizaciones permanecen en el dispositivo.";
 "Muse сможет запросить список разрешённых названий и получит окончательный результат каждой команды, включая ошибку или подтверждение изменения." = "Muse puede solicitar los nombres permitidos y recibe el resultado final de cada comando, incluido un error o un cambio verificado.";
+"Дом (Apple Home)" = "Casa (Apple Home)";
+"Muse управляет светом, розетками, климатом, сценами и автоматизациями из приложения «Дом»." = "Muse controla luces, enchufes, climatización, escenas y automatizaciones desde la app Casa.";
+"Подключите Apple Home, и Muse сможет управлять домом: светом, розетками, климатом, сценами и автоматизациями." = "Conecta Apple Home para que Muse pueda controlar tu hogar: luces, enchufes, climatización, escenas y automatizaciones.";
+"Нет доступа к Apple Home. Разрешите «Дом» для приложения в настройках iOS." = "Sin acceso a Apple Home. Permite el acceso a Casa en Ajustes de iOS.";
+"Muse управляет домом" = "Muse controla el hogar";
+"homekit.summary_format" = "%d habitaciones · %d dispositivos · %d escenas · %d automatizaciones";
+"Загружаю дом…" = "Cargando hogar…";
+"Apple Home: выполняю команду…" = "Apple Home: ejecutando comando…";
+"Apple Home: готово" = "Apple Home: listo";
+"Apple Home: команда не выполнена" = "Apple Home: comando fallido";
+"Apple Home: сцена запущена" = "Apple Home: escena iniciada";
+"Apple Home: сцена не запущена" = "Apple Home: escena fallida";
