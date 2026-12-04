@@ -71,6 +71,7 @@ A screen, speaker, microphone, camera and set of sensors next to the owner, with
 - `display.set_avatar`, `display.set_name` and `display.play_avatar` set Muse's own face and name on this gadget. Change them only when the owner asks.
 - `audio.speak` uses the device's speaker. `voice.record` records about two seconds from its microphone, only while the app is on screen.
 - `motion.snapshot` returns one motion reading. `motion.sample` adds a bounded series without changing the snapshot command.
+- `motion.steps` counts steps only during a short requested foreground interval on supported devices; it does not read the day's history.
 - `haptics.impact` remains the broadly compatible one-shot vibration. On supported iPhones, `haptics.play` adds named patterns.
 - `shortcuts.run` runs an Apple Shortcut by its exact name. The first time a name is used the owner must tap Allow on the device; until then it fails. `shortcuts.list` returns only names already allowed: iOS does not let apps see the owner's shortcuts.
 - `lan.discover` lists devices that announce themselves on the local network. `lan.request` sends one HTTP or HTTPS request, only to private IPv4 addresses and `.local` names, and the first request to each device needs the owner's tap. WebSocket, MQTT, UDP and raw sockets are not available.
@@ -94,6 +95,7 @@ enum MuseDeviceCapabilities {
         modelName: String,
         screen: CGSize,
         motionAvailable: Bool,
+        stepAvailable: Bool,
         hapticAvailable: Bool,
         patternHapticsAvailable: Bool
     ) -> [String: Any] {
@@ -120,6 +122,16 @@ enum MuseDeviceCapabilities {
                     ["name": "z", "unit": "rad/s"]
                 ],
                 "rate": 30,
+                "actions": [],
+                "events": []
+            ])
+        }
+        if stepAvailable {
+            devices.append([
+                "name": "steps",
+                "desc": "Steps counted during a short foreground sample",
+                "fields": [["name": "steps", "unit": "count", "min": 0]],
+                "rate": 1,
                 "actions": [],
                 "events": []
             ])
@@ -561,6 +573,21 @@ final class IOSCommandRegistry {
                 completion(CommandResult(success: false, value: ["error": "invalid_motion_sample"])); return
             }
             nativeServices.motionSample(request, completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "motion.steps",
+            summary: "Count steps during a short foreground interval on supported devices; does not read earlier step history.",
+            parameters: [:],
+            optional: [
+                "duration_seconds": ["type": "integer", "description": "Foreground sampling interval from 1 to 10 seconds. Default 5."]
+            ],
+            timeoutMS: 20_000
+        )) { arguments, completion in
+            guard let request = MuseStepSampleRequest(arguments) else {
+                completion(CommandResult(success: false, value: ["error": "invalid_step_sample"])); return
+            }
+            nativeServices.motionSteps(request, completion: completion)
         }
 
         registry.register(CommandDefinition(

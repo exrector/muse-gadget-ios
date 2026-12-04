@@ -169,6 +169,12 @@ Takes no parameters. Returns `played` and `method`:
 
 iOS can ignore the system vibration depending on the device's vibration settings, so `played: true` means the request was made. iPads and iPods fail with `haptics_unavailable`.
 
+### `haptics.play`
+
+Adds named Core Haptics patterns without changing `haptics.impact`. Supported patterns are `tap`, `double`, `success`, `warning` and `long`; optional `intensity` is 0.1 to 1.0 and defaults to 0.7.
+
+Returns `played`, `method` (`core_haptics`), `pattern` and `intensity`. Devices without Core Haptics fail with `haptics_unavailable`; use `haptics.impact` when one compatible vibration is sufficient.
+
 ## Audio
 
 ### `audio.speak`
@@ -216,6 +222,14 @@ Returns `latitude`, `longitude`, `horizontal_accuracy_m` and `timestamp`, plus `
 Takes one motion reading. Takes no parameters. Needs the motion permission.
 
 Returns `timestamp_s`, `gravity`, `user_acceleration`, `rotation_rate` and `attitude`. Errors: `unavailable`, `busy`, `motion_failed`, `timeout`.
+
+### `motion.sample`
+
+Adds a bounded series without changing `motion.snapshot`. Optional `rate_hz` is 1 to 30 (default 10), and `duration_ms` is 100 to 2000 (default 1000). At most 60 readings are returned. Each reading contains `timestamp_s`, `gravity`, `user_acceleration` and `rotation_rate`.
+
+### `motion.steps`
+
+Counts only steps taken during a new foreground interval; it does not read the day's earlier history. Optional `duration_seconds` is 1 to 10 and defaults to 5. Returns `steps` and `duration_seconds`, plus distance and floors when iOS supplies them. Unsupported devices return `unavailable`.
 
 ## Apple Shortcuts
 
