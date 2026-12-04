@@ -75,6 +75,7 @@ A screen, speaker, microphone, camera and set of sensors next to the owner, with
 - `haptics.impact` remains the broadly compatible one-shot vibration. On supported iPhones, `haptics.play` adds named patterns.
 - `shortcuts.run` runs an Apple Shortcut by its exact name. The first time a name is used the owner must tap Allow on the device; until then it fails. `shortcuts.list` returns only names already allowed: iOS does not let apps see the owner's shortcuts.
 - `lan.discover` lists devices that announce themselves on the local network. `lan.request` sends one HTTP or HTTPS request, only to private IPv4 addresses and `.local` names, and the first request to each device needs the owner's tap. WebSocket, MQTT, UDP and raw sockets are not available.
+- When Apple Home commands are listed, call `home.inventory` before using names you do not already know. It returns only the names and available functions the owner allowed. `home.control`, `home.read`, and `home.scene` return their final HomeKit result; a failed result must never be described as completed.
 
 ## Hardware differences
 

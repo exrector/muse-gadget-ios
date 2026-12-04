@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Pal Again</string>
+	<string>$(PAL_DISPLAY_NAME)</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -22,10 +22,10 @@
 	<array>
 		<dict>
 			<key>CFBundleURLName</key>
-			<string>com.exrector.MuseGadgetLegacy</string>
+			<string>$(PAL_URL_NAME)</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>musegadget</string>
+				<string>$(PAL_URL_SCHEME)</string>
 			</array>
 		</dict>
 	</array>
@@ -44,6 +44,7 @@
 	<string>Bluetooth is used only while pairing this device as a Muse community gadget.</string>
 	<key>NSBonjourServices</key>
 	<array>
+		<string>_pal-local-permission._tcp</string>
 		<string>_muse-gadget._tcp</string>
 		<string>_airplay._tcp</string>
 		<string>_display._tcp</string>

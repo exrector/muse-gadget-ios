@@ -116,7 +116,7 @@ final class MuseDiagnostics: NSObject, ObservableObject {
         "permission_request", "permission_result", "command_finish", "chat_send",
         "photo_send", "document_send", "voice_record_start", "voice_record_finish",
         "voice_send", "request_finish", "call", "history_sync", "reply_detached",
-        "late", "late_reply", "presentation", "chat_pruned"
+        "late", "late_reply", "presentation", "chat_pruned", "wake_word"
     ]
     /// A call notes its microphone every 5 s, so 100 steps covered barely a minute of one.
     private static let maxBreadcrumbs = 400

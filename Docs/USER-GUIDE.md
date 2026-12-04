@@ -2,7 +2,7 @@
 
 Muse Gadget turns an iPhone or iPad you no longer use every day into a gadget for your Muse: a screen, microphone, speaker, camera and set of sensors that Muse can use, plus a chat you can type or talk into.
 
-Pal Again follows the language and Light/Dark appearance selected in iOS. English and Russian are included; you can override the language for Pal Again in iOS Settings without changing the language of the whole device. [Руководство на русском](USER-GUIDE.ru.md).
+Pal Again follows the language and Light/Dark appearance selected in iOS. English, Russian, Spanish, Japanese and Simplified Chinese are included; you can override the language for Pal Again in iOS Settings without changing the language of the whole device. [Руководство на русском](USER-GUIDE.ru.md).
 
 Install it from the [App Store](https://apps.apple.com/us/app/pal-again/id6830354776), from the [TestFlight beta](https://testflight.apple.com/join/jWYJWgHz), or [build it yourself](BUILDING.md) with a Mac. This guide describes version 2.0, which is tested through its own [TestFlight link](https://testflight.apple.com/join/C3nYXZ7W) and replaces Pal Again 1.x on the device. What is new in 2.0 is marked as such.
 
@@ -20,8 +20,8 @@ Setup is five steps, and the app walks you through them.
 
 1. **Welcome.** Tap through the introduction.
 2. **Add your token.** Open **Get a key at gadgets.muse.ai**, copy your token, come back and tap **Paste from Clipboard**. The app stores the token in the iOS Keychain and clears it from the clipboard.
-3. **Permissions.** Tap each one and answer the system prompt. Bluetooth and local network are needed for pairing. The others enable the matching features, and you can leave them for later.
-4. **Wi-Fi.** The app fills in your network name when iOS allows it. Otherwise, type the name. It never asks for or stores your Wi-Fi password here. Tap **Save and continue to pairing**.
+3. **Permissions.** Tap each one and answer the system prompt. Bluetooth and Local Network are needed for pairing. Without Local Network, local commands, device discovery, and direct Wi-Fi sync do not work. After the request the app shows **Allowed** or **Denied**; iOS provides no direct status API, so the app uses a Bonjour probe. The others enable the matching features, and you can leave them for later.
+4. **Wi-Fi.** The Wi-Fi name does not depend on Local Network permission. After Location is allowed, the app fills in the current network name when the build has the system Access Wi-Fi Information capability. If iOS still does not return it, type the name. It never asks for or stores your Wi-Fi password here. Tap **Save and continue to pairing**.
 5. **Pair.** Tap **Start pairing** and keep this screen open. Then, on your main phone:
    1. Open Muse and go to Settings > Devices.
    2. Turn on Developer Mode.
@@ -144,6 +144,10 @@ Muse can find devices on your Wi-Fi and send them web requests. The [skills in t
 - Only addresses on your own network work, never the Internet.
 - Only HTTP and HTTPS work. Devices that need WebSocket, MQTT, UDP or SSDP are not supported yet.
 
+### Apple Home (test feature)
+
+In the test build, open Settings → Apple Home and tap **Connect Apple Home**. iOS presents its own system prompt. Even after iOS grants access, Muse Home commands remain off until you separately enable **Allow Muse Home commands**. Muse can then request a bounded inventory of home, room, device, service, available-characteristic and scene names. HomeKit UUIDs, current values, automations, people and addresses are not shared. A command now finishes only after an actual read or a write plus read-back verification; a dispatch receipt is no longer reported as success. Disconnect access in the Apple Home panel, and change the system permission in iOS Settings.
+
 ## Settings
 
 The gear button opens **Settings**: under the avatar on an iPad, and in the header on an iPhone. It has:
@@ -151,6 +155,7 @@ The gear button opens **Settings**: under the avatar on an iPad, and in the head
 | Setting | What it does |
 |---|---|
 | **Permissions** | Shows what iOS has allowed, with a link to system settings |
+| **Apple Home** (test build) | Requests system access separately and enables Muse commands only after a second explicit switch |
 | **Approved for Muse** | Lists shortcuts and network devices you allowed. Tap **Remove** to withdraw one |
 | **Muse name and avatar** | Asks Muse to update them. They normally arrive by themselves, see [Muse's avatar and name](#muses-avatar-and-name) |
 | **This device** | Battery and free space |
@@ -162,6 +167,7 @@ The gear button opens **Settings**: under the avatar on an iPad, and in the head
 | **Help and Guide** | Explains pairing, chats, attachments, voice recording and permissions inside the app |
 | **Diagnostics** | Technical log, including the result of each command |
 | **Live Voice Calls with Muse (Beta)** | Adds a phone button beside the microphone: you talk and Muse answers in its own voice, hands-free. Turning it on or off reconnects to Muse. Voice notes keep working as before |
+| **Start a call when you say Hey Muse** | Listens only on the main screen. The indicator button below the avatar is green only while the model is actually receiving audio, orange when enabled but not listening, and gray when off. The same button toggles the mode |
 | **Video Calls with Muse's Avatar (Beta)** | Shown when live conversation is on. The conversation becomes a video call: Muse shows its face and its lips move as it speaks, as in the Muse app. It uses about 1 Mbit/s. Turn it off to talk by voice only |
 | **Muse Greets First** | Shown when live conversation is on. Muse says hello at the start of a conversation, with or without video, so you hear that you are connected |
 | **Short Replies to Voice** | Muse answers voice notes briefly, in plain sentences. Turn it off for full replies |

@@ -27,3 +27,11 @@ In version 2.0, also:
 - **Back** in the setup guide after **Run Guided Setup Again**.
 
 Report results in [GitHub Issues](https://github.com/exrector/muse-gadget-ios/issues). Include the device model, OS version and exact steps. Never attach an SDK Token, pairing record or private chat content.
+
+## Side-by-side device build
+
+The shared `MuseGadgetLegacyDeviceTest` scheme installs `Pal Again Test` as `com.exrector.MuseGadgetLegacy.DeviceTest`, beside the App Store or TestFlight app rather than replacing it. It has its own data container, SDK Token, device identity, pairing and `musegadget-devicetest` Shortcuts callback. Build number 9001 distinguishes it in Device Hub.
+
+The test build has its own HomeKit and Access Wi-Fi Information entitlements, attached only to the separate Device Test App ID. It deliberately has no production App Group, so its widget stays empty and it cannot read production data. Pair `Pal Again Test` as a separate gadget before end-to-end Link and command testing. Never copy the production app's token or pairing files between the two containers.
+
+Before pairing, verify that Settings says **Pairing — Not created**, that Local Network changes to allowed only after a real iOS prompt or a successful re-check, and that the current Wi-Fi name appears after Location is allowed. Apple Home must show its own Connect button and system prompt. Reinstalling the same Device Test build keeps its Keychain, container and iOS privacy decisions; use **Reset App** when a genuinely clean application state is required, and change privacy decisions in iOS Settings.
