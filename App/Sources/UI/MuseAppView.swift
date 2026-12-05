@@ -4852,6 +4852,10 @@ private struct MuseSettingsView: View {
                             Divider().overlay(MuseTheme.stroke)
                         }
                     }
+                    Text(PalL10n.text("Если вы разрешили доступ уже после первого запуска, полностью закройте Pal Again и откройте его снова. Иначе iOS может не применить новое разрешение к приложению."))
+                        .font(.footnote)
+                        .foregroundColor(MuseTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     if MuseHomeKit.enabled {
                         Divider().overlay(MuseTheme.stroke)
                         HomeKitPermissionRow(service: model.environment.homeKit) { model.openSystemSettings() }

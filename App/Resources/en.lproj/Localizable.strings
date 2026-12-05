@@ -125,6 +125,7 @@
 "📷 Фото с другого устройства" = "📷 Photo from another device";
 "Громкость речи" = "Speech volume";
 "РАЗРЕШЕНИЯ" = "PERMISSIONS";
+"Если вы разрешили доступ уже после первого запуска, полностью закройте Pal Again и откройте его снова. Иначе iOS может не применить новое разрешение к приложению." = "If you grant access after the first launch, fully close Pal Again and open it again. Otherwise iOS may not apply the new permission to the app.";
 "Спросят подтверждение перед запуском" = "Approval will be requested before running";
 "Нет доступа к локальной сети" = "No Local Network access";
 "Команды Linux, Raspberry Pi и ESP32 здесь заменяются безопасными возможностями iOS. Каждая работает только в рамках разрешений Apple." = "Linux, Raspberry Pi, and ESP32 commands are replaced here with safe iOS capabilities. Each one stays within Apple’s permission model.";
