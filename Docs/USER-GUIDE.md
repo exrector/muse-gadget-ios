@@ -47,25 +47,25 @@ The chat is the main screen. Messages you send here go into your main Muse chat,
 
 > **Calls depend on your Muse account.** Meta turns voice and video calls on or off for each account on its side, and can change that at any time. **If the Muse app on your phone has no call button, calls will not work on the gadget either**, and the gadget reports that Muse did not accept the call (HTTP 404). Chat, photos, voice notes and commands keep working. Pal Again cannot change this; calls return by themselves when Meta turns them back on. The same is reported for the SDK's own clients in [muse-gadget-sdk#310](https://github.com/facebookincubator/muse-gadget-sdk/issues/310).
 
-New in 2.0, and marked Beta. Turn on **Live Voice Calls with Muse (Beta)** in Settings. A phone button appears beside the microphone once Muse is connected.
+New in 2.0, and marked Beta. Settings has two **independent** switches: **Live Voice Calls with Muse (Beta)** (audio-only call) and **Video Calls with Muse's Avatar (Beta)** (video call via Meta's media server). You can toggle each independently — enabling either one shows the phone button beside the microphone.
 
 1. Tap the phone button. The gadget connects in a few seconds, and Muse says hello if **Muse Greets First** is on.
-2. Speak. You do not need to hold anything. Muse answers in its own voice through the loudspeaker.
-3. Tap **End Conversation** when you are done.
+2. Speak. You do not need to hold anything. Muse answers in its own voice through the loudspeaker (real-time 48 kHz audio).
+3. Tap **End Conversation** when you are done, or simply ask Muse by voice to end the call.
 
 During the conversation:
 
-- **Turn Microphone Off** mutes you, and **Turn Microphone On** brings you back.
-- **Interrupt** stops Muse's current answer. The microphone is closed while Muse speaks, so interrupting is done with this button and not by talking over it.
+- **Turn Microphone Off / Turn Microphone On** mutes or unmutes your mic; it stays synchronized with the round microphone button below Muse's avatar and name.
+- **Interrupt** stops Muse's current answer. When **Full duplex — interrupt by voice (Beta)** is enabled in Settings, the microphone stays open while Muse speaks so you can interrupt by voice without tapping a button (works best with headphones; enables system echo cancellation on the speaker).
 - The window shows what is happening: connecting, listening, thinking or speaking.
 
-With **Video Calls with Muse's Avatar (Beta)** on, which is the default, the conversation is a video call: Muse shows its face and its lips move with its voice, as in the Muse app. It uses about 1 Mbit/s. With it off the conversation is voice only, and the avatar plays its talking animation while Muse's voice is heard.
+With **Video Calls with Muse's Avatar (Beta)** on, the conversation is a video call: Muse shows its face and its lips move with its voice, as in the Muse app (about 1 Mbit/s). With only voice calls on, the conversation is voice only, and the avatar plays its talking animation while Muse's voice is heard.
 
-Running an Apple Shortcut from a live call briefly switches to the Shortcuts app. Pal Again registers the call with CallKit, waits for Muse to finish speaking before switching, keeps sending silent 20 ms Opus frames during the transition, and restores the call UI cleanly when returning. If a Shortcut itself plays or captures audio, iOS may still pause call audio briefly. Built-in native commands run without leaving the app.
+Running an Apple Shortcut from a live call briefly switches to the Shortcuts app. Pal Again registers the call with CallKit, waits for Muse to finish speaking before switching, keeps sending silent 20 ms Opus frames during the transition, and restores the call UI cleanly when returning. On iPhone, the approval prompt for a new Shortcut appears directly over the call screen. If a Shortcut itself plays or captures audio, iOS may still pause call audio briefly. Built-in native commands run without leaving the app.
 
-On an iPad the call takes the avatar's square, with its buttons over the picture; Muse's card, picture and caption stay in view beside it. **In a call without video your sentences and Muse's appear in the chat as they are said. In a video call the chat fills in only after you hang up**, because Muse's video calls carry no text until the SDK adds it. On an iPhone it opens as a card, and you can turn the phone on its side for a larger picture.
+On an iPad the call takes the avatar's square, with its buttons over the picture; Muse's card, picture and caption stay in view beside it. On an iPhone the call opens full-screen, and you can **swipe down** to view the chat behind it, then tap the green **Muse call in progress — tap to return** banner at the top to jump back. **In a call without video your sentences and Muse's appear in the chat as they are said. In a video call the chat fills in only after you hang up**, because Muse's video calls carry no text until the SDK adds it.
 
-A conversation ends by itself after 45 seconds of silence or after 15 minutes. **Call Again** starts a new one. The chat refreshes afterwards.
+A conversation ends by itself after the configured silence timeout (configurable in Settings, 45 seconds by default) or after 15 minutes. **Call Again** starts a new one. The chat refreshes afterwards.
 
 Voice notes are separate and keep working as before.
 
@@ -73,7 +73,7 @@ Voice notes are separate and keep working as before.
 
 If Muse is still working 20 seconds after taking your message, the gadget stops waiting and says so in the chat. You can keep writing. The answer appears in the chat when Muse finishes, even after newer messages. **Stop** does the same: Muse cannot be told to stop, so its answer may still arrive.
 
-When Muse sends a voice message, a video, a picture or a form, the gadget shows what it was and Muse's short description. Open it in the Muse app: gadgets cannot download those files yet.
+Photos, camera snapshots (including photos captured on Muse's command), and documents (PDFs, files, media) sent by Muse appear directly in the chat with QuickLook preview and saving. When Muse sends an interactive form or an unsupported widget, the gadget shows a short description and suggests opening it in the Muse app.
 
 ### Main and side chats
 
@@ -122,7 +122,7 @@ The widget shows Muse's picture, its name and the current card, and a timer on a
 
 ### If something goes wrong
 
-**Send a Report** in Settings opens an email to support@exrector.com with the connection log, app version and device model. You can read it before sending, and it never includes your chat or tokens. If the device has no mail account, you can send it through another app.
+**Send a Report** in Settings opens an email to [support@exrector.com](mailto:support@exrector.com) with the connection log, app version and device model. You can read it before sending, and it never includes your chat or tokens. For quick developer support with any issue or question, you can also email [support@exrector.com](mailto:support@exrector.com) directly (also linked in **Help** and **About** inside the app).
 
 ### Muse's avatar and name
 
@@ -154,7 +154,9 @@ Muse can find devices on your Wi-Fi and send them web requests. The [skills in t
 
 ### Apple Home (test feature)
 
-In the test build, open Settings → Apple Home (or the **Home (Apple Home)** row under **Permissions**) and tap **Connect Apple Home**. iOS presents its own system prompt. Once connected, **Muse controls home** is enabled and Muse gets full access to your home: rooms, accessories with their values, scenes, and automations. Locks, garage doors, and security systems still ask for on-screen confirmation. A command succeeds only when HomeKit applies the write without error and returns the current state when readable; the menu shows a compact summary rather than a full device catalog. Disconnect access in the Apple Home panel, and change the system permission in iOS Settings.
+> **OS requirement:** Apple discontinued the legacy HomeKit architecture on February 10, 2026. Accessing Apple Home requires **iOS 16.2 / iPadOS 16.2 or later**. Devices on iOS 15 (such as iPhone 6s running iOS 15.8.8) are no longer supported by Apple Home, so the **Home (Apple Home)** row automatically appears disabled and marked **Unavailable**.
+
+On supported devices in the test build, open Settings → Apple Home (or the **Home (Apple Home)** row under **Permissions**) and tap **Connect Apple Home**. iOS presents its own system prompt. Once connected, **Muse controls home** is enabled and Muse gets full access to your home: rooms, accessories with their values, scenes, and automations. Locks, garage doors, and security systems still ask for on-screen confirmation. A command succeeds only when HomeKit applies the write without error and returns the current state when readable; the menu shows a compact summary rather than a full device catalog. Disconnect access in the Apple Home panel, and change the system permission in iOS Settings.
 
 ## Settings
 
@@ -174,10 +176,13 @@ The gear button opens **Settings**: under the avatar on an iPad, and in the head
 | **Keep Screen Awake** | Keeps the screen on while paired |
 | **Help and Guide** | Explains pairing, chats, attachments, voice recording and permissions inside the app |
 | **Diagnostics** | Technical log, including the result of each command |
-| **Live Voice Calls with Muse (Beta)** | Adds a phone button beside the microphone: you talk and Muse answers in its own voice, hands-free. Turning it on or off reconnects to Muse. Voice notes keep working as before |
-| **Start a call when you say Hey Muse** | Listens only on the main screen. The indicator button below the avatar is green only while the model is actually receiving audio, orange when enabled but not listening, and gray when off. The same button toggles the mode |
-| **Video Calls with Muse's Avatar (Beta)** | Shown when live conversation is on. The conversation becomes a video call: Muse shows its face and its lips move as it speaks, as in the Muse app. It uses about 1 Mbit/s. Turn it off to talk by voice only |
-| **Muse Greets First** | Shown when live conversation is on. Muse says hello at the start of a conversation, with or without video, so you hear that you are connected |
+| **Live Voice Calls with Muse (Beta)** | Enables audio-only calls with Muse. Works **independently** of video calls: turning it off keeps avatar video calls working if enabled below. Voice notes keep working as before |
+| **Start a call when you say Hey Muse** | Listens only on the main screen. The indicator button below the avatar is green only while the model is actually receiving audio, orange when enabled but not listening, and gray when off. During a call, the same button synchronously mutes/unmutes the call microphone |
+| **Video Calls with Muse's Avatar (Beta)** | Video call through Meta's media server (~1 Mbit/s): Muse shows its face and its lips move as it speaks. Works **independently** of voice calls |
+| **Full duplex — interrupt by voice (Beta)** | Keeps the microphone open while Muse speaks so you can interrupt by voice without tapping a button. Works best with headphones; enables system echo cancellation on the speaker |
+| **Call silence timeout** | How long a call waits in silence before ending automatically (30 sec to 1 hour, 45 sec by default) |
+| **Muse Greets First** | Muse says hello at the start of a conversation, with or without video, so you hear that you are connected |
+| **Tell Muse when a timer ends** | When a card timer finishes, the gadget plays a chime and sends Muse a chat message so the assistant can respond |
 | **Short Replies to Voice** | Muse answers voice notes briefly, in plain sentences. Turn it off for full replies |
 | **Share Testing Statistics** | Optionally sends anonymous app-flow events, features used, results, errors, device and app versions, plus Apple MetricKit reports. It never sends chat text or call transcripts, tokens, names, files, photos or audio |
 | **Clear Chat History** | Deletes the saved chat |
@@ -237,3 +242,5 @@ Pairing protects your credentials from people passively listening, but it cannot
 | A command fails with `permission_required` | Allow that permission under **Permissions** |
 | Vibration does nothing | Check Settings > Accessibility > Touch > Vibration on the device. iPads have no motor |
 | History does not sync | Both devices need the same Apple ID, with **Chat history in iCloud** on. Open the app again to prompt a check |
+| **Home (Apple Home)** is disabled (**Unavailable**) | Requires iOS 16.2 / iPadOS 16.2 or later; Apple discontinued the legacy HomeKit architecture on iOS 15 (e.g. iPhone 6s) |
+| Need developer support | Email [support@exrector.com](mailto:support@exrector.com) or tap **Send a Report** at the bottom of Settings |
