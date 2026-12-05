@@ -475,7 +475,7 @@ final class MuseAppModel: ObservableObject {
         didSet { syncHeyMuse() }
     }
     /// True when the chat has room to show a call beside it (an iPad), so no card is presented.
-    @Published var callIsInline = false
+    @Published var callIsInline = UIDevice.current.userInterfaceIdiom == .pad
     /// The call button wakes up 2 s after Muse is connected, so a tap right after launch or a
     /// reconnect never lands on a connection that is still settling.
     @Published private(set) var isCallReady = false
@@ -844,6 +844,16 @@ final class MuseAppModel: ObservableObject {
     }
 
     func bindServices() {
+        environment.shortcuts.waitForCallSpeechPause = { [weak self] ready in
+            guard let self else { ready(); return }
+            self.voiceCall.waitUntilSpeechPauses(completion: ready)
+        }
+        environment.shortcuts.onShortcutTransitionChanged = { [weak self] inFlight in
+            self?.voiceCall.setShortcutMicMuted(inFlight)
+        }
+        environment.shortcuts.onTrace = { [weak self] step in
+            self?.environment.diagnostics.record("shortcut", detail: step)
+        }
         environment.nativeServices.onRemoteStartCall = { [weak self] in
             self?.startRemoteCall() ?? false
         }
@@ -3151,7 +3161,8 @@ private struct MuseChatView: View {
     }
 
     private func updateInlineCall(for size: CGSize) {
-        guard size.width > 0, size.height > 0 else { return }
+        guard UIApplication.shared.applicationState == .active,
+              size.width > 0, size.height > 0 else { return }
         let inline: Bool
         if UIDevice.current.userInterfaceIdiom == .pad {
             inline = horizontalSizeClass != .compact
