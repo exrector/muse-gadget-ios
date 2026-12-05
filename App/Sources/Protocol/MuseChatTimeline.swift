@@ -226,39 +226,56 @@ final class MuseChatTimeline {
         return [.presentation(id: key, text: bodyParts.joined(separator: "\n"), late: late)]
     }
 
-    /// Pulls `/workspace/...` or `sandbox:/workspace/...` image paths out of presentation payloads
-    /// so `MuseSandboxMarkup` can fetch and render them inline in chat.
+    private static let imageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "tiff", "tif"
+    ]
+
+    /// Pulls `/workspace/...` or `sandbox:/workspace/...` paths (images, PDFs, documents, audio,
+    /// video, etc.) out of presentation/history payloads so `MuseSandboxMarkup` renders images
+    /// inline and non-image files as downloadable attachment cards.
     static func extractImageMarkdown(from object: [String: Any]) -> [String] {
-        var paths: [String] = []
-        func collect(_ value: Any?) {
+        var links: [String] = []
+        func collect(_ value: Any?, labelHint: String? = nil) {
             if let str = value as? String {
-                if let md = markdownLinkIfWorkspaceImage(str) { paths.append(md) }
+                if let md = markdownLinkIfWorkspaceResource(str, labelHint: labelHint) { links.append(md) }
             } else if let dict = value as? [String: Any] {
-                for key in ["path", "file_path", "vm_path", "url", "uri", "src", "sandbox_url", "image_url"] {
-                    collect(dict[key])
+                let label = (dict["label"] as? String) ?? (dict["name"] as? String) ?? (dict["title"] as? String) ?? labelHint
+                for key in ["path", "file_path", "vm_path", "document_path", "image_path", "video_path", "audio_path", "url", "uri", "src", "sandbox_url", "image_url"] {
+                    collect(dict[key], labelHint: label)
                 }
             } else if let array = value as? [Any] {
-                for item in array { collect(item) }
+                for item in array { collect(item, labelHint: labelHint) }
             }
         }
-        for key in ["images", "image", "attachments", "files", "media"] {
+        for key in ["images", "image", "image_path", "documents", "document", "document_path",
+                    "files", "file", "file_path", "videos", "video", "video_path",
+                    "audio", "audio_path", "attachments", "media", "resources"] {
             collect(object[key])
         }
-        return paths
+        return links
     }
 
-    static func markdownLinkIfWorkspaceImage(_ raw: String) -> String? {
+    static func markdownLinkIfWorkspaceResource(_ raw: String, labelHint: String? = nil) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let lower = trimmed.lowercased()
+        let sandboxURL: String
         if lower.hasPrefix("sandbox:") {
-            return "![image](\(trimmed))"
-        }
-        if lower.hasPrefix("/workspace/") || lower.hasPrefix("workspace/") {
+            sandboxURL = trimmed
+        } else if lower.hasPrefix("/workspace/") || lower.hasPrefix("workspace/") {
             let normalized = trimmed.hasPrefix("/") ? trimmed : "/" + trimmed
-            return "![image](sandbox:\(normalized))"
+            sandboxURL = "sandbox:\(normalized)"
+        } else {
+            return nil
         }
-        return nil
+        let cleanPath = sandboxURL.components(separatedBy: CharacterSet(charactersIn: "?#")).first ?? sandboxURL
+        let fileName = (cleanPath as NSString).lastPathComponent
+        let ext = (fileName as NSString).pathExtension.lowercased()
+        let label = (labelHint?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? (fileName.isEmpty ? "file" : fileName)
+        if imageExtensions.contains(ext) {
+            return "![\(label)](\(sandboxURL))"
+        }
+        return "[\(label)](\(sandboxURL))"
     }
 
     /// The first line of a presentation's chat bubble; the app localizes it.

@@ -2175,7 +2175,10 @@ final class MuseGadgetLegacyTests: XCTestCase {
             "id": "p1", "reply_to_message_id": "user-1",
             "data": ["videos": [["mime": "video/mp4", "path": "sandbox://workspace/x.mp4"]], "fallback_text": "A short clip"]
         ])
-        XCTAssertEqual(timeline.feed(event), [.presentation(id: "p1#video", text: "presentation.video\nA short clip", late: false)])
+        XCTAssertEqual(
+            timeline.feed(event),
+            [.presentation(id: "p1#video", text: "[x.mp4](sandbox://workspace/x.mp4)\nA short clip", late: false)]
+        )
         XCTAssertTrue(timeline.feed(event).isEmpty)
         XCTAssertTrue(timeline.feed(chatEvent("delta.presentation", [
             "id": "p2", "reply_to_message_id": "someone-else", "data": ["html": "<form></form>"]
@@ -2531,6 +2534,63 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(out[1], 16_383, accuracy: 1)
         XCTAssertEqual(out[2], -16_383, accuracy: 1)
         XCTAssertEqual(out[3], 32_767)
+    }
+
+    func testServerHistoryExtractsDeltaPresentationPayloadImages() throws {
+        let json: [String: Any] = [
+            "chat_events": [
+                [
+                    "role": "assistant",
+                    "message_id": "msg-img-1",
+                    "event_name": "delta.presentation",
+                    "display_text": "Фото с задней камеры iPad — плата Raspberry Pi",
+                    "payload": [
+                        "kind": "image",
+                        "image_path": "workspace/ipad-back-camera-2026-12-05.jpg",
+                        "data": [
+                            "images": [
+                                ["path": "sandbox://workspace/ipad-back-camera-2026-12-05.jpg"]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        let messages = MuseServerHistory.parse(data)
+        XCTAssertEqual(messages.count, 1)
+        let markup = MuseSandboxMarkup.parse(messages[0].text)
+        XCTAssertEqual(markup.attachments.count, 1)
+        XCTAssertEqual(markup.attachments[0].vmPath, "workspace/ipad-back-camera-2026-12-05.jpg")
+        XCTAssertTrue(markup.attachments[0].isImage)
+    }
+
+    func testServerHistoryExtractsNonImageDocumentAttachments() throws {
+        let json: [String: Any] = [
+            "chat_events": [
+                [
+                    "role": "assistant",
+                    "message_id": "msg-doc-1",
+                    "event_name": "delta.presentation",
+                    "display_text": "Отчёт готов",
+                    "payload": [
+                        "kind": "file",
+                        "data": [
+                            "files": [
+                                ["path": "sandbox://workspace/report-2026.pdf", "label": "Отчёт.pdf"]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: json)
+        let messages = MuseServerHistory.parse(data)
+        XCTAssertEqual(messages.count, 1)
+        let markup = MuseSandboxMarkup.parse(messages[0].text)
+        XCTAssertEqual(markup.attachments.count, 1)
+        XCTAssertEqual(markup.attachments[0].vmPath, "workspace/report-2026.pdf")
+        XCTAssertFalse(markup.attachments[0].isImage)
     }
 
     private func acknowledgedTimeline() -> MuseChatTimeline {
