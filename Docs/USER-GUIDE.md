@@ -20,7 +20,7 @@ Setup is five steps, and the app walks you through them.
 
 1. **Welcome.** Tap through the introduction.
 2. **Add your token.** Open **Get a key at gadgets.muse.ai**, copy your token, come back and tap **Paste from Clipboard**. The app stores the token in the iOS Keychain and clears it from the clipboard.
-3. **Permissions.** Tap each one and answer the system prompt. Bluetooth and Local Network are needed for pairing. Without Local Network, local commands, device discovery, and direct Wi-Fi sync do not work. After the request the app shows **Allowed** or **Denied**; iOS provides no direct status API, so the app uses a Bonjour probe. The others enable the matching features, and you can leave them for later.
+3. **Permissions.** Tap each one and answer the system prompt. Bluetooth and Local Network are needed for pairing. Without Local Network, local commands, device discovery, and direct Wi-Fi sync do not work. After the request the app shows **Allowed** or **Denied**; iOS provides no direct status API, so the app uses a Bonjour probe. The others enable the matching features, and you can leave them for later. If you grant a permission later, fully close Pal Again and open it again so permission-dependent services are reloaded.
 4. **Wi-Fi.** The Wi-Fi name does not depend on Local Network permission. After Location is allowed, the app fills in the current network name when the build has the system Access Wi-Fi Information capability. If iOS still does not return it, type the name. It never asks for or stores your Wi-Fi password here. Tap **Save and continue to pairing**.
 5. **Pair.** Tap **Start pairing** and keep this screen open. Then, on your main phone:
    1. Open Muse and go to Settings > Devices.
@@ -60,6 +60,8 @@ During the conversation:
 - The window shows what is happening: connecting, listening, thinking or speaking.
 
 With **Video Calls with Muse's Avatar (Beta)** on, which is the default, the conversation is a video call: Muse shows its face and its lips move with its voice, as in the Muse app. It uses about 1 Mbit/s. With it off the conversation is voice only, and the avatar plays its talking animation while Muse's voice is heard.
+
+Running an Apple Shortcut from a live call asks iOS to open the Shortcuts app. Pal Again restores its audio session when iOS returns control, but iOS may still interrupt or end a video call during that transition. For reliable background commands, prefer the built-in native commands; a video call can be changed to voice-only for the next call in Settings.
 
 On an iPad the call takes the avatar's square, with its buttons over the picture; Muse's card, picture and caption stay in view beside it. **In a call without video your sentences and Muse's appear in the chat as they are said. In a video call the chat fills in only after you hang up**, because Muse's video calls carry no text until the SDK adds it. On an iPhone it opens as a card, and you can turn the phone on its side for a larger picture.
 

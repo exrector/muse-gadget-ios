@@ -178,6 +178,7 @@ final class MuseVoiceCall: ObservableObject {
     private var engineRunning = false
     private var routeObserver: NSObjectProtocol?
     private var configurationObserver: NSObjectProtocol?
+    private var interruptionObserver: NSObjectProtocol?
 
     // Shared with the audio thread, under `lock`.
     private let lock = NSLock()
@@ -689,6 +690,33 @@ final class MuseVoiceCall: ObservableObject {
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
         ) { [weak self] _ in self?.restartEngine(reason: "configuration") }
+        // Opening another audio app (notably Shortcuts) can temporarily interrupt this session.
+        // Keep the call alive and restore the engine when iOS gives the audio route back instead
+        // of treating the interruption as a completed call.
+        interruptionObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: session, queue: .main
+        ) { [weak self] notification in
+            guard let self,
+                  let info = notification.userInfo,
+                  let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+            switch type {
+            case .began:
+                self.trace("audio_interruption=began")
+            case .ended:
+                let options = AVAudioSession.InterruptionOptions(rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+                self.trace("audio_interruption=ended_resume_\(options.contains(.shouldResume))")
+                guard self.phase.isActive else { return }
+                do {
+                    try session.setActive(true)
+                    self.restartEngine(reason: "interruption")
+                } catch {
+                    self.trace("audio_resume_failed=\(MuseDiagnostics.label(error))")
+                }
+            @unknown default:
+                break
+            }
+        }
         routeToSpeakerIfBuiltIn()
         let route = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue).joined(separator: "+")
         trace("route=\(route),volume=\(Int(AVAudioSession.sharedInstance().outputVolume * 100))")
@@ -768,6 +796,10 @@ final class MuseVoiceCall: ObservableObject {
         if let configurationObserver {
             NotificationCenter.default.removeObserver(configurationObserver)
             self.configurationObserver = nil
+        }
+        if let interruptionObserver {
+            NotificationCenter.default.removeObserver(interruptionObserver)
+            self.interruptionObserver = nil
         }
         if engineRunning {
             engine.inputNode.removeTap(onBus: 0)
