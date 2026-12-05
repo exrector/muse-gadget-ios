@@ -2106,7 +2106,9 @@ final class MuseAppModel: ObservableObject {
         }
         isVoiceCallOpen = false
         applyIdleTimerPolicy()
-        syncServerHistory()
+        if !voiceCall.phase.isActive {
+            syncServerHistory()
+        }
     }
 
     /// Explicitly ends the active call from a direct user hang-up action, then hides the UI.
@@ -2122,7 +2124,9 @@ final class MuseAppModel: ObservableObject {
     /// Must never call `hangUp()`: UI dismissal is decoupled from the call lifecycle.
     func voiceCallDismissed() {
         applyIdleTimerPolicy()
-        syncServerHistory()
+        if !voiceCall.phase.isActive {
+            syncServerHistory()
+        }
     }
 
     private func applyIdleTimerPolicy() {
@@ -2219,7 +2223,9 @@ struct MuseAppView: View {
                     .alert(
                         model.approvalPrompt?.title ?? "",
                         isPresented: Binding(
-                            get: { model.approvalPrompt != nil },
+                            // On iOS 15–18, a parent alert behind an active modal call `.sheet`
+                            // is silently dropped by UIKit; the call sheet presents its own alert.
+                            get: { model.approvalPrompt != nil && !(model.isVoiceCallOpen && !model.callIsInline) },
                             set: { _ in }
                         ),
                         presenting: model.approvalPrompt
@@ -2263,6 +2269,19 @@ struct MuseAppView: View {
             }
         ), onDismiss: model.voiceCallDismissed) {
             MuseVoiceCallView(model: model, call: model.voiceCall)
+                .alert(
+                    model.approvalPrompt?.title ?? "",
+                    isPresented: Binding(
+                        get: { model.approvalPrompt != nil },
+                        set: { _ in }
+                    ),
+                    presenting: model.approvalPrompt
+                ) { _ in
+                    Button("Запретить", role: .cancel) { model.answerApproval(granted: false) }
+                    Button("Разрешить") { model.answerApproval(granted: true) }
+                } message: { prompt in
+                    Text(prompt.message)
+                }
         }
         .sheet(isPresented: $model.isConnectChatOpen) {
             NavigationView {
@@ -3169,11 +3188,15 @@ private struct MuseChatView: View {
     private func updateInlineCall(for size: CGSize) {
         guard UIApplication.shared.applicationState == .active,
               size.width > 0, size.height > 0 else { return }
+        // On iPad, keep inline beside chat whenever width is regular.
+        // On iPhone, always present calls in the dedicated modal sheet so rotating between
+        // Portrait and Landscape (or switching to Portrait-only Shortcuts) never tears down
+        // the call UI, drops the video layer, or flickers between inline and sheet modes.
         let inline: Bool
         if UIDevice.current.userInterfaceIdiom == .pad {
             inline = horizontalSizeClass != .compact
         } else {
-            inline = ScreenLayout(size: size) != .phone
+            inline = false
         }
         if model.callIsInline != inline { model.callIsInline = inline }
     }
@@ -3736,7 +3759,7 @@ private struct MuseAvatarSidePanel: View {
             // A call shows in the avatar's square, over the avatar, which keeps running underneath.
             MuseAvatarFace(model: model, markSize: 120)
                 .overlay {
-                    if model.isVoiceCallOpen || model.voiceCall.phase.isActive {
+                    if model.callIsInline && (model.isVoiceCallOpen || model.voiceCall.phase.isActive) {
                         MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
                     }
                 }
@@ -3780,7 +3803,7 @@ private struct MuseAvatarTopBand: View {
         HStack(alignment: .top, spacing: 16) {
             MuseAvatarFace(model: model, markSize: 72)
                 .overlay {
-                    if model.isVoiceCallOpen || model.voiceCall.phase.isActive {
+                    if model.callIsInline && (model.isVoiceCallOpen || model.voiceCall.phase.isActive) {
                         MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
                     }
                 }

@@ -966,6 +966,11 @@ final class MuseVoiceCall: ObservableObject {
                 self.wentBackgroundDuringCall = false
                 self.withGate { self.gateInBackground = false }
                 self.traceAudioSnapshot(when: returnedFromBackground ? "fg_after_bg" : "fg")
+                if returnedFromBackground {
+                    // iPhones have a built-in earpiece (.builtInReceiver); iOS 15 can drop the
+                    // speaker override after switching back from Shortcuts.
+                    self.routeToSpeakerIfBuiltIn()
+                }
                 if !self.engineRunning, (!self.usingCallKit || self.callKitAudioActivated) {
                     self.startAudioEngineFromCallKit()
                 } else if returnedFromBackground, self.engineRunning {
