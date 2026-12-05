@@ -1,6 +1,8 @@
 import AVFoundation
+import CallKit
 import Combine
 import Foundation
+import UIKit
 
 /// A live, hands-free voice call with Muse over the gadget's Noise connection, as the SDK's
 /// realtime voice client runs it: `POST /voice/realtime` with a `hatch.voice.call.start`
@@ -85,7 +87,12 @@ final class MuseVoiceCall: ObservableObject {
     private var firstAudioOfTurn = true
 
     @Published var isMuted = false {
-        didSet { withGate { gateMuted = isMuted } }
+        didSet {
+            withGate { gateMuted = isMuted }
+            if !syncingMuteFromCallKit {
+                callKit.setMuted(isMuted, callID: callID)
+            }
+        }
     }
 
     private static let readyTimeout: TimeInterval = 40
@@ -179,6 +186,31 @@ final class MuseVoiceCall: ObservableObject {
     private var routeObserver: NSObjectProtocol?
     private var configurationObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
+    private var activeObserver: NSObjectProtocol?
+    private var syncingMuteFromCallKit = false
+    private var usingCallKit = false
+    private var callKitAudioActivated = false
+    private lazy var callKit: MuseCallKitCoordinator = {
+        let coordinator = MuseCallKitCoordinator()
+        coordinator.onAudioActivated = { [weak self] in
+            self?.handleCallKitAudioActivated()
+        }
+        coordinator.onAudioDeactivated = { [weak self] in
+            self?.handleCallKitAudioDeactivated()
+        }
+        coordinator.onEndRequested = { [weak self] in
+            guard let self, self.phase.isActive else { return }
+            self.trace("callkit=end_action")
+            self.end(PalL10n.text("Разговор завершён"))
+        }
+        coordinator.onMuteChanged = { [weak self] muted in
+            guard let self else { return }
+            self.syncingMuteFromCallKit = true
+            self.isMuted = muted
+            self.syncingMuteFromCallKit = false
+        }
+        return coordinator
+    }()
 
     // Shared with the audio thread, under `lock`.
     private let lock = NSLock()
@@ -290,21 +322,52 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     private func connect() {
-        callID = UUID().uuidString.lowercased()
+        let newCallID = UUID().uuidString.lowercased()
+        callID = newCallID
         threadID = requestedThread
         startedAt = Date()
         lastActivity = Date()
         stopRequested = false
         fenced = false
         lines = MuseNDJSONLines()
+        isVideoCall = Self.usesMedia
+        callKitAudioActivated = false
         do {
-            try startAudio()
+            try configureAudioSession()
         } catch {
             stopAudio()
             phase = .ended(PalL10n.text("Не удалось включить микрофон и динамик"))
             return
         }
-        isVideoCall = Self.usesMedia
+        usingCallKit = true
+        callKit.startOutgoingCall(
+            callID: newCallID,
+            isVideo: isVideoCall,
+            displayName: MuseAgentName.saved ?? "Muse",
+            onStarted: { [weak self] in
+                guard let self, self.phase.isActive, self.callID == newCallID else { return }
+                self.trace("callkit=started")
+                if self.callKitAudioActivated, !self.engineRunning {
+                    self.startAudioEngineFromCallKit()
+                }
+                self.startTransport()
+            },
+            onFallback: { [weak self] error in
+                guard let self, self.phase.isActive, self.callID == newCallID else { return }
+                self.usingCallKit = false
+                self.trace("callkit_fallback=\(MuseDiagnostics.label(error))")
+                do {
+                    try self.startAudio()
+                    self.startTransport()
+                } catch {
+                    self.stopAudio()
+                    self.phase = .ended(PalL10n.text("Не удалось включить микрофон и динамик"))
+                }
+            }
+        )
+    }
+
+    private func startTransport() {
         if isVideoCall {
             connectAttemptsUntil = Date().addingTimeInterval(Self.connectWait)
             connectMedia()
@@ -442,6 +505,7 @@ final class MuseVoiceCall: ObservableObject {
                 self.isMuseReady = !Self.greets
                 self.lastActivity = Date()
                 self.phase = .listening
+                if self.usingCallKit { self.callKit.reportConnected(callID: self.callID) }
                 self.timer?.invalidate()
                 self.timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
             }
@@ -467,6 +531,7 @@ final class MuseVoiceCall: ObservableObject {
                 return
             }
             self.withGate { self.gateStream = stream }
+            if self.usingCallKit { self.callKit.reportConnected(callID: self.callID) }
             self.timer?.invalidate()
             self.timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
         }
@@ -500,6 +565,12 @@ final class MuseVoiceCall: ObservableObject {
         videoSize = nil
         videoSubject = nil
         stopAudio()
+        if usingCallKit {
+            let endedByUser = reason == PalL10n.text("Разговор завершён")
+            callKit.endCall(callID: callID, remoteEnded: !endedByUser)
+            usingCallKit = false
+            callKitAudioActivated = false
+        }
         audibleSpans.removeAll()
         isVoiceAudible = false
         replyAudioOpen = false
@@ -507,7 +578,7 @@ final class MuseVoiceCall: ObservableObject {
         isUserSpeaking = false
         isMuseReady = false
         missedSentence = false
-        trace("ended")
+        trace("ended[\(reason)]")
         phase = .ended(reason)
         guard notify else { stream?.cancel(); return }
         // The SDK always tells Muse the call is over, even when the stream already broke.
@@ -534,6 +605,7 @@ final class MuseVoiceCall: ObservableObject {
         let talking = audibleUnplayed > 0 || clock - lastAudiblePlayed < Self.talkingHold
         if let media, phase.isActive, phase != .connecting {
             if now.timeIntervalSince(media.lastMedia) > Self.mediaTimeout {
+                trace("end_reason=media_timeout")
                 end(PalL10n.text("Связь с Muse прервалась"))
                 return
             }
@@ -665,17 +737,57 @@ final class MuseVoiceCall: ObservableObject {
 
     // MARK: Audio
 
-    private func startAudio() throws {
+    private func configureAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
         // Plain play-and-record on the loudspeaker at media volume. The voice modes switch an
         // iPhone to its quieter call volume, and their processing kept Muse's server from hearing
         // the end of speech; the SDK relies on half duplex, not device processing, against echo.
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
-        try session.setActive(true)
+    }
+
+    private func handleCallKitAudioActivated() {
+        guard usingCallKit else { return }
+        callKitAudioActivated = true
+        trace("callkit=audio_activated")
+        guard phase.isActive else { return }
+        startAudioEngineFromCallKit()
+    }
+
+    private func handleCallKitAudioDeactivated() {
+        guard usingCallKit else { return }
+        callKitAudioActivated = false
+        trace("callkit=audio_deactivated")
+        guard engineRunning else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        player.stop()
+        engine.stop()
+        engineRunning = false
+    }
+
+    private func startAudioEngineFromCallKit() {
+        if engineRunning {
+            restartEngine(reason: "callkit_reactivated")
+            return
+        }
+        do {
+            try startAudio(activateSession: false)
+        } catch {
+            trace("callkit_audio_start_failed=\(MuseDiagnostics.label(error))")
+        }
+    }
+
+    private func startAudio(activateSession: Bool = true) throws {
+        let session = AVAudioSession.sharedInstance()
+        try configureAudioSession()
+        if activateSession {
+            try session.setActive(true)
+        }
         routeToSpeakerIfBuiltIn()
-        routeObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.routeToSpeakerIfBuiltIn() }
+        if routeObserver == nil {
+            routeObserver = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+            ) { [weak self] _ in self?.routeToSpeakerIfBuiltIn() }
+        }
         if !engine.attachedNodes.contains(player) {
             engine.attach(player)
             engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
@@ -687,34 +799,52 @@ final class MuseVoiceCall: ObservableObject {
         try startEngine()
         // iOS stops the engine when the audio setup changes (a route switch, say) and does not
         // start it again; without this the microphone fell silent for the rest of a call.
-        configurationObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak self] _ in self?.restartEngine(reason: "configuration") }
+        if configurationObserver == nil {
+            configurationObserver = NotificationCenter.default.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
+            ) { [weak self] _ in self?.restartEngine(reason: "configuration") }
+        }
+        if activeObserver == nil {
+            activeObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self, self.phase.isActive else { return }
+                if !self.engineRunning, (!self.usingCallKit || self.callKitAudioActivated) {
+                    self.startAudioEngineFromCallKit()
+                }
+            }
+        }
         // Opening another audio app (notably Shortcuts) can temporarily interrupt this session.
         // Keep the call alive and restore the engine when iOS gives the audio route back instead
         // of treating the interruption as a completed call.
-        interruptionObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.interruptionNotification, object: session, queue: .main
-        ) { [weak self] notification in
-            guard let self,
-                  let info = notification.userInfo,
-                  let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
-                  let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
-            switch type {
-            case .began:
-                self.trace("audio_interruption=began")
-            case .ended:
-                let options = AVAudioSession.InterruptionOptions(rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-                self.trace("audio_interruption=ended_resume_\(options.contains(.shouldResume))")
-                guard self.phase.isActive else { return }
-                do {
-                    try session.setActive(true)
-                    self.restartEngine(reason: "interruption")
-                } catch {
-                    self.trace("audio_resume_failed=\(MuseDiagnostics.label(error))")
+        if interruptionObserver == nil {
+            interruptionObserver = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.interruptionNotification, object: session, queue: .main
+            ) { [weak self] notification in
+                guard let self,
+                      let info = notification.userInfo,
+                      let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                switch type {
+                case .began:
+                    self.trace("audio_interruption=began")
+                case .ended:
+                    let options = AVAudioSession.InterruptionOptions(rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+                    self.trace("audio_interruption=ended_resume_\(options.contains(.shouldResume))")
+                    guard self.phase.isActive else { return }
+                    do {
+                        if !self.usingCallKit { try session.setActive(true) }
+                        if self.engineRunning {
+                            self.restartEngine(reason: "interruption")
+                        } else {
+                            try self.startAudio(activateSession: false)
+                        }
+                    } catch {
+                        self.trace("audio_resume_failed=\(MuseDiagnostics.label(error))")
+                    }
+                @unknown default:
+                    break
                 }
-            @unknown default:
-                break
             }
         }
         routeToSpeakerIfBuiltIn()
@@ -801,13 +931,19 @@ final class MuseVoiceCall: ObservableObject {
             NotificationCenter.default.removeObserver(interruptionObserver)
             self.interruptionObserver = nil
         }
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+            self.activeObserver = nil
+        }
         if engineRunning {
             engine.inputNode.removeTap(onBus: 0)
             player.stop()
             engine.stop()
             engineRunning = false
         }
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        if !usingCallKit {
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        }
     }
 
     private static func isUsingHeadphones() -> Bool {
@@ -1093,5 +1229,152 @@ final class MuseVoiceCall: ObservableObject {
         lock.lock()
         defer { lock.unlock() }
         return body()
+    }
+}
+
+/// Coordinates outgoing Muse calls with iOS CallKit so switching apps (for example, to Shortcuts)
+/// keeps the audio session owned by the active system call instead of tearing it down.
+final class MuseCallKitCoordinator: NSObject, CXProviderDelegate {
+    var onAudioActivated: (() -> Void)?
+    var onAudioDeactivated: (() -> Void)?
+    var onEndRequested: (() -> Void)?
+    var onMuteChanged: ((Bool) -> Void)?
+
+    private let provider: CXProvider
+    private let callController = CXCallController()
+    private var activeCallID: String?
+    private var activeUUID: UUID?
+    private var pendingStart: (id: String, onStarted: () -> Void)?
+
+    static func providerConfiguration(appName: String? = nil) -> CXProviderConfiguration {
+        let name = appName
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? "Pal Again"
+        let config = CXProviderConfiguration(localizedName: name)
+        config.supportsVideo = true
+        config.maximumCallGroups = 1
+        config.maximumCallsPerCallGroup = 1
+        config.supportedHandleTypes = [.generic]
+        config.includesCallsInRecents = false
+        return config
+    }
+
+    override init() {
+        provider = CXProvider(configuration: Self.providerConfiguration())
+        super.init()
+        provider.setDelegate(self, queue: .main)
+    }
+
+    deinit {
+        provider.invalidate()
+    }
+
+    func startOutgoingCall(
+        callID: String,
+        isVideo: Bool,
+        displayName: String,
+        onStarted: @escaping () -> Void,
+        onFallback: @escaping (Error) -> Void
+    ) {
+        let uuid = UUID()
+        activeCallID = callID
+        activeUUID = uuid
+        pendingStart = (callID, onStarted)
+        let handle = CXHandle(type: .generic, value: displayName.isEmpty ? "Muse" : displayName)
+        let action = CXStartCallAction(call: uuid, handle: handle)
+        action.isVideo = isVideo
+        action.contactIdentifier = displayName.isEmpty ? "Muse" : displayName
+        callController.request(CXTransaction(action: action)) { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self, let error else { return }
+                if self.activeCallID == callID {
+                    self.activeCallID = nil
+                    self.activeUUID = nil
+                    self.pendingStart = nil
+                }
+                onFallback(error)
+            }
+        }
+    }
+
+    func reportConnected(callID: String) {
+        guard activeCallID == callID, let uuid = activeUUID else { return }
+        provider.reportOutgoingCall(with: uuid, connectedAt: Date())
+    }
+
+    func setMuted(_ muted: Bool, callID: String) {
+        guard activeCallID == callID, let uuid = activeUUID else { return }
+        let action = CXSetMutedCallAction(call: uuid, muted: muted)
+        callController.request(CXTransaction(action: action)) { _ in }
+    }
+
+    func endCall(callID: String, remoteEnded: Bool) {
+        guard activeCallID == callID, let uuid = activeUUID else { return }
+        activeCallID = nil
+        activeUUID = nil
+        pendingStart = nil
+        if remoteEnded {
+            provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+        } else {
+            let action = CXEndCallAction(call: uuid)
+            callController.request(CXTransaction(action: action)) { [weak self] error in
+                if error != nil {
+                    self?.provider.reportCall(with: uuid, endedAt: Date(), reason: .remoteEnded)
+                }
+            }
+        }
+    }
+
+    func providerDidReset(_ provider: CXProvider) {
+        let hadCall = activeUUID != nil
+        activeCallID = nil
+        activeUUID = nil
+        pendingStart = nil
+        if hadCall {
+            onAudioDeactivated?()
+            onEndRequested?()
+        }
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+        guard activeUUID == action.callUUID else {
+            action.fail()
+            return
+        }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+        provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: Date())
+        action.fulfill()
+        if let pending = pendingStart, pending.id == activeCallID {
+            pendingStart = nil
+            pending.onStarted()
+        }
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+        let matches = activeUUID == action.callUUID
+        if matches {
+            activeCallID = nil
+            activeUUID = nil
+            pendingStart = nil
+        }
+        action.fulfill()
+        if matches { onEndRequested?() }
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+        if activeUUID == action.callUUID {
+            onMuteChanged?(action.isMuted)
+        }
+        action.fulfill()
+    }
+
+    func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+        onAudioActivated?()
+    }
+
+    func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+        onAudioDeactivated?()
     }
 }

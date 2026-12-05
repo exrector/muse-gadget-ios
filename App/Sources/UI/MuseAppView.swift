@@ -2069,20 +2069,22 @@ final class MuseAppModel: ObservableObject {
         sendChat(PalL10n.format("avatar.call_request_format", environment.identity.displayName))
     }
 
-    /// Closes the call. A card's dismissal then ends it; a call shown beside the chat ends here.
+    /// Closes the call explicitly (button press or interactive swipe-down of the call sheet).
     func closeVoiceCall() {
+        environment.diagnostics.record("call", detail: "ui_close")
         callAutoDismissWork?.cancel()
         callAutoDismissWork = nil
-        let wasInline = callIsInline
         isVoiceCallOpen = false
-        if wasInline { voiceCallDismissed() }
-    }
-
-    /// Runs once whenever the call card goes away, by a button or by a swipe.
-    func voiceCallDismissed() {
         voiceCall.hangUp()
         applyIdleTimerPolicy()
         // Muse keeps the call in the main conversation; show it here too.
+        syncServerHistory()
+    }
+
+    /// Runs when the modal sheet goes away (including layout switches to inline iPad mode).
+    /// Must never hang up by itself: explicit closes go through `closeVoiceCall()`.
+    func voiceCallDismissed() {
+        applyIdleTimerPolicy()
         syncServerHistory()
     }
 
@@ -2216,7 +2218,7 @@ struct MuseAppView: View {
         // A sheet: a centred card on iPad, nearly the whole screen on an iPhone.
         .sheet(isPresented: Binding(
             get: { model.isVoiceCallOpen && !model.callIsInline },
-            set: { if !$0 { model.isVoiceCallOpen = false } }
+            set: { if !$0 { model.closeVoiceCall() } }
         ), onDismiss: model.voiceCallDismissed) {
             MuseVoiceCallView(model: model, call: model.voiceCall)
         }
@@ -3071,6 +3073,7 @@ private struct MuseChatView: View {
     }
 
     @ObservedObject var model: MuseAppModel
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var draft = ""
     @State private var mediaPicker: MediaPicker?
     @State private var importsDocument = false
@@ -3115,9 +3118,21 @@ private struct MuseChatView: View {
         // Where a call shows: beside the chat on an iPad, as a card over it on a phone.
         .background(GeometryReader { proxy in
             Color.clear
-                .onAppear { model.callIsInline = ScreenLayout(size: proxy.size) != .phone }
-                .onChange(of: proxy.size) { model.callIsInline = ScreenLayout(size: $0) != .phone }
+                .onAppear { updateInlineCall(for: proxy.size) }
+                .onChange(of: proxy.size) { updateInlineCall(for: $0) }
+                .onChange(of: horizontalSizeClass) { _ in updateInlineCall(for: proxy.size) }
         })
+    }
+
+    private func updateInlineCall(for size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        let inline: Bool
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            inline = horizontalSizeClass != .compact
+        } else {
+            inline = ScreenLayout(size: size) != .phone
+        }
+        if model.callIsInline != inline { model.callIsInline = inline }
     }
 
     private func chat(onPhone: Bool, phoneLandscape: Bool = false) -> some View {
