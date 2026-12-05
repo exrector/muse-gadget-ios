@@ -402,9 +402,10 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
 
     static let liveVoiceCallsKey = "liveVoiceCalls"
 
-    /// Version 2.0: live voice calls with Muse. Read on every connection.
+    /// Version 2.0: live voice or video calls with Muse. Read on every connection.
     static var liveVoiceCallsEnabled: Bool {
         UserDefaults.standard.bool(forKey: liveVoiceCallsKey)
+            || MuseVoiceCall.usesMedia
             || ProcessInfo.processInfo.environment["PAL_NOISE_APP_ID"] == "hatch-web"
     }
 

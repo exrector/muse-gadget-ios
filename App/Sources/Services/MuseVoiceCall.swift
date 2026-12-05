@@ -348,8 +348,9 @@ final class MuseVoiceCall: ObservableObject {
         end(PalL10n.text("Разговор завершён"), cause: .userHangup)
     }
 
-    /// Invoked by `call.hangup` when the person asks Muse to hang up: lets any farewell sentence
-    /// finish playing, or ends after a short grace if Muse stays quiet.
+    /// Invoked by `call.hangup` when the person asks Muse to hang up: lets Muse finish its
+    /// tool-call turn and farewell sentence before sending `/voice/end-call`, avoiding
+    /// "I'm sorry, I couldn't complete that one." in chat.
     func requestRemoteHangUp() -> Bool {
         guard phase.isActive else { return false }
         stopRequested = true
@@ -361,7 +362,7 @@ final class MuseVoiceCall: ObservableObject {
             }
         }
         remoteHangUpFallback = fallback
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: fallback)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: fallback)
         return true
     }
 
@@ -758,7 +759,17 @@ final class MuseVoiceCall: ObservableObject {
             end(PalL10n.format("call.idle_ended_format", Self.idleTimeoutOption.localizedTitle), cause: .idleTimeout)
         } else if phase == .speaking, uptime() > withGate({ gatePlayingUntil }) {
             if stopRequested {
-                end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
+                // Give Muse's backend a brief beat to finish the hangup turn cleanly before
+                // closing media and posting `/voice/end-call`.
+                withGate { gatePhaseSpeaking = false }
+                phase = .listening
+                remoteHangUpFallback?.cancel()
+                let settleWork = DispatchWorkItem { [weak self] in
+                    guard let self, self.phase.isActive, self.stopRequested else { return }
+                    self.end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
+                }
+                remoteHangUpFallback = settleWork
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: settleWork)
             } else {
                 withGate { gatePhaseSpeaking = false }
                 phase = .listening
@@ -1186,9 +1197,9 @@ final class MuseVoiceCall: ObservableObject {
                 }
                 if level >= max(12, noiseFloor * 3) { lastSpeech = now } else if now - lastSpeech > 0.4 { silenced += 1 }
                 if museSpeaking {
-                    if level >= max(Self.audibleRMS * 1.4, noiseFloor * 3.5) {
+                    if level >= max(Self.audibleRMS * 1.2, noiseFloor * 3.0) {
                         bargeInFrames += 1
-                        if bargeInFrames == 6 { shouldBargeIn = true }
+                        if bargeInFrames == 4 { shouldBargeIn = true }
                     } else {
                         bargeInFrames = 0
                     }
@@ -1244,10 +1255,10 @@ final class MuseVoiceCall: ObservableObject {
                 profMicRMSCount += 1
                 if level >= Self.audibleRMS { lastMicSpeech = now }
                 if open && museSpeaking {
-                    if level >= Self.audibleRMS * 1.4 {
+                    if level >= Self.audibleRMS * 1.2 {
                         bargeInFrames += 1
-                        // 12 × 20 ms = 240 ms of speech (matches 6 × 40 ms previously).
-                        if bargeInFrames == 12 { shouldBargeIn = true }
+                        // 8 × 20 ms = 160 ms of clear speech triggers responsive barge-in.
+                        if bargeInFrames == 8 { shouldBargeIn = true }
                     } else {
                         bargeInFrames = 0
                     }
@@ -1392,8 +1403,12 @@ final class MuseVoiceCall: ObservableObject {
             let until = nowUptime + bufferedSec + prebufferWait + Self.speakerLag + Self.settle
             withGate {
                 gatePlayingUntil = until
-                micBuffer.removeAll()
-                mediaMicBuffer48k.removeAll()
+                // In half-duplex mode, clear any mic audio captured before Muse spoke.
+                // In full-duplex mode, keep mic buffers intact so user speech and barge-in work!
+                if !gateFullDuplex {
+                    micBuffer.removeAll()
+                    mediaMicBuffer48k.removeAll()
+                }
                 if !gatePhaseSpeaking {
                     gatePhaseSpeaking = true
                     shouldNotifyMain = true
@@ -1447,7 +1462,9 @@ final class MuseVoiceCall: ObservableObject {
             withGate {
                 gatePlayingUntil = until
                 gatePhaseSpeaking = true
-                micBuffer.removeAll()
+                if !gateFullDuplex {
+                    micBuffer.removeAll()
+                }
             }
             lastActivity = Date()
             if phase != .speaking { phase = .speaking }
