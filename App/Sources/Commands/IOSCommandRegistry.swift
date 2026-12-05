@@ -656,7 +656,7 @@ final class IOSCommandRegistry {
                 + "Live calls keep their audio session during the short app transition when iOS permits it. Returns finished=false if the shortcut is still running after 25 seconds, and the shortcut's text output as result.",
             parameters: ["name": ["type": "string", "description": "Exact name of the shortcut."]],
             optional: ["input": ["type": "string", "description": "Text passed to the shortcut, up to 4 KiB."]],
-            timeoutMS: 55_000
+            timeoutMS: 80_000
         )) { arguments, completion in
             guard let name = arguments["name"] as? String else {
                 completion(CommandResult(success: false, value: ["error": "invalid_name"]))

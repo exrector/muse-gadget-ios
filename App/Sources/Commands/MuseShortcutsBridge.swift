@@ -68,6 +68,10 @@ final class MuseShortcutsBridge {
     private let grants: MuseGrantStore
     private let approvals: MuseApprovalCenter
     private var active: ActiveRun?
+    private var isAwaitingApproval = false
+    var waitForCallSpeechPause: ((_ ready: @escaping () -> Void) -> Void)?
+    var onShortcutTransitionChanged: ((_ inFlight: Bool) -> Void)?
+    var onTrace: ((String) -> Void)?
 
     init(grants: MuseGrantStore, approvals: MuseApprovalCenter) {
         self.grants = grants
@@ -88,25 +92,32 @@ final class MuseShortcutsBridge {
             completion(CommandResult(success: false, value: ["error": "foreground_required"]))
             return
         }
-        guard active == nil else {
+        guard active == nil, !isAwaitingApproval else {
+            onTrace?("busy:\(name)")
             completion(CommandResult(success: false, value: ["error": "busy"]))
             return
         }
         if grants.allowsShortcut(name) {
-            launch(name: name, input: input, completion: completion)
+            onTrace?("approved_cached:\(name)")
+            launch(name: name, input: input, waitForSpeech: true, completion: completion)
             return
         }
+        isAwaitingApproval = true
+        onTrace?("approval_ask:\(name)")
         approvals.ask(
             title: PalL10n.text("Запустить Быструю команду?"),
-            message: PalL10n.format("shortcut.approval_format", name)
+            message: PalL10n.format("shortcut.approval_format", name),
+            waitSeconds: 30
         ) { [weak self] decision in
             guard let self else { return }
+            self.isAwaitingApproval = false
+            self.onTrace?("approval_\(decision.errorCode):\(name)")
             guard case .granted = decision else {
                 completion(CommandResult(success: false, value: ["error": decision.errorCode]))
                 return
             }
             self.grants.allowShortcut(name)
-            self.launch(name: name, input: input, completion: completion)
+            self.launch(name: name, input: input, waitForSpeech: false, completion: completion)
         }
     }
 
@@ -116,21 +127,24 @@ final class MuseShortcutsBridge {
         guard let parsed = MuseShortcutLink.parse(url), parsed.token == active?.token else { return false }
         switch parsed.callback {
         case .success(let result):
+            onTrace?("callback_success")
             var value: [String: Any] = ["started": true, "finished": true]
             if let result {
                 value["result"] = String(decoding: result.utf8.prefix(Self.maxResultBytes), as: UTF8.self)
             }
             finish(CommandResult(success: true, value: value))
         case .cancelled:
+            onTrace?("callback_cancelled")
             finish(CommandResult(success: false, value: ["error": "shortcut_cancelled"]))
         case .failed:
+            onTrace?("callback_failed")
             // Shortcuts' own message can quote user data, so only the code goes back to Muse.
             finish(CommandResult(success: false, value: ["error": "shortcut_failed"]))
         }
         return true
     }
 
-    private func launch(name: String, input: String?, completion: @escaping (CommandResult) -> Void) {
+    private func launch(name: String, input: String?, waitForSpeech: Bool, completion: @escaping (CommandResult) -> Void) {
         let token = UUID().uuidString.lowercased()
         guard active == nil, let url = MuseShortcutLink.runURL(name: name, input: input, token: token) else {
             completion(CommandResult(success: false, value: ["error": active == nil ? "invalid_name" : "busy"]))
@@ -138,18 +152,31 @@ final class MuseShortcutsBridge {
         }
         let timeout = DispatchWorkItem { [weak self] in
             // The shortcut may still be working; report that honestly rather than a failure.
+            self?.onTrace?("launch_timeout:\(name)")
             self?.finish(CommandResult(success: true, value: ["started": true, "finished": false]))
         }
         // Keeps the Muse connection alive long enough to report the result from behind Shortcuts.
         let backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "MuseShortcut") { [weak self] in
+            self?.onTrace?("bg_expired:\(name)")
             self?.finish(CommandResult(success: true, value: ["started": true, "finished": false]))
         }
         active = ActiveRun(token: token, completion: completion, timeout: timeout, backgroundTask: backgroundTask)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 25, execute: timeout)
-        UIApplication.shared.open(url, options: [:]) { [weak self] opened in
-            if !opened {
-                self?.finish(CommandResult(success: false, value: ["error": "shortcuts_unavailable"]))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45, execute: timeout)
+        let openShortcut = { [weak self] in
+            guard let self, self.active?.token == token else { return }
+            self.onTrace?("open_url:\(name)")
+            self.onShortcutTransitionChanged?(true)
+            UIApplication.shared.open(url, options: [:]) { [weak self] opened in
+                if !opened {
+                    self?.onTrace?("open_failed:\(name)")
+                    self?.finish(CommandResult(success: false, value: ["error": "shortcuts_unavailable"]))
+                }
             }
+        }
+        if waitForSpeech, let waitForCallSpeechPause {
+            waitForCallSpeechPause(openShortcut)
+        } else {
+            openShortcut()
         }
     }
 
@@ -157,6 +184,7 @@ final class MuseShortcutsBridge {
         guard let run = active else { return }
         active = nil
         run.timeout.cancel()
+        onShortcutTransitionChanged?(false)
         run.completion(result)
         if run.backgroundTask != .invalid {
             UIApplication.shared.endBackgroundTask(run.backgroundTask)

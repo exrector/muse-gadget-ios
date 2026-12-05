@@ -202,6 +202,8 @@ final class MuseVoiceCall: ObservableObject {
     private var configurationObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var activeObserver: NSObjectProtocol?
+    private var backgroundObserver: NSObjectProtocol?
+    private var wentBackgroundDuringCall = false
     private var syncingMuteFromCallKit = false
     private var usingCallKit = false
     private var callKitAudioActivated = false
@@ -236,6 +238,7 @@ final class MuseVoiceCall: ObservableObject {
     private var lastMicSpeech: TimeInterval = 0
     private var gateReady = false
     private var gateMuted = false
+    private var gateShortcutMuted = false
     private var gateFullDuplex = false
     private var bargeInFrames = 0
     private var remoteHangUpFallback: DispatchWorkItem?
@@ -332,6 +335,30 @@ final class MuseVoiceCall: ObservableObject {
         remoteHangUpFallback = fallback
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: fallback)
         return true
+    }
+
+    /// Suspends microphone capture while another app (such as Shortcuts) is open so switch clicks
+    /// are replaced by clean digital silence from the 20 ms pacer.
+    func setShortcutMicMuted(_ muted: Bool) {
+        withGate { gateShortcutMuted = muted }
+    }
+
+    /// Waits briefly for Muse to finish the current spoken phrase before switching apps.
+    func waitUntilSpeechPauses(maxWait: TimeInterval = 2.5, completion: @escaping () -> Void) {
+        guard phase.isActive, phase == .speaking || isVoiceAudible else {
+            completion()
+            return
+        }
+        let deadline = Date().addingTimeInterval(maxWait)
+        func poll() {
+            guard phase.isActive else { completion(); return }
+            if (phase != .speaking && !isVoiceAudible) || Date() >= deadline {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: completion)
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: poll)
+        }
+        poll()
     }
 
     /// Stops Muse mid-sentence. The rest of that answer is dropped until the person speaks again.
@@ -838,13 +865,25 @@ final class MuseVoiceCall: ObservableObject {
                 forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
             ) { [weak self] _ in self?.restartEngine(reason: "configuration") }
         }
+        if backgroundObserver == nil {
+            backgroundObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self, self.phase.isActive else { return }
+                self.wentBackgroundDuringCall = true
+            }
+        }
         if activeObserver == nil {
             activeObserver = NotificationCenter.default.addObserver(
                 forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
             ) { [weak self] _ in
                 guard let self, self.phase.isActive else { return }
+                let returnedFromBackground = self.wentBackgroundDuringCall
+                self.wentBackgroundDuringCall = false
                 if !self.engineRunning, (!self.usingCallKit || self.callKitAudioActivated) {
                     self.startAudioEngineFromCallKit()
+                } else if returnedFromBackground, self.engineRunning, !self.engine.isRunning {
+                    self.restartEngine(reason: "foreground_return")
                 }
             }
         }
@@ -940,9 +979,10 @@ final class MuseVoiceCall: ObservableObject {
     private func restartEngine(reason: String) {
         guard engineRunning, phase.isActive else { return }
         trace("engine_restart=\(reason)")
+        player.stop()
         engine.stop()
-        // After a configuration change (an iPad turning switches its microphones) the output's
-        // format can change too: connect the player and mixer again or Muse plays into nothing.
+        // After a configuration change or app switch (e.g. returning from Shortcuts with VoiceProcessingIO)
+        // the output format and hardware rate can shift: reconnect player and mixer cleanly.
         engine.disconnectNodeOutput(player)
         engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
         engine.disconnectNodeOutput(engine.mainMixerNode)
@@ -951,9 +991,14 @@ final class MuseVoiceCall: ObservableObject {
             try startEngine()
             routeToSpeakerIfBuiltIn()
             // The player's queue went with the stopped engine.
+            queueEnd = 0
             unplayed = 0
             audibleUnplayed = 0
+            lastAudiblePlayed = 0
             playbackGeneration += 1
+            audibleSpans.removeAll()
+            isVoiceAudible = false
+            withGate { gatePlayingUntil = 0 }
             player.play()
         } catch {
             // The microphone is not ready yet; iOS sends another change when it is.
@@ -978,6 +1023,11 @@ final class MuseVoiceCall: ObservableObject {
             NotificationCenter.default.removeObserver(activeObserver)
             self.activeObserver = nil
         }
+        if let backgroundObserver {
+            NotificationCenter.default.removeObserver(backgroundObserver)
+            self.backgroundObserver = nil
+        }
+        wentBackgroundDuringCall = false
         if engineRunning {
             engine.inputNode.removeTap(onBus: 0)
             player.stop()
@@ -1008,7 +1058,7 @@ final class MuseVoiceCall: ObservableObject {
         let stream: MuseDuplexStream? = withGate {
             let now = uptime()
             let museSpeaking = now < gatePlayingUntil
-            guard let stream = gateStream, gateReady, !gateMuted, (gateFullDuplex || !museSpeaking) else {
+            guard let stream = gateStream, gateReady, !gateMuted, !gateShortcutMuted, (gateFullDuplex || !museSpeaking) else {
                 // Audio captured while closed is dropped, never sent late.
                 micBuffer.removeAll()
                 pendingLines.removeAll()
@@ -1082,7 +1132,7 @@ final class MuseVoiceCall: ObservableObject {
             }
             let now = uptime()
             let museSpeaking = now < gatePlayingUntil
-            let open = !gateMuted && (gateFullDuplex || !museSpeaking)
+            let open = !gateMuted && !gateShortcutMuted && (gateFullDuplex || !museSpeaking)
             if !open { micClosed += 1; bargeInFrames = 0 }
             micBuffer.append(open ? pcm : Data(count: pcm.count))
             while micBuffer.count >= MuseVoiceEvents.frameBytes {
