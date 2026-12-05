@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import Foundation
 
@@ -104,17 +105,20 @@ final class MuseVoiceResampler {
         let frames = Int(buffer.frameLength)
         guard frames > 0 else { return Data() }
         // Fast path: hardware already runs at target sample rate (e.g. 48 kHz Float32 -> 48 kHz Int16).
-        // Avoids AVAudioConverter + AVAudioPCMBuffer allocation on every audio tap callback.
+        // Uses Accelerate/vDSP SIMD clipping + scaling + Int16 conversion with zero AVAudioConverter.
         if abs(buffer.format.sampleRate - output.sampleRate) < 1.0,
            buffer.format.commonFormat == .pcmFormatFloat32,
            let floatChannel = buffer.floatChannelData?[0] {
+            var scaled = [Float](repeating: 0, count: frames)
+            var minVal: Float = -1.0
+            var maxVal: Float = 1.0
+            var scale: Float = 32_767.0
+            vDSP_vclip(floatChannel, 1, &minVal, &maxVal, &scaled, 1, vDSP_Length(frames))
+            vDSP_vsmul(scaled, 1, &scale, &scaled, 1, vDSP_Length(frames))
             var data = Data(count: frames * 2)
             data.withUnsafeMutableBytes { raw in
-                let dst = raw.bindMemory(to: Int16.self)
-                for index in 0..<frames {
-                    let clamped = max(-1.0 as Float, min(1.0 as Float, floatChannel[index]))
-                    dst[index] = Int16(clamped * 32_767.0).littleEndian
-                }
+                guard let dst = raw.bindMemory(to: Int16.self).baseAddress else { return }
+                vDSP_vfix16(scaled, 1, dst, 1, vDSP_Length(frames))
             }
             return data
         }

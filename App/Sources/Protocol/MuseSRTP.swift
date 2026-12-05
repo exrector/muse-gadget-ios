@@ -205,8 +205,26 @@ final class MuseSRTPSession {
     }
 
     static func xor(_ data: Data, key: Data, iv: [UInt8]) -> Data {
-        let stream = [UInt8](keystream(key: key, iv: iv, length: data.count))
-        return Data(zip([UInt8](data), stream).map { $0 ^ $1 })
+        guard !data.isEmpty else { return Data() }
+        var cryptor: CCCryptorRef?
+        let status = key.withUnsafeBytes { keyBytes in
+            CCCryptorCreateWithMode(
+                CCOperation(kCCEncrypt), CCMode(kCCModeCTR), CCAlgorithm(kCCAlgorithmAES), CCPadding(ccNoPadding),
+                iv, keyBytes.baseAddress, key.count, nil, 0, 0, CCModeOptions(kCCModeOptionCTR_BE), &cryptor
+            )
+        }
+        guard status == kCCSuccess, let cryptor else { return Data(count: data.count) }
+        defer { CCCryptorRelease(cryptor) }
+        var out = Data(count: data.count)
+        var moved = 0
+        let updateStatus = data.withUnsafeBytes { inBytes in
+            out.withUnsafeMutableBytes { outBytes in
+                CCCryptorUpdate(cryptor, inBytes.baseAddress, data.count, outBytes.baseAddress, data.count, &moved)
+            }
+        }
+        guard updateStatus == kCCSuccess else { return Data(count: data.count) }
+        if moved < out.count { out.count = moved }
+        return out
     }
 
     /// RFC 3711 4.3.1 key derivation with a key derivation rate of 0.
@@ -233,20 +251,28 @@ struct MuseRTPPacket {
     }
 
     static func parse(_ data: Data) throws -> MuseRTPPacket {
-        let bytes = [UInt8](data)
-        guard bytes.count >= 12, bytes[0] >> 6 == 2 else { throw MuseSRTPError.malformed("not RTP") }
-        var offset = 12 + 4 * Int(bytes[0] & 0x0F)
-        if bytes[0] & 0x10 != 0 {
-            guard bytes.count >= offset + 4 else { throw MuseSRTPError.malformed("bad RTP extension") }
-            offset += 4 + 4 * Int(MuseSTUN.read16(bytes, offset + 2))
+        let count = data.count
+        guard count >= 12 else { throw MuseSRTPError.malformed("not RTP") }
+        let base = data.startIndex
+        let b0 = data[base]
+        guard b0 >> 6 == 2 else { throw MuseSRTPError.malformed("not RTP") }
+        var offset = 12 + 4 * Int(b0 & 0x0F)
+        if b0 & 0x10 != 0 {
+            guard count >= offset + 4 else { throw MuseSRTPError.malformed("bad RTP extension") }
+            let extLen = Int(UInt16(data[base + offset + 2]) << 8 | UInt16(data[base + offset + 3]))
+            offset += 4 + 4 * extLen
         }
-        var end = bytes.count
-        if bytes[0] & 0x20 != 0, let padding = bytes.last { end -= Int(padding) }
+        var end = count
+        if b0 & 0x20 != 0 { end -= Int(data[base + count - 1]) }
         guard offset <= end else { throw MuseSRTPError.malformed("bad RTP lengths") }
+        let b1 = data[base + 1]
+        let seq = UInt16(data[base + 2]) << 8 | UInt16(data[base + 3])
+        let ts = UInt32(data[base + 4]) << 24 | UInt32(data[base + 5]) << 16 | UInt32(data[base + 6]) << 8 | UInt32(data[base + 7])
+        let ssrc = UInt32(data[base + 8]) << 24 | UInt32(data[base + 9]) << 16 | UInt32(data[base + 10]) << 8 | UInt32(data[base + 11])
         return MuseRTPPacket(
-            payloadType: bytes[1] & 0x7F, marker: bytes[1] & 0x80 != 0,
-            sequence: MuseSTUN.read16(bytes, 2), timestamp: MuseSTUN.read32(bytes, 4), ssrc: MuseSTUN.read32(bytes, 8),
-            payload: Data(bytes[offset..<end])
+            payloadType: b1 & 0x7F, marker: b1 & 0x80 != 0,
+            sequence: seq, timestamp: ts, ssrc: ssrc,
+            payload: data[(base + offset)..<(base + end)]
         )
     }
 
