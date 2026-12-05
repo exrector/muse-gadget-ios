@@ -61,7 +61,7 @@ During the conversation:
 
 With **Video Calls with Muse's Avatar (Beta)** on, which is the default, the conversation is a video call: Muse shows its face and its lips move with its voice, as in the Muse app. It uses about 1 Mbit/s. With it off the conversation is voice only, and the avatar plays its talking animation while Muse's voice is heard.
 
-Running an Apple Shortcut from a live call asks iOS to open the Shortcuts app. Pal Again restores its audio session when iOS returns control, but iOS may still interrupt or end a video call during that transition. For reliable background commands, prefer the built-in native commands; a video call can be changed to voice-only for the next call in Settings.
+Running an Apple Shortcut from a live call briefly switches to the Shortcuts app. Pal Again registers the call with CallKit, waits for Muse to finish speaking before switching, keeps sending silent 20 ms Opus frames during the transition, and restores the call UI cleanly when returning. If a Shortcut itself plays or captures audio, iOS may still pause call audio briefly. Built-in native commands run without leaving the app.
 
 On an iPad the call takes the avatar's square, with its buttons over the picture; Muse's card, picture and caption stay in view beside it. **In a call without video your sentences and Muse's appear in the chat as they are said. In a video call the chat fills in only after you hang up**, because Muse's video calls carry no text until the SDK adds it. On an iPhone it opens as a card, and you can turn the phone on its side for a larger picture.
 
@@ -138,7 +138,7 @@ Muse can run shortcuts from the Shortcuts app, which reaches things like the Hom
 
 1. Create the shortcut in the Shortcuts app.
 2. Ask Muse to run it by its exact name.
-3. The first time, the gadget asks you to allow that name. Tap **Allow** or **Don’t Allow**. You have 20 seconds.
+3. The first time, the gadget asks you to allow that name. Tap **Allow** or **Don’t Allow**; parallel requests wait in a queue without a short timeout.
 
 The screen switches to Shortcuts and comes back when it finishes. If the shortcut gives back text, Muse receives it. iOS does not let apps see your list of shortcuts, so Muse knows only the names it was told or that you have already allowed.
 
