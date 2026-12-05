@@ -65,25 +65,38 @@ enum MuseServerHistory {
                 break
             }
         }
-        if parts.isEmpty {
-            if let value = object["content"] as? String, !value.isEmpty {
-                parts.append(value)
-            } else if let content = object["content"] as? [Any] {
-                for item in content {
-                    guard let dict = item as? [String: Any] else { continue }
-                    let type = (dict["type"] as? String ?? "").lowercased()
-                    if type == "text", let text = string(dict["text"]), !text.isEmpty {
-                        parts.append(text)
-                    } else {
-                        parts.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: dict))
-                        if let nested = dict["data"] as? [String: Any] {
-                            parts.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: nested))
-                        }
+        if let content = object["content"] as? [Any] {
+            for item in content {
+                guard let dict = item as? [String: Any] else { continue }
+                let type = (dict["type"] as? String ?? "").lowercased()
+                if parts.isEmpty, type == "text", let text = string(dict["text"]), !text.isEmpty {
+                    parts.append(text)
+                } else if type != "text" {
+                    parts.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: dict))
+                    if let nested = dict["data"] as? [String: Any] {
+                        parts.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: nested))
+                    }
+                }
+            }
+        } else if parts.isEmpty, let value = object["content"] as? String, !value.isEmpty {
+            parts.append(value)
+        }
+        var extraMedia = MuseChatTimeline.extractImageMarkdown(from: object)
+        if let payload = object["payload"] as? [String: Any] {
+            extraMedia.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: payload))
+            if let data = payload["data"] as? [String: Any] {
+                extraMedia.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: data))
+            }
+            // Also honor any sandbox:/ markdown link inside fallback_text if no structured path was found.
+            if extraMedia.isEmpty {
+                for fb in [payload["fallback_text"] as? String, (payload["data"] as? [String: Any])?["fallback_text"] as? String] {
+                    if let fb, fb.range(of: "sandbox:", options: .caseInsensitive) != nil {
+                        extraMedia.append(fb)
+                        break
                     }
                 }
             }
         }
-        var extraMedia = MuseChatTimeline.extractImageMarkdown(from: object)
         if let presentations = object["presentations"] as? [Any] {
             for item in presentations {
                 if let dict = item as? [String: Any] {

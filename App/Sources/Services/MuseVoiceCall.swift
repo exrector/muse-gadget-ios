@@ -362,7 +362,7 @@ final class MuseVoiceCall: ObservableObject {
             }
         }
         remoteHangUpFallback = fallback
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: fallback)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20.0, execute: fallback)
         return true
     }
 
@@ -769,7 +769,7 @@ final class MuseVoiceCall: ObservableObject {
                     self.end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
                 }
                 remoteHangUpFallback = settleWork
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: settleWork)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: settleWork)
             } else {
                 withGate { gatePhaseSpeaking = false }
                 phase = .listening
