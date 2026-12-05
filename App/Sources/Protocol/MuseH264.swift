@@ -190,29 +190,36 @@ final class MuseH264Depacketizer {
     }
 
     private func consume(_ payload: Data) {
-        let data = [UInt8](payload)
-        guard let first = data.first else { return }
-        bytes += data.count
+        let count = payload.count
+        guard count > 0 else { return }
+        let base = payload.startIndex
+        let first = payload[base]
+        bytes += count
         let kind = first & 0x1F
         if (1...23).contains(kind) {
             nals.append(payload)
         } else if kind == 24 {  // STAP-A
             var offset = 1
-            while offset + 2 <= data.count {
-                let size = Int(data[offset]) << 8 | Int(data[offset + 1])
+            while offset + 2 <= count {
+                let size = Int(payload[base + offset]) << 8 | Int(payload[base + offset + 1])
                 offset += 2
-                if size > 0, offset + size <= data.count { nals.append(Data(data[offset..<(offset + size)])) }
+                if size > 0, offset + size <= count {
+                    nals.append(payload[(base + offset)..<(base + offset + size)])
+                }
                 offset += size
             }
-        } else if kind == 28, data.count >= 2 {  // FU-A; the fragment itself may be empty
-            let start = data[1] & 0x80 != 0
-            let end = data[1] & 0x40 != 0
-            if start { fragment = Data([first & 0xE0 | data[1] & 0x1F]) }
+        } else if kind == 28, count >= 2 {  // FU-A; the fragment itself may be empty
+            let b1 = payload[base + 1]
+            let start = b1 & 0x80 != 0
+            let end = b1 & 0x40 != 0
+            if start { fragment = Data([(first & 0xE0) | (b1 & 0x1F)]) }
             guard fragment != nil else {
                 drop()  // a fragment without its start
                 return
             }
-            fragment?.append(contentsOf: data[2...])
+            if count > 2 {
+                fragment?.append(payload[(base + 2)..<(base + count)])
+            }
             if end, let whole = fragment {
                 nals.append(whole)
                 fragment = nil
@@ -276,6 +283,7 @@ enum MuseSubjectFraming {
 }
 
 final class MuseVideoRenderer {
+    private let lock = NSLock()
     /// The avatar's box in the picture (normalized), grown with each keyframe looked at, so a
     /// gesture or a lean is never cut off. Called on the main queue.
     var onSubject: ((CGRect) -> Void)?
@@ -293,7 +301,12 @@ final class MuseVideoRenderer {
     var onNeedsKeyframe: (() -> Void)?
     /// The picture's size from the stream's parameter sets, once known.
     var onSize: ((CGSize) -> Void)?
-    private(set) var framesShown = 0
+    private var _framesShown = 0
+    var framesShown: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _framesShown
+    }
     private var awaitingKeyframeAfterFlush = false
     private var format: CMVideoFormatDescription?
     private var sps: Data?
@@ -304,6 +317,8 @@ final class MuseVideoRenderer {
     }
 
     func reset() {
+        lock.lock()
+        defer { lock.unlock() }
         layer.flushAndRemoveImage()
         layer.controlTimebase = nil
         timebase = nil
@@ -312,7 +327,7 @@ final class MuseVideoRenderer {
         format = nil
         sps = nil
         pps = nil
-        framesShown = 0
+        _framesShown = 0
         awaitingKeyframeAfterFlush = false
         subject = nil
         keyframesLooked = 0
@@ -325,6 +340,8 @@ final class MuseVideoRenderer {
     /// Clears stale queued video frames and resets presentation timing on foreground return
     /// without wiping the last shown image. Drops P-frames until the requested keyframe arrives.
     func flushAfterBackground() {
+        lock.lock()
+        defer { lock.unlock() }
         layer.flush()
         layer.controlTimebase = nil
         timebase = nil
@@ -335,15 +352,21 @@ final class MuseVideoRenderer {
         enqueue(MuseVideoPreparedUnit.prepare(nals: nals, rtpTimestamp: rtpTimestamp))
     }
 
+    /// Thread-safe: can be called directly from `media.queue` without hopping to `DispatchQueue.main`.
     func enqueue(_ unit: MuseVideoPreparedUnit) {
+        lock.lock()
         if awaitingKeyframeAfterFlush {
-            guard unit.isKeyframe else { return }
+            guard unit.isKeyframe else {
+                lock.unlock()
+                return
+            }
             awaitingKeyframeAfterFlush = false
         }
         let time = presentationTime(unit.rtpTimestamp)
+        var needsKeyframe = false
         if layer.status == .failed {
             layer.flush()
-            onNeedsKeyframe?()
+            needsKeyframe = true
         }
         if let newSPS = unit.sps, newSPS != sps {
             sps = newSPS
@@ -353,22 +376,44 @@ final class MuseVideoRenderer {
             pps = newPPS
             format = nil
         }
+        var reportedSize: CGSize?
         if format == nil, let sps, let pps {
             format = Self.makeFormat(sps: sps, pps: pps)
             if let format {
                 let size = CMVideoFormatDescriptionGetPresentationDimensions(format, usePixelAspectRatio: true, useCleanAperture: true)
-                if size.width > 0, size.height > 0 { onSize?(size) }
+                if size.width > 0, size.height > 0 { reportedSize = size }
             }
         }
         guard let format else {
+            lock.unlock()
             onNeedsKeyframe?()
             return
         }
         guard let block = unit.blockBuffer, unit.byteCount > 0,
-              let sample = Self.makeSample(block: block, byteCount: unit.byteCount, format: format, time: time) else { return }
+              let sample = Self.makeSample(block: block, byteCount: unit.byteCount, format: format, time: time) else {
+            lock.unlock()
+            if needsKeyframe { onNeedsKeyframe?() }
+            return
+        }
         layer.enqueue(sample)
-        framesShown += 1
-        if unit.isKeyframe { lookForSubject(sample, format: format) }
+        _framesShown += 1
+        let isKeyframe = unit.isKeyframe
+        let activeFormat = format
+        lock.unlock()
+
+        if needsKeyframe { onNeedsKeyframe?() }
+        if let reportedSize {
+            if Thread.isMainThread {
+                onSize?(reportedSize)
+            } else {
+                DispatchQueue.main.async { [weak self] in self?.onSize?(reportedSize) }
+            }
+        }
+        if isKeyframe {
+            DispatchQueue.main.async { [weak self] in
+                self?.lookForSubject(sample, format: activeFormat)
+            }
+        }
     }
 
     /// Decodes at most the initial keyframe(s) until the avatar's bounds are found once, then shuts

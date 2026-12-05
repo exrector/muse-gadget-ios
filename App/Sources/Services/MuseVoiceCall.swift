@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 import CallKit
 import Combine
@@ -248,6 +249,7 @@ final class MuseVoiceCall: ObservableObject {
     private var gateFenced = false
     private var gateFenceQuietSince: TimeInterval?
     private var gatePhaseSpeaking = false
+    private var gateFirstFrameQueued = false
     private var bargeInFrames = 0
     private var remoteHangUpFallback: DispatchWorkItem?
     private var gatePlayingUntil: TimeInterval = 0
@@ -414,6 +416,7 @@ final class MuseVoiceCall: ObservableObject {
             gateFenceQuietSince = nil
             gateInBackground = false
             gatePhaseSpeaking = false
+            gateFirstFrameQueued = false
         }
         lines = MuseNDJSONLines()
         isVideoCall = Self.usesMedia
@@ -570,8 +573,7 @@ final class MuseVoiceCall: ObservableObject {
                 self?.playMediaAudio48k(pcm48)
             }
             media.onVideo = { [weak self] unit in
-                guard let self, !self.withGate({ self.gateInBackground }) else { return }
-                DispatchQueue.main.async { self.show(unit) }
+                self?.showOnMediaQueue(unit)
             }
             self.video.onNeedsKeyframe = { [weak media] in media?.requestKeyframe() }
             self.video.onSubject = { [weak self] box in self?.videoSubject = box }
@@ -650,6 +652,7 @@ final class MuseVoiceCall: ObservableObject {
             gateEngineRunning = false
             gateInBackground = false
             gatePhaseSpeaking = false
+            gateFirstFrameQueued = false
             mediaOutQueue.removeAll()
             mediaMicBuffer48k.removeAll()
             return stream
@@ -1295,22 +1298,29 @@ final class MuseVoiceCall: ObservableObject {
         step.media.sendAudio(step.packet)
     }
 
-    private func show(_ unit: MuseVideoPreparedUnit) {
-        guard phase.isActive, media != nil, !wentBackgroundDuringCall else { return }
+    /// Runs directly on `media.queue` — enqueues H.264 frames straight into `AVSampleBufferDisplayLayer`
+    /// without dispatching 24 closures/s to `DispatchQueue.main`. Only the very first frame hops to
+    /// main to reveal the video surface and request a confirmation keyframe.
+    private func showOnMediaQueue(_ unit: MuseVideoPreparedUnit) {
+        let canShow = withGate { gateMedia != nil && !gateInBackground }
+        guard canShow else { return }
         video.enqueue(unit)
-        if !firstFrameQueued, video.framesShown > 0 {
-            firstFrameQueued = true
-            trace("video_first")
+        let shouldReveal: Bool = withGate {
+            guard !gateFirstFrameQueued, video.framesShown > 0 else { return false }
+            gateFirstFrameQueued = true
+            return true
+        }
+        guard shouldReveal else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.phase.isActive, self.media != nil else { return }
+            self.firstFrameQueued = true
+            self.trace("video_first")
             let reveal = DispatchWorkItem { [weak self] in
                 guard let self, self.phase.isActive, self.media != nil else { return }
                 self.hasVideo = true
             }
-            videoRevealWork = reveal
-            // Reveal only once the 600 ms presentation clock actually reaches the first frame
-            // (and lookForSubject has already framed it), avoiding a blank white flash or jump.
+            self.videoRevealWork = reveal
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, MuseVideoRenderer.delay - 0.05), execute: reveal)
-            // A player may lose the first keyframe while it starts; ask again a moment later,
-            // as the SDK's VideoCall does.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.media?.requestKeyframe() }
         }
     }
@@ -1451,14 +1461,15 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     private static func rms(_ pcm: Data) -> Double {
-        pcm.withUnsafeBytes { raw -> Double in
-            let samples = raw.bindMemory(to: Int16.self)
-            guard !samples.isEmpty else { return 0 }
-            let sum = samples.reduce(0.0) { total, sample in
-                let value = Double(Int16(littleEndian: sample))
-                return total + value * value
-            }
-            return (sum / Double(samples.count)).squareRoot()
+        let count = pcm.count / 2
+        guard count > 0 else { return 0 }
+        return pcm.withUnsafeBytes { raw -> Double in
+            guard let src = raw.bindMemory(to: Int16.self).baseAddress else { return 0 }
+            var floats = [Float](repeating: 0, count: count)
+            vDSP_vflt16(src, 1, &floats, 1, vDSP_Length(count))
+            var result: Float = 0
+            vDSP_rmsqv(floats, 1, &result, vDSP_Length(count))
+            return Double(result)
         }
     }
 
@@ -1484,6 +1495,7 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     private func startProfilerTimer() {
+        #if DEBUG
         stopProfilerTimer()
         withGate {
             profMicCallbacks = 0
@@ -1521,6 +1533,7 @@ final class MuseVoiceCall: ObservableObject {
         }
         profilerTimer = timer
         timer.resume()
+        #endif
     }
 
     private func stopProfilerTimer() {
@@ -1825,6 +1838,7 @@ final class MuseCallProfiler {
     }
 
     func start(callID: String, isVideo: Bool, fullDuplex: Bool) {
+        #if DEBUG
         let now = ProcessInfo.processInfo.systemUptime
         lock.lock()
         active = true
@@ -1852,9 +1866,11 @@ final class MuseCallProfiler {
                 "full_duplex": fullDuplex
             ])
         }
+        #endif
     }
 
     func event(cat: String, name: String, detail: String? = nil) {
+        #if DEBUG
         guard let tMS = elapsedMSIfActive() else { return }
         var record: [String: Any] = [
             "type": "event",
@@ -1868,9 +1884,11 @@ final class MuseCallProfiler {
         queue.async { [weak self] in
             self?.writeLineLocked(record)
         }
+        #endif
     }
 
     func tick(_ fields: [String: Any]) {
+        #if DEBUG
         guard let tMS = elapsedMSIfActive() else { return }
         var record = fields
         record["type"] = "tick"
@@ -1878,9 +1896,11 @@ final class MuseCallProfiler {
         queue.async { [weak self] in
             self?.writeLineLocked(record)
         }
+        #endif
     }
 
     func stop(reason: String) {
+        #if DEBUG
         let tMS = elapsedMSIfActive() ?? 0
         lock.lock()
         active = false
@@ -1897,6 +1917,7 @@ final class MuseCallProfiler {
             try? self.fileHandle?.close()
             self.fileHandle = nil
         }
+        #endif
     }
 
     private func elapsedMSIfActive() -> Int? {
@@ -2029,15 +2050,21 @@ final class MuseAudioRingBuffer {
         }
 
         pcm.withUnsafeBytes { raw in
-            let src = raw.bindMemory(to: Int16.self)
-            let inv: Float = 1.0 / 32_768.0
+            guard let srcBase = raw.bindMemory(to: Int16.self).baseAddress else { return }
+            var inv: Float = 1.0 / 32_768.0
             if sampleRate == Self.sampleRate {
-                for index in 0..<inSamples {
-                    storage[writeIndex] = Float(Int16(littleEndian: src[index])) * inv
-                    writeIndex += 1
-                    if writeIndex == Self.capacity { writeIndex = 0 }
+                let firstChunk = min(inSamples, Self.capacity - writeIndex)
+                let dstFirst = storage.advanced(by: writeIndex)
+                vDSP_vflt16(srcBase, 1, dstFirst, 1, vDSP_Length(firstChunk))
+                vDSP_vsmul(dstFirst, 1, &inv, dstFirst, 1, vDSP_Length(firstChunk))
+                let secondChunk = inSamples - firstChunk
+                if secondChunk > 0 {
+                    vDSP_vflt16(srcBase.advanced(by: firstChunk), 1, storage, 1, vDSP_Length(secondChunk))
+                    vDSP_vsmul(storage, 1, &inv, storage, 1, vDSP_Length(secondChunk))
                 }
+                writeIndex = (writeIndex + inSamples) % Self.capacity
             } else {
+                let src = raw.bindMemory(to: Int16.self)
                 for index in 0..<inSamples {
                     let current = Float(Int16(littleEndian: src[index])) * inv
                     let next = Float(Int16(littleEndian: src[index + 1 < inSamples ? index + 1 : index])) * inv
