@@ -2463,6 +2463,76 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(secondResult?.value["error"] as? String, "denied_by_user")
     }
 
+    func testAudioRingBufferPrebuffersAndRenders48kAudio() {
+        let ring = MuseAudioRingBuffer()
+        let silence = Data(count: MuseAudioRingBuffer.packetSamples * 2)
+        // Idle silence should not accumulate in the buffer.
+        let idleSnap = ring.enqueuePCM16(silence, sampleRate: 48_000, audible: false, keepSilence: false)
+        XCTAssertEqual(idleSnap.bufferedSamples, 0)
+        XCTAssertFalse(idleSnap.isPlaying)
+
+        // Feed 600 ms (30 packets of 960 samples) of audible PCM16 at 48 kHz.
+        var toneSamples = [Int16](repeating: 16_384, count: MuseAudioRingBuffer.packetSamples)
+        let tone = Data(bytes: &toneSamples, count: toneSamples.count * 2)
+        for _ in 0..<29 {
+            let snap = ring.enqueuePCM16(tone, sampleRate: 48_000, audible: true, keepSilence: false)
+            XCTAssertFalse(snap.isPlaying)
+        }
+        let readySnap = ring.enqueuePCM16(tone, sampleRate: 48_000, audible: true, keepSilence: false)
+        XCTAssertTrue(readySnap.isPlaying)
+        XCTAssertEqual(readySnap.bufferedSamples, MuseAudioRingBuffer.prebufferSamples)
+
+        var rendered = [Float](repeating: 0, count: MuseAudioRingBuffer.packetSamples)
+        rendered.withUnsafeMutableBufferPointer { buf in
+            ring.render(into: buf.baseAddress!, frameCount: buf.count)
+        }
+        XCTAssertEqual(rendered[0], 0.5, accuracy: 0.001)
+        XCTAssertEqual(ring.snapshot().bufferedSamples, MuseAudioRingBuffer.prebufferSamples - MuseAudioRingBuffer.packetSamples)
+
+        ring.flush()
+        XCTAssertEqual(ring.snapshot().bufferedSamples, 0)
+        XCTAssertFalse(ring.snapshot().isPlaying)
+    }
+
+    func testAudioRingBufferCapsLatencyAndUpsamples24k() {
+        let ring = MuseAudioRingBuffer()
+        var samples24 = [Int16](repeating: 8_192, count: 960) // 40 ms at 24 kHz -> 1920 samples at 48 kHz
+        let pcm24 = Data(bytes: &samples24, count: samples24.count * 2)
+        // Push 3 seconds worth (> 2.0 s maxBufferedSamples cap).
+        for _ in 0..<75 {
+            ring.enqueuePCM16(pcm24, sampleRate: 24_000, audible: true, keepSilence: true)
+        }
+        let snap = ring.snapshot()
+        XCTAssertLessThanOrEqual(snap.bufferedSamples, MuseAudioRingBuffer.maxBufferedSamples)
+        XCTAssertTrue(snap.isPlaying)
+
+        var rendered = [Float](repeating: 0, count: 256)
+        rendered.withUnsafeMutableBufferPointer { buf in
+            ring.render(into: buf.baseAddress!, frameCount: buf.count)
+        }
+        XCTAssertEqual(rendered[0], 0.25, accuracy: 0.001)
+    }
+
+    func testVoiceResampler48kFastPathConvertsFloat32DirectlyToInt16() throws {
+        let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4))
+        buffer.frameLength = 4
+        let channel = try XCTUnwrap(buffer.floatChannelData?[0])
+        channel[0] = 0.0
+        channel[1] = 0.5
+        channel[2] = -0.5
+        channel[3] = 1.5 // should clamp to +1.0
+
+        let resampler = MuseVoiceResampler(sampleRate: 48_000)
+        let data = resampler.convert(buffer)
+        XCTAssertEqual(data.count, 8)
+        let out = data.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)).map(Int16.init(littleEndian:)) }
+        XCTAssertEqual(out[0], 0)
+        XCTAssertEqual(out[1], 16_383, accuracy: 1)
+        XCTAssertEqual(out[2], -16_383, accuracy: 1)
+        XCTAssertEqual(out[3], 32_767)
+    }
+
     private func acknowledgedTimeline() -> MuseChatTimeline {
         let timeline = MuseChatTimeline()
         timeline.expectRequest()

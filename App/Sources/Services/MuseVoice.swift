@@ -85,25 +85,46 @@ enum MuseVoiceTime {
     static func rfc3339(_ date: Date) -> String { formatter.string(from: date) }
 }
 
-/// Converts any PCM buffer to the 24 kHz mono PCM16 the voice routes take.
+/// Converts any PCM buffer to mono PCM16 at `sampleRate` (24 kHz for realtime voice, 48 kHz for media calls).
 final class MuseVoiceResampler {
-    let output = AVAudioFormat(
-        commonFormat: .pcmFormatInt16,
-        sampleRate: Double(MuseVoiceEvents.sampleRate),
-        channels: 1,
-        interleaved: true
-    )!
+    let output: AVAudioFormat
     private var converter: AVAudioConverter?
     private var inputFormat: AVAudioFormat?
 
+    init(sampleRate: Double = Double(MuseVoiceEvents.sampleRate)) {
+        self.output = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: sampleRate,
+            channels: 1,
+            interleaved: true
+        )!
+    }
+
     func convert(_ buffer: AVAudioPCMBuffer) -> Data {
+        let frames = Int(buffer.frameLength)
+        guard frames > 0 else { return Data() }
+        // Fast path: hardware already runs at target sample rate (e.g. 48 kHz Float32 -> 48 kHz Int16).
+        // Avoids AVAudioConverter + AVAudioPCMBuffer allocation on every audio tap callback.
+        if abs(buffer.format.sampleRate - output.sampleRate) < 1.0,
+           buffer.format.commonFormat == .pcmFormatFloat32,
+           let floatChannel = buffer.floatChannelData?[0] {
+            var data = Data(count: frames * 2)
+            data.withUnsafeMutableBytes { raw in
+                let dst = raw.bindMemory(to: Int16.self)
+                for index in 0..<frames {
+                    let clamped = max(-1.0 as Float, min(1.0 as Float, floatChannel[index]))
+                    dst[index] = Int16(clamped * 32_767.0).littleEndian
+                }
+            }
+            return data
+        }
         if inputFormat != buffer.format {
             inputFormat = buffer.format
             converter = AVAudioConverter(from: buffer.format, to: output)
         }
-        guard let converter, buffer.frameLength > 0 else { return Data() }
+        guard let converter else { return Data() }
         let ratio = output.sampleRate / buffer.format.sampleRate
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
+        let capacity = AVAudioFrameCount(Double(frames) * ratio) + 64
         guard let converted = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: capacity) else { return Data() }
         var supplied = false
         var error: NSError?
