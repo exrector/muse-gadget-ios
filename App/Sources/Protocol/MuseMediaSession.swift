@@ -51,9 +51,8 @@ final class MuseMediaSession {
 
     /// Mono 48 kHz PCM16 decoded from Muse's Opus packets.
     var onAudio: ((Data) -> Void)?
-    /// Muse's video: the NAL units of each complete H.264 access unit.
-    /// The NAL units and the RTP timestamp (90 kHz) of each access unit.
-    var onVideo: (([Data], UInt32) -> Void)?
+    /// Muse's video: each complete H.264 access unit pre-packaged off the main thread.
+    var onVideo: ((MuseVideoPreparedUnit) -> Void)?
     /// Connectivity was lost: no consent answers for 30 s, or the chosen TCP path closed.
     var onLost: (() -> Void)?
     let queue = DispatchQueue(label: "MuseGadgetLegacy.media", qos: .userInteractive)
@@ -71,6 +70,7 @@ final class MuseMediaSession {
     private var pending: [Data: (path: Path, sent: Date)] = [:]
     private var selected: Path?
     private var connected: ((String?) -> Void)?
+    private let videoReorder = MuseRTPReorderBuffer(maxWindow: 24)
     private let h264 = MuseH264Depacketizer()
     private var decoder: MuseOpusDecoder?
     private var encoder: MuseOpusEncoder?
@@ -132,7 +132,7 @@ final class MuseMediaSession {
 
     func requestKeyframe() {
         queue.async {
-            guard !self.closed, Date().timeIntervalSince(self.lastPLI) >= 1, let path = self.selected,
+            guard !self.closed, Date().timeIntervalSince(self.lastPLI) >= 0.4, let path = self.selected,
                   let pli = try? self.srtp.protectRTCP(MuseRTPPacket.pictureLossIndication(
                       sender: Self.clientVideoSSRC, media: Self.serverVideoSSRC)) else { return }
             self.lastPLI = Date()
@@ -281,12 +281,14 @@ final class MuseMediaSession {
             onAudio?(pcm)
         case Self.h264PayloadType:
             stats.rtpVideo += 1
-            let unit = h264.push(packet)
-            // Drops resume at a keyframe, asked for with a PLI at most once a second.
-            if h264.needsKeyframe { requestKeyframe() }
-            if let unit {
-                stats.videoUnits += 1
-                onVideo?(unit, packet.timestamp)
+            for ordered in videoReorder.push(packet) {
+                let unit = h264.push(ordered)
+                // Drops resume at a keyframe, asked for with a PLI at most every 0.4 s.
+                if h264.needsKeyframe { requestKeyframe() }
+                if let unit {
+                    stats.videoUnits += 1
+                    onVideo?(MuseVideoPreparedUnit.prepare(nals: unit, rtpTimestamp: ordered.timestamp))
+                }
             }
         default:
             break

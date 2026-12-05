@@ -13,6 +13,32 @@ enum MuseVoiceCallError: Error {
     case microphoneNotReady
 }
 
+enum MuseCallIdleTimeout: Int, CaseIterable, Identifiable {
+    case seconds30 = 30
+    case seconds45 = 45
+    case minute1 = 60
+    case minutes2 = 120
+    case minutes5 = 300
+    case minutes15 = 900
+    case minutes30 = 1_800
+    case hour1 = 3_600
+
+    var id: Int { rawValue }
+
+    var localizedTitle: String {
+        switch self {
+        case .seconds30: return PalL10n.text("30 сек")
+        case .seconds45: return PalL10n.text("45 сек")
+        case .minute1: return PalL10n.text("1 мин")
+        case .minutes2: return PalL10n.text("2 мин")
+        case .minutes5: return PalL10n.text("5 мин")
+        case .minutes15: return PalL10n.text("15 мин")
+        case .minutes30: return PalL10n.text("30 мин")
+        case .hour1: return PalL10n.text("1 час")
+        }
+    }
+}
+
 final class MuseVoiceCall: ObservableObject {
     enum Phase: Equatable {
         case idle
@@ -63,8 +89,20 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     private static let readyTimeout: TimeInterval = 40
-    private static let idleTimeout: TimeInterval = 45
-    private static let maxDuration: TimeInterval = 15 * 60
+    static let idleTimeoutKey = "callIdleTimeoutSeconds"
+    static let fullDuplexKey = "callFullDuplex"
+
+    static var idleTimeoutOption: MuseCallIdleTimeout {
+        let raw = UserDefaults.standard.integer(forKey: idleTimeoutKey)
+        return MuseCallIdleTimeout(rawValue: raw) ?? .seconds45
+    }
+
+    static var fullDuplex: Bool {
+        UserDefaults.standard.bool(forKey: fullDuplexKey)
+    }
+
+    private static var idleTimeout: TimeInterval { TimeInterval(idleTimeoutOption.rawValue) }
+    private static var maxDuration: TimeInterval { max(15 * 60, idleTimeout + 5 * 60) }
     private static let settle: TimeInterval = 0.2
     /// The SDK's CALL_SPEAKER_LAG_US: sound leaves the speaker this long after it is queued.
     private static let speakerLag: TimeInterval = 0.12
@@ -89,6 +127,8 @@ final class MuseVoiceCall: ObservableObject {
     @Published private(set) var videoSize: CGSize?
     /// Where Muse's avatar is in its picture, normalized, once a keyframe has been looked at.
     @Published private(set) var videoSubject: CGRect?
+    private var videoRevealWork: DispatchWorkItem?
+    private var firstFrameQueued = false
     static let videoCallsKey = "videoCallsWithAvatar"
     static let greetingKey = "museGreetsFirst"
     /// "Muse Greets First", on unless turned off, for both kinds of call.
@@ -148,6 +188,9 @@ final class MuseVoiceCall: ObservableObject {
     private var lastMicSpeech: TimeInterval = 0
     private var gateReady = false
     private var gateMuted = false
+    private var gateFullDuplex = false
+    private var bargeInFrames = 0
+    private var remoteHangUpFallback: DispatchWorkItem?
     private var gatePlayingUntil: TimeInterval = 0
     private var micBuffer = Data()
     /// Append lines waiting to go out together. One socket message per 40 ms frame was more
@@ -218,6 +261,23 @@ final class MuseVoiceCall: ObservableObject {
 
     func hangUp() {
         end(PalL10n.text("Разговор завершён"))
+    }
+
+    /// Invoked by `call.hangup` when the person asks Muse to hang up: lets any farewell sentence
+    /// finish playing, or ends after a short grace if Muse stays quiet.
+    func requestRemoteHangUp() -> Bool {
+        guard phase.isActive else { return false }
+        stopRequested = true
+        remoteHangUpFallback?.cancel()
+        let fallback = DispatchWorkItem { [weak self] in
+            guard let self, self.phase.isActive, self.stopRequested else { return }
+            if self.phase != .speaking {
+                self.end(PalL10n.text("Muse завершил разговор"))
+            }
+        }
+        remoteHangUpFallback = fallback
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: fallback)
+        return true
     }
 
     /// Stops Muse mid-sentence. The rest of that answer is dropped until the person speaks again.
@@ -351,8 +411,8 @@ final class MuseVoiceCall: ObservableObject {
                 let pcm = MuseVoiceCall.downsample48to24(pcm48)
                 DispatchQueue.main.async { self?.play(pcm) }
             }
-            media.onVideo = { [weak self] nals, timestamp in
-                DispatchQueue.main.async { self?.show(nals, timestamp: timestamp) }
+            media.onVideo = { [weak self] unit in
+                DispatchQueue.main.async { self?.show(unit) }
             }
             self.video.onNeedsKeyframe = { [weak media] in media?.requestKeyframe() }
             self.video.onSubject = { [weak self] box in self?.videoSubject = box }
@@ -413,6 +473,8 @@ final class MuseVoiceCall: ObservableObject {
 
     private func end(_ reason: String, notify: Bool = true) {
         guard phase.isActive else { return }
+        remoteHangUpFallback?.cancel()
+        remoteHangUpFallback = nil
         timer?.invalidate()
         timer = nil
         let stream = withGate { () -> MuseDuplexStream? in
@@ -429,8 +491,13 @@ final class MuseVoiceCall: ObservableObject {
             self.media = nil
         }
         trace("video_shown=\(video.framesShown)")
+        videoRevealWork?.cancel()
+        videoRevealWork = nil
+        firstFrameQueued = false
         video.reset()
         hasVideo = false
+        videoSize = nil
+        videoSubject = nil
         stopAudio()
         audibleSpans.removeAll()
         isVoiceAudible = false
@@ -493,9 +560,9 @@ final class MuseVoiceCall: ObservableObject {
         if phase == .connecting, now.timeIntervalSince(startedAt) > Self.readyTimeout {
             end(PalL10n.text("Muse не ответил на звонок"))
         } else if now.timeIntervalSince(startedAt) > Self.maxDuration {
-            end(PalL10n.text("Разговор длился 15 минут и завершён"))
+            end(PalL10n.text("Разговор завершён по времени"))
         } else if phase == .listening, now.timeIntervalSince(lastActivity) > Self.idleTimeout {
-            end(PalL10n.text("Разговор завершён после 45 секунд тишины"))
+            end(PalL10n.format("call.idle_ended_format", Self.idleTimeoutOption.localizedTitle))
         } else if phase == .speaking, uptime() > withGate({ gatePlayingUntil }) {
             if stopRequested {
                 end(PalL10n.text("Muse завершил разговор"))
@@ -612,8 +679,9 @@ final class MuseVoiceCall: ObservableObject {
             engine.attach(player)
             engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
         }
-        if engine.inputNode.isVoiceProcessingEnabled {
-            try? engine.inputNode.setVoiceProcessingEnabled(false)
+        let wantVoiceProcessing = Self.fullDuplex && !Self.isUsingHeadphones()
+        if engine.inputNode.isVoiceProcessingEnabled != wantVoiceProcessing {
+            try? engine.inputNode.setVoiceProcessingEnabled(wantVoiceProcessing)
         }
         try startEngine()
         // iOS stops the engine when the audio setup changes (a route switch, say) and does not
@@ -635,6 +703,8 @@ final class MuseVoiceCall: ObservableObject {
         withGate {
             gatePlayingUntil = 0
             gateMuted = isMuted
+            gateFullDuplex = Self.fullDuplex
+            bargeInFrames = 0
             micBuffer.removeAll()
             noiseFloor = 120
             floorFrames = 0
@@ -708,6 +778,13 @@ final class MuseVoiceCall: ObservableObject {
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 
+    private static func isUsingHeadphones() -> Bool {
+        let headphonePorts: Set<AVAudioSession.Port> = [
+            .headphones, .headsetMic, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .usbAudio
+        ]
+        return AVAudioSession.sharedInstance().currentRoute.outputs.contains { headphonePorts.contains($0.portType) }
+    }
+
     /// Runs on the audio thread: sends whole 40 ms frames while the microphone is open.
     private func capture(_ buffer: AVAudioPCMBuffer) {
         let pcm = resampler.convert(buffer)
@@ -716,17 +793,20 @@ final class MuseVoiceCall: ObservableObject {
             return
         }
         var frames: [Data] = []
+        var shouldBargeIn = false
         let stream: MuseDuplexStream? = withGate {
-            guard let stream = gateStream, gateReady, !gateMuted, uptime() >= gatePlayingUntil else {
+            let now = uptime()
+            let museSpeaking = now < gatePlayingUntil
+            guard let stream = gateStream, gateReady, !gateMuted, (gateFullDuplex || !museSpeaking) else {
                 // Audio captured while closed is dropped, never sent late.
                 micBuffer.removeAll()
                 pendingLines.removeAll()
                 pendingFrames = 0
+                bargeInFrames = 0
                 micClosed += 1
                 return nil
             }
             micBuffer.append(pcm)
-            let now = uptime()
             while micBuffer.count >= MuseVoiceEvents.frameBytes {
                 let frame = micBuffer.prefix(MuseVoiceEvents.frameBytes)
                 micBuffer.removeFirst(MuseVoiceEvents.frameBytes)
@@ -744,12 +824,25 @@ final class MuseVoiceCall: ObservableObject {
                     noiseFloor += (level - noiseFloor) * 0.02
                 }
                 if level >= max(12, noiseFloor * 3) { lastSpeech = now } else if now - lastSpeech > 0.4 { silenced += 1 }
+                if museSpeaking {
+                    if level >= max(Self.audibleRMS * 1.4, noiseFloor * 3.5) {
+                        bargeInFrames += 1
+                        if bargeInFrames == 6 { shouldBargeIn = true }
+                    } else {
+                        bargeInFrames = 0
+                    }
+                } else {
+                    bargeInFrames = 0
+                }
                 // Raw audio, as the SDK's hands-free call sends it: Muse's server finds the end
                 // of speech itself. Levels are only measured for the diagnostics log.
                 frames.append(frame)
             }
             micSent += frames.count
             return stream
+        }
+        if shouldBargeIn {
+            DispatchQueue.main.async { [weak self] in self?.interrupt() }
         }
         guard let stream, !frames.isEmpty else { return }
         let batch: Data? = withGate {
@@ -769,10 +862,13 @@ final class MuseVoiceCall: ObservableObject {
     /// keeps its timing.
     private func captureForMedia(_ pcm: Data, media: MuseMediaSession) {
         var frames: [Data] = []
+        var shouldBargeIn = false
         withGate {
             guard gateReady else { micBuffer.removeAll(); return }
-            let open = !gateMuted && uptime() >= gatePlayingUntil
-            if !open { micClosed += 1 }
+            let now = uptime()
+            let museSpeaking = now < gatePlayingUntil
+            let open = !gateMuted && (gateFullDuplex || !museSpeaking)
+            if !open { micClosed += 1; bargeInFrames = 0 }
             micBuffer.append(open ? pcm : Data(count: pcm.count))
             while micBuffer.count >= MuseVoiceEvents.frameBytes {
                 let frame = micBuffer.prefix(MuseVoiceEvents.frameBytes)
@@ -780,10 +876,23 @@ final class MuseVoiceCall: ObservableObject {
                 let level = Self.rms(frame)
                 rmsSum += level
                 rmsCount += 1
-                if level >= Self.audibleRMS { lastMicSpeech = uptime() }
+                if level >= Self.audibleRMS { lastMicSpeech = now }
+                if open && museSpeaking {
+                    if level >= Self.audibleRMS * 1.4 {
+                        bargeInFrames += 1
+                        if bargeInFrames == 6 { shouldBargeIn = true }
+                    } else {
+                        bargeInFrames = 0
+                    }
+                } else {
+                    bargeInFrames = 0
+                }
                 frames.append(frame)
             }
             micSent += frames.count
+        }
+        if shouldBargeIn {
+            DispatchQueue.main.async { [weak self] in self?.interrupt() }
         }
         for frame in frames {
             let wide = MuseVoiceCall.upsample24to48(frame)
@@ -792,12 +901,20 @@ final class MuseVoiceCall: ObservableObject {
         }
     }
 
-    private func show(_ nals: [Data], timestamp: UInt32) {
+    private func show(_ unit: MuseVideoPreparedUnit) {
         guard phase.isActive, media != nil else { return }
-        video.enqueue(nals, rtpTimestamp: timestamp)
-        if !hasVideo, video.framesShown > 0 {
-            hasVideo = true
+        video.enqueue(unit)
+        if !firstFrameQueued, video.framesShown > 0 {
+            firstFrameQueued = true
             trace("video_first")
+            let reveal = DispatchWorkItem { [weak self] in
+                guard let self, self.phase.isActive, self.media != nil else { return }
+                self.hasVideo = true
+            }
+            videoRevealWork = reveal
+            // Reveal only once the 600 ms presentation clock actually reaches the first frame
+            // (and lookForSubject has already framed it), avoiding a blank white flash or jump.
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, MuseVideoRenderer.delay - 0.05), execute: reveal)
             // A player may lose the first keyframe while it starts; ask again a moment later,
             // as the SDK's VideoCall does.
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.media?.requestKeyframe() }

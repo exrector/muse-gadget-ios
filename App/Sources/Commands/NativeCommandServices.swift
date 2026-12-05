@@ -7,6 +7,7 @@ import Darwin
 import Foundation
 import ImageIO
 import UIKit
+import UserNotifications
 
 /// Retained, bounded implementations for commands that touch native iOS services.
 /// Permission prompts remain an explicit UI responsibility; remote invocations fail closed.
@@ -14,6 +15,7 @@ final class NativeCommandServices {
     /// The newest connection events, for `device.health`.
     var connectivityEvents: (() -> [[String: Any]])?
     private let permissions: PermissionCenter
+    var onRemoteHangUp: (() -> Bool)?
     private let speech: NativeSpeechService
     private let haptics = NativeHapticService()
     private let location = NativeLocationService()
@@ -230,7 +232,18 @@ final class NativeCommandServices {
         )
     }
 
+    func hangUpCall(completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            if self.onRemoteHangUp?() == true {
+                Self.deliver(CommandResult(success: true, value: ["ending": true]), to: completion)
+            } else {
+                Self.deliver(.failure("no_active_call"), to: completion)
+            }
+        }
+    }
+
     func capturePhoto(
+        lens: MuseCameraLens = .back,
         maxBytes: Int = 1_048_576,
         maxDimension: Int = 1_600,
         completion: @escaping (CommandResult) -> Void
@@ -240,7 +253,7 @@ final class NativeCommandServices {
                   self.requirePermission(.camera, completion: completion) else { return }
             let bytes = min(max(maxBytes, 64 * 1024), 2 * 1024 * 1024)
             let dimension = min(max(maxDimension, 320), 1_600)
-            self.camera.capture(maxBytes: bytes, maxDimension: dimension, completion: completion)
+            self.camera.capture(lens: lens, maxBytes: bytes, maxDimension: dimension, completion: completion)
         }
     }
 
@@ -330,6 +343,7 @@ private extension AppPermission {
         switch self {
         case .bluetooth: return "bluetooth"
         case .localNetwork: return "local_network"
+        case .notifications: return "notifications"
         case .camera: return "camera"
         case .microphone: return "microphone"
         case .location: return "location"
@@ -443,6 +457,18 @@ struct MuseCard: Equatable, Identifiable, Codable {
         return duration.isFinite && (1...86_400).contains(duration) ? duration : nil
     }
 
+    var timerSignature: String? {
+        guard kind == .timer, let duration = durationSeconds else { return nil }
+        let shownMS = Int64((shownAt.timeIntervalSince1970 * 1_000).rounded())
+        let durationMS = Int64((duration * 1_000).rounded())
+        return "\(shownMS)|\(durationMS)|\(title)"
+    }
+
+    func remainingTimerSeconds(at date: Date = Date()) -> TimeInterval? {
+        guard kind == .timer, let duration = durationSeconds else { return nil }
+        return duration - date.timeIntervalSince(shownAt)
+    }
+
     static func == (lhs: MuseCard, rhs: MuseCard) -> Bool {
         lhs.title == rhs.title
             && lhs.body == rhs.body
@@ -450,6 +476,139 @@ struct MuseCard: Equatable, Identifiable, Codable {
             && lhs.durationSeconds == rhs.durationSeconds
             && lhs.progress == rhs.progress
             && lhs.shownAt == rhs.shownAt
+    }
+}
+
+final class MuseTimerChime {
+    static let shared = MuseTimerChime()
+    private var player: AVAudioPlayer?
+    private lazy var wavData: Data = Self.makeChimeWAV()
+
+    func play() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        let session = AVAudioSession.sharedInstance()
+        if session.category != .playAndRecord {
+            try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try? session.setActive(true)
+        }
+        if let next = try? AVAudioPlayer(data: wavData) {
+            next.volume = max(0.45, min(1.0, Float(MuseSpeechVolume.current) / 100.0))
+            next.prepareToPlay()
+            next.play()
+            player = next
+        }
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            let feedback = UINotificationFeedbackGenerator()
+            feedback.notificationOccurred(.success)
+            AudioServicesPlaySystemSound(kSystemSoundID_Vibrate)
+        }
+    }
+
+    /// Two clear ascending chime phrases (C5-E5-G5-C6) in 16-bit 44.1 kHz mono WAV.
+    static func makeChimeWAV() -> Data {
+        let sampleRate = 44_100
+        let notes: [(start: Double, duration: Double, hz: Double)] = [
+            (0.00, 0.22, 523.25),
+            (0.14, 0.22, 659.25),
+            (0.28, 0.24, 783.99),
+            (0.42, 0.42, 1_046.50),
+            (0.92, 0.22, 523.25),
+            (1.06, 0.22, 659.25),
+            (1.20, 0.24, 783.99),
+            (1.34, 0.48, 1_046.50)
+        ]
+        let totalSeconds = 1.85
+        let sampleCount = Int(Double(sampleRate) * totalSeconds)
+        var pcm = [Int16](repeating: 0, count: sampleCount)
+        for i in 0..<sampleCount {
+            let t = Double(i) / Double(sampleRate)
+            var mixed = 0.0
+            for note in notes where t >= note.start && t < note.start + note.duration {
+                let dt = t - note.start
+                let attack = min(1.0, dt / 0.008)
+                let decay = exp(-dt * 6.5)
+                let fundamental = sin(2.0 * .pi * note.hz * dt)
+                let overtone = 0.28 * sin(2.0 * .pi * (note.hz * 2.0) * dt) * exp(-dt * 10.0)
+                mixed += (fundamental + overtone) * attack * decay * 0.42
+            }
+            let clamped = max(-0.95, min(0.95, mixed))
+            pcm[i] = Int16((clamped * Double(Int16.max)).rounded())
+        }
+
+        let dataBytes = sampleCount * 2
+        var wav = Data(capacity: 44 + dataBytes)
+        wav.append("RIFF".data(using: .ascii)!)
+        var chunkSize = UInt32(36 + dataBytes).littleEndian
+        withUnsafeBytes(of: &chunkSize) { wav.append(contentsOf: $0) }
+        wav.append("WAVEfmt ".data(using: .ascii)!)
+        var fmtSize = UInt32(16).littleEndian
+        var audioFormat = UInt16(1).littleEndian
+        var channels = UInt16(1).littleEndian
+        var rate = UInt32(sampleRate).littleEndian
+        var byteRate = UInt32(sampleRate * 2).littleEndian
+        var blockAlign = UInt16(2).littleEndian
+        var bitsPerSample = UInt16(16).littleEndian
+        withUnsafeBytes(of: &fmtSize) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: &audioFormat) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: &channels) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: &rate) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: &byteRate) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: &blockAlign) { wav.append(contentsOf: $0) }
+        withUnsafeBytes(of: &bitsPerSample) { wav.append(contentsOf: $0) }
+        wav.append("data".data(using: .ascii)!)
+        var subchunk2Size = UInt32(dataBytes).littleEndian
+        withUnsafeBytes(of: &subchunk2Size) { wav.append(contentsOf: $0) }
+        pcm.withUnsafeBufferPointer { buffer in
+            wav.append(UnsafeBufferPointer(
+                start: UnsafeRawPointer(buffer.baseAddress)?.assumingMemoryBound(to: UInt8.self),
+                count: dataBytes
+            ))
+        }
+        return wav
+    }
+}
+
+enum MuseTimerNotificationScheduler {
+    static let requestIdentifier = "MuseGadgetLegacy.cardTimer"
+
+    static func scheduleOrCancel(for card: MuseCard?, notificationTitle: String) {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [requestIdentifier])
+        guard let card, card.kind == .timer,
+              let remaining = card.remainingTimerSeconds(),
+              remaining > 0.5 else { return }
+
+        let targetDate = card.shownAt.addingTimeInterval(card.durationSeconds ?? remaining)
+        let enqueue: () -> Void = {
+            let interval = targetDate.timeIntervalSinceNow
+            guard interval > 0.25 else { return }
+            let content = UNMutableNotificationContent()
+            content.title = notificationTitle
+            content.body = card.body.isEmpty ? card.title : "\(card.title) — \(card.body)"
+            content.sound = .default
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: max(1, interval), repeats: false)
+            let request = UNNotificationRequest(identifier: requestIdentifier, content: content, trigger: trigger)
+            center.add(request, withCompletionHandler: nil)
+        }
+
+        center.getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                enqueue()
+            case .notDetermined:
+                center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
+                    if granted { enqueue() }
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    static func clearDeliveredAndPending() {
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [requestIdentifier])
+        center.removeDeliveredNotifications(withIdentifiers: [requestIdentifier])
     }
 }
 
@@ -1058,11 +1217,55 @@ enum MuseJPEG {
     }
 }
 
+enum MuseCameraOrientation {
+    static func videoOrientation(
+        deviceOrientation: UIDeviceOrientation,
+        interfaceOrientation: UIInterfaceOrientation
+    ) -> AVCaptureVideoOrientation {
+        switch deviceOrientation {
+        case .portrait:
+            return .portrait
+        case .portraitUpsideDown:
+            return .portraitUpsideDown
+        case .landscapeLeft:
+            // Device top is on the left, so the charging port is on the right.
+            return .landscapeRight
+        case .landscapeRight:
+            // Device top is on the right, so the charging port is on the left.
+            return .landscapeLeft
+        default:
+            switch interfaceOrientation {
+            case .portraitUpsideDown:
+                return .portraitUpsideDown
+            case .landscapeLeft:
+                return .landscapeLeft
+            case .landscapeRight:
+                return .landscapeRight
+            default:
+                return .portrait
+            }
+        }
+    }
+
+    static func activeInterfaceOrientation() -> UIInterfaceOrientation {
+        dispatchPrecondition(condition: .onQueue(.main))
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        if let active = scenes.first(where: { $0.activationState == .foregroundActive }) {
+            return active.interfaceOrientation
+        }
+        return scenes.first?.interfaceOrientation ?? .portrait
+    }
+}
+
 private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate {
     private let sessionQueue = DispatchQueue(label: "MuseGadgetLegacy.camera")
     private let session = AVCaptureSession()
     private let output = AVCapturePhotoOutput()
-    private var configured = false
+    private var activeInput: AVCaptureDeviceInput?
+    private var configuredLens: MuseCameraLens?
+    private var rotationCoordinator: AnyObject?
+    private var isTrackingOrientation = false
+    private var outputAdded = false
     private var gate: NativeCompletionGate?
     private var timeout: DispatchWorkItem?
     private var maxBytes = 1_048_576
@@ -1083,6 +1286,7 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
     }
 
     func capture(
+        lens: MuseCameraLens,
         maxBytes: Int,
         maxDimension: Int,
         completion: @escaping (CommandResult) -> Void
@@ -1092,8 +1296,10 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
             NativeCommandServices.deliver(.failure("foreground_required"), to: completion)
             return
         }
+        beginOrientationTrackingIfNeeded()
         sessionQueue.async { [self] in
             guard self.gate == nil else {
+                DispatchQueue.main.async { self.endOrientationTrackingIfNeeded() }
                 NativeCommandServices.deliver(.failure("busy"), to: completion)
                 return
             }
@@ -1103,7 +1309,7 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
             self.maxBytes = maxBytes
             self.maxDimension = maxDimension
             do {
-                try self.configureIfNeeded()
+                try self.configureIfNeeded(lens: lens)
                 self.session.startRunning()
                 guard self.session.isRunning else { throw NativeServiceError.unavailable }
                 let settings: AVCapturePhotoSettings
@@ -1119,10 +1325,32 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
                 }
                 self.timeout = work
                 self.sessionQueue.asyncAfter(deadline: .now() + 12, execute: work)
-                // Exposure needs a moment after the session starts, or the first frame is dark.
-                self.sessionQueue.asyncAfter(deadline: .now() + 0.7) { [weak gate] in
-                    guard let gate, self.gate === gate else { return }
-                    self.output.capturePhoto(with: settings, delegate: self)
+                // Exposure and orientation sensors need a moment after starting.
+                self.sessionQueue.asyncAfter(deadline: .now() + 0.7) { [weak self, weak gate] in
+                    guard let self, let gate, self.gate === gate else { return }
+                    DispatchQueue.main.async { [weak self, weak gate] in
+                        guard let self, let gate else { return }
+                        let deviceOrientation = UIDevice.current.orientation
+                        let interfaceOrientation = MuseCameraOrientation.activeInterfaceOrientation()
+                        let fallbackOrientation = MuseCameraOrientation.videoOrientation(
+                            deviceOrientation: deviceOrientation,
+                            interfaceOrientation: interfaceOrientation
+                        )
+                        var horizonAngle: CGFloat?
+                        if #available(iOS 17.0, *),
+                           deviceOrientation.isValidInterfaceOrientation,
+                           let coordinator = self.rotationCoordinator as? AVCaptureDevice.RotationCoordinator {
+                            horizonAngle = coordinator.videoRotationAngleForHorizonLevelCapture
+                        }
+                        self.sessionQueue.async { [weak self, weak gate] in
+                            guard let self, let gate, self.gate === gate else { return }
+                            self.applyCaptureOrientation(
+                                horizonAngle: horizonAngle,
+                                fallbackOrientation: fallbackOrientation
+                            )
+                            self.output.capturePhoto(with: settings, delegate: self)
+                        }
+                    }
                 }
             } catch {
                 self.finish(.failure("unavailable"), gate: gate)
@@ -1130,21 +1358,70 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
         }
     }
 
-    private func configureIfNeeded() throws {
-        guard !configured else { return }
-        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
+    private func applyCaptureOrientation(
+        horizonAngle: CGFloat?,
+        fallbackOrientation: AVCaptureVideoOrientation
+    ) {
+        guard let connection = output.connection(with: .video) else { return }
+        if #available(iOS 17.0, *),
+           let angle = horizonAngle,
+           connection.isVideoRotationAngleSupported(angle) {
+            connection.videoRotationAngle = angle
+            return
+        }
+        if connection.isVideoOrientationSupported {
+            connection.videoOrientation = fallbackOrientation
+        }
+    }
+
+    private func configureIfNeeded(lens: MuseCameraLens) throws {
+        if configuredLens == lens, activeInput != nil, outputAdded { return }
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: lens.avPosition) else {
             throw NativeServiceError.unavailable
         }
         let input = try AVCaptureDeviceInput(device: device)
+        if session.isRunning { session.stopRunning() }
         session.beginConfiguration()
         defer { session.commitConfiguration() }
+        if let previous = activeInput {
+            session.removeInput(previous)
+            activeInput = nil
+            configuredLens = nil
+        }
         session.sessionPreset = .photo
-        guard session.canAddInput(input), session.canAddOutput(output) else {
+        guard session.canAddInput(input) else {
             throw NativeServiceError.unavailable
         }
         session.addInput(input)
-        session.addOutput(output)
-        configured = true
+        if !outputAdded {
+            guard session.canAddOutput(output) else {
+                session.removeInput(input)
+                throw NativeServiceError.unavailable
+            }
+            session.addOutput(output)
+            outputAdded = true
+        }
+        activeInput = input
+        configuredLens = lens
+        if #available(iOS 17.0, *) {
+            DispatchQueue.main.async { [weak self] in
+                self?.rotationCoordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+            }
+        }
+    }
+
+    private func beginOrientationTrackingIfNeeded() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard !isTrackingOrientation else { return }
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        isTrackingOrientation = true
+    }
+
+    private func endOrientationTrackingIfNeeded() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard isTrackingOrientation else { return }
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
+        isTrackingOrientation = false
     }
 
     func photoOutput(
@@ -1172,6 +1449,7 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
                 "byte_count": encoded.count,
                 "width": width.intValue,
                 "height": height.intValue,
+                "camera": (self.configuredLens ?? .back).rawValue,
                 "captured_at": ISO8601DateFormatter().string(from: Date())
             ]), gate: gate)
         }
@@ -1183,6 +1461,9 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
         timeout = nil
         if session.isRunning { session.stopRunning() }
         self.gate = nil
+        DispatchQueue.main.async { [weak self] in
+            self?.endOrientationTrackingIfNeeded()
+        }
         gate.finish(result)
     }
 
@@ -1330,6 +1611,34 @@ private final class NativeVoiceRecorderService: NSObject, AVAudioRecorderDelegat
     @objc private func applicationEnteredBackground() {
         guard let gate else { return }
         finish(.failure("foreground_required"), gate: gate)
+    }
+}
+
+enum MuseCameraLens: String {
+    case back
+    case front
+
+    var avPosition: AVCaptureDevice.Position {
+        switch self {
+        case .back: return .back
+        case .front: return .front
+        }
+    }
+
+    init?(arguments: [String: Any]) {
+        guard Set(arguments.keys).isSubset(of: ["camera"]) else { return nil }
+        guard let raw = arguments["camera"] else {
+            self = .back
+            return
+        }
+        guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return nil
+        }
+        switch text {
+        case "", "back", "rear", "environment": self = .back
+        case "front", "selfie", "user": self = .front
+        default: return nil
+        }
     }
 }
 
