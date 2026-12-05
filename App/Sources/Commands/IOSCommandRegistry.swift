@@ -69,6 +69,7 @@ A screen, speaker, microphone, camera and set of sensors next to the owner, with
 - Protected features need an iOS permission the owner already gave. A command never shows a permission prompt; it fails with `permission_required`, and only the owner can allow it in iOS Settings.
 - `display.set_caption` and `display.show_card` put text on the screen; a card stays until `display.clear_card`. A `kind="timer"` card rings an alarm sound, posts an iOS notification, and notifies you in chat when it reaches zero. In chat replies, include `![title](sandbox:/workspace/...)` or `[name](sandbox:/workspace/...)` to show images and downloadable files inline inside the chat bubble; use `display.draw_file` only to pin a persistent status image beside the chat until `display.clear_image`.
 - `notification.schedule`, `notification.list` and `notification.cancel` manage one-shot system notifications. They require notification permission; timer cards remain available as before.
+- `calendar.*` and `reminder.*` use EventKit directly for calendars and reminders. They require the matching iOS permission and do not open Shortcuts.
 - `display.set_avatar`, `display.set_name` and `display.play_avatar` set Muse's own face and name on this gadget. Change them only when the owner asks.
 - `audio.speak` uses the device's speaker. `voice.record` records about two seconds from its microphone, only while the app is on screen. `call.start` starts a live call only when the app is ready; `call.mute` and `call.unmute` change the active call microphone; `call.hangup` ends it. These are agent commands, not Siri Shortcuts, and they return an error when no live call or foreground session is available.
 - `motion.snapshot` returns one motion reading. `motion.sample` adds a bounded series without changing the snapshot command.
@@ -76,7 +77,7 @@ A screen, speaker, microphone, camera and set of sensors next to the owner, with
 - `motion.steps` counts steps only during a short requested foreground interval on supported devices; it does not read the day's history.
 - `haptics.impact` remains the broadly compatible one-shot vibration. On supported iPhones, `haptics.play` adds named patterns.
 - `shortcuts.run` runs an Apple Shortcut by its exact name. The first time a name is used the owner must tap Allow on the device; until then it fails. `shortcuts.list` returns only names already allowed: iOS does not let apps see the owner's shortcuts.
-- `shortcuts.run` is refused during a live call because iOS must bring the Shortcuts app to the foreground and that interrupts call audio. End the call first, then run the Shortcut.
+- `shortcuts.run` may briefly move Pal Again behind Shortcuts. Live calls use the audio background mode so their audio session can continue during that short transition; if iOS interrupts audio, the call reports the interruption rather than claiming it completed.
 - `lan.discover` lists devices that announce themselves on the local network. `lan.request` sends one HTTP or HTTPS request, only to private IPv4 addresses and `.local` names, and the first request to each device needs the owner's tap. WebSocket, MQTT, UDP and raw sockets are not available.
 - When Apple Home commands are listed, call `home.inventory` before using names you do not already know. It returns only the names and available functions the owner allowed. `home.control`, `home.read`, and `home.scene` return their final HomeKit result; a failed result must never be described as completed.
 
@@ -440,6 +441,81 @@ final class IOSCommandRegistry {
         }
 
         registry.register(CommandDefinition(
+            name: "calendar.list",
+            summary: "List calendar events from now through the requested number of days without opening another app.",
+            parameters: [:],
+            optional: ["days": ["type": "integer", "description": "1 to 31 days ahead; default 7."]]
+        )) { arguments, completion in
+            let days = (arguments["days"] as? NSNumber)?.intValue ?? 7
+            guard (1...31).contains(days) else { completion(CommandResult(success: false, value: ["error": "invalid_days"])); return }
+            nativeServices.calendarUpcoming(days: days, completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "calendar.create",
+            summary: "Create a calendar event directly on this device without opening Shortcuts.",
+            parameters: [
+                "title": ["type": "string", "description": "Event title."],
+                "start_at": ["type": "string", "description": "ISO-8601 start time."],
+                "end_at": ["type": "string", "description": "ISO-8601 end time."]
+            ],
+            optional: [
+                "location": ["type": "string", "description": "Event location."],
+                "notes": ["type": "string", "description": "Event notes."]
+            ]
+        )) { arguments, completion in
+            let formatter = ISO8601DateFormatter()
+            guard let title = arguments["title"] as? String, !title.isEmpty, title.count <= 200,
+                  let startRaw = arguments["start_at"] as? String, let start = formatter.date(from: startRaw),
+                  let endRaw = arguments["end_at"] as? String, let end = formatter.date(from: endRaw), end > start else {
+                completion(CommandResult(success: false, value: ["error": "invalid_event"])); return
+            }
+            nativeServices.calendarCreate(title: title, start: start, end: end, location: arguments["location"] as? String, notes: arguments["notes"] as? String, completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "reminder.list",
+            summary: "List reminders directly from this device without opening Shortcuts.",
+            parameters: [:]
+        )) { arguments, completion in
+            guard arguments.isEmpty else { completion(CommandResult(success: false, value: ["error": "invalid_arguments"])); return }
+            nativeServices.remindersList(completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "reminder.create",
+            summary: "Create a reminder directly on this device without opening Shortcuts.",
+            parameters: ["title": ["type": "string", "description": "Reminder title."]],
+            optional: [
+                "due_at": ["type": "string", "description": "Optional ISO-8601 due time."],
+                "notes": ["type": "string", "description": "Optional notes."]
+            ]
+        )) { arguments, completion in
+            guard let title = arguments["title"] as? String, !title.isEmpty, title.count <= 200 else { completion(CommandResult(success: false, value: ["error": "invalid_title"])); return }
+            let due = (arguments["due_at"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
+            if arguments["due_at"] != nil && due == nil { completion(CommandResult(success: false, value: ["error": "invalid_due_at"])); return }
+            nativeServices.reminderCreate(title: title, dueAt: due, notes: arguments["notes"] as? String, completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "reminder.complete",
+            summary: "Mark an existing reminder complete or incomplete directly on this device.",
+            parameters: ["id": ["type": "string", "description": "Reminder identifier from reminder.list."], "completed": ["type": "boolean", "description": "Whether it is complete."]]
+        )) { arguments, completion in
+            guard let id = arguments["id"] as? String, let completed = arguments["completed"] as? Bool else { completion(CommandResult(success: false, value: ["error": "invalid_arguments"])); return }
+            nativeServices.reminderSetCompleted(id: id, completed: completed, completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "reminder.delete",
+            summary: "Delete an existing reminder directly on this device.",
+            parameters: ["id": ["type": "string", "description": "Reminder identifier from reminder.list."]]
+        )) { arguments, completion in
+            guard let id = arguments["id"] as? String, !id.isEmpty else { completion(CommandResult(success: false, value: ["error": "invalid_id"])); return }
+            nativeServices.reminderDelete(id: id, completion: completion)
+        }
+
+        registry.register(CommandDefinition(
             name: "notification.schedule",
             summary: "Schedule one system notification while the app is open. The notification appears even after Pal Again is closed, if iOS notification permission is granted.",
             parameters: [
@@ -580,7 +656,7 @@ final class IOSCommandRegistry {
             name: "shortcuts.run",
             summary: "Run an Apple Shortcut by its exact name, to reach things like the Home app, reminders or messages. "
                 + "The person at the device approves each new name on screen. The screen switches to Shortcuts and back. "
-                + "It is refused during a live call because switching apps interrupts call audio. Returns finished=false if the shortcut is still running after 25 seconds, and the shortcut's text output as result.",
+                + "Live calls keep their audio session during the short app transition when iOS permits it. Returns finished=false if the shortcut is still running after 25 seconds, and the shortcut's text output as result.",
             parameters: ["name": ["type": "string", "description": "Exact name of the shortcut."]],
             optional: ["input": ["type": "string", "description": "Text passed to the shortcut, up to 4 KiB."]],
             timeoutMS: 55_000

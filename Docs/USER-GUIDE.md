@@ -101,6 +101,7 @@ Ask Muse in the chat, or from your main phone. If you have several gadgets, say 
 | Motion | Reports one reading, a short bounded series, or steps counted during a new 1–10 second foreground interval |
 | Battery and system version | Reports device health |
 | Run a shortcut | Runs an Apple Shortcut by name |
+| Calendar and reminders | Muse can read and create them directly, without opening Shortcuts, after the matching permissions are granted |
 | Start, end or mute a live call | Controls the current live call when the app is open and ready |
 | Schedule a one-shot notification | Posts a system notification when notification permission is allowed |
 | Put text on the clipboard | Copies short text to the iOS clipboard without reading it back |
@@ -139,7 +140,7 @@ Muse can run shortcuts from the Shortcuts app, which reaches things like the Hom
 
 The screen switches to Shortcuts and comes back when it finishes. If the shortcut gives back text, Muse receives it. iOS does not let apps see your list of shortcuts, so Muse knows only the names it was told or that you have already allowed.
 
-Pal Again does not start a Shortcut while a live call is active: iOS would switch away from Pal Again and interrupt the call. End the call first, then ask Muse to run the Shortcut.
+During a live call, Pal Again keeps its audio session active while iOS briefly switches to Shortcuts. The call may remain audible, but the Shortcuts screen can still cover Pal Again for a moment.
 
 ### Devices on your network
 

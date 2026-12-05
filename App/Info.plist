@@ -63,12 +63,16 @@
 	<string>Apple Home access lets you choose lights and control them on this device.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Camera access lets you send a photo, and lets your paired Muse take a photo while this app is open on screen.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Calendar access lets Muse read and create events when you ask.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Local network access lets this device discover and communicate with Muse gadgets and companion services nearby.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Location identifies the current Wi-Fi network while pairing, and lets your paired Muse read this device's location while this app is open on screen.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Microphone access lets you record voice messages and live calls. If enabled, Hey Muse analyzes audio locally for its wake phrase while the app is in the foreground; audio is not sent to Muse before detection.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>Reminders access lets Muse read and create reminders when you ask.</string>
 	<key>NSMotionUsageDescription</key>
 	<string>Motion access lets your paired Muse read a short sample of this device's motion sensors while this app is open on screen.</string>
 	<key>UIApplicationSceneManifest</key>
@@ -90,6 +94,10 @@
 	</dict>
 	<key>UIFileSharingEnabled</key>
 	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>
