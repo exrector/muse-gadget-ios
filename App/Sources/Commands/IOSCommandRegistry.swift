@@ -76,6 +76,7 @@ A screen, speaker, microphone, camera and set of sensors next to the owner, with
 - `motion.steps` counts steps only during a short requested foreground interval on supported devices; it does not read the day's history.
 - `haptics.impact` remains the broadly compatible one-shot vibration. On supported iPhones, `haptics.play` adds named patterns.
 - `shortcuts.run` runs an Apple Shortcut by its exact name. The first time a name is used the owner must tap Allow on the device; until then it fails. `shortcuts.list` returns only names already allowed: iOS does not let apps see the owner's shortcuts.
+- `shortcuts.run` is refused during a live call because iOS must bring the Shortcuts app to the foreground and that interrupts call audio. End the call first, then run the Shortcut.
 - `lan.discover` lists devices that announce themselves on the local network. `lan.request` sends one HTTP or HTTPS request, only to private IPv4 addresses and `.local` names, and the first request to each device needs the owner's tap. WebSocket, MQTT, UDP and raw sockets are not available.
 - When Apple Home commands are listed, call `home.inventory` before using names you do not already know. It returns only the names and available functions the owner allowed. `home.control`, `home.read`, and `home.scene` return their final HomeKit result; a failed result must never be described as completed.
 
@@ -579,7 +580,7 @@ final class IOSCommandRegistry {
             name: "shortcuts.run",
             summary: "Run an Apple Shortcut by its exact name, to reach things like the Home app, reminders or messages. "
                 + "The person at the device approves each new name on screen. The screen switches to Shortcuts and back. "
-                + "Returns finished=false if the shortcut is still running after 25 seconds, and the shortcut's text output as result.",
+                + "It is refused during a live call because switching apps interrupts call audio. Returns finished=false if the shortcut is still running after 25 seconds, and the shortcut's text output as result.",
             parameters: ["name": ["type": "string", "description": "Exact name of the shortcut."]],
             optional: ["input": ["type": "string", "description": "Text passed to the shortcut, up to 4 KiB."]],
             timeoutMS: 55_000

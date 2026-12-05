@@ -139,6 +139,8 @@ Muse can run shortcuts from the Shortcuts app, which reaches things like the Hom
 
 The screen switches to Shortcuts and comes back when it finishes. If the shortcut gives back text, Muse receives it. iOS does not let apps see your list of shortcuts, so Muse knows only the names it was told or that you have already allowed.
 
+Pal Again does not start a Shortcut while a live call is active: iOS would switch away from Pal Again and interrupt the call. End the call first, then ask Muse to run the Shortcut.
+
 ### Devices on your network
 
 Muse can find devices on your Wi-Fi and send them web requests. The [skills in the Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk/tree/main/skills) describe how to use many smart home devices.

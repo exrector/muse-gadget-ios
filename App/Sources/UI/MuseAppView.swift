@@ -844,6 +844,9 @@ final class MuseAppModel: ObservableObject {
     }
 
     func bindServices() {
+        environment.shortcuts.isLiveCallActive = { [weak self] in
+            self?.voiceCall.phase.isActive == true
+        }
         environment.nativeServices.onRemoteStartCall = { [weak self] in
             self?.startRemoteCall() ?? false
         }
