@@ -475,8 +475,10 @@ final class MuseVMImageService {
         }
         Task { [weak self] in
             guard let self else { return }
-            let gadgetAnimations = await self.syncGadgetAvatar(using: requestGadgetAPI)
-            self.syncLegacyManifest(excluding: gadgetAnimations ?? [])
+            let hasOfficialAvatar = await self.syncGadgetAvatar(using: requestGadgetAPI)
+            if !hasOfficialAvatar {
+                self.syncLegacyManifest()
+            }
         }
     }
 
@@ -504,9 +506,9 @@ final class MuseVMImageService {
         }
     }
 
-    private func syncGadgetAvatar(using request: GadgetRequester) async -> Set<String>? {
+    private func syncGadgetAvatar(using request: GadgetRequester) async -> Bool {
         guard let identityRequest = try? MuseGadgetRequest(method: "GET", path: MuseGadgetRoute.identity) else {
-            return nil
+            return false
         }
         do {
             let response = try await request(identityRequest)
@@ -514,16 +516,18 @@ final class MuseVMImageService {
                   response.body.count <= 64 * 1024,
                   let identity = MuseGadgetAvatarIdentity.parse(response.body) else {
                 Self.logger.info("Gadget avatar identity unavailable, HTTP \(response.status, privacy: .public)")
-                return nil
+                return false
             }
-            let syncedAnimations = await syncGadgetAnimations(identity, request: request)
+            let hasOfficialAvatar = identity.stillPath != nil || !identity.animationPaths.isEmpty
+            guard hasOfficialAvatar else { return false }
+            _ = await syncGadgetAnimations(identity, request: request)
             if let path = identity.stillPath {
                 await syncGadgetStill(path, revision: identity.revision, request: request)
             }
-            return syncedAnimations
+            return true
         } catch {
             Self.logger.info("Gadget avatar identity request failed")
-            return nil
+            return false
         }
     }
 

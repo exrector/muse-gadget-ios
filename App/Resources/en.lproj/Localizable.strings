@@ -445,3 +445,27 @@
 "Apple Home: команда не выполнена" = "Apple Home: command failed";
 "Apple Home: сцена запущена" = "Apple Home: scene started";
 "Apple Home: сцена не запущена" = "Apple Home: scene failed";
+"Завершение звонка" = "End call";
+"30 сек" = "30 sec";
+"45 сек" = "45 sec";
+"1 мин" = "1 min";
+"2 мин" = "2 min";
+"5 мин" = "5 min";
+"15 мин" = "15 min";
+"30 мин" = "30 min";
+"1 час" = "1 hour";
+"Разговор завершён по времени" = "Call ended due to duration limit";
+"call.idle_ended_format" = "Call ended after %@ of silence";
+"Полный дуплекс — перебивать голосом (бета)" = "Full duplex — interrupt by voice (Beta)";
+"Микрофон остаётся открытым, пока Muse говорит: можно перебивать голосом без кнопки. Лучше всего работает в наушниках; на динамике включает системное эхоподавление" = "Keeps the microphone open while Muse speaks so you can interrupt by voice without tapping a button. Works best with headphones; enables system echo cancellation on the speaker";
+"Тайм-аут тишины в звонке" = "Call silence timeout";
+"Через сколько времени тишины звонок завершится автоматически" = "How long a call waits in silence before ending automatically";
+
+/* Timer alarm */
+"Таймер завершён" = "Timer finished";
+"timer.finished_toast_format" = "⏰ Timer “%@” finished";
+"timer.finished_chat_format" = "[Gadget] Timer “%@” has finished.";
+"Сообщать Muse об окончании таймера" = "Tell Muse when a timer ends";
+"Когда таймер на карточке заканчивается, гаджет подаёт звуковой сигнал и отправляет Muse сообщение в чат, чтобы ассистент отреагировал" = "When a card timer ends, the gadget plays a chime and sends Muse a chat message so the assistant can respond";
+"Уведомления" = "Notifications";
+"Нужны для звуковых сигналов таймера, когда экран погашен или приложение свёрнуто" = "Needed for timer alarms when the screen is off or the app is in the background";

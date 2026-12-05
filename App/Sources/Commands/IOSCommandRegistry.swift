@@ -67,9 +67,9 @@ A screen, speaker, microphone, camera and set of sensors next to the owner, with
 
 - It works only while Pal Again is open on screen. iOS suspends apps in the background, so commands then fail with `foreground_required`. Ask the owner to open the app rather than retrying.
 - Protected features need an iOS permission the owner already gave. A command never shows a permission prompt; it fails with `permission_required`, and only the owner can allow it in iOS Settings.
-- `display.set_caption` and `display.show_card` put text on the screen; a card stays until `display.clear_card`. `display.draw_file` shows a picture from the VM above the chat until `display.clear_image`.
+- `display.set_caption` and `display.show_card` put text on the screen; a card stays until `display.clear_card`. A `kind="timer"` card rings an alarm sound, posts an iOS notification, and notifies you in chat when it reaches zero. In chat replies, include `![title](sandbox:/workspace/...)` or `[name](sandbox:/workspace/...)` to show images and downloadable files inline inside the chat bubble; use `display.draw_file` only to pin a persistent status image beside the chat until `display.clear_image`.
 - `display.set_avatar`, `display.set_name` and `display.play_avatar` set Muse's own face and name on this gadget. Change them only when the owner asks.
-- `audio.speak` uses the device's speaker. `voice.record` records about two seconds from its microphone, only while the app is on screen.
+- `audio.speak` uses the device's speaker. `voice.record` records about two seconds from its microphone, only while the app is on screen. During a live voice or video call, call `call.hangup` when the owner asks to hang up or end the call.
 - `motion.snapshot` returns one motion reading. `motion.sample` adds a bounded series without changing the snapshot command.
 - `motion.steps` counts steps only during a short requested foreground interval on supported devices; it does not read the day's history.
 - `haptics.impact` remains the broadly compatible one-shot vibration. On supported iPhones, `haptics.play` adds named patterns.
@@ -323,7 +323,7 @@ final class IOSCommandRegistry {
 
         registry.register(CommandDefinition(
             name: "display.show_card",
-            summary: "Show or update the pinned live card above the gadget chat. Use kind=timer with duration_seconds for a countdown, or kind=progress with progress from 0 to 1.",
+            summary: "Show or update the pinned live card above the gadget chat. Use kind=timer with duration_seconds for a countdown (plays an alarm chime, posts a system notification, and notifies you in chat when it finishes), or kind=progress with progress from 0 to 1.",
             parameters: ["title": ["type": "string", "description": "Short title, up to 120 characters."]],
             optional: [
                 "body": ["type": "string", "description": "Plain text, up to 1000 characters."],
@@ -426,7 +426,7 @@ final class IOSCommandRegistry {
 
         registry.register(CommandDefinition(
             name: "display.draw_file",
-            summary: "Show an image file from your VM above the gadget's chat. The device reads the file over its connection to the VM, so the file need not be on the internet: to show a picture from the web, save it on the VM first. Replies when the image is on screen. It stays until the user closes it or you call display.clear_image.",
+            summary: "Pin an image file from your VM in the gadget's status panel beside the chat until the user closes it or you call display.clear_image. When the user asks to send an image or file in chat, put ![title](sandbox:/workspace/...) or [name](sandbox:/workspace/...) in your chat reply instead so it renders inline in the conversation.",
             parameters: ["path": [
                 "type": "string",
                 "description": "Path of the image file on this VM, relative, as the VM's file API takes it, such as workspace/picture.jpg. At most 32 MiB."
@@ -434,6 +434,18 @@ final class IOSCommandRegistry {
             timeoutMS: 180_000
         )) { arguments, completion in
             images.draw(path: arguments["path"] as? String ?? "", completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "call.hangup",
+            summary: "End the active live voice or video call on this gadget when the owner asks to hang up or end the call.",
+            parameters: [:]
+        )) { arguments, completion in
+            guard arguments.isEmpty else {
+                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
+                return
+            }
+            nativeServices.hangUpCall(completion: completion)
         }
 
         registry.register(CommandDefinition(
@@ -539,10 +551,17 @@ final class IOSCommandRegistry {
         // Results travel over link.result, which Muse bounds at 256 KiB after base64.
         registry.register(CommandDefinition(
             name: "camera.capture",
-            summary: "Capture a compact JPEG while the app is visible and camera access is granted.",
-            parameters: [:]
-        )) { _, completion in
-            nativeServices.capturePhoto(maxBytes: 96 * 1024, maxDimension: 800, completion: completion)
+            summary: "Capture a compact JPEG from the back or front camera while the app is visible and camera access is granted.",
+            parameters: [:],
+            optional: [
+                "camera": ["type": "string", "description": "Camera to use: back (default) or front."]
+            ]
+        )) { arguments, completion in
+            guard let lens = MuseCameraLens(arguments: arguments) else {
+                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
+                return
+            }
+            nativeServices.capturePhoto(lens: lens, maxBytes: 96 * 1024, maxDimension: 800, completion: completion)
         }
 
         registry.register(CommandDefinition(

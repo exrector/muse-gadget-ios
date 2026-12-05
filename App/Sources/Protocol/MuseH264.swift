@@ -7,6 +7,146 @@ import CoreMedia
 import UIKit
 import VideoToolbox
 
+/// Orders slightly out-of-order UDP RTP packets by 16-bit sequence number before depacketization,
+/// eliminating false frame drops caused by normal Wi-Fi packet reordering.
+final class MuseRTPReorderBuffer {
+    private let maxWindow: UInt16
+    private var expectedSequence: UInt16?
+    private var buffered: [UInt16: MuseRTPPacket] = [:]
+
+    init(maxWindow: UInt16 = 24) {
+        self.maxWindow = max(2, min(maxWindow, 256))
+    }
+
+    func reset() {
+        expectedSequence = nil
+        buffered.removeAll()
+    }
+
+    func push(_ packet: MuseRTPPacket) -> [MuseRTPPacket] {
+        guard var expected = expectedSequence else {
+            expectedSequence = packet.sequence &+ 1
+            return [packet]
+        }
+        let diff = packet.sequence &- expected
+        if diff == 0 {
+            var out = [packet]
+            expected &+= 1
+            while let next = buffered.removeValue(forKey: expected) {
+                out.append(next)
+                expected &+= 1
+            }
+            expectedSequence = expected
+            return out
+        }
+        if diff >= 0x8000 {
+            // Duplicate or packet older than our already emitted cursor.
+            return []
+        }
+        if diff < maxWindow {
+            if buffered[packet.sequence] == nil {
+                buffered[packet.sequence] = packet
+            }
+            return []
+        }
+        // Gap exceeded window (real loss or stream restart): flush buffered packets in sequence order.
+        let ordered = buffered.values.sorted { ($0.sequence &- expected) < ($1.sequence &- expected) }
+        buffered.removeAll()
+        var out = ordered
+        out.append(packet)
+        expectedSequence = packet.sequence &+ 1
+        return out
+    }
+}
+
+/// Pre-packaged H.264 access unit built off the main thread so UI rendering only enqueues the sample.
+struct MuseVideoPreparedUnit {
+    let sps: Data?
+    let pps: Data?
+    let blockBuffer: CMBlockBuffer?
+    let byteCount: Int
+    let isKeyframe: Bool
+    let rtpTimestamp: UInt32
+
+    static func prepare(nals: [Data], rtpTimestamp: UInt32) -> MuseVideoPreparedUnit {
+        var sps: Data?
+        var pps: Data?
+        var isKeyframe = false
+        var totalBytes = 0
+        var pictureNALs: [Data] = []
+        pictureNALs.reserveCapacity(nals.count)
+
+        for nal in nals {
+            guard let first = nal.first else { continue }
+            let kind = first & 0x1F
+            switch kind {
+            case 7: sps = nal
+            case 8: pps = nal
+            case 9: break  // access unit delimiter
+            default:
+                if kind == 5 { isKeyframe = true }
+                pictureNALs.append(nal)
+                totalBytes += 4 + nal.count
+            }
+        }
+
+        var blockBuffer: CMBlockBuffer?
+        if totalBytes > 0 {
+            var created: CMBlockBuffer?
+            if CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault,
+                memoryBlock: nil,
+                blockLength: totalBytes,
+                blockAllocator: kCFAllocatorDefault,
+                customBlockSource: nil,
+                offsetToData: 0,
+                dataLength: totalBytes,
+                flags: 0,
+                blockBufferOut: &created
+            ) == noErr, let created, CMBlockBufferAssureBlockMemory(created) == noErr {
+                var offset = 0
+                var ok = true
+                for nal in pictureNALs {
+                    var lenBE = UInt32(nal.count).bigEndian
+                    let headerStatus = withUnsafeBytes(of: &lenBE) { raw in
+                        CMBlockBufferReplaceDataBytes(
+                            with: raw.baseAddress!,
+                            blockBuffer: created,
+                            offsetIntoDestination: offset,
+                            dataLength: 4
+                        )
+                    }
+                    offset += 4
+                    let bodyStatus = nal.withUnsafeBytes { raw -> OSStatus in
+                        guard let base = raw.baseAddress else { return noErr }
+                        return CMBlockBufferReplaceDataBytes(
+                            with: base,
+                            blockBuffer: created,
+                            offsetIntoDestination: offset,
+                            dataLength: nal.count
+                        )
+                    }
+                    offset += nal.count
+                    if headerStatus != noErr || bodyStatus != noErr {
+                        ok = false
+                        break
+                    }
+                }
+                if ok { blockBuffer = created }
+            }
+        }
+
+        return MuseVideoPreparedUnit(
+            sps: sps,
+            pps: pps,
+            blockBuffer: blockBuffer,
+            byteCount: totalBytes,
+            isKeyframe: isKeyframe,
+            rtpTimestamp: rtpTimestamp
+        )
+    }
+}
+
 /// Reassembles RTP H.264 (RFC 6184) into access units; drops a unit on loss or overflow and
 /// waits for the next keyframe, as the SDK's H264Depacketizer.
 final class MuseH264Depacketizer {
@@ -181,20 +321,22 @@ final class MuseVideoRenderer {
     }
 
     func enqueue(_ nals: [Data], rtpTimestamp: UInt32) {
-        let time = presentationTime(rtpTimestamp)
+        enqueue(MuseVideoPreparedUnit.prepare(nals: nals, rtpTimestamp: rtpTimestamp))
+    }
+
+    func enqueue(_ unit: MuseVideoPreparedUnit) {
+        let time = presentationTime(unit.rtpTimestamp)
         if layer.status == .failed {
             layer.flush()
             onNeedsKeyframe?()
         }
-        var picture: [Data] = []
-        for nal in nals {
-            guard let first = nal.first else { continue }
-            switch first & 0x1F {
-            case 7: if nal != sps { sps = nal; format = nil }
-            case 8: if nal != pps { pps = nal; format = nil }
-            case 9: break  // access unit delimiter
-            default: picture.append(nal)
-            }
+        if let newSPS = unit.sps, newSPS != sps {
+            sps = newSPS
+            format = nil
+        }
+        if let newPPS = unit.pps, newPPS != pps {
+            pps = newPPS
+            format = nil
         }
         if format == nil, let sps, let pps {
             format = Self.makeFormat(sps: sps, pps: pps)
@@ -207,17 +349,18 @@ final class MuseVideoRenderer {
             onNeedsKeyframe?()
             return
         }
-        guard !picture.isEmpty, let sample = Self.makeSample(picture, format: format, time: time) else { return }
+        guard let block = unit.blockBuffer, unit.byteCount > 0,
+              let sample = Self.makeSample(block: block, byteCount: unit.byteCount, format: format, time: time) else { return }
         layer.enqueue(sample)
         framesShown += 1
-        if picture.contains(where: { ($0.first ?? 0) & 0x1F == 5 }) { lookForSubject(sample, format: format) }
+        if unit.isKeyframe { lookForSubject(sample, format: format) }
     }
 
-    /// Decodes a keyframe apart from the display layer, the first three and then every fifth, and
-    /// finds the avatar in it.
+    /// Decodes at most the initial keyframe(s) until the avatar's bounds are found once, then shuts
+    /// down the secondary decoder so mid-call gestures never jump the crop or waste CPU/VPU.
     private func lookForSubject(_ sample: CMSampleBuffer, format: CMVideoFormatDescription) {
         keyframesSeen += 1
-        guard keyframesLooked < 3 || keyframesSeen % 5 == 0 else { return }
+        guard subject == nil, keyframesLooked < 2 else { return }
         keyframesLooked += 1
         if decoder == nil || decoderFormat.map({ !CMFormatDescriptionEqual($0, otherFormatDescription: format) }) ?? true {
             if let decoder { VTDecompressionSessionInvalidate(decoder) }
@@ -248,11 +391,14 @@ final class MuseVideoRenderer {
             )
             guard let found else { return }
             DispatchQueue.main.async {
-                guard let self else { return }
-                let grown = self.subject.map { $0.union(found) } ?? found
-                guard grown != self.subject else { return }
-                self.subject = grown
-                self.onSubject?(grown)
+                guard let self, self.subject == nil else { return }
+                self.subject = found
+                if let activeDecoder = self.decoder {
+                    VTDecompressionSessionInvalidate(activeDecoder)
+                    self.decoder = nil
+                    self.decoderFormat = nil
+                }
+                self.onSubject?(found)
             }
         }
     }
@@ -296,23 +442,9 @@ final class MuseVideoRenderer {
         return time
     }
 
-    private static func makeSample(_ nals: [Data], format: CMVideoFormatDescription, time: CMTime) -> CMSampleBuffer? {
-        var avcc = Data()
-        for nal in nals {
-            avcc.append(MuseSTUN.be32(UInt32(nal.count)))
-            avcc.append(nal)
-        }
-        var block: CMBlockBuffer?
-        guard CMBlockBufferCreateWithMemoryBlock(
-            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: avcc.count, blockAllocator: kCFAllocatorDefault,
-            customBlockSource: nil, offsetToData: 0, dataLength: avcc.count, flags: 0, blockBufferOut: &block
-        ) == noErr, let block else { return nil }
-        let copied = avcc.withUnsafeBytes { raw in
-            CMBlockBufferReplaceDataBytes(with: raw.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: avcc.count)
-        }
-        guard copied == noErr else { return nil }
+    private static func makeSample(block: CMBlockBuffer, byteCount: Int, format: CMVideoFormatDescription, time: CMTime) -> CMSampleBuffer? {
         var sample: CMSampleBuffer?
-        var size = avcc.count
+        var size = byteCount
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: time, decodeTimeStamp: .invalid)
         guard CMSampleBufferCreateReady(
             allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format, sampleCount: 1,
@@ -342,8 +474,8 @@ final class MuseVideoLayerView: UIView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let subject, let videoSize {
-            renderer?.layer.videoGravity = .resize
-            renderer?.layer.frame = MuseSubjectFraming.layerFrame(bounds: bounds.size, video: videoSize, subject: subject)
+            renderer?.layer.videoGravity = .resizeAspect
+            renderer?.layer.frame = MuseSubjectFraming.layerFrame(bounds: bounds.size, video: videoSize, subject: subject, margin: 0.08)
         } else {
             renderer?.layer.frame = bounds
         }

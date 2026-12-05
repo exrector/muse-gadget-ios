@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import Combine
+import CryptoKit
 import QuickLook
 import UniformTypeIdentifiers
 
@@ -147,6 +148,185 @@ struct MuseWidgetMarkup: Equatable {
     }
 }
 
+struct MuseSandboxAttachment: Equatable, Identifiable {
+    let vmPath: String
+    let displayName: String
+    let isImage: Bool
+
+    var id: String { vmPath }
+}
+
+struct MuseSandboxMarkup: Equatable {
+    let text: String
+    let attachments: [MuseSandboxAttachment]
+
+    private static let imageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "tiff", "tif"
+    ]
+
+    static func vmPath(from rawURLString: String) -> String? {
+        var raw = rawURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.lowercased().hasPrefix("sandbox:") else { return nil }
+        raw.removeFirst("sandbox:".count)
+        while raw.hasPrefix("/") { raw.removeFirst() }
+        if let queryIndex = raw.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            raw = String(raw[..<queryIndex])
+        }
+        let decoded = raw.removingPercentEncoding ?? raw
+        var cleaned = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix("/") { cleaned.removeFirst() }
+
+        // Strip common container home prefixes such as home/<user>/workspace/... -> workspace/...
+        let parts = cleaned.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        if parts.count >= 3, parts[0] == "home" {
+            cleaned = parts.dropFirst(2).joined(separator: "/")
+        } else if parts.count >= 2, parts[0] == "root" {
+            cleaned = parts.dropFirst(1).joined(separator: "/")
+        }
+        guard MuseVMImageService.isValidVMPath(cleaned) else { return nil }
+        return cleaned
+    }
+
+    static func parse(_ source: String) -> MuseSandboxMarkup {
+        guard source.range(of: "sandbox:", options: .caseInsensitive) != nil,
+              let regex = try? NSRegularExpression(pattern: #"(!?)\[([^\]]*)\]\((sandbox:[^)\s]+)\)"#, options: [.caseInsensitive]) else {
+            return MuseSandboxMarkup(text: source, attachments: [])
+        }
+        let fullRange = NSRange(source.startIndex..., in: source)
+        let matches = regex.matches(in: source, range: fullRange)
+        guard !matches.isEmpty else { return MuseSandboxMarkup(text: source, attachments: []) }
+
+        var attachments: [MuseSandboxAttachment] = []
+        var seen = Set<String>()
+        var rewritten = source
+
+        for match in matches.reversed() {
+            guard let wholeRange = Range(match.range, in: rewritten),
+                  let bangRange = Range(match.range(at: 1), in: rewritten),
+                  let labelRange = Range(match.range(at: 2), in: rewritten),
+                  let urlRange = Range(match.range(at: 3), in: rewritten) else { continue }
+            let isBang = !rewritten[bangRange].isEmpty
+            let label = String(rewritten[labelRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let urlText = String(rewritten[urlRange])
+            guard let vmPath = vmPath(from: urlText) else { continue }
+
+            let fileName = (vmPath as NSString).lastPathComponent
+            let ext = (fileName as NSString).pathExtension.lowercased()
+            let isImage = isBang || imageExtensions.contains(ext)
+            let displayName = (!isImage && !label.isEmpty && label.count <= 80) ? label : fileName
+
+            if seen.insert(vmPath).inserted {
+                attachments.append(MuseSandboxAttachment(vmPath: vmPath, displayName: displayName, isImage: isImage))
+            }
+
+            if isBang {
+                rewritten.replaceSubrange(wholeRange, with: "")
+            } else {
+                // Keep inline prose readable without leaving a broken sandbox:// URL in the text.
+                let replacement = label.isEmpty ? fileName : label
+                rewritten.replaceSubrange(wholeRange, with: replacement)
+            }
+        }
+
+        attachments.reverse()
+        let compact = rewritten
+            .replacingOccurrences(of: #"\n[ \t]*\n[ \t]*\n+"#, with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return MuseSandboxMarkup(text: compact, attachments: attachments)
+    }
+}
+
+final class MuseChatAttachmentStore: ObservableObject {
+    enum EntryState {
+        case loading
+        case ready(url: URL, image: UIImage?)
+        case failed
+    }
+
+    @Published private(set) var states: [String: EntryState] = [:]
+    @Published var activePreview: MuseDocumentPreview?
+    private let directory: URL
+    private static let maxAttachmentBytes = 8 * 1024 * 1024
+
+    init() {
+        directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("MuseChatAttachments", isDirectory: true)
+    }
+
+    func clear() {
+        states.removeAll()
+        activePreview = nil
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func loadIfNeeded(
+        _ attachment: MuseSandboxAttachment,
+        openWhenReady: Bool,
+        runtime: MuseRuntime,
+        documents: MuseDocumentStore,
+        onDocumentsChanged: @escaping () -> Void
+    ) {
+        if case .ready(let url, _) = states[attachment.vmPath] {
+            if openWhenReady { activePreview = MuseDocumentPreview(url: url) }
+            return
+        }
+        if case .loading = states[attachment.vmPath] { return }
+
+        let destination = cacheFileURL(for: attachment.vmPath)
+        if FileManager.default.fileExists(atPath: destination.path),
+           let data = try? Data(contentsOf: destination, options: .mappedIfSafe), !data.isEmpty {
+            let image = attachment.isImage ? MuseImageScaler.scaled(data, maxPixelSize: 1_400) : nil
+            states[attachment.vmPath] = .ready(url: destination, image: image)
+            if openWhenReady { activePreview = MuseDocumentPreview(url: destination) }
+            return
+        }
+
+        states[attachment.vmPath] = .loading
+        runtime.readVMFile(path: attachment.vmPath, maxBytes: Self.maxAttachmentBytes) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let data) where !data.isEmpty:
+                    do {
+                        try FileManager.default.createDirectory(
+                            at: self.directory,
+                            withIntermediateDirectories: true,
+                            attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
+                        )
+                        try data.write(to: destination, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                        let fileName = (attachment.vmPath as NSString).lastPathComponent
+                        if data.count <= MuseDocumentPath.maxBytes,
+                           (try? documents.save(data, named: fileName)) != nil {
+                            onDocumentsChanged()
+                        }
+                        let image = attachment.isImage
+                            ? (MuseImageScaler.scaled(data, maxPixelSize: 1_400) ?? UIImage(data: data))
+                            : nil
+                        self.states[attachment.vmPath] = .ready(url: destination, image: image)
+                        if openWhenReady {
+                            self.activePreview = MuseDocumentPreview(url: destination)
+                        }
+                    } catch {
+                        self.states[attachment.vmPath] = .failed
+                    }
+                default:
+                    self.states[attachment.vmPath] = .failed
+                }
+            }
+        }
+    }
+
+    private func cacheFileURL(for vmPath: String) -> URL {
+        let digest = SHA256.hash(data: Data(vmPath.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        let rawName = (vmPath as NSString).lastPathComponent
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_."))
+        let safeChars = rawName.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
+        let safeName = String(safeChars).trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        let finalName = safeName.isEmpty ? "attachment" : safeName
+        return directory.appendingPathComponent("\(digest)-\(finalName)", isDirectory: false)
+    }
+}
+
 enum MuseVoiceRecordMode: String, CaseIterable, Identifiable {
     case tap
     case hold
@@ -285,6 +465,12 @@ final class MuseAppModel: ObservableObject {
     @Published var museGreetsFirst = MuseVoiceCall.greets {
         didSet { UserDefaults.standard.set(museGreetsFirst, forKey: MuseVoiceCall.greetingKey) }
     }
+    @Published var fullDuplexCalls = MuseVoiceCall.fullDuplex {
+        didSet { UserDefaults.standard.set(fullDuplexCalls, forKey: MuseVoiceCall.fullDuplexKey) }
+    }
+    @Published var callIdleTimeout = MuseVoiceCall.idleTimeoutOption {
+        didSet { UserDefaults.standard.set(callIdleTimeout.rawValue, forKey: MuseVoiceCall.idleTimeoutKey) }
+    }
     @Published var isVoiceCallOpen = false {
         didSet { syncHeyMuse() }
     }
@@ -333,6 +519,7 @@ final class MuseAppModel: ObservableObject {
         didSet {
             MuseCard.savePinned(card)
             publishWidget()
+            syncTimerCardLifecycle()
         }
     }
     @Published var agentIdentity = MuseAgentName.saved.map(MuseAgentIdentity.init(name:)) {
@@ -367,9 +554,18 @@ final class MuseAppModel: ObservableObject {
             applyIdleTimerPolicy()
         }
     }
+    @Published var notifyMuseOnTimerEnd: Bool {
+        didSet {
+            UserDefaults.standard.set(notifyMuseOnTimerEnd, forKey: Self.notifyMuseOnTimerEndKey)
+            if notifyMuseOnTimerEnd { flushPendingCompletedTimer() }
+            else { pendingCompletedTimerCard = nil }
+        }
+    }
 
     let environment: AppEnvironment
     private static let keepScreenAwakeKey = "keepScreenAwake"
+    private static let notifyMuseOnTimerEndKey = "MuseGadgetLegacy.notifyMuseOnTimerEnd"
+    private static let completedTimerSignatureKey = "MuseGadgetLegacy.completedTimerSignature"
     private static let voiceRecordModeKey = "voiceRecordMode"
     private static let peerSyncKey = "peerSyncEnabled"
     private static let chatSessionsKey = "museChatSessions"
@@ -386,7 +582,11 @@ final class MuseAppModel: ObservableObject {
     private var pendingUserItemID: UUID?
     private var serverHistorySyncInFlight = false
     private var heyMuseSubscriptions = Set<AnyCancellable>()
+    private var callAutoDismissWork: DispatchWorkItem?
+    private var cardTimerWorkItem: DispatchWorkItem?
+    private var pendingCompletedTimerCard: MuseCard?
     lazy var heyMuseService = MuseWakeWordService()
+    let chatAttachments = MuseChatAttachmentStore()
 
     init(environment: AppEnvironment) {
         self.environment = environment
@@ -404,6 +604,7 @@ final class MuseAppModel: ObservableObject {
         isCloudSyncEnabled = environment.chatCloud.isEnabled
         isPeerSyncEnabled = UserDefaults.standard.object(forKey: Self.peerSyncKey) as? Bool ?? false
         keepScreenAwake = UserDefaults.standard.object(forKey: Self.keepScreenAwakeKey) as? Bool ?? true
+        notifyMuseOnTimerEnd = UserDefaults.standard.object(forKey: Self.notifyMuseOnTimerEndKey) as? Bool ?? true
         let hasToken = environment.credentialStore.loadSDKToken() != nil
         let hasPairing = environment.credentialStore.loadDeviceCredentials() != nil
         tokenSaved = hasToken
@@ -435,13 +636,18 @@ final class MuseAppModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.heyMuseListening = $0 }
             .store(in: &heyMuseSubscriptions)
+        chatAttachments.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &heyMuseSubscriptions)
         voiceCall.$phase
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.syncHeyMuse() }
+            .sink { [weak self] phase in self?.handleVoiceCallPhaseChange(phase) }
             .store(in: &heyMuseSubscriptions)
         syncHeyMuse()
         refreshDocuments()
         environment.runtime.setChatSession(activeChatSessionID)
+        syncTimerCardLifecycle()
     }
 
     var deviceName: String { environment.identity.bluetoothName }
@@ -518,6 +724,16 @@ final class MuseAppModel: ObservableObject {
     }
 
     func refreshDocuments() { documentFiles = environment.documents.files() }
+
+    func loadChatAttachment(_ attachment: MuseSandboxAttachment, openWhenReady: Bool) {
+        chatAttachments.loadIfNeeded(
+            attachment,
+            openWhenReady: openWhenReady,
+            runtime: environment.runtime,
+            documents: environment.documents,
+            onDocumentsChanged: { [weak self] in self?.refreshDocuments() }
+        )
+    }
 
     func downloadDocument(_ name: String) {
         guard !isTransferringDocument, let remote = MuseDocumentPath.remotePath(name) else {
@@ -628,6 +844,9 @@ final class MuseAppModel: ObservableObject {
     }
 
     func bindServices() {
+        environment.nativeServices.onRemoteHangUp = { [weak self] in
+            self?.voiceCall.requestRemoteHangUp() ?? false
+        }
         environment.pairing.onStateChange = { [weak self] state in
             guard let self else { return }
             self.pairingState = state
@@ -667,6 +886,7 @@ final class MuseAppModel: ObservableObject {
                 self.pruneDeletedChats()
                 self.syncServerHistory()
                 self.drainVoiceOutbox()
+                self.flushPendingCompletedTimer()
                 self.environment.runtime.probeFileAccess { [weak self] allowed in
                     if let allowed { self?.vmFilesAllowed = allowed }
                 }
@@ -820,6 +1040,7 @@ final class MuseAppModel: ObservableObject {
             self.environment.chatCloud.synchronize()
             self.applyCloudHistory()
             self.startPeerSyncIfAllowed()
+            self.syncTimerCardLifecycle()
             guard self.waitingForSettingsReturn else { return }
             self.waitingForSettingsReturn = false
             self.refreshPermissions()
@@ -830,6 +1051,9 @@ final class MuseAppModel: ObservableObject {
         permissionStates = Dictionary(uniqueKeysWithValues: AppPermission.allCases.map {
             ($0, environment.permissions.status(for: $0))
         })
+        environment.permissions.refreshNotificationsStatus { [weak self] state in
+            self?.permissionStates[.notifications] = state
+        }
     }
 
     func request(_ permission: AppPermission) {
@@ -1378,6 +1602,7 @@ final class MuseAppModel: ObservableObject {
             ))
         }
         drainVoiceOutbox()
+        flushPendingCompletedTimer()
     }
 
     /// As the SDK's ESP32 firmware does (b4bee64): 20 s after Muse took the request, if it still says
@@ -1696,6 +1921,88 @@ final class MuseAppModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
     }
 
+    private func handleVoiceCallPhaseChange(_ phase: MuseVoiceCall.Phase) {
+        callAutoDismissWork?.cancel()
+        callAutoDismissWork = nil
+        syncHeyMuse()
+        if !phase.isActive {
+            flushPendingCompletedTimer()
+        }
+        if case .ended = phase, isVoiceCallOpen {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.isVoiceCallOpen, !self.voiceCall.phase.isActive else { return }
+                self.closeVoiceCall()
+            }
+            callAutoDismissWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+        }
+    }
+
+    private func syncTimerCardLifecycle() {
+        cardTimerWorkItem?.cancel()
+        cardTimerWorkItem = nil
+        MuseTimerNotificationScheduler.scheduleOrCancel(
+            for: card,
+            notificationTitle: PalL10n.text("Таймер завершён")
+        )
+        guard let card, card.kind == .timer,
+              let signature = card.timerSignature,
+              let remaining = card.remainingTimerSeconds() else {
+            pendingCompletedTimerCard = nil
+            return
+        }
+        if UserDefaults.standard.string(forKey: Self.completedTimerSignatureKey) == signature {
+            return
+        }
+        if remaining > 0 {
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.card?.timerSignature == signature else { return }
+                self.completeTimerCard(card, playForegroundSound: true)
+            }
+            cardTimerWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: work)
+        } else if remaining >= -300 {
+            let shouldPlayInApp = (permissionStates[.notifications] ?? .notDetermined) != .granted
+            completeTimerCard(card, playForegroundSound: shouldPlayInApp)
+        } else {
+            UserDefaults.standard.set(signature, forKey: Self.completedTimerSignatureKey)
+        }
+    }
+
+    private func completeTimerCard(_ card: MuseCard, playForegroundSound: Bool) {
+        guard let signature = card.timerSignature,
+              UserDefaults.standard.string(forKey: Self.completedTimerSignatureKey) != signature else { return }
+        UserDefaults.standard.set(signature, forKey: Self.completedTimerSignatureKey)
+        MuseTimerNotificationScheduler.clearDeliveredAndPending()
+        if playForegroundSound, UIApplication.shared.applicationState == .active {
+            MuseTimerChime.shared.play()
+        }
+        let toast = MuseCommandToast(
+            text: PalL10n.format("timer.finished_toast_format", card.title),
+            succeeded: true
+        )
+        commandToast = toast
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+            if self?.commandToast?.id == toast.id { self?.commandToast = nil }
+        }
+        environment.diagnostics.record("timer_finish")
+        if notifyMuseOnTimerEnd {
+            pendingCompletedTimerCard = card
+            flushPendingCompletedTimer()
+        }
+    }
+
+    private func flushPendingCompletedTimer() {
+        guard notifyMuseOnTimerEnd, let finishedCard = pendingCompletedTimerCard else { return }
+        if (finishedCard.remainingTimerSeconds() ?? -999) < -300 {
+            pendingCompletedTimerCard = nil
+            return
+        }
+        guard canSendToMuse, !voiceCall.phase.isActive else { return }
+        pendingCompletedTimerCard = nil
+        sendChat(PalL10n.format("timer.finished_chat_format", finishedCard.title))
+    }
+
     private func syncHeyMuse() {
         heyMuseService.configure(
             enabled: heyMuseEnabled,
@@ -1717,7 +2024,10 @@ final class MuseAppModel: ObservableObject {
 
     func openVoiceCall() {
         // The call still waits up to 15 s for Muse if the connection drops just before a tap.
-        guard isCallReady, !isRecordingVoice, !isVoiceCallOpen else { return }
+        // Allow re-opening directly over an already ended call card so "Hey Muse" works hands-free.
+        guard isCallReady, !isRecordingVoice, !voiceCall.phase.isActive else { return }
+        callAutoDismissWork?.cancel()
+        callAutoDismissWork = nil
         isVoiceCallOpen = true
         UIApplication.shared.isIdleTimerDisabled = true
         startCallInOpenChat()
@@ -1741,6 +2051,8 @@ final class MuseAppModel: ObservableObject {
 
     /// Closes the call. A card's dismissal then ends it; a call shown beside the chat ends here.
     func closeVoiceCall() {
+        callAutoDismissWork?.cancel()
+        callAutoDismissWork = nil
         let wasInline = callIsInline
         isVoiceCallOpen = false
         if wasInline { voiceCallDismissed() }
@@ -1793,6 +2105,7 @@ final class MuseAppModel: ObservableObject {
         environment.chatCloud.clearedBefore = Date()
         chatItems.removeAll()
         replyItemIDs.removeAll()
+        chatAttachments.clear()
         environment.chatStore.clear()
         environment.chatCloud.flush()
     }
@@ -1801,6 +2114,7 @@ final class MuseAppModel: ObservableObject {
         isSettingsOpen = false
         environment.runtime.stop()
         environment.pairing.forgetPairing()
+        chatAttachments.clear()
         isPaired = false
         setupStep = 3
         applyIdleTimerPolicy()
@@ -2549,7 +2863,8 @@ struct MuseCommandToast: Equatable {
         "camera.capture": "Снимок камеры",
         "location.current": "Местоположение",
         "lan.request": "Запрос в локальную сеть",
-        "display.set_avatar": "Аватар Muse"
+        "display.set_avatar": "Аватар Muse",
+        "call.hangup": "Завершение звонка"
     ]
 
     init?(command: String, succeeded: Bool) {
@@ -2559,6 +2874,11 @@ struct MuseCommandToast: Equatable {
             succeeded ? "command.done_format" : "command.failed_format",
             PalL10n.text(title)
         )
+    }
+
+    init(text: String, succeeded: Bool) {
+        self.text = text
+        self.succeeded = succeeded
     }
 }
 
@@ -2633,11 +2953,11 @@ private struct MuseMainTabs: View {
     }
 }
 
-/// An image Muse put on the screen. A tap opens it across the whole screen.
+/// An image Muse put on the screen. A tap opens it in QuickLook with pinch-to-zoom and share.
 private struct MuseDrawnImagePanel: View {
     let image: UIImage
     let dismiss: () -> Void
-    @State private var isFullScreen = false
+    @State private var preview: MuseDocumentPreview?
 
     var body: some View {
         Image(uiImage: image)
@@ -2646,7 +2966,7 @@ private struct MuseDrawnImagePanel: View {
             .frame(maxWidth: .infinity, maxHeight: 280)
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .contentShape(Rectangle())
-            .onTapGesture { isFullScreen = true }
+            .onTapGesture(perform: openPreview)
             .overlay(alignment: .topTrailing) {
                 Button(action: dismiss) {
                     // Dark behind white, so it shows on a light picture as well as a dark one.
@@ -2659,13 +2979,16 @@ private struct MuseDrawnImagePanel: View {
                 .accessibilityLabel(PalL10n.text("Закрыть"))
             }
             .accessibilityElement(children: .contain)
-            .fullScreenCover(isPresented: $isFullScreen) {
-                ZStack {
-                    Color.black.ignoresSafeArea()
-                    Image(uiImage: image).resizable().scaledToFit()
-                }
-                .onTapGesture { isFullScreen = false }
+            .sheet(item: $preview) { item in
+                MuseQuickLook(url: item.url)
             }
+    }
+
+    private func openPreview() {
+        guard let data = image.pngData() ?? image.jpegData(compressionQuality: 0.95) else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("muse-drawn-image.png")
+        try? data.write(to: url, options: .atomic)
+        preview = MuseDocumentPreview(url: url)
     }
 }
 
@@ -2803,7 +3126,7 @@ private struct MuseChatView: View {
             ScrollView {
                 VStack(spacing: 18) {
                     if screenInChat, !model.caption.isEmpty {
-                        ChatBubble(text: model.caption, isMuse: true)
+                        ChatBubble(text: model.caption, isMuse: true, model: model)
                     }
 
                     ForEach(model.visibleChatItems) { item in
@@ -2812,7 +3135,8 @@ private struct MuseChatView: View {
                                 ? [PalL10n.text("📷 Фото с другого устройства"), item.text].filter { !$0.isEmpty }.joined(separator: "\n")
                                 : item.text,
                             isMuse: item.author != .user,
-                            image: item.image
+                            image: item.image,
+                            model: model
                         )
                     }
 
@@ -2852,6 +3176,25 @@ private struct MuseChatView: View {
                 .padding(20)
             }
             .chatKeyboardDismissBehavior(isFocused: $isComposerFocused)
+            .environment(\.openURL, OpenURLAction { url in
+                guard let vmPath = MuseSandboxMarkup.vmPath(from: url.absoluteString) else {
+                    return .systemAction
+                }
+                let name = (vmPath as NSString).lastPathComponent
+                let ext = (name as NSString).pathExtension.lowercased()
+                let isImage = ["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp"].contains(ext)
+                model.loadChatAttachment(
+                    MuseSandboxAttachment(vmPath: vmPath, displayName: name, isImage: isImage),
+                    openWhenReady: true
+                )
+                return .handled
+            })
+            .sheet(item: Binding(
+                get: { model.chatAttachments.activePreview },
+                set: { model.chatAttachments.activePreview = $0 }
+            )) { item in
+                MuseQuickLook(url: item.url)
+            }
             .onAppear {
                 proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
             }
@@ -3045,17 +3388,28 @@ private struct MuseSettingsButton: View {
     @ObservedObject var model: MuseAppModel
     var showsTitle = true
     var fillsWidth = false
+    var prominentCircle = false
 
     var body: some View {
         Button { model.isSettingsOpen = true } label: {
             if showsTitle {
                 Label(PalL10n.text("Настройки"), systemImage: "gearshape.fill")
                     .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .foregroundColor(MuseTheme.accent)
                     .padding(.horizontal, 12)
                     .frame(maxWidth: fillsWidth ? .infinity : nil, minHeight: 44)
                     .background(MuseTheme.elevated)
                     .clipShape(Capsule())
+            } else if prominentCircle {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundColor(MuseTheme.accent)
+                    .frame(width: 44, height: 44)
+                    .background(MuseTheme.elevated)
+                    .clipShape(Circle())
+                    .accessibilityLabel(PalL10n.text("Настройки"))
             } else {
                 Image(systemName: "gearshape.fill")
                     .font(.title3)
@@ -3085,6 +3439,7 @@ private struct MuseAdaptiveName: View {
             if naturalWidth * minimumScale <= proxy.size.width {
                 Text(name)
                     .font(.system(size: pointSize, weight: .semibold))
+                    .multilineTextAlignment(centered ? .center : .leading)
                     .lineLimit(1)
                     .minimumScaleFactor(minimumScale)
                     .allowsTightening(true)
@@ -3124,18 +3479,19 @@ private struct MuseAdaptiveName: View {
     }
 }
 
-/// Portrait iPad keeps identity and controls in three compact rows beside the avatar.
+/// Portrait iPad keeps identity and controls centered in their own middle column between avatar and cards.
 private struct MusePortraitIdentityControls: View {
     @ObservedObject var model: MuseAppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .center, spacing: 3) {
             MuseAdaptiveName(
                 name: model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse",
                 pointSize: 22,
                 minimumScale: 0.5,
                 centered: true
             )
+            .frame(maxWidth: .infinity)
             HStack(spacing: 0) {
                 Circle()
                     .fill(model.runtimeState == .registered ? MuseTheme.mint : Color.orange)
@@ -3145,22 +3501,22 @@ private struct MusePortraitIdentityControls: View {
                 MuseCompactChatTools(model: model)
             }
             MuseSettingsButton(model: model, fillsWidth: true)
+                .frame(width: 160)
         }
-        .frame(width: 120, alignment: .leading)
+        .frame(width: 176, alignment: .center)
+        .frame(minHeight: 133, alignment: .center)
     }
 }
 
 /// Compact actions shared by every main-screen layout. Files belong to the composer's + menu.
 private struct MuseCompactChatTools: View {
     @ObservedObject var model: MuseAppModel
+    var prominent = false
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: prominent ? 12 : 0) {
             Button(action: model.toggleHeyMuseFromMainScreen) {
-                Image(systemName: heyMuseIcon)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(heyMuseColor)
-                    .frame(width: 40, height: 44)
+                toolIcon(heyMuseIcon, color: heyMuseColor)
             }
             .accessibilityLabel(heyMuseLabel)
 
@@ -3185,37 +3541,65 @@ private struct MuseCompactChatTools: View {
                     Label(PalL10n.text("Новый чат"), systemImage: "plus.bubble")
                 }
             } label: {
-                Image(systemName: model.activeChatSessionID == nil ? "bubble.left" : "bubble.left.and.bubble.right")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(MuseTheme.accent)
-                    .frame(width: 40, height: 44)
+                toolIcon(
+                    model.activeChatSessionID == nil ? "bubble.left" : "bubble.left.and.bubble.right",
+                    color: MuseTheme.accent,
+                    dimmed: model.isSendingChat || model.isAwaitingReply
+                )
             }
             .disabled(model.isSendingChat || model.isAwaitingReply)
             .accessibilityLabel(model.activeChatTitle)
 
             Button { model.fullScreenReply = model.latestMuseReply } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(MuseTheme.accent)
-                    .frame(width: 40, height: 44)
+                toolIcon(
+                    "arrow.up.left.and.arrow.down.right",
+                    color: MuseTheme.accent,
+                    dimmed: model.latestMuseReply == nil
+                )
             }
             .disabled(model.latestMuseReply == nil)
             .accessibilityLabel(PalL10n.text("Ответ на весь экран"))
         }
     }
 
+    @ViewBuilder
+    private func toolIcon(_ systemName: String, color: Color, dimmed: Bool = false) -> some View {
+        if prominent {
+            Image(systemName: systemName)
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundColor(color)
+                .frame(width: 44, height: 44)
+                .background(MuseTheme.elevated)
+                .clipShape(Circle())
+                .opacity(dimmed ? 0.4 : 1)
+        } else {
+            Image(systemName: systemName)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(color)
+                .frame(width: 40, height: 44)
+                .opacity(dimmed ? 0.4 : 1)
+        }
+    }
+
+    private var heyMuseActiveInSession: Bool {
+        model.heyMuseListening || (model.heyMuseEnabled && (model.isVoiceCallOpen || model.voiceCall.phase.isActive || model.isRecordingVoice))
+    }
+
     private var heyMuseIcon: String {
-        if model.heyMuseListening { return "waveform.circle.fill" }
+        if prominent {
+            return (heyMuseActiveInSession || model.heyMuseEnabled) ? "waveform" : "mic.slash.fill"
+        }
+        if heyMuseActiveInSession { return "waveform.circle.fill" }
         return model.heyMuseEnabled ? "waveform.circle" : "mic.slash.circle"
     }
 
     private var heyMuseColor: Color {
-        if model.heyMuseListening { return MuseTheme.mint }
+        if heyMuseActiveInSession { return MuseTheme.mint }
         return model.heyMuseEnabled ? .orange : MuseTheme.secondary
     }
 
     private var heyMuseLabel: String {
-        if model.heyMuseListening { return PalL10n.text("Hey Muse слушает") }
+        if heyMuseActiveInSession { return PalL10n.text("Hey Muse слушает") }
         return model.heyMuseEnabled
             ? PalL10n.text("Hey Muse включён, но сейчас не слушает")
             : PalL10n.text("Hey Muse выключен")
@@ -3275,22 +3659,25 @@ private struct MuseAvatarSidePanel: View {
                 .aspectRatio(1, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .frame(maxWidth: .infinity)
-            HStack(spacing: 0) {
-                MuseAdaptiveName(
-                    name: model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse",
-                    pointSize: 22,
-                    minimumScale: 0.5,
-                    centered: true
-                )
-                .frame(maxWidth: .infinity, minHeight: 44)
+            MuseAdaptiveName(
+                name: model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse",
+                pointSize: 24,
+                minimumScale: 0.5,
+                centered: true
+            )
+            .frame(maxWidth: .infinity, minHeight: 34)
+            HStack(spacing: 12) {
                 Circle()
                     .fill(model.runtimeState == .registered ? MuseTheme.mint : Color.orange)
-                    .frame(width: 18, height: 18)
-                    .frame(width: 40, height: 44)
+                    .frame(width: 21, height: 21)
+                    .frame(width: 44, height: 44)
+                    .background(MuseTheme.elevated)
+                    .clipShape(Circle())
                     .accessibilityLabel(model.chatStatus)
-                MuseCompactChatTools(model: model)
-                MuseSettingsButton(model: model, showsTitle: false)
+                MuseCompactChatTools(model: model, prominent: true)
+                MuseSettingsButton(model: model, showsTitle: false, prominentCircle: true)
             }
+            .frame(maxWidth: .infinity, alignment: .center)
             MuseScreenItems(model: model)
         }
         .padding(16)
@@ -3496,7 +3883,7 @@ private struct MuseDocumentsView: View {
     }
 }
 
-private struct MuseDocumentPreview: Identifiable {
+struct MuseDocumentPreview: Identifiable {
     let id = UUID()
     let url: URL
 }
@@ -3880,24 +4267,28 @@ private struct MuseVoiceCallView: View {
 
     /// The whole square: Muse's video filling it, or the avatar moving with the call's voice.
     @ViewBuilder private var squareFace: some View {
-        if call.hasVideo {
-            // The whole upright frame, not cropped to the square: an avatar that fills its frame,
-            // such as a figure in a sweater, lost its head when the square was filled. The space
-            // beside it is white, as Muse's video is.
-            Color.white.overlay(MuseVideoSurface(renderer: call.video, fills: false,
-                                                 subject: call.videoSubject, videoSize: call.videoSize))
-        } else {
-            ZStack {
-                MuseTheme.elevated
-                // Whole and centred in a window of any shape, like the avatar's moving video over it.
-                if let data = model.agentAvatar, let image = UIImage(data: data) {
-                    Image(uiImage: image).resizable().scaledToFit()
-                }
-                if !model.avatarFiles.isEmpty {
-                    MuseAvatarPlayer(files: model.avatarFiles, name: avatarAnimation, version: model.avatarVersion)
+        ZStack {
+            if !call.hasVideo {
+                ZStack {
+                    MuseTheme.elevated
+                    // Whole and centred in a window of any shape, like the avatar's moving video over it.
+                    if let data = model.agentAvatar, let image = UIImage(data: data) {
+                        Image(uiImage: image).resizable().scaledToFit()
+                    }
+                    if !model.avatarFiles.isEmpty {
+                        MuseAvatarPlayer(files: model.avatarFiles, name: avatarAnimation, version: model.avatarVersion)
+                    }
                 }
             }
+            if call.isVideoCall {
+                // Keep the display layer attached to the window from the start so the hardware
+                // decoder and initial framing finish behind the scenes before fading in.
+                Color.white.overlay(MuseVideoSurface(renderer: call.video, fills: false,
+                                                     subject: call.videoSubject, videoSize: call.videoSize))
+                    .opacity(call.hasVideo ? 1 : 0)
+            }
         }
+        .animation(.easeOut(duration: 0.2), value: call.hasVideo)
     }
 
     @ViewBuilder private var face: some View {
@@ -4091,45 +4482,153 @@ private struct ChatBubble: View {
     let text: String
     let isMuse: Bool
     var image: UIImage?
+    var model: MuseAppModel? = nil
 
-    private var rendered: MuseWidgetMarkup {
-        isMuse
-            ? MuseWidgetMarkup.parse(text.trimmingCharacters(in: .whitespacesAndNewlines))
-            : MuseWidgetMarkup(text: text, widgetIDs: [])
+    private var sandbox: MuseSandboxMarkup {
+        let widgetStripped = isMuse
+            ? MuseWidgetMarkup.parse(text.trimmingCharacters(in: .whitespacesAndNewlines)).text
+            : text
+        return isMuse ? MuseSandboxMarkup.parse(widgetStripped) : MuseSandboxMarkup(text: widgetStripped, attachments: [])
     }
 
     var body: some View {
+        let parsed = sandbox
         Group {
-            if !rendered.text.isEmpty || image != nil {
+            if !parsed.text.isEmpty || image != nil || !parsed.attachments.isEmpty {
                 HStack {
                     if !isMuse { Spacer(minLength: 45) }
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 10) {
                         if let image {
                             Image(uiImage: image)
                                 .resizable()
                                 .scaledToFit()
-                                .frame(maxWidth: 220, maxHeight: 260)
+                                .frame(maxWidth: 260, maxHeight: 300)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
-                        if !rendered.text.isEmpty {
+                        if !parsed.text.isEmpty {
                             Group {
                                 if isMuse {
-                                    Text(MuseChatMarkdown.attributed(rendered.text))
+                                    Text(MuseChatMarkdown.attributed(parsed.text))
                                 } else {
-                                    Text(rendered.text)
+                                    Text(parsed.text)
                                 }
                             }
                             .font(.body)
                             .textSelection(.enabled)
                         }
+                        if let model, !parsed.attachments.isEmpty {
+                            ForEach(parsed.attachments) { attachment in
+                                MuseChatAttachmentView(attachment: attachment, model: model, store: model.chatAttachments)
+                            }
+                        }
                     }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
-                        .background(isMuse ? MuseTheme.elevated : MuseTheme.accent)
-                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(isMuse ? MuseTheme.elevated : MuseTheme.accent)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     if isMuse { Spacer(minLength: 45) }
                 }
             }
+        }
+    }
+}
+
+private struct MuseChatAttachmentView: View {
+    let attachment: MuseSandboxAttachment
+    let model: MuseAppModel
+    @ObservedObject var store: MuseChatAttachmentStore
+
+    var body: some View {
+        let state = store.states[attachment.vmPath]
+        Group {
+            if attachment.isImage {
+                switch state {
+                case .ready(let url, let loadedImage):
+                    if let loadedImage {
+                        Button {
+                            store.activePreview = MuseDocumentPreview(url: url)
+                        } label: {
+                            Image(uiImage: loadedImage)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: 280, maxHeight: 320)
+                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        fileButton(state: state)
+                    }
+                case .loading:
+                    HStack(spacing: 8) {
+                        ProgressView().scaleEffect(0.85)
+                        Text(attachment.displayName)
+                            .font(.caption)
+                            .foregroundColor(MuseTheme.secondary)
+                            .lineLimit(1)
+                    }
+                    .padding(.vertical, 4)
+                default:
+                    fileButton(state: state)
+                }
+            } else {
+                fileButton(state: state)
+            }
+        }
+        .onAppear {
+            if attachment.isImage, store.states[attachment.vmPath] == nil {
+                model.loadChatAttachment(attachment, openWhenReady: false)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fileButton(state: MuseChatAttachmentStore.EntryState?) -> some View {
+        Button {
+            model.loadChatAttachment(attachment, openWhenReady: true)
+        } label: {
+            HStack(spacing: 10) {
+                if case .loading = state {
+                    ProgressView().scaleEffect(0.85).frame(width: 22, height: 22)
+                } else {
+                    Image(systemName: iconName(for: state))
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(iconColor(for: state))
+                        .frame(width: 22, height: 22)
+                }
+                Text(attachment.displayName)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 6)
+                Text(actionLabel(for: state))
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(MuseTheme.accent)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(MuseTheme.background.opacity(0.65))
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func iconName(for state: MuseChatAttachmentStore.EntryState?) -> String {
+        if case .failed = state { return "exclamationmark.arrow.triangle.2.circlepath" }
+        return attachment.isImage ? "photo" : "doc.fill"
+    }
+
+    private func iconColor(for state: MuseChatAttachmentStore.EntryState?) -> Color {
+        if case .failed = state { return .orange }
+        return MuseTheme.accent
+    }
+
+    private func actionLabel(for state: MuseChatAttachmentStore.EntryState?) -> String {
+        switch state {
+        case .ready: return "↗"
+        case .loading: return "…"
+        case .failed: return PalL10n.text("Повторить")
+        case nil: return PalL10n.text("Получить из Muse")
         }
     }
 }
@@ -4420,11 +4919,39 @@ private struct MuseSettingsView: View {
                             detail: PalL10n.text("В начале разговора Muse сам здоровается, и слышно, что связь установлена. Работает и с видео, и без него"),
                             isOn: $model.museGreetsFirst
                         )
+                        SettingsToggleRow(
+                            title: "Полный дуплекс — перебивать голосом (бета)",
+                            detail: PalL10n.text("Микрофон остаётся открытым, пока Muse говорит: можно перебивать голосом без кнопки. Лучше всего работает в наушниках; на динамике включает системное эхоподавление"),
+                            isOn: $model.fullDuplexCalls
+                        )
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(PalL10n.text("Тайм-аут тишины в звонке"))
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Picker(PalL10n.text("Тайм-аут тишины в звонке"), selection: $model.callIdleTimeout) {
+                                    ForEach(MuseCallIdleTimeout.allCases) { option in
+                                        Text(option.localizedTitle).tag(option)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+                                .tint(MuseTheme.accent)
+                            }
+                            Text(PalL10n.text("Через сколько времени тишины звонок завершится автоматически"))
+                                .font(.caption)
+                                .foregroundColor(MuseTheme.secondary)
+                        }
                     }
                     SettingsToggleRow(
                         title: "Короткие ответы на голос",
                         detail: PalL10n.text("Muse отвечает на голосовые заметки коротко и простыми фразами, как на гаджетах с микрофоном. Выключите, чтобы получать полные ответы, как раньше"),
                         isOn: $model.shortVoiceReplies
+                    )
+                    Divider().overlay(MuseTheme.stroke)
+                    SettingsToggleRow(
+                        title: "Сообщать Muse об окончании таймера",
+                        detail: PalL10n.text("Когда таймер на карточке заканчивается, гаджет подаёт звуковой сигнал и отправляет Muse сообщение в чат, чтобы ассистент отреагировал"),
+                        isOn: $model.notifyMuseOnTimerEnd
                     )
                     Divider().overlay(MuseTheme.stroke)
                     SettingsToggleRow(
@@ -5046,6 +5573,7 @@ private extension AppPermission {
         switch self {
         case .bluetooth: return "Bluetooth"
         case .localNetwork: return PalL10n.text("Локальная сеть")
+        case .notifications: return PalL10n.text("Уведомления")
         case .camera: return PalL10n.text("Камера")
         case .microphone: return PalL10n.text("Микрофон")
         case .location: return PalL10n.text("Геопозиция")
@@ -5057,6 +5585,7 @@ private extension AppPermission {
         switch self {
         case .bluetooth: return PalL10n.text("Найти устройство во время создания пары")
         case .localNetwork: return PalL10n.text("Нужна для связи с устройствами и сервисами Muse в домашней сети. Без неё не работают локальные команды, поиск устройств и синхронизация по Wi‑Fi. Имя текущей Wi‑Fi сети определяется отдельно через геопозицию.")
+        case .notifications: return PalL10n.text("Нужны для звуковых сигналов таймера, когда экран погашен или приложение свёрнуто")
         case .camera: return PalL10n.text("Отправлять фото и снимать для Muse, пока приложение открыто")
         case .microphone: return PalL10n.text("Записывать заметки и голос для Muse, пока приложение открыто")
         case .location: return PalL10n.text("Определить имя текущей Wi‑Fi сети и выполнять команды геопозиции. От разрешения локальной сети это не зависит.")
@@ -5068,6 +5597,7 @@ private extension AppPermission {
         switch self {
         case .bluetooth: return "bolt.horizontal.circle.fill"
         case .localNetwork: return "network"
+        case .notifications: return "bell.badge.fill"
         case .camera: return "camera.fill"
         case .microphone: return "mic.fill"
         case .location: return "location.fill"

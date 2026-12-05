@@ -4,10 +4,12 @@ import CoreLocation
 import CoreMotion
 import Foundation
 import Network
+import UserNotifications
 
 enum AppPermission: CaseIterable, Hashable {
     case bluetooth
     case localNetwork
+    case notifications
     case camera
     case microphone
     case location
@@ -17,6 +19,7 @@ enum AppPermission: CaseIterable, Hashable {
         switch self {
         case .bluetooth: return "Bluetooth pairing"
         case .localNetwork: return "Local network"
+        case .notifications: return "Notifications"
         case .camera: return "Camera"
         case .microphone: return "Microphone"
         case .location: return "Location while in use"
@@ -50,6 +53,7 @@ final class PermissionCenter: NSObject {
     private var localNetworkServicePublished = false
     private var localNetworkTimedOut = false
     private var localNetworkState: PermissionState
+    private var notificationState: PermissionState = .notDetermined
     private var motionManager: CMMotionActivityManager?
 
     override init() {
@@ -58,6 +62,27 @@ final class PermissionCenter: NSObject {
         let saved = UserDefaults.standard.string(forKey: Self.localNetworkKey)
         localNetworkState = saved.flatMap(PermissionState.init(rawValue:)) ?? .notDetermined
         super.init()
+        refreshNotificationsStatus(completion: nil)
+    }
+
+    func refreshNotificationsStatus(completion: ((PermissionState) -> Void)?) {
+        UNUserNotificationCenter.current().getNotificationSettings { [weak self] settings in
+            let mapped: PermissionState
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                mapped = .granted
+            case .denied:
+                mapped = .denied
+            case .notDetermined:
+                mapped = .notDetermined
+            @unknown default:
+                mapped = .unavailable
+            }
+            DispatchQueue.main.async {
+                self?.notificationState = mapped
+                completion?(mapped)
+            }
+        }
     }
 
     func status(for permission: AppPermission) -> PermissionState {
@@ -75,6 +100,8 @@ final class PermissionCenter: NSObject {
             return .notDetermined
         case .localNetwork:
             return localNetworkState
+        case .notifications:
+            return notificationState
         case .camera:
             return map(AVCaptureDevice.authorizationStatus(for: .video))
         case .microphone:
@@ -110,6 +137,10 @@ final class PermissionCenter: NSObject {
             bluetoothManager = CBPeripheralManager(delegate: self, queue: .main)
         case .localNetwork:
             requestLocalNetwork(completion: completion)
+        case .notifications:
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] _, _ in
+                self?.refreshNotificationsStatus(completion: completion)
+            }
         case .camera:
             AVCaptureDevice.requestAccess(for: .video) { _ in
                 DispatchQueue.main.async { completion(self.status(for: permission)) }

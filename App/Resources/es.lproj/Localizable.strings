@@ -445,3 +445,27 @@
 "Apple Home: команда не выполнена" = "Apple Home: comando fallido";
 "Apple Home: сцена запущена" = "Apple Home: escena iniciada";
 "Apple Home: сцена не запущена" = "Apple Home: escena fallida";
+"Завершение звонка" = "Finalizar llamada";
+"30 сек" = "30 s";
+"45 сек" = "45 s";
+"1 мин" = "1 min";
+"2 мин" = "2 min";
+"5 мин" = "5 min";
+"15 мин" = "15 min";
+"30 мин" = "30 min";
+"1 час" = "1 hora";
+"Разговор завершён по времени" = "Llamada finalizada por límite de duración";
+"call.idle_ended_format" = "Llamada finalizada tras %@ de silencio";
+"Полный дуплекс — перебивать голосом (бета)" = "Dúplex completo — interrumpir con la voz (Beta)";
+"Микрофон остаётся открытым, пока Muse говорит: можно перебивать голосом без кнопки. Лучше всего работает в наушниках; на динамике включает системное эхоподавление" = "Mantiene el micrófono abierto mientras Muse habla para interrumpir con la voz sin botón. Funciona mejor con auriculares; en altavoz activa la cancelación de eco del sistema";
+"Тайм-аут тишины в звонке" = "Tiempo de silencio en llamada";
+"Через сколько времени тишины звонок завершится автоматически" = "Cuánto tiempo en silencio espera la llamada antes de cerrarse sola";
+
+/* Timer alarm */
+"Таймер завершён" = "Temporizador terminado";
+"timer.finished_toast_format" = "⏰ El temporizador «%@» ha terminado";
+"timer.finished_chat_format" = "[Gadget] El temporizador «%@» ha terminado.";
+"Сообщать Muse об окончании таймера" = "Avisar a Muse cuando termine un temporizador";
+"Когда таймер на карточке заканчивается, гаджет подаёт звуковой сигнал и отправляет Muse сообщение в чат, чтобы ассистент отреагировал" = "Cuando termina el temporizador de una tarjeta, el gadget suena y envía un mensaje a Muse en el chat para que el asistente responda";
+"Уведомления" = "Notificaciones";
+"Нужны для звуковых сигналов таймера, когда экран погашен или приложение свёрнуто" = "Necesarias para las alarmas del temporizador con la pantalla apagada o la app en segundo plano";

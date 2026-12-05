@@ -369,6 +369,124 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertNotNil(depacketizer.push(packet(8, [0x65, 5], marker: true)))
     }
 
+    func testRTPReorderBufferReconstructsOutOfOrderKeyframesAndHandlesWrapAround() {
+        func packet(_ seq: UInt16, _ payload: [UInt8], marker: Bool) -> MuseRTPPacket {
+            MuseRTPPacket(payloadType: 127, marker: marker, sequence: seq, timestamp: 90_000, ssrc: 201, payload: Data(payload))
+        }
+        let reorder = MuseRTPReorderBuffer(maxWindow: 8)
+        let depacketizer = MuseH264Depacketizer()
+
+        // Sequence wrap-around: 65534 -> 65535 -> 0 -> 1 arriving out of order as 65534, 0, 1, 65535.
+        let p0 = packet(65534, [0x18, 0, 2, 0x67, 9, 0, 2, 0x68, 8], marker: false)
+        let p1 = packet(65535, [0x7C, 0x85, 0xAA], marker: false)
+        let p2 = packet(0, [0x7C, 0x05, 0xBB], marker: false)
+        let p3 = packet(1, [0x7C, 0x45, 0xCC], marker: true)
+
+        var units: [[Data]] = []
+        for incoming in [p0, p2, p3, p1, p2] { // includes duplicate p2
+            for ordered in reorder.push(incoming) {
+                if let unit = depacketizer.push(ordered) { units.append(unit) }
+            }
+        }
+        XCTAssertEqual(units.count, 1)
+        XCTAssertEqual(units.first, [Data([0x67, 9]), Data([0x68, 8]), Data([0x65, 0xAA, 0xBB, 0xCC])])
+        XCTAssertFalse(depacketizer.needsKeyframe)
+
+        let prepared = MuseVideoPreparedUnit.prepare(nals: units[0], rtpTimestamp: 90_000)
+        XCTAssertTrue(prepared.isKeyframe)
+        XCTAssertEqual(prepared.sps, Data([0x67, 9]))
+        XCTAssertEqual(prepared.pps, Data([0x68, 8]))
+        XCTAssertEqual(prepared.byteCount, 4 + 4)
+        XCTAssertNotNil(prepared.blockBuffer)
+    }
+
+    func testOfficialGadgetAvatarIdentitySkipsLegacyWorkspaceManifest() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            UserDefaults.standard.removeObject(forKey: "avatarSyncOff")
+        }
+        UserDefaults.standard.removeObject(forKey: "avatarSyncOff")
+        let store = MuseAvatarStore(directory: directory)
+        let service = MuseVMImageService(store: store)
+        let png = try samplePNG()
+
+        let syncedStill = expectation(description: "Official avatar still saved")
+        var didFulfill = false
+        let observer = NotificationCenter.default.addObserver(
+            forName: .museAvatarChanged, object: nil, queue: .main
+        ) { _ in
+            guard !didFulfill, store.load() != nil else { return }
+            didFulfill = true
+            syncedStill.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        service.readVMFile = { _, _, _ in
+            XCTFail("Legacy workspace/pal-again/avatars.json must not be read when Gadget API returns an avatar")
+        }
+        service.askMuseForAvatar = {
+            XCTFail("Must not ask Muse in chat when Gadget API returns an avatar")
+        }
+        service.requestGadgetAPI = { req in
+            if req.path == MuseGadgetRoute.identity {
+                let json = #"""
+                {"ok":true,"result":{"updated_ms":100,"avatar":{"image":{"light":"/api/gadget/identity/avatar?id=1"}}}}
+                """#
+                return MuseGadgetResponse(status: 200, headers: [:], body: Data(json.utf8))
+            }
+            return MuseGadgetResponse(status: 200, headers: ["etag": "\"v1\""], body: png)
+        }
+
+        service.syncFromVM()
+        wait(for: [syncedStill], timeout: 3.0)
+        XCTAssertNotNil(store.load())
+    }
+
+    func testCameraCaptureAcceptsFrontAndBackAndRejectsUnknownArguments() {
+        XCTAssertEqual(MuseCameraLens(arguments: [:]), .back)
+        XCTAssertEqual(MuseCameraLens(arguments: ["camera": "back"]), .back)
+        XCTAssertEqual(MuseCameraLens(arguments: ["camera": "rear"]), .back)
+        XCTAssertEqual(MuseCameraLens(arguments: ["camera": "front"]), .front)
+        XCTAssertEqual(MuseCameraLens(arguments: ["camera": "selfie"]), .front)
+        XCTAssertNil(MuseCameraLens(arguments: ["camera": "telephoto"]))
+        XCTAssertNil(MuseCameraLens(arguments: ["camera": 1]))
+        XCTAssertNil(MuseCameraLens(arguments: ["camera": "front", "extra": true]))
+    }
+
+    func testSandboxMarkupExtractsImagesAndWorkspaceFilesSafely() {
+        let message = """
+        Вот график и отчёт:
+        ![График скорости](sandbox:/workspace/charts/speed%20test.png)
+        Скачай текстовый файл [pal-again-test.txt](sandbox://workspace/pal-again-test.txt) или [лог](sandbox:/home/muse/workspace/logs/run.txt).
+        Опасная ссылка [плохо](sandbox://workspace/../etc/passwd) не должна попасть во вложения.
+        """
+        let parsed = MuseSandboxMarkup.parse(message)
+        XCTAssertEqual(parsed.attachments, [
+            MuseSandboxAttachment(vmPath: "workspace/charts/speed test.png", displayName: "speed test.png", isImage: true),
+            MuseSandboxAttachment(vmPath: "workspace/pal-again-test.txt", displayName: "pal-again-test.txt", isImage: false),
+            MuseSandboxAttachment(vmPath: "workspace/logs/run.txt", displayName: "лог", isImage: false)
+        ])
+        XCTAssertFalse(parsed.text.contains("sandbox:/workspace/charts"))
+        XCTAssertFalse(parsed.text.contains("sandbox://workspace/pal-again-test.txt"))
+        XCTAssertTrue(parsed.text.contains("pal-again-test.txt"))
+    }
+
+    func testCallHangupCommandAndIdleTimeoutOptions() {
+        XCTAssertEqual(MuseCallIdleTimeout.allCases.map(\.rawValue), [30, 45, 60, 120, 300, 900, 1_800, 3_600])
+        let permissions = PermissionCenter()
+        let services = NativeCommandServices(permissions: permissions)
+        var didHangUp = false
+        services.onRemoteHangUp = {
+            didHangUp = true
+            return true
+        }
+        var result: CommandResult?
+        services.hangUpCall { result = $0 }
+        XCTAssertTrue(didHangUp)
+        XCTAssertEqual(result?.success, true)
+    }
+
     func testOpusThroughAudioToolboxRoundTrips() throws {
         let encoder = try MuseOpusEncoder()
         let decoder = try MuseOpusDecoder()
@@ -1778,7 +1896,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
             XCTAssertNotNil(result.value["foreground"] as? Bool)
             let permissions = result.value["permissions"] as? [String: String]
             XCTAssertEqual(Set(permissions?.keys.map { $0 } ?? []), [
-                "bluetooth", "local_network", "camera", "microphone", "location", "motion"
+                "bluetooth", "local_network", "notifications", "camera", "microphone", "location", "motion"
             ])
             finished.fulfill()
         }
@@ -2207,6 +2325,50 @@ final class MuseGadgetLegacyTests: XCTestCase {
             let capped = 1.5 * max(square.width / video.width, square.height / video.height)
             XCTAssertTrue(abs(filled - 0.94) < 0.01 || scale >= capped - 0.001, "\(subject) \(filled)")
         }
+    }
+
+    func testCameraOrientationFollowsPhysicalAndInterfaceLandscape() {
+        XCTAssertEqual(
+            MuseCameraOrientation.videoOrientation(deviceOrientation: .portrait, interfaceOrientation: .portrait),
+            .portrait
+        )
+        XCTAssertEqual(
+            MuseCameraOrientation.videoOrientation(deviceOrientation: .landscapeLeft, interfaceOrientation: .portrait),
+            .landscapeRight
+        )
+        XCTAssertEqual(
+            MuseCameraOrientation.videoOrientation(deviceOrientation: .landscapeRight, interfaceOrientation: .portrait),
+            .landscapeLeft
+        )
+        XCTAssertEqual(
+            MuseCameraOrientation.videoOrientation(deviceOrientation: .faceUp, interfaceOrientation: .landscapeRight),
+            .landscapeRight
+        )
+        XCTAssertEqual(
+            MuseCameraOrientation.videoOrientation(deviceOrientation: .faceUp, interfaceOrientation: .landscapeLeft),
+            .landscapeLeft
+        )
+    }
+
+    func testTimerCardSignatureAndRemainingTime() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        let timer = MuseCard(title: "Чай", body: "", kind: .timer, durationSeconds: 60, shownAt: start)
+        XCTAssertNotNil(timer.timerSignature)
+        XCTAssertEqual(timer.remainingTimerSeconds(at: start.addingTimeInterval(15)) ?? 0, 45, accuracy: 0.001)
+        XCTAssertEqual(timer.remainingTimerSeconds(at: start.addingTimeInterval(70)) ?? 0, -10, accuracy: 0.001)
+        let info = MuseCard(title: "Заметка", body: "", kind: .info, shownAt: start)
+        XCTAssertNil(info.timerSignature)
+        XCTAssertNil(info.remainingTimerSeconds())
+        let restarted = MuseCard(title: "Чай", body: "", kind: .timer, durationSeconds: 60, shownAt: start.addingTimeInterval(5))
+        XCTAssertNotEqual(timer.timerSignature, restarted.timerSignature)
+    }
+
+    func testTimerChimeIsValidWAV() throws {
+        let wav = MuseTimerChime.makeChimeWAV()
+        XCTAssertEqual(String(data: wav.prefix(4), encoding: .ascii), "RIFF")
+        XCTAssertGreaterThan(wav.count, 44 + 44_100)
+        let player = try AVAudioPlayer(data: wav)
+        XCTAssertGreaterThan(player.duration, 1.5)
     }
 
     private func acknowledgedTimeline() -> MuseChatTimeline {
