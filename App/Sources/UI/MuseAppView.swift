@@ -3461,7 +3461,7 @@ private struct MuseAvatarFace: View {
             } else if model.avatarFiles.isEmpty {
                 MuseMark(size: markSize)
             }
-            if !model.avatarFiles.isEmpty {
+            if !model.avatarFiles.isEmpty && !model.voiceCall.phase.isActive {
                 MuseAvatarPlayer(files: model.avatarFiles, name: model.avatarAnimationName, version: model.avatarVersion)
             }
         }

@@ -2,6 +2,7 @@ import AVFoundation
 import CallKit
 import Combine
 import Foundation
+import os.lock
 import UIKit
 
 /// A live, hands-free voice call with Muse over the gadget's Noise connection, as the SDK's
@@ -168,14 +169,25 @@ final class MuseVoiceCall: ObservableObject {
     /// Fixed for the length of one call, so changing the setting mid-call changes nothing.
     @Published private(set) var isVideoCall = false
     private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
-    private let playbackFormat = AVAudioFormat(
+    private let ringBuffer = MuseAudioRingBuffer()
+    private let playbackFormat48k = AVAudioFormat(
         commonFormat: .pcmFormatFloat32,
-        sampleRate: Double(MuseVoiceEvents.sampleRate),
+        sampleRate: Double(MuseAudioRingBuffer.sampleRate),
         channels: 1,
         interleaved: false
     )!
+    private lazy var sourceNode: AVAudioSourceNode = {
+        let buffer = self.ringBuffer
+        return AVAudioSourceNode(format: self.playbackFormat48k) { _, _, frameCount, audioBufferList -> OSStatus in
+            let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            guard let first = abl.first, let mData = first.mData else { return noErr }
+            let dst = mData.assumingMemoryBound(to: Float.self)
+            buffer.render(into: dst, frameCount: Int(frameCount))
+            return noErr
+        }
+    }()
     private let resampler = MuseVoiceResampler()
+    private let resampler48 = MuseVoiceResampler(sampleRate: Double(MuseAudioRingBuffer.sampleRate))
     private var lines = MuseNDJSONLines()
     private var callID = ""
     private var threadID: String?
@@ -183,20 +195,10 @@ final class MuseVoiceCall: ObservableObject {
     private var requestedThread: String?
     private var startedAt = Date()
     private var lastActivity = Date()
-    private var queueEnd: TimeInterval = 0
-    /// Buffers handed to the player that it has not played yet, counted from its own callbacks.
-    /// The clock estimate drifted from real playback, so silence was inserted mid-sentence.
-    private var unplayed = 0
-    /// Audible buffers not played yet, and when the last one finished, for the talking animation.
-    private var audibleUnplayed = 0
-    private var lastAudiblePlayed: TimeInterval = 0
     private static let talkingHold: TimeInterval = 0.6
-    /// Bumped when playback is flushed, so callbacks for discarded buffers are ignored.
-    private var playbackGeneration = 0
-    private var fenced = false
-    private var fenceQuietSince: TimeInterval?
     private var stopRequested = false
     private var timer: Timer?
+    private var lastSRCheck = Date.distantPast
     private var engineRunning = false
     private var routeObserver: NSObjectProtocol?
     private var configurationObserver: NSObjectProtocol?
@@ -241,10 +243,16 @@ final class MuseVoiceCall: ObservableObject {
     private var gateMuted = false
     private var gateShortcutMuted = false
     private var gateFullDuplex = false
+    private var gateInBackground = false
+    private var gateEngineRunning = false
+    private var gateFenced = false
+    private var gateFenceQuietSince: TimeInterval?
+    private var gatePhaseSpeaking = false
     private var bargeInFrames = 0
     private var remoteHangUpFallback: DispatchWorkItem?
     private var gatePlayingUntil: TimeInterval = 0
     private var micBuffer = Data()
+    private var mediaMicBuffer48k = Data()
     private var mediaOutQueue: [Data] = []
     private let mediaPacerQueue = DispatchQueue(label: "MuseGadgetLegacy.mediaPacer", qos: .userInteractive)
     private var mediaPacerTimer: DispatchSourceTimer?
@@ -264,8 +272,7 @@ final class MuseVoiceCall: ObservableObject {
     private var profLastPlayUptime: TimeInterval = 0
     private var profPrevMediaStats = MuseMediaSession.Stats()
     private var profPrevFramesShown = 0
-    private var profPrevRenderSampleTime: AVAudioFramePosition?
-    private var profPrevRenderSampleRate: Double = 0
+    private var profPrevRenderedSamples: Int64 = 0
     private static let mediaPacketBytes48k = 1_920
     private static let silenceMediaFrame48k = Data(count: mediaPacketBytes48k)
     private static let maxBufferedMediaPackets = 10
@@ -386,7 +393,11 @@ final class MuseVoiceCall: ObservableObject {
     /// Stops Muse mid-sentence. The rest of that answer is dropped until the person speaks again.
     func interrupt() {
         guard phase == .speaking else { return }
-        fenced = true
+        withGate {
+            gateFenced = true
+            gateFenceQuietSince = nil
+            gatePhaseSpeaking = false
+        }
         flushPlayback()
         phase = .listening
     }
@@ -398,7 +409,12 @@ final class MuseVoiceCall: ObservableObject {
         startedAt = Date()
         lastActivity = Date()
         stopRequested = false
-        fenced = false
+        withGate {
+            gateFenced = false
+            gateFenceQuietSince = nil
+            gateInBackground = false
+            gatePhaseSpeaking = false
+        }
         lines = MuseNDJSONLines()
         isVideoCall = Self.usesMedia
         callKitAudioActivated = false
@@ -549,11 +565,13 @@ final class MuseVoiceCall: ObservableObject {
                 MuseCallProfiler.shared.event(cat: "media", name: "anomaly", detail: detail)
             }
             media.onAudio = { [weak self] pcm48 in
-                let pcm = MuseVoiceCall.downsample48to24(pcm48)
-                DispatchQueue.main.async { self?.play(pcm) }
+                // Feed the real-time 48 kHz ring buffer directly on `media.queue` — zero
+                // downsampling, zero DispatchQueue.main hop, uninterrupted in background.
+                self?.playMediaAudio48k(pcm48)
             }
             media.onVideo = { [weak self] unit in
-                DispatchQueue.main.async { self?.show(unit) }
+                guard let self, !self.withGate({ self.gateInBackground }) else { return }
+                DispatchQueue.main.async { self.show(unit) }
             }
             self.video.onNeedsKeyframe = { [weak media] in media?.requestKeyframe() }
             self.video.onSubject = { [weak self] box in self?.videoSubject = box }
@@ -629,7 +647,11 @@ final class MuseVoiceCall: ObservableObject {
             gateStream = nil
             gateMedia = nil
             gateReady = false
+            gateEngineRunning = false
+            gateInBackground = false
+            gatePhaseSpeaking = false
             mediaOutQueue.removeAll()
+            mediaMicBuffer48k.removeAll()
             return stream
         }
         if let media {
@@ -653,7 +675,7 @@ final class MuseVoiceCall: ObservableObject {
             usingCallKit = false
             callKitAudioActivated = false
         }
-        audibleSpans.removeAll()
+        ringBuffer.flush()
         isVoiceAudible = false
         replyAudioOpen = false
         replyHeard = false
@@ -681,12 +703,12 @@ final class MuseVoiceCall: ObservableObject {
             isMuseReady = true
         }
         let clock = uptime()
-        audibleSpans.removeAll { $0.end + Self.speakingSettle < clock }
+        let audioSnap = ringBuffer.snapshot()
         // The media path has no reply events: Muse talks while its audio is audible.
         // Lips move while audible audio is actually playing, as the SDK's mouth follows the voice
         // level, and for a short hold after it so pauses between words do not restart the clip.
         // Muse's quiet background stream between replies no longer counts.
-        let talking = audibleUnplayed > 0 || clock - lastAudiblePlayed < Self.talkingHold
+        let talking = audioSnap.audibleSamples > 0 || (audioSnap.lastAudibleReadUptime > 0 && clock - audioSnap.lastAudibleReadUptime < Self.talkingHold)
         if let media, phase.isActive, phase != .connecting {
             if now.timeIntervalSince(media.lastMedia) > Self.mediaTimeout {
                 end(PalL10n.text("Связь с Muse прервалась"), cause: .mediaTimeout)
@@ -695,7 +717,8 @@ final class MuseVoiceCall: ObservableObject {
             let spoke = withGate { lastMicSpeech }
             if clock - spoke < 0.5 { lastActivity = now }
         }
-        if engineRunning, phase.isActive, phase != .connecting {
+        if engineRunning, phase.isActive, phase != .connecting, now.timeIntervalSince(lastSRCheck) >= 1.0 {
+            lastSRCheck = now
             let currentSR = Int(AVAudioSession.sharedInstance().sampleRate.rounded())
             if engineSampleRate > 0, currentSR > 0, currentSR != engineSampleRate {
                 try? configureAudioSession()
@@ -716,9 +739,13 @@ final class MuseVoiceCall: ObservableObject {
                 rmsCount = 0
                 return text
             }
-            trace("mic[\(counts),backlog=\(runtime.outboundBacklog),loud=\(audibleIn),quiet=\(quietIn),lead=\(Int(Self.prebuffer * 1000)),gaps=\(underruns),phase=\(MuseDiagnostics.label(phase))]")
-            audibleIn = 0
-            quietIn = 0
+            let audioCounts = withGate { () -> (loud: Int, quiet: Int) in
+                let pair = (audibleIn, quietIn)
+                audibleIn = 0
+                quietIn = 0
+                return pair
+            }
+            trace("mic[\(counts),backlog=\(runtime.outboundBacklog),loud=\(audioCounts.loud),quiet=\(audioCounts.quiet),lead=\(Int(Self.prebuffer * 1000)),gaps=\(audioSnap.underruns),phase=\(MuseDiagnostics.label(phase))]")
         }
         if phase == .connecting, now.timeIntervalSince(startedAt) > Self.readyTimeout {
             end(PalL10n.text("Muse не ответил на звонок"), cause: .readyTimeout)
@@ -730,6 +757,7 @@ final class MuseVoiceCall: ObservableObject {
             if stopRequested {
                 end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
             } else {
+                withGate { gatePhaseSpeaking = false }
                 phase = .listening
             }
         }
@@ -788,7 +816,7 @@ final class MuseVoiceCall: ObservableObject {
             }
         case "input_audio_buffer.speech_started":
             isUserSpeaking = true
-            fenced = false
+            withGate { gateFenced = false; gateFenceQuietSince = nil }
             lastActivity = Date()
             if phase != .speaking { phase = .listening }
         case "input_audio_buffer.speech_stopped", "input_audio_buffer.committed":
@@ -800,16 +828,16 @@ final class MuseVoiceCall: ObservableObject {
             }
         case "response.audio_transcript.done", "response.output_audio_transcript.done":
             let text = ((event["transcript"] as? String) ?? reply).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !fenced, !text.isEmpty { onTranscript?(false, text) }
+            if !withGate({ gateFenced }), !text.isEmpty { onTranscript?(false, text) }
         case "hatch.voice.turn_started":
             isMuseReady = true
             missedSentence = false
-            fenced = false
+            withGate { gateFenced = false; gateFenceQuietSince = nil }
             reply = ""
             lastActivity = Date()
             if phase == .listening { phase = .thinking }
         case "response.audio_transcript.delta", "response.output_audio_transcript.delta":
-            if !fenced, let delta = event["delta"] as? String { reply += delta }
+            if !withGate({ gateFenced }), let delta = event["delta"] as? String { reply += delta }
         case "response.output_audio.start", "response.created":
             replyAudioOpen = true
         case "response.output_audio.done", "response.done":
@@ -856,11 +884,13 @@ final class MuseVoiceCall: ObservableObject {
         trace("callkit=audio_deactivated")
         withGate {
             micBuffer.removeAll()
+            mediaMicBuffer48k.removeAll()
             mediaOutQueue.removeAll()
+            gateEngineRunning = false
         }
         guard engineRunning else { return }
         engine.inputNode.removeTap(onBus: 0)
-        player.stop()
+        ringBuffer.flush()
         engine.stop()
         engineRunning = false
     }
@@ -895,9 +925,9 @@ final class MuseVoiceCall: ObservableObject {
                 self.traceAudioSnapshot(when: "route_\(reasonRaw)")
             }
         }
-        if !engine.attachedNodes.contains(player) {
-            engine.attach(player)
-            engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
+        if !engine.attachedNodes.contains(sourceNode) {
+            engine.attach(sourceNode)
+            engine.connect(sourceNode, to: engine.mainMixerNode, format: playbackFormat48k)
         }
         let wantVoiceProcessing = Self.fullDuplex && !Self.isUsingHeadphones()
         if engine.inputNode.isVoiceProcessingEnabled != wantVoiceProcessing {
@@ -920,6 +950,7 @@ final class MuseVoiceCall: ObservableObject {
             ) { [weak self] _ in
                 guard let self, self.phase.isActive else { return }
                 self.wentBackgroundDuringCall = true
+                self.withGate { self.gateInBackground = true }
                 self.traceAudioSnapshot(when: "bg")
             }
         }
@@ -930,6 +961,7 @@ final class MuseVoiceCall: ObservableObject {
                 guard let self, self.phase.isActive else { return }
                 let returnedFromBackground = self.wentBackgroundDuringCall
                 self.wentBackgroundDuringCall = false
+                self.withGate { self.gateInBackground = false }
                 self.traceAudioSnapshot(when: returnedFromBackground ? "fg_after_bg" : "fg")
                 if !self.engineRunning, (!self.usingCallKit || self.callKitAudioActivated) {
                     self.startAudioEngineFromCallKit()
@@ -991,20 +1023,17 @@ final class MuseVoiceCall: ObservableObject {
         routeToSpeakerIfBuiltIn()
         let route = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue).joined(separator: "+")
         trace("route=\(route),volume=\(Int(AVAudioSession.sharedInstance().outputVolume * 100))")
-        player.play()
         engineRunning = true
-        queueEnd = 0
-        unplayed = 0
-        audibleUnplayed = 0
-        lastAudiblePlayed = 0
-        playbackGeneration += 1
+        ringBuffer.reset()
         underruns = 0
         withGate {
+            gateEngineRunning = true
             gatePlayingUntil = 0
             gateMuted = isMuted
             gateFullDuplex = Self.fullDuplex
             bargeInFrames = 0
             micBuffer.removeAll()
+            mediaMicBuffer48k.removeAll()
             noiseFloor = 120
             floorFrames = 0
             lastSpeech = 0
@@ -1039,27 +1068,22 @@ final class MuseVoiceCall: ObservableObject {
     private func restartEngine(reason: String) {
         guard engineRunning, phase.isActive else { return }
         trace("engine_restart=\(reason)")
-        player.stop()
         engine.stop()
         // After a configuration change or app switch (e.g. returning from Shortcuts with VoiceProcessingIO)
-        // the output format and hardware rate can shift: reconnect player and mixer cleanly.
-        engine.disconnectNodeOutput(player)
-        engine.connect(player, to: engine.mainMixerNode, format: playbackFormat)
+        // the output format and hardware rate can shift: reconnect sourceNode and mixer cleanly.
+        engine.disconnectNodeOutput(sourceNode)
+        engine.connect(sourceNode, to: engine.mainMixerNode, format: playbackFormat48k)
         engine.disconnectNodeOutput(engine.mainMixerNode)
         engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
         do {
             try startEngine()
             routeToSpeakerIfBuiltIn()
-            // The player's queue went with the stopped engine.
-            queueEnd = 0
-            unplayed = 0
-            audibleUnplayed = 0
-            lastAudiblePlayed = 0
-            playbackGeneration += 1
-            audibleSpans.removeAll()
+            ringBuffer.flush()
             isVoiceAudible = false
-            withGate { gatePlayingUntil = 0 }
-            player.play()
+            withGate {
+                gatePlayingUntil = 0
+                gateEngineRunning = true
+            }
         } catch {
             // The microphone is not ready yet; iOS sends another change when it is.
             trace("engine_restart_failed=\(MuseDiagnostics.label(error))")
@@ -1088,10 +1112,14 @@ final class MuseVoiceCall: ObservableObject {
             self.backgroundObserver = nil
         }
         wentBackgroundDuringCall = false
+        withGate {
+            gateInBackground = false
+            gateEngineRunning = false
+        }
         engineSampleRate = 0
         if engineRunning {
             engine.inputNode.removeTap(onBus: 0)
-            player.stop()
+            ringBuffer.flush()
             engine.stop()
             engineRunning = false
         }
@@ -1107,14 +1135,16 @@ final class MuseVoiceCall: ObservableObject {
         return AVAudioSession.sharedInstance().currentRoute.outputs.contains { headphonePorts.contains($0.portType) }
     }
 
-    /// Runs on the audio thread: sends whole 40 ms frames while the microphone is open.
+    /// Runs on the audio thread: sends native 48 kHz frames for media calls (zero double-resampling)
+    /// or 40 ms 24 kHz frames for realtime voice calls.
     private func capture(_ buffer: AVAudioPCMBuffer) {
         withGate { profMicCallbacks += 1 }
-        let pcm = resampler.convert(buffer)
         if let media = withGate({ gateMedia }) {
-            captureForMedia(pcm, media: media)
+            let pcm48 = resampler48.convert(buffer)
+            captureForMedia48k(pcm48, media: media)
             return
         }
+        let pcm = resampler.convert(buffer)
         var frames: [Data] = []
         var shouldBargeIn = false
         let stream: MuseDuplexStream? = withGate {
@@ -1180,15 +1210,14 @@ final class MuseVoiceCall: ObservableObject {
         if let batch { stream.send(batch) }
     }
 
-    /// The video-call path, as the SDK's video_call.py: 20 ms Opus frames at 48 kHz, and while
-    /// Muse's voice plays (or the mic is muted / interrupted) an independent 20 ms pacer sends
-    /// digital silence so the SRTP stream stays alive without relying on mic callbacks.
-    private func captureForMedia(_ pcm: Data, media: MuseMediaSession) {
-        var frames: [Data] = []
+    /// The video-call capture path: slices native 48 kHz PCM16 straight into 20 ms (1,920-byte)
+    /// Opus packets without downsampling to 24 kHz and upsampling back to 48 kHz.
+    private func captureForMedia48k(_ pcm48: Data, media: MuseMediaSession) {
+        var packets: [Data] = []
         var shouldBargeIn = false
         withGate {
             guard gateReady else {
-                micBuffer.removeAll()
+                mediaMicBuffer48k.removeAll()
                 mediaOutQueue.removeAll()
                 return
             }
@@ -1196,11 +1225,11 @@ final class MuseVoiceCall: ObservableObject {
             let museSpeaking = now < gatePlayingUntil
             let open = !gateMuted && !gateShortcutMuted && (gateFullDuplex || !museSpeaking)
             if !open { micClosed += 1; bargeInFrames = 0 }
-            micBuffer.append(open ? pcm : Data(count: pcm.count))
-            while micBuffer.count >= MuseVoiceEvents.frameBytes {
-                let frame = micBuffer.prefix(MuseVoiceEvents.frameBytes)
-                micBuffer.removeFirst(MuseVoiceEvents.frameBytes)
-                let level = Self.rms(frame)
+            mediaMicBuffer48k.append(open ? pcm48 : Data(count: pcm48.count))
+            while mediaMicBuffer48k.count >= Self.mediaPacketBytes48k {
+                let packet = Data(mediaMicBuffer48k.prefix(Self.mediaPacketBytes48k))
+                mediaMicBuffer48k.removeFirst(Self.mediaPacketBytes48k)
+                let level = Self.rms(packet)
                 rmsSum += level
                 rmsCount += 1
                 profMicRMSSum += level
@@ -1209,29 +1238,23 @@ final class MuseVoiceCall: ObservableObject {
                 if open && museSpeaking {
                     if level >= Self.audibleRMS * 1.4 {
                         bargeInFrames += 1
-                        if bargeInFrames == 6 { shouldBargeIn = true }
+                        // 12 × 20 ms = 240 ms of speech (matches 6 × 40 ms previously).
+                        if bargeInFrames == 12 { shouldBargeIn = true }
                     } else {
                         bargeInFrames = 0
                     }
                 } else {
                     bargeInFrames = 0
                 }
-                frames.append(frame)
+                packets.append(packet)
             }
-            micSent += frames.count
-            profMicSent += frames.count
+            micSent += packets.count
+            profMicSent += packets.count
         }
         if shouldBargeIn {
             DispatchQueue.main.async { [weak self] in self?.interrupt() }
         }
-        guard !frames.isEmpty else { return }
-        var packets: [Data] = []
-        packets.reserveCapacity(frames.count * 2)
-        for frame in frames {
-            let wide = MuseVoiceCall.upsample24to48(frame)
-            packets.append(wide.prefix(Self.mediaPacketBytes48k))
-            packets.append(wide.suffix(from: wide.startIndex + Self.mediaPacketBytes48k))
-        }
+        guard !packets.isEmpty else { return }
         withGate {
             mediaOutQueue.append(contentsOf: packets)
             if mediaOutQueue.count > Self.maxBufferedMediaPackets {
@@ -1315,112 +1338,116 @@ final class MuseVoiceCall: ObservableObject {
         return output.withUnsafeBytes { Data($0) }
     }
 
+    /// Real-time media playback path: runs directly on `media.queue` (off the main thread),
+    /// feeding native 48 kHz PCM16 straight into `MuseAudioRingBuffer` for `AVAudioSourceNode`.
+    /// Zero downsampling, zero AVAudioPCMBuffer allocations, and zero DispatchQueue.main hops
+    /// during speech except once per turn to transition UI state to `.speaking`.
+    private func playMediaAudio48k(_ pcm48: Data) {
+        let nowUptime = uptime()
+        let rms = Self.rms(pcm48)
+        let audible = rms >= Self.audibleRMS
+        var shouldNotifyMain = false
+        let allowed: Bool = withGate {
+            if profLastPlayUptime > 0 {
+                let gapMS = Int((nowUptime - profLastPlayUptime) * 1_000)
+                if gapMS > profPlayMaxGapMS { profPlayMaxGapMS = gapMS }
+            }
+            profLastPlayUptime = nowUptime
+            profPlayCallbacks += 1
+            guard gateEngineRunning, !pcm48.isEmpty else { return false }
+            if gateFenced {
+                if audible {
+                    gateFenceQuietSince = nil
+                    return false
+                }
+                let quietSince = gateFenceQuietSince ?? nowUptime
+                gateFenceQuietSince = quietSince
+                guard nowUptime - quietSince >= 0.5 else { return false }
+                gateFenced = false
+                gateFenceQuietSince = nil
+            }
+            if audible { audibleIn += 1 } else { quietIn += 1 }
+            return true
+        }
+        guard allowed else { return }
+        let snap = ringBuffer.enqueuePCM16(pcm48, sampleRate: MuseAudioRingBuffer.sampleRate, audible: audible, keepSilence: false)
+        if audible {
+            let bufferedSec = Double(snap.bufferedSamples) / Double(MuseAudioRingBuffer.sampleRate)
+            let prebufferWait = snap.isPlaying ? 0 : max(0, Self.prebuffer - bufferedSec)
+            let until = nowUptime + bufferedSec + prebufferWait + Self.speakerLag + Self.settle
+            withGate {
+                gatePlayingUntil = until
+                micBuffer.removeAll()
+                mediaMicBuffer48k.removeAll()
+                if !gatePhaseSpeaking {
+                    gatePhaseSpeaking = true
+                    shouldNotifyMain = true
+                }
+            }
+            if shouldNotifyMain {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.phase.isActive else { return }
+                    if self.firstAudioOfTurn {
+                        self.firstAudioOfTurn = false
+                        self.trace("reply_audio")
+                    }
+                    self.replyHeard = true
+                    if !self.isMuseReady { self.isMuseReady = true }
+                    self.lastActivity = Date()
+                    if self.phase != .speaking { self.phase = .speaking }
+                }
+            }
+        }
+    }
+
+    /// Legacy realtime voice-only playback path (24 kHz PCM16 from NDJSON events on main queue).
     private func play(_ pcm: Data) {
         let nowUptime = uptime()
-        if profLastPlayUptime > 0 {
-            let gapMS = Int((nowUptime - profLastPlayUptime) * 1_000)
-            if gapMS > profPlayMaxGapMS { profPlayMaxGapMS = gapMS }
+        withGate {
+            if profLastPlayUptime > 0 {
+                let gapMS = Int((nowUptime - profLastPlayUptime) * 1_000)
+                if gapMS > profPlayMaxGapMS { profPlayMaxGapMS = gapMS }
+            }
+            profLastPlayUptime = nowUptime
+            profPlayCallbacks += 1
         }
-        profLastPlayUptime = nowUptime
-        profPlayCallbacks += 1
         guard engineRunning, !pcm.isEmpty else { return }
-        let count = pcm.count / 2
         let rms = Self.rms(pcm)
-        if fenced {
-            // A video call has no events to say a new answer began. Its interrupted answer is
-            // dropped until Muse has been quiet for half a second; meanwhile the microphone stays
-            // open, so Muse hears the person who interrupted it.
-            guard media != nil else { return }
-            if rms >= Self.audibleRMS {
-                fenceQuietSince = nil
-                return
-            }
-            let quietSince = fenceQuietSince ?? uptime()
-            fenceQuietSince = quietSince
-            guard uptime() - quietSince >= 0.5 else { return }
-            fenced = false
-            fenceQuietSince = nil
+        let audible = rms >= Self.audibleRMS
+        guard !withGate({ gateFenced }) else { return }
+        withGate {
+            if audible { audibleIn += 1 } else { quietIn += 1 }
         }
-        if rms >= Self.audibleRMS { audibleIn += 1 } else { quietIn += 1 }
-        // Silence between answers is not worth queueing. Inside an answer it is: dropped pauses
-        // between words emptied the queue, and each next word then waited the 600 ms prebuffer.
-        guard rms > 0 || unplayed > 0 || replyAudioOpen else { return }
-        guard let buffer = AVAudioPCMBuffer(pcmFormat: playbackFormat, frameCapacity: AVAudioFrameCount(count)),
-              let channel = buffer.floatChannelData?[0] else { return }
-        buffer.frameLength = AVAudioFrameCount(count)
-        pcm.withUnsafeBytes { raw in
-            let samples = raw.bindMemory(to: Int16.self)
-            for index in 0..<count { channel[index] = Float(Int16(littleEndian: samples[index])) / 32_768 }
-        }
-        // When nothing is queued, hold the start back a little: a short underrun mid-sentence
-        // then becomes a slightly later start instead of a gap in the words.
-        // Whenever playback would start from an empty queue, quiet onset included, it first
-        // waits 600 ms, so the opening words have audio behind them.
-        if unplayed == 0 {
-            if let last = audibleSpans.last, uptime() - last.end < 1.0 {
-                underruns += 1
-                traceAudioSnapshot(when: "underrun_\(underruns)")
-            }
-            if let lead = AVAudioPCMBuffer(pcmFormat: playbackFormat,
-                                           frameCapacity: AVAudioFrameCount(Self.prebuffer * Double(MuseVoiceEvents.sampleRate))) {
-                lead.frameLength = lead.frameCapacity
-                if let channel = lead.floatChannelData?[0] { channel.update(repeating: 0, count: Int(lead.frameLength)) }
-                schedule(lead)
-                queueEnd = uptime() + Self.prebuffer
-            }
-        }
-        schedule(buffer, audible: rms >= Self.audibleRMS)
-        let duration = Double(count) / Double(MuseVoiceEvents.sampleRate)
-        let startsAt = max(uptime(), queueEnd)
-        queueEnd = startsAt + duration
-        if rms >= Self.audibleRMS {
-            if let last = audibleSpans.last, startsAt - last.end < 0.05 {
-                audibleSpans[audibleSpans.count - 1].end = queueEnd
-            } else {
-                audibleSpans.append((startsAt, queueEnd))
-            }
+        let snap = ringBuffer.enqueuePCM16(pcm, sampleRate: MuseVoiceEvents.sampleRate, audible: audible, keepSilence: replyAudioOpen)
+        if audible {
             if firstAudioOfTurn {
                 firstAudioOfTurn = false
                 trace("reply_audio")
             }
             replyHeard = true
             if !isMuseReady { isMuseReady = true }
-            let until = queueEnd + Self.speakerLag + Self.settle
-            withGate { gatePlayingUntil = until; micBuffer.removeAll() }
+            let bufferedSec = Double(snap.bufferedSamples) / Double(MuseAudioRingBuffer.sampleRate)
+            let prebufferWait = snap.isPlaying ? 0 : max(0, Self.prebuffer - bufferedSec)
+            let until = nowUptime + bufferedSec + prebufferWait + Self.speakerLag + Self.settle
+            withGate {
+                gatePlayingUntil = until
+                gatePhaseSpeaking = true
+                micBuffer.removeAll()
+            }
             lastActivity = Date()
             if phase != .speaking { phase = .speaking }
         }
     }
 
-    private func schedule(_ buffer: AVAudioPCMBuffer, audible: Bool = false) {
-        unplayed += 1
-        if audible { audibleUnplayed += 1 }
-        let generation = playbackGeneration
-        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-            DispatchQueue.main.async {
-                guard let self, generation == self.playbackGeneration, self.unplayed > 0 else { return }
-                self.unplayed -= 1
-                if audible, self.audibleUnplayed > 0 {
-                    self.audibleUnplayed -= 1
-                    self.lastAudiblePlayed = self.uptime()
-                }
-            }
-        }
-    }
-
     private func flushPlayback() {
-        player.stop()
-        player.play()
-        queueEnd = 0
-        unplayed = 0
-        audibleUnplayed = 0
-        lastAudiblePlayed = 0
-        playbackGeneration += 1
-        audibleSpans.removeAll()
+        ringBuffer.flush()
         isVoiceAudible = false
         replyAudioOpen = false
         replyHeard = false
-        withGate { gatePlayingUntil = 0 }
+        withGate {
+            gatePlayingUntil = 0
+            gatePhaseSpeaking = false
+        }
     }
 
     private static func rms(_ pcm: Data) -> Double {
@@ -1441,18 +1468,19 @@ final class MuseVoiceCall: ObservableObject {
         let inPorts = session.currentRoute.inputs.map(\.portType.rawValue).joined(separator: "+")
         let sr = Int(session.sampleRate.rounded())
         let ioMS = Int((session.ioBufferDuration * 1_000).rounded())
-        let hasEngine = engineRunning && player.engine != nil
+        let hasEngine = engineRunning && engine.isRunning
         let outSR = hasEngine ? Int(engine.outputNode.outputFormat(forBus: 0).sampleRate.rounded()) : 0
         let inSR = hasEngine ? Int(engine.inputNode.inputFormat(forBus: 0).sampleRate.rounded()) : 0
         let vp = hasEngine && engine.inputNode.isVoiceProcessingEnabled ? 1 : 0
-        let ply = hasEngine && player.isPlaying ? 1 : 0
+        let audioSnap = ringBuffer.snapshot()
+        let unpPackets = audioSnap.bufferedSamples / MuseAudioRingBuffer.packetSamples
         let stats = media?.stats
         let late = stats?.lateAudio ?? 0
         let decErr = stats?.decodeErrors ?? 0
         let srtpErr = stats?.srtpErrors ?? 0
         let q = withGate { mediaOutQueue.count }
         let untilMS = Int(max(0, withGate { gatePlayingUntil } - uptime()) * 1_000)
-        trace("aud[\(when),eng=\(engine.isRunning ? 1 : 0),ply=\(ply),vp=\(vp),sr=\(sr),in=\(inSR),out=\(outSR),io=\(ioMS),unp=\(unplayed),und=\(underruns),until=\(untilMS),q=\(q),late=\(late),dec=\(decErr),srtp=\(srtpErr),r=\(outPorts)/\(inPorts)]")
+        trace("aud[\(when),eng=\(engine.isRunning ? 1 : 0),ply=\(audioSnap.isPlaying ? 1 : 0),vp=\(vp),sr=\(sr),in=\(inSR),out=\(outSR),io=\(ioMS),unp=\(unpPackets),und=\(audioSnap.underruns),until=\(untilMS),q=\(q),late=\(late),dec=\(decErr),srtp=\(srtpErr),r=\(outPorts)/\(inPorts)]")
     }
 
     private func startProfilerTimer() {
@@ -1463,14 +1491,13 @@ final class MuseVoiceCall: ObservableObject {
             profMicRMSSum = 0
             profMicRMSCount = 0
             profPacerSilence = 0
+            profPlayCallbacks = 0
+            profPlayMaxGapMS = 0
+            profLastPlayUptime = 0
         }
-        profPlayCallbacks = 0
-        profPlayMaxGapMS = 0
-        profLastPlayUptime = 0
         profPrevMediaStats = MuseMediaSession.Stats()
         profPrevFramesShown = 0
-        profPrevRenderSampleTime = nil
-        profPrevRenderSampleRate = 0
+        profPrevRenderedSamples = ringBuffer.snapshot().renderedSamples
         profPrevCPUMS = Self.processCPUMS()
         profLastUtilLagMS = -1
         profLastMediaLagMS = -1
@@ -1508,30 +1535,18 @@ final class MuseVoiceCall: ObservableObject {
         let session = AVAudioSession.sharedInstance()
         let sr = Int(session.sampleRate.rounded())
         let ioMS = Int((session.ioBufferDuration * 1_000).rounded())
-        let hasEngine = engineRunning && player.engine != nil
+        let hasEngine = engineRunning && engine.isRunning
         let outSR = hasEngine ? Int(engine.outputNode.outputFormat(forBus: 0).sampleRate.rounded()) : 0
         let inSR = hasEngine ? Int(engine.inputNode.inputFormat(forBus: 0).sampleRate.rounded()) : 0
         let vp = hasEngine && engine.inputNode.isVoiceProcessingEnabled ? 1 : 0
-        let ply = hasEngine && player.isPlaying ? 1 : 0
+        let audioSnap = ringBuffer.snapshot()
+        let ply = audioSnap.isPlaying ? 1 : 0
+        let renderDeltaSamples = audioSnap.renderedSamples - profPrevRenderedSamples
+        profPrevRenderedSamples = audioSnap.renderedSamples
+        let renderDeltaMS = hasEngine ? Int((Double(renderDeltaSamples) / Double(MuseAudioRingBuffer.sampleRate)) * 1_000) : -1
+        let renderSR = hasEngine ? MuseAudioRingBuffer.sampleRate : 0
 
-        var renderDeltaMS = -1
-        var renderSR = 0
-        if hasEngine,
-           let nodeTime = player.lastRenderTime,
-           let playerTime = player.playerTime(forNodeTime: nodeTime),
-           playerTime.sampleRate > 0 {
-            renderSR = Int(playerTime.sampleRate.rounded())
-            if let prevSample = profPrevRenderSampleTime, profPrevRenderSampleRate == playerTime.sampleRate {
-                renderDeltaMS = Int((Double(playerTime.sampleTime - prevSample) / playerTime.sampleRate) * 1_000)
-            }
-            profPrevRenderSampleTime = playerTime.sampleTime
-            profPrevRenderSampleRate = playerTime.sampleRate
-        } else {
-            profPrevRenderSampleTime = nil
-            profPrevRenderSampleRate = 0
-        }
-
-        let gateSnap: (micCB: Int, micSent: Int, micRMS: Int, pacerSil: Int, pacerQ: Int, untilMS: Int) = withGate {
+        let gateSnap: (micCB: Int, micSent: Int, micRMS: Int, pacerSil: Int, pacerQ: Int, untilMS: Int, playCB: Int, playMaxGapMS: Int) = withGate {
             let rms = profMicRMSCount > 0 ? Int(profMicRMSSum / Double(profMicRMSCount)) : 0
             let snap = (
                 micCB: profMicCallbacks,
@@ -1539,20 +1554,19 @@ final class MuseVoiceCall: ObservableObject {
                 micRMS: rms,
                 pacerSil: profPacerSilence,
                 pacerQ: mediaOutQueue.count,
-                untilMS: Int(max(0, gatePlayingUntil - now) * 1_000)
+                untilMS: Int(max(0, gatePlayingUntil - now) * 1_000),
+                playCB: profPlayCallbacks,
+                playMaxGapMS: profPlayMaxGapMS
             )
             profMicCallbacks = 0
             profMicSent = 0
             profMicRMSSum = 0
             profMicRMSCount = 0
             profPacerSilence = 0
+            profPlayCallbacks = 0
+            profPlayMaxGapMS = 0
             return snap
         }
-
-        let playCB = profPlayCallbacks
-        let playMaxGapMS = profPlayMaxGapMS
-        profPlayCallbacks = 0
-        profPlayMaxGapMS = 0
 
         let stats = media?.stats ?? MuseMediaSession.Stats()
         let rtpAudD = stats.rtpAudio - profPrevMediaStats.rtpAudio
@@ -1568,7 +1582,7 @@ final class MuseVoiceCall: ObservableObject {
         profPrevFramesShown = vidShown
 
         let mediaAgeMS = media.map { Int(max(0, Date().timeIntervalSince($0.lastMedia)) * 1_000) } ?? -1
-        let qEndMS = queueEnd > 0 ? Int((queueEnd - now) * 1_000) : 0
+        let bufferedMS = Int((Double(audioSnap.bufferedSamples) / Double(MuseAudioRingBuffer.sampleRate)) * 1_000)
         let cpuNowMS = Self.processCPUMS()
         let cpuDeltaMS = max(0, cpuNowMS - profPrevCPUMS)
         profPrevCPUMS = cpuNowMS
@@ -1589,13 +1603,13 @@ final class MuseVoiceCall: ObservableObject {
             "in_sr": inSR,
             "out_sr": outSR,
             "io_ms": ioMS,
-            "unp": unplayed,
-            "aud_unp": audibleUnplayed,
-            "und": underruns,
+            "unp": audioSnap.bufferedSamples / MuseAudioRingBuffer.packetSamples,
+            "aud_unp": audioSnap.audibleSamples / MuseAudioRingBuffer.packetSamples,
+            "und": audioSnap.underruns,
             "until_ms": gateSnap.untilMS,
-            "q_end_ms": qEndMS,
-            "play_cb_d": playCB,
-            "play_gap_ms": playMaxGapMS,
+            "q_end_ms": bufferedMS,
+            "play_cb_d": gateSnap.playCB,
+            "play_gap_ms": gateSnap.playMaxGapMS,
             "render_ms_d": renderDeltaMS,
             "render_sr": renderSR,
             "pacer_q": gateSnap.pacerQ,
@@ -1901,5 +1915,202 @@ final class MuseCallProfiler {
         }
         data.append(0x0A)
         handle.write(data)
+    }
+}
+
+/// Real-time 48 kHz mono Float32 circular jitter buffer fed directly from `media.queue` and
+/// drained inside CoreAudio's `AVAudioSourceNode` render callback with zero heap allocations
+/// and zero `DispatchQueue.main` involvement.
+final class MuseAudioRingBuffer {
+    static let sampleRate = 48_000
+    static let packetSamples = 960
+    static let prebufferSamples = 28_800 // 600 ms
+    static let maxBufferedSamples = 96_000 // 2.0 s cap
+    private static let capacity = 48_000 * 4 // 4.0 s backing store
+
+    struct Snapshot {
+        let bufferedSamples: Int
+        let audibleSamples: Int
+        let isPlaying: Bool
+        let underruns: Int
+        let lastAudibleReadUptime: TimeInterval
+        let renderedSamples: Int64
+    }
+
+    private var lock = os_unfair_lock()
+    private let storage: UnsafeMutablePointer<Float>
+    private var readIndex = 0
+    private var writeIndex = 0
+    private var count = 0
+    private var audibleSamples = 0
+    private var isPlaying = false
+    private var underruns = 0
+    private var firstBufferedUptime: TimeInterval = 0
+    private var lastAudibleReadUptime: TimeInterval = 0
+    private var renderedSamples: Int64 = 0
+
+    init() {
+        storage = UnsafeMutablePointer<Float>.allocate(capacity: Self.capacity)
+        storage.initialize(repeating: 0, count: Self.capacity)
+    }
+
+    deinit {
+        storage.deinitialize(count: Self.capacity)
+        storage.deallocate()
+    }
+
+    func reset() {
+        os_unfair_lock_lock(&lock)
+        readIndex = 0
+        writeIndex = 0
+        count = 0
+        audibleSamples = 0
+        isPlaying = false
+        underruns = 0
+        firstBufferedUptime = 0
+        lastAudibleReadUptime = 0
+        renderedSamples = 0
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func flush() {
+        os_unfair_lock_lock(&lock)
+        readIndex = 0
+        writeIndex = 0
+        count = 0
+        audibleSamples = 0
+        isPlaying = false
+        firstBufferedUptime = 0
+        os_unfair_lock_unlock(&lock)
+    }
+
+    func snapshot() -> Snapshot {
+        os_unfair_lock_lock(&lock)
+        let snap = Snapshot(
+            bufferedSamples: count,
+            audibleSamples: audibleSamples,
+            isPlaying: isPlaying,
+            underruns: underruns,
+            lastAudibleReadUptime: lastAudibleReadUptime,
+            renderedSamples: renderedSamples
+        )
+        os_unfair_lock_unlock(&lock)
+        return snap
+    }
+
+    @discardableResult
+    func enqueuePCM16(_ pcm: Data, sampleRate: Int, audible: Bool, keepSilence: Bool) -> Snapshot {
+        let inSamples = pcm.count / 2
+        guard inSamples > 0 else { return snapshot() }
+        let now = ProcessInfo.processInfo.systemUptime
+        os_unfair_lock_lock(&lock)
+        defer { os_unfair_lock_unlock(&lock) }
+
+        if count == 0 && !isPlaying && !audible && !keepSilence {
+            return Snapshot(
+                bufferedSamples: count,
+                audibleSamples: audibleSamples,
+                isPlaying: isPlaying,
+                underruns: underruns,
+                lastAudibleReadUptime: lastAudibleReadUptime,
+                renderedSamples: renderedSamples
+            )
+        }
+        if count == 0 {
+            firstBufferedUptime = now
+        }
+
+        let outSamples = sampleRate == Self.sampleRate ? inSamples : inSamples * 2
+        if count + outSamples > Self.maxBufferedSamples {
+            let drop = min(count, (count + outSamples) - Self.maxBufferedSamples)
+            readIndex = (readIndex + drop) % Self.capacity
+            count -= drop
+            audibleSamples = max(0, audibleSamples - drop)
+        }
+
+        pcm.withUnsafeBytes { raw in
+            let src = raw.bindMemory(to: Int16.self)
+            let inv: Float = 1.0 / 32_768.0
+            if sampleRate == Self.sampleRate {
+                for index in 0..<inSamples {
+                    storage[writeIndex] = Float(Int16(littleEndian: src[index])) * inv
+                    writeIndex += 1
+                    if writeIndex == Self.capacity { writeIndex = 0 }
+                }
+            } else {
+                for index in 0..<inSamples {
+                    let current = Float(Int16(littleEndian: src[index])) * inv
+                    let next = Float(Int16(littleEndian: src[index + 1 < inSamples ? index + 1 : index])) * inv
+                    storage[writeIndex] = current
+                    writeIndex += 1
+                    if writeIndex == Self.capacity { writeIndex = 0 }
+                    storage[writeIndex] = (current + next) * 0.5
+                    writeIndex += 1
+                    if writeIndex == Self.capacity { writeIndex = 0 }
+                }
+            }
+        }
+        count += outSamples
+        if audible {
+            audibleSamples = count
+        }
+        if !isPlaying && count >= Self.prebufferSamples {
+            isPlaying = true
+        }
+        return Snapshot(
+            bufferedSamples: count,
+            audibleSamples: audibleSamples,
+            isPlaying: isPlaying,
+            underruns: underruns,
+            lastAudibleReadUptime: lastAudibleReadUptime,
+            renderedSamples: renderedSamples
+        )
+    }
+
+    /// Real-time CoreAudio render callback: zero heap allocations, zero Objective-C messaging.
+    func render(into output: UnsafeMutablePointer<Float>, frameCount: Int) {
+        let now = ProcessInfo.processInfo.systemUptime
+        os_unfair_lock_lock(&lock)
+        renderedSamples += Int64(frameCount)
+        if !isPlaying {
+            if count > 0 && (count >= Self.prebufferSamples || now - firstBufferedUptime >= 0.6) {
+                isPlaying = true
+            } else {
+                os_unfair_lock_unlock(&lock)
+                memset(output, 0, frameCount * MemoryLayout<Float>.stride)
+                return
+            }
+        }
+        if count == 0 {
+            isPlaying = false
+            if lastAudibleReadUptime > 0 && now - lastAudibleReadUptime < 1.0 {
+                underruns += 1
+            }
+            os_unfair_lock_unlock(&lock)
+            memset(output, 0, frameCount * MemoryLayout<Float>.stride)
+            return
+        }
+
+        let toRead = min(frameCount, count)
+        let firstChunk = min(toRead, Self.capacity - readIndex)
+        memcpy(output, storage.advanced(by: readIndex), firstChunk * MemoryLayout<Float>.stride)
+        let secondChunk = toRead - firstChunk
+        if secondChunk > 0 {
+            memcpy(output.advanced(by: firstChunk), storage, secondChunk * MemoryLayout<Float>.stride)
+        }
+        readIndex = (readIndex + toRead) % Self.capacity
+        count -= toRead
+        if audibleSamples > 0 {
+            audibleSamples = max(0, audibleSamples - toRead)
+            lastAudibleReadUptime = now
+        }
+        if toRead < frameCount {
+            memset(output.advanced(by: toRead), 0, (frameCount - toRead) * MemoryLayout<Float>.stride)
+            isPlaying = false
+            if lastAudibleReadUptime > 0 && now - lastAudibleReadUptime < 1.0 {
+                underruns += 1
+            }
+        }
+        os_unfair_lock_unlock(&lock)
     }
 }
