@@ -21,6 +21,8 @@ final class NativeCommandServices {
     var onRemoteStartCall: (() -> Bool)?
     var onRemoteHangUp: (() -> Bool)?
     var onRemoteSetCallMuted: ((Bool) -> Bool)?
+    /// Called on the main queue with the captured JPEG when `camera.capture` succeeds.
+    var onCameraPhotoCaptured: ((Data) -> Void)?
     private let speech: NativeSpeechService
     private let haptics = NativeHapticService()
     private let location = NativeLocationService()
@@ -441,7 +443,16 @@ final class NativeCommandServices {
                   self.requirePermission(.camera, completion: completion) else { return }
             let bytes = min(max(maxBytes, 64 * 1024), 2 * 1024 * 1024)
             let dimension = min(max(maxDimension, 320), 1_600)
-            self.camera.capture(lens: lens, maxBytes: bytes, maxDimension: dimension, completion: completion)
+            self.camera.capture(lens: lens, maxBytes: bytes, maxDimension: dimension) { [weak self] result in
+                if result.success,
+                   let base64 = result.value["data_base64"] as? String,
+                   let jpeg = Data(base64Encoded: base64), !jpeg.isEmpty {
+                    DispatchQueue.main.async {
+                        self?.onCameraPhotoCaptured?(jpeg)
+                    }
+                }
+                completion(result)
+            }
         }
     }
 

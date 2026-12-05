@@ -166,9 +166,15 @@ struct MuseSandboxMarkup: Equatable {
 
     static func vmPath(from rawURLString: String) -> String? {
         var raw = rawURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard raw.lowercased().hasPrefix("sandbox:") else { return nil }
-        raw.removeFirst("sandbox:".count)
-        while raw.hasPrefix("/") { raw.removeFirst() }
+        let lower = raw.lowercased()
+        if lower.hasPrefix("sandbox:") {
+            raw.removeFirst("sandbox:".count)
+            while raw.hasPrefix("/") { raw.removeFirst() }
+        } else if lower.hasPrefix("/workspace/") || lower.hasPrefix("workspace/") {
+            while raw.hasPrefix("/") { raw.removeFirst() }
+        } else {
+            return nil
+        }
         if let queryIndex = raw.firstIndex(where: { $0 == "?" || $0 == "#" }) {
             raw = String(raw[..<queryIndex])
         }
@@ -188,8 +194,9 @@ struct MuseSandboxMarkup: Equatable {
     }
 
     static func parse(_ source: String) -> MuseSandboxMarkup {
-        guard source.range(of: "sandbox:", options: .caseInsensitive) != nil,
-              let regex = try? NSRegularExpression(pattern: #"(!?)\[([^\]]*)\]\((sandbox:[^)\s]+)\)"#, options: [.caseInsensitive]) else {
+        guard (source.range(of: "sandbox:", options: .caseInsensitive) != nil
+               || source.range(of: "/workspace/", options: .caseInsensitive) != nil),
+              let regex = try? NSRegularExpression(pattern: #"(!?)\[([^\]]*)\]\(((?:sandbox:|/workspace/)[^)\s]+)\)"#, options: [.caseInsensitive]) else {
             return MuseSandboxMarkup(text: source, attachments: [])
         }
         let fullRange = NSRange(source.startIndex..., in: source)
@@ -441,13 +448,15 @@ final class MuseAppModel: ObservableObject {
     @Published var shortVoiceReplies = UserDefaults.standard.object(forKey: "shortVoiceReplies") as? Bool ?? true {
         didSet { UserDefaults.standard.set(shortVoiceReplies, forKey: "shortVoiceReplies") }
     }
-    /// Version 2.0: a live voice call with Muse beside voice notes. Changing it reconnects,
-    /// because the connection itself carries the app identity voice calls need.
+    /// Version 2.0: a live voice call with Muse beside voice notes. Independent of video calls.
     @Published var liveVoiceCalls = UserDefaults.standard.bool(forKey: MuseRuntime.liveVoiceCallsKey) {
         didSet {
             guard oldValue != liveVoiceCalls else { return }
+            let wasAny = oldValue || videoCallsWithAvatar
             UserDefaults.standard.set(liveVoiceCalls, forKey: MuseRuntime.liveVoiceCallsKey)
-            environment.runtime.restartConnection()
+            if wasAny != anyLiveCallEnabled {
+                environment.runtime.restartConnection()
+            }
             syncHeyMuse()
         }
     }
@@ -459,9 +468,20 @@ final class MuseAppModel: ObservableObject {
     }
     @Published private(set) var heyMuseStatus = PalL10n.text("Hey Muse выключен")
     @Published private(set) var heyMuseListening = false
+    /// Independent of live voice-only calls: enables video calls with Muse's avatar.
     @Published var videoCallsWithAvatar = UserDefaults.standard.object(forKey: MuseVoiceCall.videoCallsKey) as? Bool ?? true {
-        didSet { UserDefaults.standard.set(videoCallsWithAvatar, forKey: MuseVoiceCall.videoCallsKey) }
+        didSet {
+            guard oldValue != videoCallsWithAvatar else { return }
+            let wasAny = liveVoiceCalls || oldValue
+            UserDefaults.standard.set(videoCallsWithAvatar, forKey: MuseVoiceCall.videoCallsKey)
+            if wasAny != anyLiveCallEnabled {
+                environment.runtime.restartConnection()
+            }
+            syncHeyMuse()
+        }
     }
+    /// True whenever either live voice calls or avatar video calls are enabled.
+    var anyLiveCallEnabled: Bool { liveVoiceCalls || videoCallsWithAvatar }
     @Published var museGreetsFirst = MuseVoiceCall.greets {
         didSet { UserDefaults.standard.set(museGreetsFirst, forKey: MuseVoiceCall.greetingKey) }
     }
@@ -867,6 +887,19 @@ final class MuseAppModel: ObservableObject {
             guard let self, self.voiceCall.phase.isActive else { return false }
             self.voiceCall.isMuted = muted
             return true
+        }
+        environment.nativeServices.onCameraPhotoCaptured = { [weak self] jpeg in
+            guard let self else { return }
+            let preview = MuseJPEG.bounded(jpeg, maxBytes: 128 * 1024, maxDimension: 640)
+                .flatMap(UIImage.init(data:)) ?? UIImage(data: jpeg)
+            guard let preview else { return }
+            let item = MuseChatItem(
+                author: .muse,
+                text: PalL10n.text("Снимок камеры"),
+                image: preview,
+                sessionID: self.activeChatSessionID
+            )
+            self.chatItems.append(item)
         }
         environment.pairing.onStateChange = { [weak self] state in
             guard let self else { return }
@@ -2034,17 +2067,21 @@ final class MuseAppModel: ObservableObject {
         heyMuseService.configure(
             enabled: heyMuseEnabled,
             runtimeReady: isCallReady && runtimeState == .registered,
-            voiceCallsEnabled: liveVoiceCalls,
+            voiceCallsEnabled: anyLiveCallEnabled,
             callActive: voiceCall.phase.isActive || (isVoiceCallOpen && voiceCall.phase == .idle) || isRecordingVoice,
             mainScreenVisible: !isSettingsOpen
         )
     }
 
     func toggleHeyMuseFromMainScreen() {
+        if voiceCall.phase.isActive {
+            voiceCall.isMuted.toggle()
+            return
+        }
         if heyMuseEnabled {
             heyMuseEnabled = false
         } else {
-            if !liveVoiceCalls { liveVoiceCalls = true }
+            if !anyLiveCallEnabled { liveVoiceCalls = true }
             heyMuseEnabled = true
         }
     }
@@ -3206,6 +3243,23 @@ private struct MuseChatView: View {
         return VStack(spacing: 0) {
             if onPhone {
                 MuseChatHeader(model: model, card: phoneLandscape ? model.card : nil)
+                if model.voiceCall.phase.isActive && !model.isVoiceCallOpen && !model.callIsInline {
+                    Button(action: model.openVoiceCall) {
+                        HStack(spacing: 8) {
+                            Image(systemName: model.voiceCall.isVideoCall ? "video.fill" : "phone.fill")
+                                .font(.caption.weight(.semibold))
+                            Text(PalL10n.text("Идёт звонок с Muse — вернуться"))
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Image(systemName: "chevron.up")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(MuseTheme.mint)
+                    }
+                }
             }
 
             if MuseHomeKit.enabled {
@@ -3412,7 +3466,7 @@ private struct MuseChatView: View {
                     .accessibilityLabel("Отправить")
                 } else {
                     HStack(spacing: 8) {
-                        if model.liveVoiceCalls { VoiceCallButton(model: model) }
+                        if model.anyLiveCallEnabled { VoiceCallButton(model: model) }
                         VoiceRecordButton(model: model)
                     }
                 }
@@ -3618,14 +3672,21 @@ private struct MusePortraitIdentityControls: View {
 /// Compact actions shared by every main-screen layout. Files belong to the composer's + menu.
 private struct MuseCompactChatTools: View {
     @ObservedObject var model: MuseAppModel
+    @ObservedObject var call: MuseVoiceCall
     var prominent = false
+
+    init(model: MuseAppModel, prominent: Bool = false) {
+        self.model = model
+        self.call = model.voiceCall
+        self.prominent = prominent
+    }
 
     var body: some View {
         HStack(spacing: prominent ? 12 : 0) {
             Button(action: model.toggleHeyMuseFromMainScreen) {
-                toolIcon(heyMuseIcon, color: heyMuseColor)
+                toolIcon(micToolIcon, color: micToolColor)
             }
-            .accessibilityLabel(heyMuseLabel)
+            .accessibilityLabel(micToolLabel)
 
             Menu {
                 Button { model.selectChat(nil) } label: {
@@ -3689,7 +3750,31 @@ private struct MuseCompactChatTools: View {
     }
 
     private var heyMuseActiveInSession: Bool {
-        model.heyMuseListening || (model.heyMuseEnabled && (model.isVoiceCallOpen || model.voiceCall.phase.isActive || model.isRecordingVoice))
+        model.heyMuseListening || (model.heyMuseEnabled && (model.isVoiceCallOpen || call.phase.isActive || model.isRecordingVoice))
+    }
+
+    private var micToolIcon: String {
+        if call.phase.isActive {
+            if prominent {
+                return call.isMuted ? "mic.slash.fill" : "mic.fill"
+            }
+            return call.isMuted ? "mic.slash.circle.fill" : "mic.circle.fill"
+        }
+        return heyMuseIcon
+    }
+
+    private var micToolColor: Color {
+        if call.phase.isActive {
+            return call.isMuted ? .red : MuseTheme.mint
+        }
+        return heyMuseColor
+    }
+
+    private var micToolLabel: String {
+        if call.phase.isActive {
+            return call.isMuted ? PalL10n.text("Включить микрофон") : PalL10n.text("Выключить микрофон")
+        }
+        return heyMuseLabel
     }
 
     private var heyMuseIcon: String {
@@ -4352,8 +4437,6 @@ private struct MuseVoiceCallView: View {
         }.ignoresSafeArea())
         // Text and buttons stay readable on the white of Muse's video in dark mode too.
         .environment(\.colorScheme, call.hasVideo ? .light : colorScheme)
-        // A swipe must not leave the microphone open behind a closed card.
-        .interactiveDismissDisabled(call.phase.isActive)
     }
 
     /// The status and Muse's latest words, white over the picture.
@@ -5010,21 +5093,21 @@ private struct MuseSettingsView: View {
                     }
                     SettingsToggleRow(
                         title: "Живые голосовые звонки с Muse (бета)",
-                        detail: PalL10n.text("Кнопка с телефоном рядом с микрофоном: вы говорите, Muse отвечает своим голосом. Голосовые заметки остаются как были. При переключении приложение переподключается к Muse"),
+                        detail: PalL10n.text("Аудиозвонок с Muse без видео. Независимо от видеозвонков: если выключить, видеозвонки с аватаром продолжат работать, если включены ниже"),
                         isOn: $model.liveVoiceCalls
+                    )
+                    SettingsToggleRow(
+                        title: "Видеозвонки с аватаром Muse (бета)",
+                        detail: PalL10n.text("Видеозвонок через медиасервер Meta (~1 Мбит/с): Muse показывает своё лицо и говорит губами в такт. Работает независимо от голосовых звонков"),
+                        isOn: $model.videoCallsWithAvatar
                     )
                     SettingsToggleRow(
                         title: "Автоматический запуск по фразе Hey Muse",
                         detail: model.heyMuseStatus + ". " + PalL10n.text("Слушает только на главном экране. Индикатор под аватаром показывает реальную активность и выключает режим; аудио до обнаружения фразы не отправляется."),
                         isOn: $model.heyMuseEnabled
                     )
-                    .disabled(!model.liveVoiceCalls)
-                    if model.liveVoiceCalls {
-                        SettingsToggleRow(
-                            title: "Видеозвонки с аватаром Muse (бета)",
-                            detail: PalL10n.text("В разговоре Muse показывает своё лицо и говорит губами в такт, как в приложении Muse. Это видеозвонок через медиасервер Meta, около 1 Мбит/с. Выключите, чтобы говорить только голосом"),
-                            isOn: $model.videoCallsWithAvatar
-                        )
+                    .disabled(!model.anyLiveCallEnabled)
+                    if model.anyLiveCallEnabled {
                         SettingsToggleRow(
                             title: "Muse здоровается первым",
                             detail: PalL10n.text("В начале разговора Muse сам здоровается, и слышно, что связь установлена. Работает и с видео, и без него"),

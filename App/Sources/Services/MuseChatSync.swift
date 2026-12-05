@@ -58,15 +58,45 @@ enum MuseServerHistory {
     }
 
     private static func text(from object: [String: Any]) -> String? {
+        var parts: [String] = []
         for key in ["display_text", "text"] {
-            if let value = string(object[key]), !value.isEmpty { return value }
+            if let value = string(object[key]), !value.isEmpty {
+                parts.append(value)
+                break
+            }
         }
-        if let value = object["content"] as? String, !value.isEmpty { return value }
-        guard let content = object["content"] as? [Any] else { return nil }
-        let parts = content.compactMap { item -> String? in
-            guard let item = item as? [String: Any],
-                  item["type"] as? String == "text" else { return nil }
-            return string(item["text"])
+        if parts.isEmpty {
+            if let value = object["content"] as? String, !value.isEmpty {
+                parts.append(value)
+            } else if let content = object["content"] as? [Any] {
+                for item in content {
+                    guard let dict = item as? [String: Any] else { continue }
+                    let type = (dict["type"] as? String ?? "").lowercased()
+                    if type == "text", let text = string(dict["text"]), !text.isEmpty {
+                        parts.append(text)
+                    } else {
+                        parts.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: dict))
+                        if let nested = dict["data"] as? [String: Any] {
+                            parts.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: nested))
+                        }
+                    }
+                }
+            }
+        }
+        var extraMedia = MuseChatTimeline.extractImageMarkdown(from: object)
+        if let presentations = object["presentations"] as? [Any] {
+            for item in presentations {
+                if let dict = item as? [String: Any] {
+                    extraMedia.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: dict))
+                    if let nested = dict["data"] as? [String: Any] {
+                        extraMedia.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: nested))
+                    }
+                }
+            }
+        }
+        let joined = parts.joined(separator: "\n")
+        for link in extraMedia where !joined.contains(link) && !parts.contains(link) {
+            parts.append(link)
         }
         return parts.isEmpty ? nil : parts.joined(separator: "\n")
     }

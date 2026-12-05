@@ -212,7 +212,53 @@ final class MuseChatTimeline {
         guard presented.insert(key).inserted else { return [] }
         if presented.count > Self.maxTrackedMessages { presented.removeAll() }
         let text = String(decoding: fallback.utf8.prefix(4096), as: UTF8.self)
-        return [.presentation(id: key, text: Self.mediaMarker(kind) + (text.isEmpty ? "" : "\n" + text), late: late)]
+        let imageLinks = Self.extractImageMarkdown(from: data) + Self.extractImageMarkdown(from: payload)
+        var uniqueLinks: [String] = []
+        var seenLinks = Set<String>()
+        for link in imageLinks where seenLinks.insert(link).inserted { uniqueLinks.append(link) }
+        var bodyParts: [String] = []
+        if uniqueLinks.isEmpty {
+            bodyParts.append(Self.mediaMarker(kind))
+        } else {
+            bodyParts.append(contentsOf: uniqueLinks)
+        }
+        if !text.isEmpty { bodyParts.append(text) }
+        return [.presentation(id: key, text: bodyParts.joined(separator: "\n"), late: late)]
+    }
+
+    /// Pulls `/workspace/...` or `sandbox:/workspace/...` image paths out of presentation payloads
+    /// so `MuseSandboxMarkup` can fetch and render them inline in chat.
+    static func extractImageMarkdown(from object: [String: Any]) -> [String] {
+        var paths: [String] = []
+        func collect(_ value: Any?) {
+            if let str = value as? String {
+                if let md = markdownLinkIfWorkspaceImage(str) { paths.append(md) }
+            } else if let dict = value as? [String: Any] {
+                for key in ["path", "file_path", "vm_path", "url", "uri", "src", "sandbox_url", "image_url"] {
+                    collect(dict[key])
+                }
+            } else if let array = value as? [Any] {
+                for item in array { collect(item) }
+            }
+        }
+        for key in ["images", "image", "attachments", "files", "media"] {
+            collect(object[key])
+        }
+        return paths
+    }
+
+    static func markdownLinkIfWorkspaceImage(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("sandbox:") {
+            return "![image](\(trimmed))"
+        }
+        if lower.hasPrefix("/workspace/") || lower.hasPrefix("workspace/") {
+            let normalized = trimmed.hasPrefix("/") ? trimmed : "/" + trimmed
+            return "![image](sandbox:\(normalized))"
+        }
+        return nil
     }
 
     /// The first line of a presentation's chat bubble; the app localizes it.
