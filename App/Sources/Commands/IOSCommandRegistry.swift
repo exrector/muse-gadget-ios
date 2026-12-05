@@ -67,17 +67,14 @@ A screen, speaker, microphone, camera and set of sensors next to the owner, with
 
 - It works only while Pal Again is open on screen. iOS suspends apps in the background, so commands then fail with `foreground_required`. Ask the owner to open the app rather than retrying.
 - Protected features need an iOS permission the owner already gave. A command never shows a permission prompt; it fails with `permission_required`, and only the owner can allow it in iOS Settings.
-- `display.set_caption` and `display.show_card` put text on the screen; a card stays until `display.clear_card`. A `kind="timer"` card rings an alarm sound, posts an iOS notification, and notifies you in chat when it reaches zero. In chat replies, include `![title](sandbox:/workspace/...)` or `[name](sandbox:/workspace/...)` to show images and downloadable files inline inside the chat bubble; use `display.draw_file` only to pin a persistent status image beside the chat until `display.clear_image`.
-- `notification.schedule`, `notification.list` and `notification.cancel` manage one-shot system notifications. They require notification permission; timer cards remain available as before.
-- `calendar.*` and `reminder.*` use EventKit directly for calendars and reminders. They require the matching iOS permission and do not open Shortcuts.
-- `display.set_avatar`, `display.set_name` and `display.play_avatar` set Muse's own face and name on this gadget. Change them only when the owner asks.
-- `audio.speak` uses the device's speaker. `voice.record` records about two seconds from its microphone, only while the app is on screen. `call.start` starts a live call only when the app is ready; `call.mute` and `call.unmute` change the active call microphone; `call.hangup` ends it. These are agent commands, not Siri Shortcuts, and they return an error when no live call or foreground session is available.
-- `motion.snapshot` returns one motion reading. `motion.sample` adds a bounded series without changing the snapshot command.
-- `motion.barometer` returns one relative-altitude and pressure reading when the device has a barometer.
-- `motion.steps` counts steps only during a short requested foreground interval on supported devices; it does not read the day's history.
-- `haptics.impact` remains the broadly compatible one-shot vibration. On supported iPhones, `haptics.play` adds named patterns.
-- `shortcuts.run` runs an Apple Shortcut by its exact name. The first time a name is used the owner must tap Allow on the device; until then it fails. `shortcuts.list` returns only names already allowed: iOS does not let apps see the owner's shortcuts.
-- `shortcuts.run` may briefly move Pal Again behind Shortcuts. Pal Again requests the audio background mode and restores its audio session when iOS returns control, but iOS may still interrupt a live video call during that transition. For commands that must remain background-safe, use the built-in native commands instead.
+- `display.set_caption` and `display.show_card` put text on the screen until `display.clear_card`. A `timer` card rings, posts a notification, and messages chat at zero. Use `![title](sandbox:/workspace/...)` or `[name](sandbox:/workspace/...)` for inline chat media, and `display.draw_file` to pin an image beside chat until `display.clear_image`.
+- `notification.schedule`, `notification.list`, and `notification.cancel` manage local notifications (needs notification permission).
+- `calendar.*` and `reminder.*` use EventKit directly without opening Shortcuts (needs calendar/reminder permission).
+- `display.set_avatar`, `display.set_name` and `display.play_avatar` set Muse's face and name on this gadget; change only when asked.
+- `audio.speak` uses the speaker; `voice.record` records ~2 s while on screen. `call.start`, `call.mute`, `call.unmute`, and `call.hangup` control live calls.
+- `motion.snapshot`, `motion.sample`, `motion.barometer`, and `motion.steps` read foreground motion, barometer, and short step intervals.
+- `haptics.impact` and `haptics.play` (on supported iPhones) trigger haptics.
+- `shortcuts.run` runs an owner-approved Shortcut (`shortcuts.list` lists approved names). Running a Shortcut briefly switches to Shortcuts; active calls use CallKit to stay alive across app switches, though iOS may still pause audio if the Shortcut uses audio. Prefer built-in native commands when available.
 - `lan.discover` lists devices that announce themselves on the local network. `lan.request` sends one HTTP or HTTPS request, only to private IPv4 addresses and `.local` names, and the first request to each device needs the owner's tap. WebSocket, MQTT, UDP and raw sockets are not available.
 - When Apple Home commands are listed, call `home.inventory` before using names you do not already know. It returns only the names and available functions the owner allowed. `home.control`, `home.read`, and `home.scene` return their final HomeKit result; a failed result must never be described as completed.
 

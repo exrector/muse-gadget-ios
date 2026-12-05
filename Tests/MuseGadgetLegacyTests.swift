@@ -1,4 +1,5 @@
 import AVFoundation
+import CallKit
 import ImageIO
 import XCTest
 @testable import MuseGadgetLegacy
@@ -1896,7 +1897,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
             XCTAssertNotNil(result.value["foreground"] as? Bool)
             let permissions = result.value["permissions"] as? [String: String]
             XCTAssertEqual(Set(permissions?.keys.map { $0 } ?? []), [
-                "bluetooth", "local_network", "notifications", "camera", "microphone", "location", "motion"
+                "bluetooth", "local_network", "notifications", "camera", "microphone", "location", "motion", "calendar", "reminders"
             ])
             finished.fulfill()
         }
@@ -2372,6 +2373,23 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertGreaterThan(wav.count, 44 + 44_100)
         let player = try AVAudioPlayer(data: wav)
         XCTAssertGreaterThan(player.duration, 1.5)
+    }
+
+    func testCallKitProviderConfigurationKeepsRecentsCleanAndSupportsVideo() {
+        let config = MuseCallKitCoordinator.providerConfiguration(appName: "Pal Again")
+        XCTAssertTrue(config.supportsVideo)
+        XCTAssertEqual(config.maximumCallGroups, 1)
+        XCTAssertEqual(config.maximumCallsPerCallGroup, 1)
+        XCTAssertEqual(config.supportedHandleTypes, [.generic])
+        XCTAssertFalse(config.includesCallsInRecents)
+    }
+
+    func testCallKitProviderDidResetIgnoresIdleAudio() {
+        let coordinator = MuseCallKitCoordinator()
+        var deactivated = false
+        coordinator.onAudioDeactivated = { deactivated = true }
+        coordinator.providerDidReset(CXProvider(configuration: MuseCallKitCoordinator.providerConfiguration(appName: "Pal Again")))
+        XCTAssertFalse(deactivated)
     }
 
     private func acknowledgedTimeline() -> MuseChatTimeline {
