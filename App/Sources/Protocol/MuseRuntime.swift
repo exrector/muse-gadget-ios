@@ -1204,10 +1204,34 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             self?.resetStream(streamID, reason: "request ended", serviceType: serviceType)
             self?.finishRequest(streamID: streamID, result: .failure(MuseRuntimeError.requestTimedOut))
         }
+        let requestStartedAt = ProcessInfo.processInfo.systemUptime
+        MuseCallProfiler.shared.event(
+            cat: "http",
+            name: "req",
+            detail: "\(method) \(path) bytes=\(body.count) sid=\(streamID)"
+        )
+        let wrappedCompletion: (Result<MuseHTTPResult, Error>) -> Void = { result in
+            let durMS = Int((ProcessInfo.processInfo.systemUptime - requestStartedAt) * 1_000)
+            switch result {
+            case .success(let res):
+                MuseCallProfiler.shared.event(
+                    cat: "http",
+                    name: "res",
+                    detail: "\(method) \(path) status=\(res.status) bytes=\(res.body.count) dur_ms=\(durMS) sid=\(streamID)"
+                )
+            case .failure(let error):
+                MuseCallProfiler.shared.event(
+                    cat: "http",
+                    name: "err",
+                    detail: "\(method) \(path) err=\(MuseDiagnostics.label(error)) dur_ms=\(durMS) sid=\(streamID)"
+                )
+            }
+            completion(result)
+        }
         pendingRequests[streamID] = PendingHTTPRequest(
             maxResponseBytes: maxResponseBytes,
             timeout: timeout,
-            completion: completion
+            completion: wrappedCompletion
         )
         // The SDK's 60 s starts after the upload; slow links must not lose the reply to a long send.
         queue.asyncAfter(deadline: .now() + (uploadInParts ? 240 : 60), execute: timeout)
@@ -2008,6 +2032,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
 
     private func log(_ message: String) {
         logger.info("\(message, privacy: .public)")
+        MuseCallProfiler.shared.event(cat: "runtime", name: "log", detail: message)
         DispatchQueue.main.async { self.onLog?(message) }
     }
 

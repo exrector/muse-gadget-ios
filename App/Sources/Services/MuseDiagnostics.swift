@@ -213,6 +213,7 @@ final class MuseDiagnostics: NSObject, ObservableObject {
         let safeEvent = Self.safe(event, limit: 64)
         guard Self.allowedEvents.contains(safeEvent) else { return }
         let safeDetail = detail.map { Self.safe($0, limit: 160) }
+        MuseCallProfiler.shared.event(cat: "diag", name: safeEvent, detail: safeDetail)
         queue.async { [weak self] in
             guard let self else { return }
             let now = Date()

@@ -28,6 +28,8 @@ final class MuseMediaSession {
         var srtpErrors = 0
         var decodeErrors = 0
         var lateAudio = 0
+        var audioSeqGaps = 0
+        var maxAudioGapMS = 0
         var audioSent = 0
         var videoUnits = 0
     }
@@ -77,6 +79,8 @@ final class MuseMediaSession {
     private var sequence = UInt16.random(in: 0...UInt16.max)
     private var timestamp = UInt32.random(in: 0...UInt32.max)
     private var audioSequence: UInt16?
+    private var lastAudioArrivalUptime: TimeInterval = 0
+    var onMediaAnomaly: ((String) -> Void)?
     private var lastConsent = Date()
     private var lastPLI = Date.distantPast
     private var closed = false
@@ -268,14 +272,30 @@ final class MuseMediaSession {
         switch packet.payloadType {
         case Self.opusPayloadType:
             stats.rtpAudio += 1
+            let nowUptime = ProcessInfo.processInfo.systemUptime
+            if lastAudioArrivalUptime > 0 {
+                let gapMS = Int(((nowUptime - lastAudioArrivalUptime) * 1_000).rounded())
+                if gapMS > stats.maxAudioGapMS { stats.maxAudioGapMS = gapMS }
+                if gapMS >= 100 { onMediaAnomaly?("rtp_aud_gap=\(gapMS)ms") }
+            }
+            lastAudioArrivalUptime = nowUptime
             // Over UDP a packet can arrive after a later one; play in order by dropping it.
-            if let last = audioSequence, (packet.sequence &- last) >= 0x8000 {
-                stats.lateAudio += 1
-                return
+            if let last = audioSequence {
+                let delta = packet.sequence &- last
+                if delta >= 0x8000 {
+                    stats.lateAudio += 1
+                    onMediaAnomaly?("rtp_aud_late=seq:\(packet.sequence),last:\(last)")
+                    return
+                }
+                if delta > 1 {
+                    stats.audioSeqGaps += Int(delta - 1)
+                    onMediaAnomaly?("rtp_aud_seq_gap=\(delta - 1)")
+                }
             }
             audioSequence = packet.sequence
             guard let decoder, let pcm = try? decoder.decode(packet.payload) else {
                 stats.decodeErrors += 1
+                onMediaAnomaly?("opus_decode_err")
                 return
             }
             onAudio?(pcm)

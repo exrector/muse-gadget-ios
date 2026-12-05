@@ -204,6 +204,7 @@ final class MuseVoiceCall: ObservableObject {
     private var activeObserver: NSObjectProtocol?
     private var backgroundObserver: NSObjectProtocol?
     private var wentBackgroundDuringCall = false
+    private var engineSampleRate = 0
     private var syncingMuteFromCallKit = false
     private var usingCallKit = false
     private var callKitAudioActivated = false
@@ -247,6 +248,24 @@ final class MuseVoiceCall: ObservableObject {
     private var mediaOutQueue: [Data] = []
     private let mediaPacerQueue = DispatchQueue(label: "MuseGadgetLegacy.mediaPacer", qos: .userInteractive)
     private var mediaPacerTimer: DispatchSourceTimer?
+    private let profilerQueue = DispatchQueue(label: "MuseGadgetLegacy.callProfilerTimer", qos: .userInteractive)
+    private let profilerUtilityQueue = DispatchQueue(label: "MuseGadgetLegacy.callProfilerUtil", qos: .utility)
+    private var profilerTimer: DispatchSourceTimer?
+    private var profPrevCPUMS = 0
+    private var profLastUtilLagMS = -1
+    private var profLastMediaLagMS = -1
+    private var profMicCallbacks = 0
+    private var profMicSent = 0
+    private var profMicRMSSum: Double = 0
+    private var profMicRMSCount = 0
+    private var profPacerSilence = 0
+    private var profPlayCallbacks = 0
+    private var profPlayMaxGapMS = 0
+    private var profLastPlayUptime: TimeInterval = 0
+    private var profPrevMediaStats = MuseMediaSession.Stats()
+    private var profPrevFramesShown = 0
+    private var profPrevRenderSampleTime: AVAudioFramePosition?
+    private var profPrevRenderSampleRate: Double = 0
     private static let mediaPacketBytes48k = 1_920
     private static let silenceMediaFrame48k = Data(count: mediaPacketBytes48k)
     private static let maxBufferedMediaPackets = 10
@@ -341,6 +360,9 @@ final class MuseVoiceCall: ObservableObject {
     /// are replaced by clean digital silence from the 20 ms pacer.
     func setShortcutMicMuted(_ muted: Bool) {
         withGate { gateShortcutMuted = muted }
+        if phase.isActive {
+            traceAudioSnapshot(when: muted ? "shortcut_start" : "shortcut_end")
+        }
     }
 
     /// Waits briefly for Muse to finish the current spoken phrase before switching apps.
@@ -380,6 +402,8 @@ final class MuseVoiceCall: ObservableObject {
         lines = MuseNDJSONLines()
         isVideoCall = Self.usesMedia
         callKitAudioActivated = false
+        MuseCallProfiler.shared.start(callID: newCallID, isVideo: isVideoCall, fullDuplex: Self.fullDuplex)
+        startProfilerTimer()
         do {
             try configureAudioSession()
         } catch {
@@ -521,6 +545,9 @@ final class MuseVoiceCall: ObservableObject {
                 return
             }
             self.media = media
+            media.onMediaAnomaly = { detail in
+                MuseCallProfiler.shared.event(cat: "media", name: "anomaly", detail: detail)
+            }
             media.onAudio = { [weak self] pcm48 in
                 let pcm = MuseVoiceCall.downsample48to24(pcm48)
                 DispatchQueue.main.async { self?.play(pcm) }
@@ -591,6 +618,7 @@ final class MuseVoiceCall: ObservableObject {
     private func end(_ reason: String, cause: MuseCallEndCause, notify: Bool = true) {
         guard phase.isActive else { return }
         trace("end_cause=\(cause.rawValue)")
+        stopProfilerTimer()
         stopMediaPacer()
         remoteHangUpFallback?.cancel()
         remoteHangUpFallback = nil
@@ -634,6 +662,7 @@ final class MuseVoiceCall: ObservableObject {
         isMuseReady = false
         missedSentence = false
         trace("ended[\(reason)]")
+        MuseCallProfiler.shared.stop(reason: "\(cause.rawValue): \(reason)")
         phase = .ended(reason)
         guard notify else { stream?.cancel(); return }
         // The SDK always tells Muse the call is over, even when the stream already broke.
@@ -665,6 +694,13 @@ final class MuseVoiceCall: ObservableObject {
             }
             let spoke = withGate { lastMicSpeech }
             if clock - spoke < 0.5 { lastActivity = now }
+        }
+        if engineRunning, phase.isActive, phase != .connecting {
+            let currentSR = Int(AVAudioSession.sharedInstance().sampleRate.rounded())
+            if engineSampleRate > 0, currentSR > 0, currentSR != engineSampleRate {
+                try? configureAudioSession()
+                restartEngine(reason: "sr_drift_\(engineSampleRate)_to_\(currentSR)")
+            }
         }
         if talking != isVoiceAudible { isVoiceAudible = talking }
         if !talking, !replyAudioOpen { replyHeard = false }
@@ -702,6 +738,7 @@ final class MuseVoiceCall: ObservableObject {
     // MARK: Events from Muse
 
     private func trace(_ name: String) {
+        MuseCallProfiler.shared.event(cat: "call", name: name)
         onTrace?("\(name)@\(Int(Date().timeIntervalSince(startedAt) * 1000))")
     }
 
@@ -797,6 +834,10 @@ final class MuseVoiceCall: ObservableObject {
         // iPhone to its quieter call volume, and their processing kept Muse's server from hearing
         // the end of speech; the SDK relies on half duplex, not device processing, against echo.
         try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+        // Pin to 48 kHz (native hardware & Opus rate, exact 2:1 multiple of 24 kHz) so switching
+        // through Shortcuts does not leave AVAudioSession at 44.1 kHz against a 24 kHz engine.
+        try? session.setPreferredSampleRate(48_000)
+        try? session.setPreferredIOBufferDuration(0.02)
     }
 
     private func handleCallKitAudioActivated() {
@@ -847,7 +888,12 @@ final class MuseVoiceCall: ObservableObject {
         if routeObserver == nil {
             routeObserver = NotificationCenter.default.addObserver(
                 forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
-            ) { [weak self] _ in self?.routeToSpeakerIfBuiltIn() }
+            ) { [weak self] notification in
+                guard let self else { return }
+                let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
+                self.routeToSpeakerIfBuiltIn()
+                self.traceAudioSnapshot(when: "route_\(reasonRaw)")
+            }
         }
         if !engine.attachedNodes.contains(player) {
             engine.attach(player)
@@ -863,7 +909,10 @@ final class MuseVoiceCall: ObservableObject {
         if configurationObserver == nil {
             configurationObserver = NotificationCenter.default.addObserver(
                 forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-            ) { [weak self] _ in self?.restartEngine(reason: "configuration") }
+            ) { [weak self] _ in
+                self?.traceAudioSnapshot(when: "config_change")
+                self?.restartEngine(reason: "configuration")
+            }
         }
         if backgroundObserver == nil {
             backgroundObserver = NotificationCenter.default.addObserver(
@@ -871,6 +920,7 @@ final class MuseVoiceCall: ObservableObject {
             ) { [weak self] _ in
                 guard let self, self.phase.isActive else { return }
                 self.wentBackgroundDuringCall = true
+                self.traceAudioSnapshot(when: "bg")
             }
         }
         if activeObserver == nil {
@@ -880,10 +930,19 @@ final class MuseVoiceCall: ObservableObject {
                 guard let self, self.phase.isActive else { return }
                 let returnedFromBackground = self.wentBackgroundDuringCall
                 self.wentBackgroundDuringCall = false
+                self.traceAudioSnapshot(when: returnedFromBackground ? "fg_after_bg" : "fg")
                 if !self.engineRunning, (!self.usingCallKit || self.callKitAudioActivated) {
                     self.startAudioEngineFromCallKit()
-                } else if returnedFromBackground, self.engineRunning, !self.engine.isRunning {
-                    self.restartEngine(reason: "foreground_return")
+                } else if returnedFromBackground, self.engineRunning {
+                    let currentSR = Int(AVAudioSession.sharedInstance().sampleRate.rounded())
+                    if !self.engine.isRunning || (self.engineSampleRate > 0 && currentSR != self.engineSampleRate) {
+                        try? self.configureAudioSession()
+                        self.restartEngine(reason: currentSR != self.engineSampleRate ? "sr_drift_\(self.engineSampleRate)_to_\(currentSR)" : "foreground_return")
+                    }
+                }
+                if returnedFromBackground, let media = self.media {
+                    self.video.flushAfterBackground()
+                    media.requestKeyframe()
                 }
             }
         }
@@ -974,6 +1033,7 @@ final class MuseVoiceCall: ObservableObject {
         }
         engine.prepare()
         try engine.start()
+        engineSampleRate = Int(AVAudioSession.sharedInstance().sampleRate.rounded())
     }
 
     private func restartEngine(reason: String) {
@@ -1028,6 +1088,7 @@ final class MuseVoiceCall: ObservableObject {
             self.backgroundObserver = nil
         }
         wentBackgroundDuringCall = false
+        engineSampleRate = 0
         if engineRunning {
             engine.inputNode.removeTap(onBus: 0)
             player.stop()
@@ -1048,6 +1109,7 @@ final class MuseVoiceCall: ObservableObject {
 
     /// Runs on the audio thread: sends whole 40 ms frames while the microphone is open.
     private func capture(_ buffer: AVAudioPCMBuffer) {
+        withGate { profMicCallbacks += 1 }
         let pcm = resampler.convert(buffer)
         if let media = withGate({ gateMedia }) {
             captureForMedia(pcm, media: media)
@@ -1141,6 +1203,8 @@ final class MuseVoiceCall: ObservableObject {
                 let level = Self.rms(frame)
                 rmsSum += level
                 rmsCount += 1
+                profMicRMSSum += level
+                profMicRMSCount += 1
                 if level >= Self.audibleRMS { lastMicSpeech = now }
                 if open && museSpeaking {
                     if level >= Self.audibleRMS * 1.4 {
@@ -1155,6 +1219,7 @@ final class MuseVoiceCall: ObservableObject {
                 frames.append(frame)
             }
             micSent += frames.count
+            profMicSent += frames.count
         }
         if shouldBargeIn {
             DispatchQueue.main.async { [weak self] in self?.interrupt() }
@@ -1194,7 +1259,13 @@ final class MuseVoiceCall: ObservableObject {
     private func tickMediaPacer() {
         let step: (media: MuseMediaSession, packet: Data)? = withGate {
             guard gateReady, let media = gateMedia else { return nil }
-            let packet = mediaOutQueue.isEmpty ? Self.silenceMediaFrame48k : mediaOutQueue.removeFirst()
+            let packet: Data
+            if mediaOutQueue.isEmpty {
+                profPacerSilence += 1
+                packet = Self.silenceMediaFrame48k
+            } else {
+                packet = mediaOutQueue.removeFirst()
+            }
             return (media, packet)
         }
         guard let step else { return }
@@ -1202,7 +1273,7 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     private func show(_ unit: MuseVideoPreparedUnit) {
-        guard phase.isActive, media != nil else { return }
+        guard phase.isActive, media != nil, !wentBackgroundDuringCall else { return }
         video.enqueue(unit)
         if !firstFrameQueued, video.framesShown > 0 {
             firstFrameQueued = true
@@ -1245,6 +1316,13 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     private func play(_ pcm: Data) {
+        let nowUptime = uptime()
+        if profLastPlayUptime > 0 {
+            let gapMS = Int((nowUptime - profLastPlayUptime) * 1_000)
+            if gapMS > profPlayMaxGapMS { profPlayMaxGapMS = gapMS }
+        }
+        profLastPlayUptime = nowUptime
+        profPlayCallbacks += 1
         guard engineRunning, !pcm.isEmpty else { return }
         let count = pcm.count / 2
         let rms = Self.rms(pcm)
@@ -1279,7 +1357,10 @@ final class MuseVoiceCall: ObservableObject {
         // Whenever playback would start from an empty queue, quiet onset included, it first
         // waits 600 ms, so the opening words have audio behind them.
         if unplayed == 0 {
-            if let last = audibleSpans.last, uptime() - last.end < 1.0 { underruns += 1 }
+            if let last = audibleSpans.last, uptime() - last.end < 1.0 {
+                underruns += 1
+                traceAudioSnapshot(when: "underrun_\(underruns)")
+            }
             if let lead = AVAudioPCMBuffer(pcmFormat: playbackFormat,
                                            frameCapacity: AVAudioFrameCount(Self.prebuffer * Double(MuseVoiceEvents.sampleRate))) {
                 lead.frameLength = lead.frameCapacity
@@ -1303,11 +1384,11 @@ final class MuseVoiceCall: ObservableObject {
                 trace("reply_audio")
             }
             replyHeard = true
-            isMuseReady = true
+            if !isMuseReady { isMuseReady = true }
             let until = queueEnd + Self.speakerLag + Self.settle
             withGate { gatePlayingUntil = until; micBuffer.removeAll() }
             lastActivity = Date()
-            phase = .speaking
+            if phase != .speaking { phase = .speaking }
         }
     }
 
@@ -1352,6 +1433,202 @@ final class MuseVoiceCall: ObservableObject {
             }
             return (sum / Double(samples.count)).squareRoot()
         }
+    }
+
+    private func traceAudioSnapshot(when: String) {
+        let session = AVAudioSession.sharedInstance()
+        let outPorts = session.currentRoute.outputs.map(\.portType.rawValue).joined(separator: "+")
+        let inPorts = session.currentRoute.inputs.map(\.portType.rawValue).joined(separator: "+")
+        let sr = Int(session.sampleRate.rounded())
+        let ioMS = Int((session.ioBufferDuration * 1_000).rounded())
+        let hasEngine = engineRunning && player.engine != nil
+        let outSR = hasEngine ? Int(engine.outputNode.outputFormat(forBus: 0).sampleRate.rounded()) : 0
+        let inSR = hasEngine ? Int(engine.inputNode.inputFormat(forBus: 0).sampleRate.rounded()) : 0
+        let vp = hasEngine && engine.inputNode.isVoiceProcessingEnabled ? 1 : 0
+        let ply = hasEngine && player.isPlaying ? 1 : 0
+        let stats = media?.stats
+        let late = stats?.lateAudio ?? 0
+        let decErr = stats?.decodeErrors ?? 0
+        let srtpErr = stats?.srtpErrors ?? 0
+        let q = withGate { mediaOutQueue.count }
+        let untilMS = Int(max(0, withGate { gatePlayingUntil } - uptime()) * 1_000)
+        trace("aud[\(when),eng=\(engine.isRunning ? 1 : 0),ply=\(ply),vp=\(vp),sr=\(sr),in=\(inSR),out=\(outSR),io=\(ioMS),unp=\(unplayed),und=\(underruns),until=\(untilMS),q=\(q),late=\(late),dec=\(decErr),srtp=\(srtpErr),r=\(outPorts)/\(inPorts)]")
+    }
+
+    private func startProfilerTimer() {
+        stopProfilerTimer()
+        withGate {
+            profMicCallbacks = 0
+            profMicSent = 0
+            profMicRMSSum = 0
+            profMicRMSCount = 0
+            profPacerSilence = 0
+        }
+        profPlayCallbacks = 0
+        profPlayMaxGapMS = 0
+        profLastPlayUptime = 0
+        profPrevMediaStats = MuseMediaSession.Stats()
+        profPrevFramesShown = 0
+        profPrevRenderSampleTime = nil
+        profPrevRenderSampleRate = 0
+        profPrevCPUMS = Self.processCPUMS()
+        profLastUtilLagMS = -1
+        profLastMediaLagMS = -1
+        let timer = DispatchSource.makeTimerSource(queue: profilerQueue)
+        timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250), leeway: .milliseconds(10))
+        timer.setEventHandler { [weak self] in
+            let firedAt = ProcessInfo.processInfo.systemUptime
+            self?.profilerUtilityQueue.async { [weak self] in
+                let lag = max(0, Int((ProcessInfo.processInfo.systemUptime - firedAt) * 1_000))
+                self?.withGate { self?.profLastUtilLagMS = lag }
+            }
+            if let mediaQueue = self?.withGate({ self?.gateMedia?.queue }) {
+                mediaQueue.async { [weak self] in
+                    let lag = max(0, Int((ProcessInfo.processInfo.systemUptime - firedAt) * 1_000))
+                    self?.withGate { self?.profLastMediaLagMS = lag }
+                }
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.recordProfilerTick(firedAt: firedAt)
+            }
+        }
+        profilerTimer = timer
+        timer.resume()
+    }
+
+    private func stopProfilerTimer() {
+        profilerTimer?.cancel()
+        profilerTimer = nil
+    }
+
+    private func recordProfilerTick(firedAt: TimeInterval) {
+        guard phase.isActive else { return }
+        let now = uptime()
+        let mainLagMS = max(0, Int((now - firedAt) * 1_000))
+        let session = AVAudioSession.sharedInstance()
+        let sr = Int(session.sampleRate.rounded())
+        let ioMS = Int((session.ioBufferDuration * 1_000).rounded())
+        let hasEngine = engineRunning && player.engine != nil
+        let outSR = hasEngine ? Int(engine.outputNode.outputFormat(forBus: 0).sampleRate.rounded()) : 0
+        let inSR = hasEngine ? Int(engine.inputNode.inputFormat(forBus: 0).sampleRate.rounded()) : 0
+        let vp = hasEngine && engine.inputNode.isVoiceProcessingEnabled ? 1 : 0
+        let ply = hasEngine && player.isPlaying ? 1 : 0
+
+        var renderDeltaMS = -1
+        var renderSR = 0
+        if hasEngine,
+           let nodeTime = player.lastRenderTime,
+           let playerTime = player.playerTime(forNodeTime: nodeTime),
+           playerTime.sampleRate > 0 {
+            renderSR = Int(playerTime.sampleRate.rounded())
+            if let prevSample = profPrevRenderSampleTime, profPrevRenderSampleRate == playerTime.sampleRate {
+                renderDeltaMS = Int((Double(playerTime.sampleTime - prevSample) / playerTime.sampleRate) * 1_000)
+            }
+            profPrevRenderSampleTime = playerTime.sampleTime
+            profPrevRenderSampleRate = playerTime.sampleRate
+        } else {
+            profPrevRenderSampleTime = nil
+            profPrevRenderSampleRate = 0
+        }
+
+        let gateSnap: (micCB: Int, micSent: Int, micRMS: Int, pacerSil: Int, pacerQ: Int, untilMS: Int) = withGate {
+            let rms = profMicRMSCount > 0 ? Int(profMicRMSSum / Double(profMicRMSCount)) : 0
+            let snap = (
+                micCB: profMicCallbacks,
+                micSent: profMicSent,
+                micRMS: rms,
+                pacerSil: profPacerSilence,
+                pacerQ: mediaOutQueue.count,
+                untilMS: Int(max(0, gatePlayingUntil - now) * 1_000)
+            )
+            profMicCallbacks = 0
+            profMicSent = 0
+            profMicRMSSum = 0
+            profMicRMSCount = 0
+            profPacerSilence = 0
+            return snap
+        }
+
+        let playCB = profPlayCallbacks
+        let playMaxGapMS = profPlayMaxGapMS
+        profPlayCallbacks = 0
+        profPlayMaxGapMS = 0
+
+        let stats = media?.stats ?? MuseMediaSession.Stats()
+        let rtpAudD = stats.rtpAudio - profPrevMediaStats.rtpAudio
+        let rtpVidD = stats.rtpVideo - profPrevMediaStats.rtpVideo
+        let bytesInD = stats.bytesIn - profPrevMediaStats.bytesIn
+        let audSentD = stats.audioSent - profPrevMediaStats.audioSent
+        let vidUnitsD = stats.videoUnits - profPrevMediaStats.videoUnits
+        let rtcpD = stats.rtcp - profPrevMediaStats.rtcp
+        profPrevMediaStats = stats
+
+        let vidShown = video.framesShown
+        let vidShownD = vidShown - profPrevFramesShown
+        profPrevFramesShown = vidShown
+
+        let mediaAgeMS = media.map { Int(max(0, Date().timeIntervalSince($0.lastMedia)) * 1_000) } ?? -1
+        let qEndMS = queueEnd > 0 ? Int((queueEnd - now) * 1_000) : 0
+        let cpuNowMS = Self.processCPUMS()
+        let cpuDeltaMS = max(0, cpuNowMS - profPrevCPUMS)
+        profPrevCPUMS = cpuNowMS
+        let queueLags = withGate { (util: profLastUtilLagMS, media: profLastMediaLagMS) }
+
+        MuseCallProfiler.shared.tick([
+            "phase": MuseDiagnostics.label(phase),
+            "bg": wentBackgroundDuringCall ? 1 : 0,
+            "app_state": UIApplication.shared.applicationState.rawValue,
+            "main_lag_ms": mainLagMS,
+            "util_lag_ms": queueLags.util,
+            "media_lag_ms": queueLags.media,
+            "cpu_ms_d": cpuDeltaMS,
+            "eng": engine.isRunning ? 1 : 0,
+            "ply": ply,
+            "vp": vp,
+            "sr": sr,
+            "in_sr": inSR,
+            "out_sr": outSR,
+            "io_ms": ioMS,
+            "unp": unplayed,
+            "aud_unp": audibleUnplayed,
+            "und": underruns,
+            "until_ms": gateSnap.untilMS,
+            "q_end_ms": qEndMS,
+            "play_cb_d": playCB,
+            "play_gap_ms": playMaxGapMS,
+            "render_ms_d": renderDeltaMS,
+            "render_sr": renderSR,
+            "pacer_q": gateSnap.pacerQ,
+            "pacer_sil_d": gateSnap.pacerSil,
+            "mic_cb_d": gateSnap.micCB,
+            "mic_sent_d": gateSnap.micSent,
+            "mic_rms": gateSnap.micRMS,
+            "rtp_aud_d": rtpAudD,
+            "rtp_vid_d": rtpVidD,
+            "bytes_in_d": bytesInD,
+            "aud_sent_d": audSentD,
+            "vid_units_d": vidUnitsD,
+            "rtcp_d": rtcpD,
+            "aud_seq_gaps": stats.audioSeqGaps,
+            "max_aud_gap_ms": stats.maxAudioGapMS,
+            "late_aud": stats.lateAudio,
+            "dec_err": stats.decodeErrors,
+            "srtp_err": stats.srtpErrors,
+            "media_age_ms": mediaAgeMS,
+            "transport": stats.transport,
+            "vid_shown_d": vidShownD,
+            "vid_ready": video.layer.isReadyForMoreMediaData ? 1 : 0,
+            "vid_status": video.layer.status.rawValue,
+            "rt_backlog": runtime.outboundBacklog
+        ])
+    }
+
+    private static func processCPUMS() -> Int {
+        var usage = rusage()
+        guard getrusage(RUSAGE_SELF, &usage) == 0 else { return 0 }
+        let userMS = Int(usage.ru_utime.tv_sec) * 1_000 + Int(usage.ru_utime.tv_usec) / 1_000
+        let sysMS = Int(usage.ru_stime.tv_sec) * 1_000 + Int(usage.ru_stime.tv_usec) / 1_000
+        return userMS + sysMS
     }
 
     private func uptime() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -1476,6 +1753,8 @@ final class MuseCallKitCoordinator: NSObject, CXProviderDelegate {
         }
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+        try? session.setPreferredSampleRate(48_000)
+        try? session.setPreferredIOBufferDuration(0.02)
         provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: Date())
         action.fulfill()
         if let pending = pendingStart, pending.id == activeCallID {
@@ -1508,5 +1787,119 @@ final class MuseCallKitCoordinator: NSObject, CXProviderDelegate {
 
     func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
         onAudioDeactivated?()
+    }
+}
+
+/// High-resolution per-call NDJSON trace writer (`PalAgainDiagnostics/call-trace.ndjson`).
+/// Captures 250 ms telemetry ticks plus every call, media, diagnostics, runtime, and HTTP event
+/// on a private background queue so audio/main threads never block on disk I/O.
+final class MuseCallProfiler {
+    static let shared = MuseCallProfiler()
+
+    private let lock = NSLock()
+    private var active = false
+    private var startUptime: TimeInterval = 0
+    private let queue = DispatchQueue(label: "MuseGadgetLegacy.callProfilerIO", qos: .utility)
+    private var fileHandle: FileHandle?
+
+    private static var traceURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return base
+            .appendingPathComponent("PalAgainDiagnostics", isDirectory: true)
+            .appendingPathComponent("call-trace.ndjson")
+    }
+
+    func start(callID: String, isVideo: Bool, fullDuplex: Bool) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        active = true
+        startUptime = now
+        lock.unlock()
+
+        let iso = ISO8601DateFormatter().string(from: Date())
+        queue.async { [weak self] in
+            guard let self else { return }
+            try? self.fileHandle?.close()
+            self.fileHandle = nil
+            let url = Self.traceURL
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            FileManager.default.createFile(atPath: url.path, contents: nil)
+            self.fileHandle = try? FileHandle(forWritingTo: url)
+            self.writeLineLocked([
+                "type": "start",
+                "t_ms": 0,
+                "ts": iso,
+                "call_id": callID,
+                "video": isVideo,
+                "full_duplex": fullDuplex
+            ])
+        }
+    }
+
+    func event(cat: String, name: String, detail: String? = nil) {
+        guard let tMS = elapsedMSIfActive() else { return }
+        var record: [String: Any] = [
+            "type": "event",
+            "t_ms": tMS,
+            "cat": cat,
+            "name": name
+        ]
+        if let detail, !detail.isEmpty {
+            record["detail"] = detail
+        }
+        queue.async { [weak self] in
+            self?.writeLineLocked(record)
+        }
+    }
+
+    func tick(_ fields: [String: Any]) {
+        guard let tMS = elapsedMSIfActive() else { return }
+        var record = fields
+        record["type"] = "tick"
+        record["t_ms"] = tMS
+        queue.async { [weak self] in
+            self?.writeLineLocked(record)
+        }
+    }
+
+    func stop(reason: String) {
+        let tMS = elapsedMSIfActive() ?? 0
+        lock.lock()
+        active = false
+        lock.unlock()
+
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.writeLineLocked([
+                "type": "end",
+                "t_ms": tMS,
+                "reason": reason
+            ])
+            try? self.fileHandle?.synchronize()
+            try? self.fileHandle?.close()
+            self.fileHandle = nil
+        }
+    }
+
+    private func elapsedMSIfActive() -> Int? {
+        lock.lock()
+        let isOn = active
+        let started = startUptime
+        lock.unlock()
+        guard isOn else { return nil }
+        return max(0, Int((ProcessInfo.processInfo.systemUptime - started) * 1_000))
+    }
+
+    private func writeLineLocked(_ object: [String: Any]) {
+        guard let handle = fileHandle,
+              var data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else {
+            return
+        }
+        data.append(0x0A)
+        handle.write(data)
     }
 }
