@@ -3,6 +3,7 @@ import AudioToolbox
 import CoreHaptics
 import CoreLocation
 import CoreMotion
+import EventKit
 import Darwin
 import Foundation
 import ImageIO
@@ -28,6 +29,7 @@ final class NativeCommandServices {
     private let pedometer = NativePedometerService()
     private let camera = NativeCameraService()
     private let recorder: NativeVoiceRecorderService
+    private let eventStore = EKEventStore()
 
     init(permissions: PermissionCenter) {
         self.permissions = permissions
@@ -265,6 +267,109 @@ final class NativeCommandServices {
         }
     }
 
+    func calendarUpcoming(days: Int, completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            guard Self.requireForeground(completion), self.requirePermission(.calendar, completion: completion) else { return }
+            let start = Date()
+            let end = Calendar.current.date(byAdding: .day, value: days, to: start) ?? start.addingTimeInterval(86_400)
+            let predicate = self.eventStore.predicateForEvents(withStart: start, end: end, calendars: nil)
+            let events = self.eventStore.events(matching: predicate).sorted { $0.startDate < $1.startDate }.prefix(100).map {
+                self.eventValue($0)
+            }
+            completion(CommandResult(success: true, value: ["events": Array(events), "from": Self.iso8601(start), "to": Self.iso8601(end)]))
+        }
+    }
+
+    func calendarCreate(title: String, start: Date, end: Date, location: String?, notes: String?, completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            guard Self.requireForeground(completion), self.requirePermission(.calendar, completion: completion) else { return }
+            guard end > start, let calendar = self.eventStore.defaultCalendarForNewEvents else {
+                completion(.failure("calendar_unavailable")); return
+            }
+            let event = EKEvent(eventStore: self.eventStore)
+            event.title = title
+            event.startDate = start
+            event.endDate = end
+            event.calendar = calendar
+            event.location = location
+            event.notes = notes
+            do {
+                try self.eventStore.save(event, span: .thisEvent)
+                completion(CommandResult(success: true, value: ["created": true, "id": event.eventIdentifier ?? "", "event": self.eventValue(event)]))
+            } catch { completion(.failure("calendar_save_failed")) }
+        }
+    }
+
+    func remindersList(completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            guard Self.requireForeground(completion), self.requirePermission(.reminders, completion: completion) else { return }
+            let predicate = self.eventStore.predicateForReminders(in: nil)
+            self.eventStore.fetchReminders(matching: predicate) { reminders in
+                let values = (reminders ?? []).prefix(200).map { self.reminderValue($0) }
+                Self.deliver(CommandResult(success: true, value: ["reminders": Array(values)]), to: completion)
+            }
+        }
+    }
+
+    func reminderCreate(title: String, dueAt: Date?, notes: String?, completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            guard Self.requireForeground(completion), self.requirePermission(.reminders, completion: completion) else { return }
+            guard let calendar = self.eventStore.defaultCalendarForNewReminders() else {
+                completion(.failure("reminders_unavailable")); return
+            }
+            let reminder = EKReminder(eventStore: self.eventStore)
+            reminder.title = title
+            reminder.notes = notes
+            reminder.calendar = calendar
+            if let dueAt {
+                reminder.dueDateComponents = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: dueAt)
+            }
+            do {
+                try self.eventStore.save(reminder, commit: true)
+                completion(CommandResult(success: true, value: ["created": true, "id": reminder.calendarItemIdentifier, "reminder": self.reminderValue(reminder)]))
+            } catch { completion(.failure("reminder_save_failed")) }
+        }
+    }
+
+    func reminderSetCompleted(id: String, completed: Bool, completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            guard Self.requireForeground(completion), self.requirePermission(.reminders, completion: completion) else { return }
+            guard let reminder = self.eventStore.calendarItem(withIdentifier: id) as? EKReminder else {
+                completion(.failure("reminder_not_found")); return
+            }
+            reminder.isCompleted = completed
+            do {
+                try self.eventStore.save(reminder, commit: true)
+                completion(CommandResult(success: true, value: ["updated": true, "id": id, "completed": completed]))
+            } catch { completion(.failure("reminder_save_failed")) }
+        }
+    }
+
+    func reminderDelete(id: String, completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            guard Self.requireForeground(completion), self.requirePermission(.reminders, completion: completion) else { return }
+            guard let reminder = self.eventStore.calendarItem(withIdentifier: id) as? EKReminder else {
+                completion(.failure("reminder_not_found")); return
+            }
+            do {
+                try self.eventStore.remove(reminder, commit: true)
+                completion(CommandResult(success: true, value: ["deleted": true, "id": id]))
+            } catch { completion(.failure("reminder_delete_failed")) }
+        }
+    }
+
+    private func eventValue(_ event: EKEvent) -> [String: Any] {
+        ["id": event.eventIdentifier ?? "", "title": event.title ?? "", "start": Self.iso8601(event.startDate), "end": Self.iso8601(event.endDate), "location": event.location ?? "", "notes": event.notes ?? "", "calendar": event.calendar?.title ?? ""]
+    }
+
+    private func reminderValue(_ reminder: EKReminder) -> [String: Any] {
+        var value: [String: Any] = ["id": reminder.calendarItemIdentifier, "title": reminder.title ?? "", "completed": reminder.isCompleted, "notes": reminder.notes ?? "", "list": reminder.calendar?.title ?? ""]
+        if let components = reminder.dueDateComponents, let date = Calendar.current.date(from: components) { value["due_at"] = Self.iso8601(date) }
+        return value
+    }
+
+    private static func iso8601(_ date: Date) -> String { ISO8601DateFormatter().string(from: date) }
+
     func listNotifications(completion: @escaping (CommandResult) -> Void) {
         onMain {
             UNUserNotificationCenter.current().getPendingNotificationRequests { requests in
@@ -431,6 +536,8 @@ private extension AppPermission {
         case .microphone: return "microphone"
         case .location: return "location"
         case .motion: return "motion"
+        case .calendar: return "calendar"
+        case .reminders: return "reminders"
         }
     }
 }

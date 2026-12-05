@@ -844,9 +844,6 @@ final class MuseAppModel: ObservableObject {
     }
 
     func bindServices() {
-        environment.shortcuts.isLiveCallActive = { [weak self] in
-            self?.voiceCall.phase.isActive == true
-        }
         environment.nativeServices.onRemoteStartCall = { [weak self] in
             self?.startRemoteCall() ?? false
         }
@@ -5607,6 +5604,8 @@ private extension AppPermission {
         case .microphone: return PalL10n.text("Микрофон")
         case .location: return PalL10n.text("Геопозиция")
         case .motion: return PalL10n.text("Датчики движения")
+        case .calendar: return PalL10n.text("Календарь")
+        case .reminders: return PalL10n.text("Напоминания")
         }
     }
 
@@ -5619,6 +5618,8 @@ private extension AppPermission {
         case .microphone: return PalL10n.text("Записывать заметки и голос для Muse, пока приложение открыто")
         case .location: return PalL10n.text("Определить имя текущей Wi‑Fi сети и выполнять команды геопозиции. От разрешения локальной сети это не зависит.")
         case .motion: return PalL10n.text("Использовать акселерометр и движение")
+        case .calendar: return PalL10n.text("Читать и создавать события календаря по команде Muse")
+        case .reminders: return PalL10n.text("Читать и создавать напоминания по команде Muse")
         }
     }
 
@@ -5631,6 +5632,8 @@ private extension AppPermission {
         case .microphone: return "mic.fill"
         case .location: return "location.fill"
         case .motion: return "gyroscope"
+        case .calendar: return "calendar"
+        case .reminders: return "checklist"
         }
     }
 }

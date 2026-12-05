@@ -55,10 +55,6 @@ enum MuseShortcutLink {
 
 /// Runs only the Shortcuts the user approved on this device. Main thread only.
 final class MuseShortcutsBridge {
-    /// Shortcuts are launched through UIApplication.open, which moves Pal Again
-    /// off-screen and interrupts a live call. The app model supplies the single
-    /// source of truth so we can reject that unsafe transition before opening iOS.
-    var isLiveCallActive: (() -> Bool)?
     private struct ActiveRun {
         let token: String
         let completion: (CommandResult) -> Void
@@ -90,13 +86,6 @@ final class MuseShortcutsBridge {
         }
         guard UIApplication.shared.applicationState == .active else {
             completion(CommandResult(success: false, value: ["error": "foreground_required"]))
-            return
-        }
-        guard isLiveCallActive?() != true else {
-            completion(CommandResult(success: false, value: [
-                "error": "call_active",
-                "message": "Shortcuts opens another iOS app and would interrupt the live call. End the call before running a Shortcut."
-            ]))
             return
         }
         guard active == nil else {

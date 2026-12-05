@@ -2,6 +2,7 @@ import AVFoundation
 import CoreBluetooth
 import CoreLocation
 import CoreMotion
+import EventKit
 import Foundation
 import Network
 import UserNotifications
@@ -14,6 +15,8 @@ enum AppPermission: CaseIterable, Hashable {
     case microphone
     case location
     case motion
+    case calendar
+    case reminders
 
     var title: String {
         switch self {
@@ -24,6 +27,8 @@ enum AppPermission: CaseIterable, Hashable {
         case .microphone: return "Microphone"
         case .location: return "Location while in use"
         case .motion: return "Motion sensors"
+        case .calendar: return "Calendar"
+        case .reminders: return "Reminders"
         }
     }
 }
@@ -55,6 +60,7 @@ final class PermissionCenter: NSObject {
     private var localNetworkState: PermissionState
     private var notificationState: PermissionState = .notDetermined
     private var motionManager: CMMotionActivityManager?
+    private let eventStore = EKEventStore()
 
     override init() {
         // iOS has no public API that returns the Local Network privacy state, so the last real
@@ -125,6 +131,28 @@ final class PermissionCenter: NSObject {
             case .notDetermined: return .notDetermined
             @unknown default: return .unavailable
             }
+        case .calendar:
+            if #available(iOS 17.0, *) {
+                switch EKEventStore.authorizationStatus(for: .event) {
+                case .fullAccess, .writeOnly: return .granted
+                case .denied: return .denied
+                case .restricted: return .restricted
+                case .notDetermined: return .notDetermined
+                @unknown default: return .unavailable
+                }
+            }
+            return map(EKEventStore.authorizationStatus(for: .event))
+        case .reminders:
+            if #available(iOS 17.0, *) {
+                switch EKEventStore.authorizationStatus(for: .reminder) {
+                case .fullAccess, .writeOnly: return .granted
+                case .denied: return .denied
+                case .restricted: return .restricted
+                case .notDetermined: return .notDetermined
+                @unknown default: return .unavailable
+                }
+            }
+            return map(EKEventStore.authorizationStatus(for: .reminder))
         }
     }
 
@@ -161,6 +189,26 @@ final class PermissionCenter: NSObject {
             manager.queryActivityStarting(from: Date(), to: Date(), to: .main) { _, _ in
                 completion(self.status(for: permission))
                 self.motionManager = nil
+            }
+        case .calendar:
+            if #available(iOS 17.0, *) {
+                eventStore.requestFullAccessToEvents { [weak self] _, _ in
+                    DispatchQueue.main.async { completion(self?.status(for: permission) ?? .unavailable) }
+                }
+            } else {
+                eventStore.requestAccess(to: .event) { [weak self] _, _ in
+                    DispatchQueue.main.async { completion(self?.status(for: permission) ?? .unavailable) }
+                }
+            }
+        case .reminders:
+            if #available(iOS 17.0, *) {
+                eventStore.requestFullAccessToReminders { [weak self] _, _ in
+                    DispatchQueue.main.async { completion(self?.status(for: permission) ?? .unavailable) }
+                }
+            } else {
+                eventStore.requestAccess(to: .reminder) { [weak self] _, _ in
+                    DispatchQueue.main.async { completion(self?.status(for: permission) ?? .unavailable) }
+                }
             }
         }
     }
@@ -267,6 +315,16 @@ final class PermissionCenter: NSObject {
         case .granted: return .granted
         case .denied: return .denied
         case .undetermined: return .notDetermined
+        @unknown default: return .unavailable
+        }
+    }
+
+    private func map(_ status: EKAuthorizationStatus) -> PermissionState {
+        switch status {
+        case .authorized: return .granted
+        case .denied: return .denied
+        case .restricted: return .restricted
+        case .notDetermined: return .notDetermined
         @unknown default: return .unavailable
         }
     }

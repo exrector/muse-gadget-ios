@@ -2226,6 +2226,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertTrue(legacyCommandNames.isSubset(of: names))
         XCTAssertTrue(["haptics.play", "motion.sample", "motion.steps", "motion.barometer", "clipboard.set",
                        "notification.schedule", "notification.list", "notification.cancel",
+                       "calendar.list", "calendar.create", "reminder.list", "reminder.create", "reminder.complete", "reminder.delete",
                        "call.start", "call.mute", "call.unmute"].allSatisfy(names.contains))
     }
 
