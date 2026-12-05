@@ -15,11 +15,16 @@ final class NativeCommandServices {
     /// The newest connection events, for `device.health`.
     var connectivityEvents: (() -> [[String: Any]])?
     private let permissions: PermissionCenter
+    /// Call state is owned by MuseAppModel. These closures let protocol commands use
+    /// the same live call instance as the UI and Hey Muse.
+    var onRemoteStartCall: (() -> Bool)?
     var onRemoteHangUp: (() -> Bool)?
+    var onRemoteSetCallMuted: ((Bool) -> Bool)?
     private let speech: NativeSpeechService
     private let haptics = NativeHapticService()
     private let location = NativeLocationService()
     private let motion = NativeMotionService()
+    private let barometer = NativeBarometerService()
     private let pedometer = NativePedometerService()
     private let camera = NativeCameraService()
     private let recorder: NativeVoiceRecorderService
@@ -220,6 +225,64 @@ final class NativeCommandServices {
         }
     }
 
+    func motionBarometer(completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            guard Self.requireForeground(completion) else { return }
+            self.barometer.snapshot(completion: completion)
+        }
+    }
+
+    func setClipboard(_ text: String, completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            guard Self.requireForeground(completion) else { return }
+            guard !text.isEmpty, text.count <= 16_384 else {
+                completion(.failure("invalid_text"))
+                return
+            }
+            UIPasteboard.general.string = text
+            completion(CommandResult(success: true, value: ["set": true, "characters": text.count]))
+        }
+    }
+
+    func scheduleNotification(id: String, title: String, body: String, delaySeconds: TimeInterval, completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            guard Self.requireForeground(completion) else { return }
+            guard self.permissions.status(for: .notifications) == .granted else {
+                completion(.failure("permission_required"))
+                return
+            }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delaySeconds, repeats: false)
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: trigger)) { error in
+                DispatchQueue.main.async {
+                    if error != nil { completion(.failure("notification_failed")) }
+                    else { completion(CommandResult(success: true, value: ["scheduled": true, "id": id, "delay_seconds": delaySeconds])) }
+                }
+            }
+        }
+    }
+
+    func listNotifications(completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            UNUserNotificationCenter.current().getPendingNotificationRequests { requests in
+                let values: [[String: Any]] = requests.map { request in
+                    ["id": request.identifier, "title": request.content.title, "body": request.content.body]
+                }
+                Self.deliver(CommandResult(success: true, value: ["notifications": values]), to: completion)
+            }
+        }
+    }
+
+    func cancelNotification(id: String, completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
+            Self.deliver(CommandResult(success: true, value: ["cancelled": true, "id": id]), to: completion)
+        }
+    }
+
     func deviceCapabilities() -> [String: Any] {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         return MuseDeviceCapabilities.make(
@@ -236,6 +299,26 @@ final class NativeCommandServices {
         onMain {
             if self.onRemoteHangUp?() == true {
                 Self.deliver(CommandResult(success: true, value: ["ending": true]), to: completion)
+            } else {
+                Self.deliver(.failure("no_active_call"), to: completion)
+            }
+        }
+    }
+
+    func startCall(completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            if self.onRemoteStartCall?() == true {
+                Self.deliver(CommandResult(success: true, value: ["started": true]), to: completion)
+            } else {
+                Self.deliver(.failure("call_unavailable"), to: completion)
+            }
+        }
+    }
+
+    func setCallMuted(_ muted: Bool, completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            if self.onRemoteSetCallMuted?(muted) == true {
+                Self.deliver(CommandResult(success: true, value: ["muted": muted]), to: completion)
             } else {
                 Self.deliver(.failure("no_active_call"), to: completion)
             }
@@ -1107,6 +1190,51 @@ private final class NativeMotionService {
     private func finish(_ result: CommandResult) {
         guard let gate else { return }
         manager.stopDeviceMotionUpdates()
+        timeout?.cancel()
+        timeout = nil
+        self.gate = nil
+        gate.finish(result)
+    }
+}
+
+private final class NativeBarometerService {
+    private let altimeter = CMAltimeter()
+    private var gate: NativeCompletionGate?
+    private var timeout: DispatchWorkItem?
+
+    func snapshot(completion: @escaping (CommandResult) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard gate == nil else {
+            NativeCommandServices.deliver(.failure("busy"), to: completion)
+            return
+        }
+        guard CMAltimeter.isRelativeAltitudeAvailable() else {
+            NativeCommandServices.deliver(.failure("unavailable"), to: completion)
+            return
+        }
+
+        gate = NativeCompletionGate(completion)
+        let work = DispatchWorkItem { [weak self] in self?.finish(.failure("timeout")) }
+        timeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+        altimeter.startRelativeAltitudeUpdates(to: .main) { [weak self] data, error in
+            guard let self else { return }
+            if error != nil {
+                self.finish(.failure("barometer_failed"))
+                return
+            }
+            guard let data else { return }
+            self.finish(CommandResult(success: true, value: [
+                "relative_altitude_m": data.relativeAltitude.doubleValue,
+                "pressure_kpa": data.pressure.doubleValue,
+                "timestamp_s": data.timestamp
+            ]))
+        }
+    }
+
+    private func finish(_ result: CommandResult) {
+        guard let gate else { return }
+        altimeter.stopRelativeAltitudeUpdates()
         timeout?.cancel()
         timeout = nil
         self.gate = nil

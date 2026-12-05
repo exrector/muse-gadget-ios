@@ -101,6 +101,9 @@ Ask Muse in the chat, or from your main phone. If you have several gadgets, say 
 | Motion | Reports one reading, a short bounded series, or steps counted during a new 1–10 second foreground interval |
 | Battery and system version | Reports device health |
 | Run a shortcut | Runs an Apple Shortcut by name |
+| Start, end or mute a live call | Controls the current live call when the app is open and ready |
+| Schedule a one-shot notification | Posts a system notification when notification permission is allowed |
+| Put text on the clipboard | Copies short text to the iOS clipboard without reading it back |
 | Find devices on my network | Lists devices that announce themselves on your Wi-Fi |
 | Talk to a device on my network | Sends one web request to a device on your network |
 

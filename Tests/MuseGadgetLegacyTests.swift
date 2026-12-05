@@ -2224,7 +2224,9 @@ final class MuseGadgetLegacyTests: XCTestCase {
             "location.current", "motion.snapshot", "voice.record"
         ]
         XCTAssertTrue(legacyCommandNames.isSubset(of: names))
-        XCTAssertTrue(["haptics.play", "motion.sample", "motion.steps"].allSatisfy(names.contains))
+        XCTAssertTrue(["haptics.play", "motion.sample", "motion.steps", "motion.barometer", "clipboard.set",
+                       "notification.schedule", "notification.list", "notification.cancel",
+                       "call.start", "call.mute", "call.unmute"].allSatisfy(names.contains))
     }
 
     func testMotionSampleBoundsAndDefaults() throws {

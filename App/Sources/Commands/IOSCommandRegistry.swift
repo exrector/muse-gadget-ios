@@ -68,9 +68,11 @@ A screen, speaker, microphone, camera and set of sensors next to the owner, with
 - It works only while Pal Again is open on screen. iOS suspends apps in the background, so commands then fail with `foreground_required`. Ask the owner to open the app rather than retrying.
 - Protected features need an iOS permission the owner already gave. A command never shows a permission prompt; it fails with `permission_required`, and only the owner can allow it in iOS Settings.
 - `display.set_caption` and `display.show_card` put text on the screen; a card stays until `display.clear_card`. A `kind="timer"` card rings an alarm sound, posts an iOS notification, and notifies you in chat when it reaches zero. In chat replies, include `![title](sandbox:/workspace/...)` or `[name](sandbox:/workspace/...)` to show images and downloadable files inline inside the chat bubble; use `display.draw_file` only to pin a persistent status image beside the chat until `display.clear_image`.
+- `notification.schedule`, `notification.list` and `notification.cancel` manage one-shot system notifications. They require notification permission; timer cards remain available as before.
 - `display.set_avatar`, `display.set_name` and `display.play_avatar` set Muse's own face and name on this gadget. Change them only when the owner asks.
-- `audio.speak` uses the device's speaker. `voice.record` records about two seconds from its microphone, only while the app is on screen. During a live voice or video call, call `call.hangup` when the owner asks to hang up or end the call.
+- `audio.speak` uses the device's speaker. `voice.record` records about two seconds from its microphone, only while the app is on screen. `call.start` starts a live call only when the app is ready; `call.mute` and `call.unmute` change the active call microphone; `call.hangup` ends it. These are agent commands, not Siri Shortcuts, and they return an error when no live call or foreground session is available.
 - `motion.snapshot` returns one motion reading. `motion.sample` adds a bounded series without changing the snapshot command.
+- `motion.barometer` returns one relative-altitude and pressure reading when the device has a barometer.
 - `motion.steps` counts steps only during a short requested foreground interval on supported devices; it does not read the day's history.
 - `haptics.impact` remains the broadly compatible one-shot vibration. On supported iPhones, `haptics.play` adds named patterns.
 - `shortcuts.run` runs an Apple Shortcut by its exact name. The first time a name is used the owner must tap Allow on the device; until then it fails. `shortcuts.list` returns only names already allowed: iOS does not let apps see the owner's shortcuts.
@@ -437,6 +439,64 @@ final class IOSCommandRegistry {
         }
 
         registry.register(CommandDefinition(
+            name: "notification.schedule",
+            summary: "Schedule one system notification while the app is open. The notification appears even after Pal Again is closed, if iOS notification permission is granted.",
+            parameters: [
+                "id": ["type": "string", "description": "Stable identifier for this notification."],
+                "title": ["type": "string", "description": "Notification title."],
+                "body": ["type": "string", "description": "Notification body."],
+                "delay_seconds": ["type": "number", "description": "Delay from 1 second to 365 days."]
+            ],
+            timeoutMS: 10_000
+        )) { arguments, completion in
+            guard let id = arguments["id"] as? String, !id.isEmpty, id.count <= 64,
+                  let title = arguments["title"] as? String, !title.isEmpty, title.count <= 120,
+                  let body = arguments["body"] as? String, body.count <= 4_000,
+                  let delay = (arguments["delay_seconds"] as? NSNumber)?.doubleValue,
+                  (1...31_536_000).contains(delay) else {
+                completion(CommandResult(success: false, value: ["error": "invalid_notification"]))
+                return
+            }
+            nativeServices.scheduleNotification(id: id, title: title, body: body, delaySeconds: delay, completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "notification.list",
+            summary: "List pending one-shot notifications scheduled by this app.",
+            parameters: [:]
+        )) { arguments, completion in
+            guard arguments.isEmpty else {
+                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
+                return
+            }
+            nativeServices.listNotifications(completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "notification.cancel",
+            summary: "Cancel a pending one-shot notification scheduled by this app.",
+            parameters: ["id": ["type": "string", "description": "Identifier passed to notification.schedule."]]
+        )) { arguments, completion in
+            guard let id = arguments["id"] as? String, !id.isEmpty, id.count <= 64 else {
+                completion(CommandResult(success: false, value: ["error": "invalid_id"]))
+                return
+            }
+            nativeServices.cancelNotification(id: id, completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "call.start",
+            summary: "Start a live voice call on this gadget when the app is open, connected and no call is active.",
+            parameters: [:]
+        )) { arguments, completion in
+            guard arguments.isEmpty else {
+                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
+                return
+            }
+            nativeServices.startCall(completion: completion)
+        }
+
+        registry.register(CommandDefinition(
             name: "call.hangup",
             summary: "End the active live voice or video call on this gadget when the owner asks to hang up or end the call.",
             parameters: [:]
@@ -446,6 +506,30 @@ final class IOSCommandRegistry {
                 return
             }
             nativeServices.hangUpCall(completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "call.mute",
+            summary: "Mute the microphone of the active live voice or video call. Fails when no call is active.",
+            parameters: [:]
+        )) { arguments, completion in
+            guard arguments.isEmpty else {
+                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
+                return
+            }
+            nativeServices.setCallMuted(true, completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "call.unmute",
+            summary: "Unmute the microphone of the active live voice or video call when the owner explicitly asks.",
+            parameters: [:]
+        )) { arguments, completion in
+            guard arguments.isEmpty else {
+                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
+                return
+            }
+            nativeServices.setCallMuted(false, completion: completion)
         }
 
         registry.register(CommandDefinition(
@@ -608,6 +692,30 @@ final class IOSCommandRegistry {
                 completion(CommandResult(success: false, value: ["error": "invalid_step_sample"])); return
             }
             nativeServices.motionSteps(request, completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "motion.barometer",
+            summary: "Read one relative-altitude and pressure sample from this device's barometer when available.",
+            parameters: [:]
+        )) { arguments, completion in
+            guard arguments.isEmpty else {
+                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
+                return
+            }
+            nativeServices.motionBarometer(completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "clipboard.set",
+            summary: "Put short text on this device's system clipboard while Pal Again is open. The clipboard is never read back remotely.",
+            parameters: ["text": ["type": "string", "description": "Text to put on the clipboard, up to 16 KiB."]]
+        )) { arguments, completion in
+            guard let text = arguments["text"] as? String else {
+                completion(CommandResult(success: false, value: ["error": "invalid_text"]))
+                return
+            }
+            nativeServices.setClipboard(text, completion: completion)
         }
 
         registry.register(CommandDefinition(

@@ -844,8 +844,16 @@ final class MuseAppModel: ObservableObject {
     }
 
     func bindServices() {
+        environment.nativeServices.onRemoteStartCall = { [weak self] in
+            self?.startRemoteCall() ?? false
+        }
         environment.nativeServices.onRemoteHangUp = { [weak self] in
             self?.voiceCall.requestRemoteHangUp() ?? false
+        }
+        environment.nativeServices.onRemoteSetCallMuted = { [weak self] muted in
+            guard let self, self.voiceCall.phase.isActive else { return false }
+            self.voiceCall.isMuted = muted
+            return true
         }
         environment.pairing.onStateChange = { [weak self] state in
             guard let self else { return }
@@ -2033,6 +2041,18 @@ final class MuseAppModel: ObservableObject {
         startCallInOpenChat()
     }
 
+    /// Starts a call for the remote `call.start` command using exactly the same
+    /// readiness and presentation path as the visible call button.
+    private func startRemoteCall() -> Bool {
+        guard isCallReady, !isRecordingVoice, !voiceCall.phase.isActive else { return false }
+        callAutoDismissWork?.cancel()
+        callAutoDismissWork = nil
+        isVoiceCallOpen = true
+        UIApplication.shared.isIdleTimerDisabled = true
+        startCallInOpenChat()
+        return true
+    }
+
     /// A chat Muse has not created yet cannot take a call, so until then it goes to the main one.
     func startCallInOpenChat() {
         let thread = openChatExistsInMuse ? activeChatSessionID : nil
@@ -2864,7 +2884,13 @@ struct MuseCommandToast: Equatable {
         "location.current": "Местоположение",
         "lan.request": "Запрос в локальную сеть",
         "display.set_avatar": "Аватар Muse",
-        "call.hangup": "Завершение звонка"
+        "call.start": "Начало звонка",
+        "call.hangup": "Завершение звонка",
+        "call.mute": "Микрофон звонка",
+        "call.unmute": "Микрофон звонка",
+        "notification.schedule": "Уведомление",
+        "notification.cancel": "Уведомление",
+        "clipboard.set": "Буфер обмена"
     ]
 
     init?(command: String, succeeded: Bool) {
