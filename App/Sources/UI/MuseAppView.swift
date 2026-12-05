@@ -1349,13 +1349,13 @@ final class MuseAppModel: ObservableObject {
         environment.diagnostics.record("photo_send")
         let clean = caption.trimmingCharacters(in: .whitespacesAndNewlines)
         let generation = beginRequest()
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let original = image.jpegData(compressionQuality: 0.95)
             let jpeg = original.flatMap { MuseJPEG.bounded($0, maxBytes: 1_048_576, maxDimension: 1_600) }
             let preview = jpeg
                 .flatMap { MuseJPEG.bounded($0, maxBytes: 128 * 1024, maxDimension: 640) }
                 .flatMap(UIImage.init(data:))
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async {
                 guard let self else { return }
                 guard let jpeg else {
                     self.finishRequest(.failure(MuseRuntimeError.payloadTooLarge), generation: generation)
@@ -2742,16 +2742,23 @@ private struct HomeKitPermissionRow: View {
             HStack(spacing: 12) {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: "house.fill")
-                        .foregroundColor(state == .granted ? MuseTheme.mint : MuseTheme.blue)
+                        .foregroundColor(!MuseHomeKit.isOSSupported ? MuseTheme.secondary : (state == .granted ? MuseTheme.mint : MuseTheme.blue))
                         .frame(width: 30)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(PalL10n.text("Дом (Apple Home)")).font(.subheadline.weight(.semibold))
-                        Text(PalL10n.text("Muse управляет светом, розетками, климатом, сценами и автоматизациями из приложения «Дом»."))
-                            .font(.caption).foregroundColor(MuseTheme.secondary)
+                        if MuseHomeKit.isOSSupported {
+                            Text(PalL10n.text("Muse управляет светом, розетками, климатом, сценами и автоматизациями из приложения «Дом»."))
+                                .font(.caption).foregroundColor(MuseTheme.secondary)
+                        } else {
+                            Text(PalL10n.text("Недоступно на этой версии ОС. Apple прекратила поддержку старой архитектуры HomeKit — требуется iOS 16.2 / iPadOS 16.2 или новее (iPhone 6s и iOS 15 не поддерживаются)."))
+                                .font(.caption).foregroundColor(MuseTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 Spacer(minLength: 8)
-                Button(state.buttonTitle) {
+                Button(MuseHomeKit.isOSSupported ? state.buttonTitle : PalL10n.text("Недоступно")) {
+                    guard MuseHomeKit.isOSSupported else { return }
                     switch state {
                     case .notDetermined: service.connect()
                     case .denied: openSettings()
@@ -2760,10 +2767,11 @@ private struct HomeKitPermissionRow: View {
                 }
                 .font(.caption.weight(.bold))
                 .buttonStyle(.bordered)
-                .tint(state == .granted ? MuseTheme.mint : MuseTheme.blue)
-                .disabled(state == .granted)
+                .tint(!MuseHomeKit.isOSSupported ? MuseTheme.secondary : (state == .granted ? MuseTheme.mint : MuseTheme.blue))
+                .disabled(!MuseHomeKit.isOSSupported || state == .granted)
             }
-            if service.connected {
+            .opacity(MuseHomeKit.isOSSupported ? 1 : 0.65)
+            if MuseHomeKit.isOSSupported, service.connected {
                 VStack(alignment: .leading, spacing: 8) {
                     if service.authorized {
                         Toggle(PalL10n.text("Muse управляет домом"), isOn: Binding(
@@ -3262,7 +3270,7 @@ private struct MuseChatView: View {
                 }
             }
 
-            if MuseHomeKit.enabled {
+            if MuseHomeKit.enabled && MuseHomeKit.isOSSupported {
                 MuseHomeKitStatus(service: model.environment.homeKit)
             }
 
@@ -5338,6 +5346,7 @@ private struct MuseSettingsView: View {
 
 private struct PalHelpView: View {
     @Environment(\.dismiss) private var dismiss
+    private let supportURL = URL(string: "mailto:support@exrector.com")!
 
     private let topics: [(icon: String, title: String, text: String)] = [
         (
@@ -5352,13 +5361,13 @@ private struct PalHelpView: View {
         ),
         (
             "plus.circle.fill",
-            "Сообщения и вложения",
-            "Пишите в нижнем поле. Через плюс можно сделать или выбрать фотографию и отправить небольшой документ. Кнопка справа записывает голосовую заметку или отправляет подготовленное сообщение."
+            "Сообщения, фото и вложения",
+            "Пишите в нижнем поле. Через плюс можно сделать или выбрать фотографию и отправить документ. Фотографии, снимки с камеры и документы (PDF, файлы, медиа), которые присылает Muse, отображаются прямо в чате с предпросмотром и сохранением."
         ),
         (
             "house.fill",
             "Apple Home и системные разрешения",
-            "Каждое разрешение проверяется у iOS. Локальная сеть считается доступной только после реальной Bonjour-проверки. Apple Home подключается отдельно в Настройках; список дома остаётся на устройстве, а команды Muse выключены, пока вы их явно не разрешите."
+            "Каждое разрешение проверяется у iOS. Локальная сеть считается доступной только после реальной Bonjour-проверки. Apple Home подключается отдельно в Настройках и требует iOS 16.2 / iPadOS 16.2 или новее (Apple прекратила поддержку старой архитектуры HomeKit на iOS 15 и старых моделях вроде iPhone 6s)."
         ),
         (
             "mic.fill",
@@ -5368,12 +5377,12 @@ private struct PalHelpView: View {
         (
             "waveform.circle.fill",
             "Автоматический запуск по фразе Hey Muse",
-            "Слушает только на главном экране. Индикатор под аватаром показывает реальную активность и выключает режим; аудио до обнаружения фразы не отправляется."
+            "Слушает только на главном экране. Индикатор под аватаром показывает реальную активность и выключает режим; во время звонка эта же кнопка синхронно включает и выключает микрофон звонка."
         ),
         (
-            "phone.fill",
-            "Живые звонки с Muse",
-            "Включите «Живые голосовые звонки с Muse (бета)» в настройках, и рядом с микрофоном появится кнопка с телефоном. Говорите свободно, Muse отвечает своим голосом. Пока Muse говорит, микрофон закрыт: чтобы остановить ответ, нажмите «Перебить». С настройкой «Видеозвонки с аватаром Muse (бета)» разговор идёт как видеозвонок."
+            "video.fill",
+            "Живые голосовые и видеозвонки с Muse",
+            "Голосовые звонки и видеозвонки с аватаром Muse включаются в Настройках независимо друг от друга. Звонок работает через CallKit и real-time аудио 48 кГц, поэтому не обрывается при запуске Быстрых команд Siri. В режиме «Полный дуплекс» Muse можно перебивать голосом. На iPhone экран звонка можно смахнуть свайпом вниз, чтобы посмотреть чат, и вернуться по зелёной плашке сверху."
         ),
         (
             "arrow.counterclockwise",
@@ -5383,12 +5392,12 @@ private struct PalHelpView: View {
         (
             "hand.raised.fill",
             "Разрешения и команды",
-            "Камера, микрофон, геопозиция, Bluetooth и локальная сеть используются только для соответствующих функций. Опасные быстрые команды и новые устройства локальной сети требуют вашего подтверждения."
+            "Камера, микрофон, геопозиция, Bluetooth и локальная сеть используются только для соответствующих функций. Быстрые команды Siri и новые устройства локальной сети требуют вашего подтверждения (на iPhone запрос появляется прямо поверх экрана звонка)."
         ),
         (
             "wrench.and.screwdriver.fill",
             "Если что-то не работает",
-            "Сначала проверьте зелёный статус подключения. Затем откройте системные настройки разрешений или нажмите «Обновить чаты». Технический отчёт можно подготовить внизу настроек — сообщения и токены в него не входят."
+            "Сначала проверьте зелёный статус подключения. Затем откройте системные настройки разрешений или нажмите «Обновить чаты». Технический отчёт можно подготовить внизу настроек (сообщения и токены в него не входят), а для быстрой связи напишите на support@exrector.com."
         )
     ]
 
@@ -5418,6 +5427,15 @@ private struct PalHelpView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .museCard()
                     }
+                    VStack(alignment: .leading, spacing: 10) {
+                        SettingsSectionLabel(title: "ПОДДЕРЖКА")
+                        Text(PalL10n.text("Нашли ошибку или нужна помощь с настройкой? Напишите разработчику напрямую:"))
+                            .font(.subheadline)
+                            .foregroundColor(MuseTheme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        AboutExternalRow(icon: "envelope.fill", title: "support@exrector.com", url: supportURL)
+                    }
+                    .museCard()
                 }
                 .padding(20)
             }
@@ -5505,6 +5523,7 @@ private struct PalAboutView: View {
     private let testingURL = URL(string: "https://github.com/exrector/muse-gadget-ios/blob/main/Docs/TESTING.md")!
     private let contributingURL = URL(string: "https://github.com/exrector/muse-gadget-ios/blob/main/CONTRIBUTING.md")!
     private let privacyURL = URL(string: "https://github.com/exrector/muse-gadget-ios/blob/main/PRIVACY.md")!
+    private let supportURL = URL(string: "mailto:support@exrector.com")!
 
     var body: some View {
         NavigationView {
@@ -5531,6 +5550,8 @@ private struct PalAboutView: View {
                         AboutExternalRow(icon: "testtube.2", title: "Присоединиться к тестированию", url: testingURL)
                         Divider().overlay(MuseTheme.stroke)
                         AboutExternalRow(icon: "person.2.fill", title: "Помочь проекту", url: contributingURL)
+                        Divider().overlay(MuseTheme.stroke)
+                        AboutExternalRow(icon: "envelope.fill", title: "Поддержка: support@exrector.com", url: supportURL)
                     }
                     .museCard()
 

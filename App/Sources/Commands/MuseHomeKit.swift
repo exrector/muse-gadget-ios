@@ -129,6 +129,13 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
         }
     }
 
+    /// Apple discontinued the legacy HomeKit architecture on February 10, 2026;
+    /// accessing Apple Home requires iOS 16.2 / iPadOS 16.2 or later.
+    static var isOSSupported: Bool {
+        if #available(iOS 16.2, *) { return true }
+        return false
+    }
+
     static var enabled: Bool {
         #if PAL_DEVICE_TEST
         return true
@@ -186,7 +193,7 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
 
     func connect() {
         dispatchPrecondition(condition: .onQueue(.main))
-        guard Self.enabled, manager == nil, UIApplication.shared.applicationState == .active else { return }
+        guard Self.enabled, Self.isOSSupported, manager == nil, UIApplication.shared.applicationState == .active else { return }
         UserDefaults.standard.set(true, forKey: Self.connectedKey)
         connected = true
         let manager = HMHomeManager()
