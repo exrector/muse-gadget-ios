@@ -446,6 +446,10 @@
 "Apple Home: сцена запущена" = "Apple Home: scene started";
 "Apple Home: сцена не запущена" = "Apple Home: scene failed";
 "Завершение звонка" = "End call";
+"Начало звонка" = "Start call";
+"Микрофон звонка" = "Call microphone";
+"Уведомление" = "Notification";
+"Буфер обмена" = "Clipboard";
 "30 сек" = "30 sec";
 "45 сек" = "45 sec";
 "1 мин" = "1 min";

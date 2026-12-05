@@ -50,6 +50,18 @@ A command that is not registered is simply not visible to Muse, so it has no err
 
 ## Device and display
 
+### `call.start`, `call.hangup`, `call.mute`, `call.unmute`
+
+Control the same live voice/video call shown by the app. `call.start` only accepts a request while Pal Again is open, connected and ready; `call.hangup` ends an active call, and the other two commands change its microphone. These are agent protocol commands, not Siri Shortcuts, and they do not add buttons to the UI. A missing active call returns `no_active_call` and a call that cannot be started returns `call_unavailable`.
+
+### `notification.schedule`, `notification.list`, `notification.cancel`
+
+Manage one-shot notifications owned by Pal Again. Scheduling needs iOS notification permission and accepts an identifier, title, body and a delay from 1 second to 365 days. Listing returns pending identifiers and text; cancelling removes one by identifier. Timer cards continue to use their existing notification path.
+
+### `clipboard.set`
+
+Puts up to 16 KiB of text on the system clipboard while the app is visible. Pal Again never reads the clipboard back through a remote command.
+
 ### `device.health`
 
 Reports only app-visible, non-private health:
@@ -230,6 +242,10 @@ Adds a bounded series without changing `motion.snapshot`. Optional `rate_hz` is 
 ### `motion.steps`
 
 Counts only steps taken during a new foreground interval; it does not read the day's earlier history. Optional `duration_seconds` is 1 to 10 and defaults to 5. Returns `steps` and `duration_seconds`, plus distance and floors when iOS supplies them. Unsupported devices return `unavailable`.
+
+### `motion.barometer`
+
+Returns one relative-altitude and pressure reading when the device has a barometer. Older iPads and iPhone 6s may return `unavailable`; no permission prompt is generated remotely.
 
 ## Apple Shortcuts
 
