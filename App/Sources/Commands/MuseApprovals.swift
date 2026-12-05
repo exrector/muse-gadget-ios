@@ -118,17 +118,26 @@ enum MuseApprovalDecision {
     }
 }
 
-/// Holds a remote command until the person at the device answers. Main thread only.
+/// Holds remote commands in a FIFO queue until the person at the device answers. Main thread only.
 final class MuseApprovalCenter {
+    private struct PendingRequest {
+        let title: String
+        let message: String
+        let waitSeconds: TimeInterval?
+        let completion: (MuseApprovalDecision) -> Void
+    }
+
+    private static let maxQueued = 16
     var onPromptChange: ((MuseApprovalPrompt?) -> Void)?
 
     private var completion: ((MuseApprovalDecision) -> Void)?
     private var timeout: DispatchWorkItem?
+    private var queue: [PendingRequest] = []
 
     func ask(
         title: String,
         message: String,
-        waitSeconds: TimeInterval = 20,
+        waitSeconds: TimeInterval? = nil,
         completion: @escaping (MuseApprovalDecision) -> Void
     ) {
         dispatchPrecondition(condition: .onQueue(.main))
@@ -136,19 +145,30 @@ final class MuseApprovalCenter {
             completion(.notVisible)
             return
         }
-        guard self.completion == nil else {
-            completion(.busy)
+        let request = PendingRequest(title: title, message: message, waitSeconds: waitSeconds, completion: completion)
+        if self.completion != nil {
+            guard queue.count < Self.maxQueued else {
+                completion(.busy)
+                return
+            }
+            queue.append(request)
             return
         }
-        self.completion = completion
-        let work = DispatchWorkItem { [weak self] in self?.finish(.timedOut) }
-        timeout = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + waitSeconds, execute: work)
-        onPromptChange?(MuseApprovalPrompt(title: title, message: message))
+        present(request)
     }
 
     func answer(granted: Bool) {
         finish(granted ? .granted : .denied)
+    }
+
+    private func present(_ request: PendingRequest) {
+        completion = request.completion
+        if let waitSeconds = request.waitSeconds, waitSeconds > 0 {
+            let work = DispatchWorkItem { [weak self] in self?.finish(.timedOut) }
+            timeout = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + waitSeconds, execute: work)
+        }
+        onPromptChange?(MuseApprovalPrompt(title: request.title, message: request.message))
     }
 
     private func finish(_ decision: MuseApprovalDecision) {
@@ -158,6 +178,18 @@ final class MuseApprovalCenter {
         timeout = nil
         onPromptChange?(nil)
         completion(decision)
+        drainNext()
+    }
+
+    private func drainNext() {
+        guard completion == nil, !queue.isEmpty else { return }
+        let next = queue.removeFirst()
+        guard UIApplication.shared.applicationState == .active else {
+            next.completion(.notVisible)
+            drainNext()
+            return
+        }
+        present(next)
     }
 }
 

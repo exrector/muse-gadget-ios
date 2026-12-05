@@ -2405,6 +2405,64 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(MuseCallEndCause.serverEnd.rawValue, "server_end")
     }
 
+    func testApprovalCenterQueuesConcurrentRequestsInsteadOfReturningBusy() {
+        let center = MuseApprovalCenter()
+        var shownTitles: [String] = []
+        center.onPromptChange = { prompt in
+            if let prompt { shownTitles.append(prompt.title) }
+        }
+        var first: MuseApprovalDecision?
+        var second: MuseApprovalDecision?
+        center.ask(title: "First", message: "One") { first = $0 }
+        center.ask(title: "Second", message: "Two") { second = $0 }
+        XCTAssertEqual(shownTitles, ["First"])
+        XCTAssertNil(first)
+        XCTAssertNil(second)
+
+        center.answer(granted: true)
+        XCTAssertEqual(first, .granted)
+        XCTAssertEqual(shownTitles, ["First", "Second"])
+        XCTAssertNil(second)
+
+        center.answer(granted: false)
+        XCTAssertEqual(second, .denied)
+    }
+
+    func testShortcutsBridgeQueuesSecondRunUntilFirstApprovalCompletes() {
+        let suiteName = "MuseGadgetLegacyTests.shortcutQueue.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let grants = MuseGrantStore(defaults: defaults)
+        let approvals = MuseApprovalCenter()
+        let bridge = MuseShortcutsBridge(grants: grants, approvals: approvals)
+
+        var firstResult: CommandResult?
+        var secondResult: CommandResult?
+        let done = expectation(description: "Both queued shortcut prompts resolve in order")
+        done.expectedFulfillmentCount = 2
+
+        bridge.run(name: "FirstShortcut", input: nil) {
+            firstResult = $0
+            done.fulfill()
+        }
+        bridge.run(name: "SecondShortcut", input: nil) {
+            secondResult = $0
+            done.fulfill()
+        }
+
+        approvals.answer(granted: false)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            approvals.answer(granted: false)
+        }
+
+        waitForExpectations(timeout: 2)
+        XCTAssertEqual(firstResult?.success, false)
+        XCTAssertEqual(firstResult?.value["error"] as? String, "denied_by_user")
+        XCTAssertEqual(secondResult?.success, false)
+        XCTAssertEqual(secondResult?.value["error"] as? String, "denied_by_user")
+    }
+
     private func acknowledgedTimeline() -> MuseChatTimeline {
         let timeline = MuseChatTimeline()
         timeline.expectRequest()

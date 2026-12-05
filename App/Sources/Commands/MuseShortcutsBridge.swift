@@ -62,13 +62,22 @@ final class MuseShortcutsBridge {
         var backgroundTask: UIBackgroundTaskIdentifier
     }
 
+    private struct QueuedRun {
+        let name: String
+        let input: String?
+        let completion: (CommandResult) -> Void
+    }
+
     private static let maxInputBytes = 4 * 1024
     private static let maxResultBytes = 16 * 1024
+    private static let maxQueuedRuns = 16
 
     private let grants: MuseGrantStore
     private let approvals: MuseApprovalCenter
     private var active: ActiveRun?
     private var isAwaitingApproval = false
+    private var pendingQueue: [QueuedRun] = []
+    private var activeObserver: NSObjectProtocol?
     var waitForCallSpeechPause: ((_ ready: @escaping () -> Void) -> Void)?
     var onShortcutTransitionChanged: ((_ inFlight: Bool) -> Void)?
     var onTrace: ((String) -> Void)?
@@ -76,6 +85,19 @@ final class MuseShortcutsBridge {
     init(grants: MuseGrantStore, approvals: MuseApprovalCenter) {
         self.grants = grants
         self.approvals = approvals
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.drainQueueIfNeeded()
+        }
+    }
+
+    deinit {
+        if let activeObserver {
+            NotificationCenter.default.removeObserver(activeObserver)
+        }
     }
 
     func run(name rawName: String, input: String?, completion: @escaping (CommandResult) -> Void) {
@@ -88,15 +110,21 @@ final class MuseShortcutsBridge {
             completion(CommandResult(success: false, value: ["error": "input_too_large"]))
             return
         }
-        guard UIApplication.shared.applicationState == .active else {
-            completion(CommandResult(success: false, value: ["error": "foreground_required"]))
+        if active != nil || isAwaitingApproval || UIApplication.shared.applicationState != .active {
+            guard pendingQueue.count < Self.maxQueuedRuns else {
+                onTrace?("busy:\(name)")
+                completion(CommandResult(success: false, value: ["error": "busy"]))
+                return
+            }
+            onTrace?("queued:\(name)")
+            pendingQueue.append(QueuedRun(name: name, input: input, completion: completion))
+            drainQueueIfNeeded()
             return
         }
-        guard active == nil, !isAwaitingApproval else {
-            onTrace?("busy:\(name)")
-            completion(CommandResult(success: false, value: ["error": "busy"]))
-            return
-        }
+        execute(name: name, input: input, completion: completion)
+    }
+
+    private func execute(name: String, input: String?, completion: @escaping (CommandResult) -> Void) {
         if grants.allowsShortcut(name) {
             onTrace?("approved_cached:\(name)")
             launch(name: name, input: input, waitForSpeech: true, completion: completion)
@@ -106,19 +134,32 @@ final class MuseShortcutsBridge {
         onTrace?("approval_ask:\(name)")
         approvals.ask(
             title: PalL10n.text("Запустить Быструю команду?"),
-            message: PalL10n.format("shortcut.approval_format", name),
-            waitSeconds: 30
+            message: PalL10n.format("shortcut.approval_format", name)
         ) { [weak self] decision in
             guard let self else { return }
             self.isAwaitingApproval = false
             self.onTrace?("approval_\(decision.errorCode):\(name)")
             guard case .granted = decision else {
                 completion(CommandResult(success: false, value: ["error": decision.errorCode]))
+                self.scheduleQueueDrain()
                 return
             }
             self.grants.allowShortcut(name)
             self.launch(name: name, input: input, waitForSpeech: false, completion: completion)
         }
+    }
+
+    private func scheduleQueueDrain() {
+        DispatchQueue.main.async { [weak self] in
+            self?.drainQueueIfNeeded()
+        }
+    }
+
+    private func drainQueueIfNeeded() {
+        guard active == nil, !isAwaitingApproval, !pendingQueue.isEmpty,
+              UIApplication.shared.applicationState == .active else { return }
+        let next = pendingQueue.removeFirst()
+        execute(name: next.name, input: next.input, completion: next.completion)
     }
 
     /// Returns true when the URL belonged to the shortcut run in progress.
@@ -189,5 +230,6 @@ final class MuseShortcutsBridge {
         if run.backgroundTask != .invalid {
             UIApplication.shared.endBackgroundTask(run.backgroundTask)
         }
+        scheduleQueueDrain()
     }
 }
