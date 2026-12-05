@@ -57,6 +57,7 @@ final class AppEnvironment {
     let grants: MuseGrantStore
     let approvals: MuseApprovalCenter
     let shortcuts: MuseShortcutsBridge
+    var isCallActive: (() -> Bool)?
     let vmImages: MuseVMImageService
     let commands: IOSCommandRegistry
     let homeKit: MuseHomeKit
@@ -140,7 +141,8 @@ final class AppEnvironment {
             forName: UIApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
-        ) { _ in
+        ) { [weak self] _ in
+            guard self?.isCallActive?() != true else { return }
             vmImages.buildAvatarVideos()
             vmImages.syncFromVM()
         }

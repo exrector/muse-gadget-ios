@@ -844,6 +844,9 @@ final class MuseAppModel: ObservableObject {
     }
 
     func bindServices() {
+        environment.isCallActive = { [weak self] in
+            self?.voiceCall.phase.isActive == true
+        }
         environment.shortcuts.waitForCallSpeechPause = { [weak self] ready in
             guard let self else { ready(); return }
             self.voiceCall.waitUntilSpeechPauses(completion: ready)
@@ -1054,14 +1057,17 @@ final class MuseAppModel: ObservableObject {
         ) { [weak self] _ in
             guard let self else { return }
             self.environment.runtime.resumeIfNeeded()
+            if self.voiceCall.phase.isActive {
+                if self.callIsInline, !self.isVoiceCallOpen {
+                    self.isVoiceCallOpen = true
+                }
+                return
+            }
             if self.runtimeState == .registered { self.syncServerHistory() }
             self.environment.chatCloud.synchronize()
             self.applyCloudHistory()
             self.startPeerSyncIfAllowed()
             self.syncTimerCardLifecycle()
-            if self.voiceCall.phase.isActive, self.callIsInline, !self.isVoiceCallOpen {
-                self.isVoiceCallOpen = true
-            }
             guard self.waitingForSettingsReturn else { return }
             self.waitingForSettingsReturn = false
             self.refreshPermissions()

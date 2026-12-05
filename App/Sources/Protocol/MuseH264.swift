@@ -294,6 +294,7 @@ final class MuseVideoRenderer {
     /// The picture's size from the stream's parameter sets, once known.
     var onSize: ((CGSize) -> Void)?
     private(set) var framesShown = 0
+    private var awaitingKeyframeAfterFlush = false
     private var format: CMVideoFormatDescription?
     private var sps: Data?
     private var pps: Data?
@@ -312,6 +313,7 @@ final class MuseVideoRenderer {
         sps = nil
         pps = nil
         framesShown = 0
+        awaitingKeyframeAfterFlush = false
         subject = nil
         keyframesLooked = 0
         keyframesSeen = 0
@@ -320,11 +322,24 @@ final class MuseVideoRenderer {
         decoderFormat = nil
     }
 
+    /// Clears stale queued video frames and resets presentation timing on foreground return
+    /// without wiping the last shown image. Drops P-frames until the requested keyframe arrives.
+    func flushAfterBackground() {
+        layer.flush()
+        layer.controlTimebase = nil
+        timebase = nil
+        awaitingKeyframeAfterFlush = true
+    }
+
     func enqueue(_ nals: [Data], rtpTimestamp: UInt32) {
         enqueue(MuseVideoPreparedUnit.prepare(nals: nals, rtpTimestamp: rtpTimestamp))
     }
 
     func enqueue(_ unit: MuseVideoPreparedUnit) {
+        if awaitingKeyframeAfterFlush {
+            guard unit.isKeyframe else { return }
+            awaitingKeyframeAfterFlush = false
+        }
         let time = presentationTime(unit.rtpTimestamp)
         if layer.status == .failed {
             layer.flush()
