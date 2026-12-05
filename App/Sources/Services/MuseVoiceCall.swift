@@ -15,6 +15,19 @@ enum MuseVoiceCallError: Error {
     case microphoneNotReady
 }
 
+enum MuseCallEndCause: String {
+    case userHangup = "user_hangup"
+    case callKitEnd = "callkit_end"
+    case mediaTimeout = "media_timeout"
+    case transportLost = "transport_lost"
+    case serverEnd = "server_end"
+    case idleTimeout = "idle_timeout"
+    case overallTimeout = "overall_timeout"
+    case readyTimeout = "ready_timeout"
+    case connectFailed = "connect_failed"
+    case audioFailed = "audio_failed"
+}
+
 enum MuseCallIdleTimeout: Int, CaseIterable, Identifiable {
     case seconds30 = 30
     case seconds45 = 45
@@ -75,6 +88,8 @@ final class MuseVoiceCall: ObservableObject {
     private var replyHeard = false
     /// True from Muse's server hearing the person start to speak until it hears them stop.
     @Published private(set) var isUserSpeaking = false
+    /// True while iOS temporarily interrupted the audio route (e.g. during another app's audio).
+    @Published private(set) var isAudioInterrupted = false
     /// False until Muse has greeted or answered: before that its server drops what it hears.
     @Published private(set) var isMuseReady = false
     /// Set for a few seconds when Muse's server dropped a sentence (hatch.voice.input_suppressed).
@@ -201,7 +216,7 @@ final class MuseVoiceCall: ObservableObject {
         coordinator.onEndRequested = { [weak self] in
             guard let self, self.phase.isActive else { return }
             self.trace("callkit=end_action")
-            self.end(PalL10n.text("Разговор завершён"))
+            self.end(PalL10n.text("Разговор завершён"), cause: .callKitEnd)
         }
         coordinator.onMuteChanged = { [weak self] muted in
             guard let self else { return }
@@ -226,6 +241,12 @@ final class MuseVoiceCall: ObservableObject {
     private var remoteHangUpFallback: DispatchWorkItem?
     private var gatePlayingUntil: TimeInterval = 0
     private var micBuffer = Data()
+    private var mediaOutQueue: [Data] = []
+    private let mediaPacerQueue = DispatchQueue(label: "MuseGadgetLegacy.mediaPacer", qos: .userInteractive)
+    private var mediaPacerTimer: DispatchSourceTimer?
+    private static let mediaPacketBytes48k = 1_920
+    private static let silenceMediaFrame48k = Data(count: mediaPacketBytes48k)
+    private static let maxBufferedMediaPackets = 10
     /// Append lines waiting to go out together. One socket message per 40 ms frame was more
     /// than an iPhone 6s could send, so its audio reached Muse later and later; five frames
     /// per message keeps up, for at most 200 ms of extra delay.
@@ -293,7 +314,7 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     func hangUp() {
-        end(PalL10n.text("Разговор завершён"))
+        end(PalL10n.text("Разговор завершён"), cause: .userHangup)
     }
 
     /// Invoked by `call.hangup` when the person asks Muse to hang up: lets any farewell sentence
@@ -305,7 +326,7 @@ final class MuseVoiceCall: ObservableObject {
         let fallback = DispatchWorkItem { [weak self] in
             guard let self, self.phase.isActive, self.stopRequested else { return }
             if self.phase != .speaking {
-                self.end(PalL10n.text("Muse завершил разговор"))
+                self.end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
             }
         }
         remoteHangUpFallback = fallback
@@ -392,7 +413,7 @@ final class MuseVoiceCall: ObservableObject {
         handlers.onStatus = { [weak self] status in
             guard !(200..<300).contains(status) else { return }
             DispatchQueue.main.async {
-                self?.end(PalL10n.format("voice.call_refused_format", status), notify: false)
+                self?.end(PalL10n.format("voice.call_refused_format", status), cause: .connectFailed, notify: false)
             }
         }
         handlers.onData = { [weak self] data in
@@ -403,8 +424,10 @@ final class MuseVoiceCall: ObservableObject {
         handlers.onClose = { [weak self] error in
             DispatchQueue.main.async {
                 guard let self, self.phase.isActive else { return }
-                self.end(error == nil ? PalL10n.text("Muse завершил разговор")
-                                      : PalL10n.text("Связь с Muse прервалась"))
+                self.end(
+                    error == nil ? PalL10n.text("Muse завершил разговор") : PalL10n.text("Связь с Muse прервалась"),
+                    cause: error == nil ? .serverEnd : .transportLost
+                )
             }
         }
         connectAttemptsUntil = Date().addingTimeInterval(Self.connectWait)
@@ -420,7 +443,7 @@ final class MuseVoiceCall: ObservableObject {
                 if Date() < self.connectAttemptsUntil {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.connectMedia() }
                 } else {
-                    self.end(PalL10n.text("Muse сейчас не подключён"), notify: false)
+                    self.end(PalL10n.text("Muse сейчас не подключён"), cause: .connectFailed, notify: false)
                 }
                 return
             }
@@ -428,7 +451,7 @@ final class MuseVoiceCall: ObservableObject {
             guard let host = endpoint?["host"] as? String, !host.isEmpty,
                   let port = endpoint?["port"] as? Int, (1...65_535).contains(port),
                   let vip = endpoint?["vip_type"] as? String, let code = MuseCallJoinOffer.endpointTypes[vip] else {
-                self.end(PalL10n.format("voice.call_refused_format", reply.status), notify: false)
+                self.end(PalL10n.format("voice.call_refused_format", reply.status), cause: .connectFailed, notify: false)
                 return
             }
             self.join(host: host, port: port, vipCode: code, cosmos: (endpoint?["enable_media_to_cosmos"] as? Bool) ?? false)
@@ -458,7 +481,7 @@ final class MuseVoiceCall: ObservableObject {
                   let encoded = joined["payload_b64"] as? String, let payload = Data(base64Encoded: encoded),
                   let answer = try? MuseCallJoinAnswer.parse(payload) else {
                 let status = (try? response.get().status) ?? 0
-                self.end(PalL10n.format("voice.call_refused_format", status))
+                self.end(PalL10n.format("voice.call_refused_format", status), cause: .connectFailed)
                 return
             }
             let media: MuseMediaSession
@@ -467,7 +490,7 @@ final class MuseVoiceCall: ObservableObject {
             } catch {
                 // Opus comes from AudioToolbox; an iOS without it cannot make this call.
                 self.trace("media_unavailable=\(MuseDiagnostics.label(error))")
-                self.end(PalL10n.text("Не удалось включить микрофон и динамик"))
+                self.end(PalL10n.text("Не удалось включить микрофон и динамик"), cause: .audioFailed)
                 return
             }
             self.media = media
@@ -486,13 +509,13 @@ final class MuseVoiceCall: ObservableObject {
                 self?.trace("video_size=\(Int(size.width))x\(Int(size.height))")
             }
             media.onLost = { [weak self] in
-                DispatchQueue.main.async { self?.end(PalL10n.text("Связь с Muse прервалась")) }
+                DispatchQueue.main.async { self?.end(PalL10n.text("Связь с Muse прервалась"), cause: .transportLost) }
             }
             self.trace("ice")
             media.connect(timeout: 10) { [weak self] transport in
                 guard let self, self.phase == .connecting else { return }
                 guard let transport else {
-                    self.end(PalL10n.text("Связь с Muse прервалась"))
+                    self.end(PalL10n.text("Связь с Muse прервалась"), cause: .connectFailed)
                     return
                 }
                 self.trace("media=\(transport)")
@@ -500,6 +523,7 @@ final class MuseVoiceCall: ObservableObject {
                     self.gateMedia = media
                     self.gateReady = true
                 }
+                self.startMediaPacer()
                 media.requestKeyframe()
                 // Ready once the greeting is heard (or after the usual fallback), as in voice calls.
                 self.isMuseReady = !Self.greets
@@ -526,7 +550,7 @@ final class MuseVoiceCall: ObservableObject {
                 if Date() < self.connectAttemptsUntil, self.phase == .connecting {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.openCallStream(admission: admission, handlers: handlers) }
                 } else {
-                    self.end(PalL10n.text("Muse сейчас не подключён"), notify: false)
+                    self.end(PalL10n.text("Muse сейчас не подключён"), cause: .connectFailed, notify: false)
                 }
                 return
             }
@@ -537,8 +561,10 @@ final class MuseVoiceCall: ObservableObject {
         }
     }
 
-    private func end(_ reason: String, notify: Bool = true) {
+    private func end(_ reason: String, cause: MuseCallEndCause, notify: Bool = true) {
         guard phase.isActive else { return }
+        trace("end_cause=\(cause.rawValue)")
+        stopMediaPacer()
         remoteHangUpFallback?.cancel()
         remoteHangUpFallback = nil
         timer?.invalidate()
@@ -548,6 +574,7 @@ final class MuseVoiceCall: ObservableObject {
             gateStream = nil
             gateMedia = nil
             gateReady = false
+            mediaOutQueue.removeAll()
             return stream
         }
         if let media {
@@ -576,6 +603,7 @@ final class MuseVoiceCall: ObservableObject {
         replyAudioOpen = false
         replyHeard = false
         isUserSpeaking = false
+        isAudioInterrupted = false
         isMuseReady = false
         missedSentence = false
         trace("ended[\(reason)]")
@@ -605,8 +633,7 @@ final class MuseVoiceCall: ObservableObject {
         let talking = audibleUnplayed > 0 || clock - lastAudiblePlayed < Self.talkingHold
         if let media, phase.isActive, phase != .connecting {
             if now.timeIntervalSince(media.lastMedia) > Self.mediaTimeout {
-                trace("end_reason=media_timeout")
-                end(PalL10n.text("Связь с Muse прервалась"))
+                end(PalL10n.text("Связь с Muse прервалась"), cause: .mediaTimeout)
                 return
             }
             let spoke = withGate { lastMicSpeech }
@@ -631,14 +658,14 @@ final class MuseVoiceCall: ObservableObject {
             quietIn = 0
         }
         if phase == .connecting, now.timeIntervalSince(startedAt) > Self.readyTimeout {
-            end(PalL10n.text("Muse не ответил на звонок"))
+            end(PalL10n.text("Muse не ответил на звонок"), cause: .readyTimeout)
         } else if now.timeIntervalSince(startedAt) > Self.maxDuration {
-            end(PalL10n.text("Разговор завершён по времени"))
+            end(PalL10n.text("Разговор завершён по времени"), cause: .overallTimeout)
         } else if phase == .listening, now.timeIntervalSince(lastActivity) > Self.idleTimeout {
-            end(PalL10n.format("call.idle_ended_format", Self.idleTimeoutOption.localizedTitle))
+            end(PalL10n.format("call.idle_ended_format", Self.idleTimeoutOption.localizedTitle), cause: .idleTimeout)
         } else if phase == .speaking, uptime() > withGate({ gatePlayingUntil }) {
             if stopRequested {
-                end(PalL10n.text("Muse завершил разговор"))
+                end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
             } else {
                 phase = .listening
             }
@@ -693,7 +720,7 @@ final class MuseVoiceCall: ObservableObject {
         case "error":
             let code = (event["error"] as? [String: Any])?["code"] as? String
             if phase == .connecting || code == "session_dead" {
-                end(PalL10n.text("Muse не смог начать разговор"))
+                end(PalL10n.text("Muse не смог начать разговор"), cause: .connectFailed)
             }
         case "input_audio_buffer.speech_started":
             isUserSpeaking = true
@@ -728,7 +755,7 @@ final class MuseVoiceCall: ObservableObject {
             if item?["type"] as? String == "session_control",
                (item?["name"] as? String)?.lowercased() == "stop" {
                 stopRequested = true
-                if phase != .speaking { end(PalL10n.text("Muse завершил разговор")) }
+                if phase != .speaking { end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd) }
             }
         default:
             if let pcm = MuseVoiceEvents.audio(from: event) { play(pcm) }
@@ -748,6 +775,7 @@ final class MuseVoiceCall: ObservableObject {
     private func handleCallKitAudioActivated() {
         guard usingCallKit else { return }
         callKitAudioActivated = true
+        isAudioInterrupted = false
         trace("callkit=audio_activated")
         guard phase.isActive else { return }
         startAudioEngineFromCallKit()
@@ -756,7 +784,12 @@ final class MuseVoiceCall: ObservableObject {
     private func handleCallKitAudioDeactivated() {
         guard usingCallKit else { return }
         callKitAudioActivated = false
+        isAudioInterrupted = true
         trace("callkit=audio_deactivated")
+        withGate {
+            micBuffer.removeAll()
+            mediaOutQueue.removeAll()
+        }
         guard engineRunning else { return }
         engine.inputNode.removeTap(onBus: 0)
         player.stop()
@@ -782,6 +815,7 @@ final class MuseVoiceCall: ObservableObject {
         if activateSession {
             try session.setActive(true)
         }
+        isAudioInterrupted = false
         routeToSpeakerIfBuiltIn()
         if routeObserver == nil {
             routeObserver = NotificationCenter.default.addObserver(
@@ -816,7 +850,8 @@ final class MuseVoiceCall: ObservableObject {
         }
         // Opening another audio app (notably Shortcuts) can temporarily interrupt this session.
         // Keep the call alive and restore the engine when iOS gives the audio route back instead
-        // of treating the interruption as a completed call.
+        // of treating the interruption as a completed call. When CallKit owns the session, only
+        // `provider(_:didActivate:)` activates and resumes the audio engine.
         if interruptionObserver == nil {
             interruptionObserver = NotificationCenter.default.addObserver(
                 forName: AVAudioSession.interruptionNotification, object: session, queue: .main
@@ -827,13 +862,21 @@ final class MuseVoiceCall: ObservableObject {
                       let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
                 switch type {
                 case .began:
+                    self.isAudioInterrupted = true
                     self.trace("audio_interruption=began")
+                    if !self.usingCallKit {
+                        self.withGate {
+                            self.micBuffer.removeAll()
+                            self.mediaOutQueue.removeAll()
+                        }
+                    }
                 case .ended:
                     let options = AVAudioSession.InterruptionOptions(rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
                     self.trace("audio_interruption=ended_resume_\(options.contains(.shouldResume))")
                     guard self.phase.isActive else { return }
+                    guard !self.usingCallKit else { return }
                     do {
-                        if !self.usingCallKit { try session.setActive(true) }
+                        try session.setActive(true)
                         if self.engineRunning {
                             self.restartEngine(reason: "interruption")
                         } else {
@@ -1026,13 +1069,17 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     /// The video-call path, as the SDK's video_call.py: 20 ms Opus frames at 48 kHz, and while
-    /// Muse's voice plays (or the mic is muted) silence instead of the microphone, so the stream
-    /// keeps its timing.
+    /// Muse's voice plays (or the mic is muted / interrupted) an independent 20 ms pacer sends
+    /// digital silence so the SRTP stream stays alive without relying on mic callbacks.
     private func captureForMedia(_ pcm: Data, media: MuseMediaSession) {
         var frames: [Data] = []
         var shouldBargeIn = false
         withGate {
-            guard gateReady else { micBuffer.removeAll(); return }
+            guard gateReady else {
+                micBuffer.removeAll()
+                mediaOutQueue.removeAll()
+                return
+            }
             let now = uptime()
             let museSpeaking = now < gatePlayingUntil
             let open = !gateMuted && (gateFullDuplex || !museSpeaking)
@@ -1062,11 +1109,46 @@ final class MuseVoiceCall: ObservableObject {
         if shouldBargeIn {
             DispatchQueue.main.async { [weak self] in self?.interrupt() }
         }
+        guard !frames.isEmpty else { return }
+        var packets: [Data] = []
+        packets.reserveCapacity(frames.count * 2)
         for frame in frames {
             let wide = MuseVoiceCall.upsample24to48(frame)
-            media.sendAudio(wide.prefix(1_920))
-            media.sendAudio(wide.suffix(from: wide.startIndex + 1_920))
+            packets.append(wide.prefix(Self.mediaPacketBytes48k))
+            packets.append(wide.suffix(from: wide.startIndex + Self.mediaPacketBytes48k))
         }
+        withGate {
+            mediaOutQueue.append(contentsOf: packets)
+            if mediaOutQueue.count > Self.maxBufferedMediaPackets {
+                mediaOutQueue.removeFirst(mediaOutQueue.count - Self.maxBufferedMediaPackets)
+            }
+        }
+    }
+
+    private func startMediaPacer() {
+        stopMediaPacer()
+        let timer = DispatchSource.makeTimerSource(queue: mediaPacerQueue)
+        timer.schedule(deadline: .now() + .milliseconds(20), repeating: .milliseconds(20), leeway: .milliseconds(2))
+        timer.setEventHandler { [weak self] in
+            self?.tickMediaPacer()
+        }
+        mediaPacerTimer = timer
+        timer.resume()
+    }
+
+    private func stopMediaPacer() {
+        mediaPacerTimer?.cancel()
+        mediaPacerTimer = nil
+    }
+
+    private func tickMediaPacer() {
+        let step: (media: MuseMediaSession, packet: Data)? = withGate {
+            guard gateReady, let media = gateMedia else { return nil }
+            let packet = mediaOutQueue.isEmpty ? Self.silenceMediaFrame48k : mediaOutQueue.removeFirst()
+            return (media, packet)
+        }
+        guard let step else { return }
+        step.media.sendAudio(step.packet)
     }
 
     private func show(_ unit: MuseVideoPreparedUnit) {

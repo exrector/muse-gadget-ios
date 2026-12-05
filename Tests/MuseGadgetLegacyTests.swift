@@ -2392,6 +2392,19 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertFalse(deactivated)
     }
 
+    func testCallEndCausesHaveDistinctDiagnosticNames() {
+        let causes: [MuseCallEndCause] = [
+            .userHangup, .callKitEnd, .mediaTimeout, .transportLost, .serverEnd,
+            .idleTimeout, .overallTimeout, .readyTimeout, .connectFailed, .audioFailed
+        ]
+        XCTAssertEqual(Set(causes.map(\.rawValue)).count, causes.count)
+        XCTAssertEqual(MuseCallEndCause.userHangup.rawValue, "user_hangup")
+        XCTAssertEqual(MuseCallEndCause.callKitEnd.rawValue, "callkit_end")
+        XCTAssertEqual(MuseCallEndCause.mediaTimeout.rawValue, "media_timeout")
+        XCTAssertEqual(MuseCallEndCause.transportLost.rawValue, "transport_lost")
+        XCTAssertEqual(MuseCallEndCause.serverEnd.rawValue, "server_end")
+    }
+
     private func acknowledgedTimeline() -> MuseChatTimeline {
         let timeline = MuseChatTimeline()
         timeline.expectRequest()

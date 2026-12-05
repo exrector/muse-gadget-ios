@@ -1049,6 +1049,9 @@ final class MuseAppModel: ObservableObject {
             self.applyCloudHistory()
             self.startPeerSyncIfAllowed()
             self.syncTimerCardLifecycle()
+            if self.voiceCall.phase.isActive, self.callIsInline, !self.isVoiceCallOpen {
+                self.isVoiceCallOpen = true
+            }
             guard self.waitingForSettingsReturn else { return }
             self.waitingForSettingsReturn = false
             self.refreshPermissions()
@@ -1939,7 +1942,7 @@ final class MuseAppModel: ObservableObject {
         if case .ended = phase, isVoiceCallOpen {
             let work = DispatchWorkItem { [weak self] in
                 guard let self, self.isVoiceCallOpen, !self.voiceCall.phase.isActive else { return }
-                self.closeVoiceCall()
+                self.dismissCallUI()
             }
             callAutoDismissWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
@@ -2031,9 +2034,18 @@ final class MuseAppModel: ObservableObject {
     }
 
     func openVoiceCall() {
+        // Re-present the call UI if a call is already active (e.g. after dismissing the sheet),
+        // keeping the single active MuseVoiceCall and callID intact.
+        if voiceCall.phase.isActive {
+            callAutoDismissWork?.cancel()
+            callAutoDismissWork = nil
+            isVoiceCallOpen = true
+            UIApplication.shared.isIdleTimerDisabled = true
+            return
+        }
         // The call still waits up to 15 s for Muse if the connection drops just before a tap.
         // Allow re-opening directly over an already ended call card so "Hey Muse" works hands-free.
-        guard isCallReady, !isRecordingVoice, !voiceCall.phase.isActive else { return }
+        guard isCallReady, !isRecordingVoice else { return }
         callAutoDismissWork?.cancel()
         callAutoDismissWork = nil
         isVoiceCallOpen = true
@@ -2069,20 +2081,29 @@ final class MuseAppModel: ObservableObject {
         sendChat(PalL10n.format("avatar.call_request_format", environment.identity.displayName))
     }
 
-    /// Closes the call explicitly (button press or interactive swipe-down of the call sheet).
-    func closeVoiceCall() {
-        environment.diagnostics.record("call", detail: "ui_close")
+    /// Hides the call UI without touching the underlying MuseVoiceCall media session.
+    func dismissCallUI() {
         callAutoDismissWork?.cancel()
         callAutoDismissWork = nil
+        if isVoiceCallOpen {
+            environment.diagnostics.record("call", detail: "ui_dismiss")
+        }
         isVoiceCallOpen = false
-        voiceCall.hangUp()
         applyIdleTimerPolicy()
-        // Muse keeps the call in the main conversation; show it here too.
         syncServerHistory()
     }
 
-    /// Runs when the modal sheet goes away (including layout switches to inline iPad mode).
-    /// Must never hang up by itself: explicit closes go through `closeVoiceCall()`.
+    /// Explicitly ends the active call from a direct user hang-up action, then hides the UI.
+    func endCall() {
+        if voiceCall.phase.isActive {
+            environment.diagnostics.record("call", detail: "user_hangup")
+            voiceCall.hangUp()
+        }
+        dismissCallUI()
+    }
+
+    /// Runs when the modal sheet finishes dismissing (including layout switches or swipe-down).
+    /// Must never call `hangUp()`: UI dismissal is decoupled from the call lifecycle.
     func voiceCallDismissed() {
         applyIdleTimerPolicy()
         syncServerHistory()
@@ -2216,9 +2237,14 @@ struct MuseAppView: View {
             Text(PalL10n.text("Приложение может отправлять разработчику анонимную статистику использования: этапы настройки и подключения, используемые функции, результаты команд, ошибки, модель устройства, версию iOS и приложения, а также отчёты о сбоях. Текст чата, токены, имя гаджета, файлы, фото и аудио никогда не отправляются. Это можно выключить в настройках."))
         }
         // A sheet: a centred card on iPad, nearly the whole screen on an iPhone.
+        // Dismissing the sheet only hides the UI (`dismissCallUI`) and never hangs up the call.
         .sheet(isPresented: Binding(
             get: { model.isVoiceCallOpen && !model.callIsInline },
-            set: { if !$0 { model.closeVoiceCall() } }
+            set: { presented in
+                if !presented, !model.callIsInline {
+                    model.dismissCallUI()
+                }
+            }
         ), onDismiss: model.voiceCallDismissed) {
             MuseVoiceCallView(model: model, call: model.voiceCall)
         }
@@ -3693,7 +3719,7 @@ private struct MuseAvatarSidePanel: View {
             // A call shows in the avatar's square, over the avatar, which keeps running underneath.
             MuseAvatarFace(model: model, markSize: 120)
                 .overlay {
-                    if model.isVoiceCallOpen {
+                    if model.isVoiceCallOpen || model.voiceCall.phase.isActive {
                         MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
                     }
                 }
@@ -3737,7 +3763,7 @@ private struct MuseAvatarTopBand: View {
         HStack(alignment: .top, spacing: 16) {
             MuseAvatarFace(model: model, markSize: 72)
                 .overlay {
-                    if model.isVoiceCallOpen {
+                    if model.isVoiceCallOpen || model.voiceCall.phase.isActive {
                         MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
                     }
                 }
@@ -4414,10 +4440,10 @@ private struct MuseVoiceCallView: View {
                 // Always in place, so the buttons never shift; it works only while Muse speaks.
                 roundButton("hand.raised.fill", label: "Перебить", color: MuseTheme.elevated,
                             enabled: call.phase == .speaking) { call.interrupt() }
-                roundButton("phone.down.fill", label: "Завершить разговор", color: .red) { model.closeVoiceCall() }
+                roundButton("phone.down.fill", label: "Завершить разговор", color: .red) { model.endCall() }
             } else {
                 roundButton("phone.fill", label: "Позвонить снова", color: MuseTheme.accent) { model.startCallInOpenChat() }
-                roundButton("xmark", label: "Закрыть", color: MuseTheme.elevated) { model.closeVoiceCall() }
+                roundButton("xmark", label: "Закрыть", color: MuseTheme.elevated) { model.dismissCallUI() }
             }
         }
     }
