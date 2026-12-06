@@ -1,6 +1,8 @@
 import Foundation
 
 enum MuseChatUpdate: Equatable {
+    /// A user message emitted live by the server in this chat (e.g. voice/video call speech or another device).
+    case userMessage(messageID: String, text: String)
     case reply(messageID: String, text: String, done: Bool)
     /// A reply to a request the gadget stopped waiting for. It never ends the current turn.
     case lateReply(messageID: String, text: String, done: Bool)
@@ -45,6 +47,10 @@ final class MuseChatTimeline {
     private static let terminalStatuses: Set<String> = ["completed", "failed", "errored", "cancelled", "canceled"]
 
     private var userIDs: Set<String> = []
+    private var acknowledgedUserIDs: Set<String> = []
+    private var seenUserMessages: [String: String] = [:]
+    private var seenUserMessageOrder: [String] = []
+    private var activeSessionID: String?
     private var sessionID: String?
     private var replies: [String: Reply] = [:]
     private var replyOrder: [String] = []
@@ -60,7 +66,15 @@ final class MuseChatTimeline {
     private var turnMessages: Set<String> = []
     private var lateEventNotes = 0
     /// The chat the current or late request belongs to.
-    var currentSessionID: String? { sessionID }
+    var currentSessionID: String? { activeSessionID ?? sessionID }
+
+    /// Binds the timeline to the currently open chat session so live server-pushed turns
+    /// (video/voice calls, proactive greetings, or other devices in the same chat) stream
+    /// directly without waiting for a local `/chat/stream` request.
+    func setActiveSession(_ id: String?) {
+        activeSessionID = id
+        sessionID = id
+    }
     /// Content-free notes for the diagnostics log: why a late request was forgotten or a row skipped.
     var onNote: ((String) -> Void)?
     /// True while Muse's latest status for the current request says it is working on it.
@@ -137,7 +151,10 @@ final class MuseChatTimeline {
         userIDs.removeAll()
         turnMessages.removeAll()
         for key in ["message_id", "reply_to_message_id"] {
-            if let value = result[key] as? String, !value.isEmpty { userIDs.insert(value) }
+            if let value = result[key] as? String, !value.isEmpty {
+                userIDs.insert(value)
+                acknowledgedUserIDs.insert(value)
+            }
         }
         if let session = result["session_id"] as? String, !session.isEmpty { sessionID = session }
         holding = false
@@ -159,7 +176,8 @@ final class MuseChatTimeline {
             let chat = eventSession == nil ? "none" : (eventSession == sessionID ? "same" : "other")
             onNote?("ev:\(name.prefix(40)):p=\(whom):s=\(chat)")
         }
-        if let eventSession, !eventSession.isEmpty, let sessionID, eventSession != sessionID { return [] }
+        let targetSession = activeSessionID ?? sessionID
+        if let eventSession, !eventSession.isEmpty, let targetSession, eventSession != targetSession { return [] }
         if holding {
             if pending.count < Self.maxPendingEvents { pending.append(event) }
             return []
@@ -169,20 +187,54 @@ final class MuseChatTimeline {
         if name == "widget.state_updated" {
             return widgetStateUpdated(payload)
         }
+        if name == "message.user" {
+            return userMessage(event: event, payload: payload, eventSession: eventSession)
+        }
+        let inActiveSession = activeSessionID != nil && eventSession == activeSessionID
         let finishedMessage = (name == "message.assistant" && payload["display_text_ready"] as? Bool != false)
             && payload["role"] as? String != "user"
         // Nothing to bind to: the message came from elsewhere, so the app reads the chat's history.
-        guard !userIDs.isEmpty || late != nil else { return finishedMessage ? [.otherMessage] : [] }
+        guard !userIDs.isEmpty || late != nil || inActiveSession else { return finishedMessage ? [.otherMessage] : [] }
         switch name {
         case "agent.status", "task.status":
-            return status(name: name, payload: payload)
+            return status(name: name, payload: payload, inActiveSession: inActiveSession)
         case "delta.message_start", "delta.text_append", "delta.message_done", "message.assistant":
-            return message(name: name, event: event, payload: payload)
+            return message(name: name, event: event, payload: payload, inActiveSession: inActiveSession)
         case "delta.presentation":
-            return presentation(event: event, payload: payload)
+            return presentation(event: event, payload: payload, inActiveSession: inActiveSession)
         default:
             return []
         }
+    }
+
+    private func userMessage(event: [String: Any], payload: [String: Any], eventSession: String?) -> [MuseChatUpdate] {
+        guard let messageID = Self.nonEmpty(payload["message_id"])
+                ?? Self.nonEmpty(event["message_id"])
+                ?? Self.nonEmpty(payload["id"]) else { return [] }
+        let rawText = Self.nonEmpty(payload["display_text"])
+            ?? Self.nonEmpty(payload["text"])
+            ?? Self.nonEmpty(payload["content"])
+        guard let rawText else { return [] }
+        let clean = Self.stripControls(rawText).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return [] }
+        let text = clean.utf8.count > Self.maxTextBytes
+            ? String(decoding: clean.utf8.prefix(Self.maxTextBytes), as: UTF8.self)
+            : clean
+        if sessionID == nil, let eventSession, !eventSession.isEmpty {
+            sessionID = eventSession
+        }
+        userIDs.insert(messageID)
+        // Echo of a text message this gadget just sent via `/chat/stream` is already in the chat.
+        if acknowledgedUserIDs.contains(messageID) { return [] }
+        if seenUserMessages[messageID] == text { return [] }
+        if seenUserMessages[messageID] == nil {
+            seenUserMessageOrder.append(messageID)
+            while seenUserMessageOrder.count > Self.maxTrackedMessages {
+                seenUserMessages.removeValue(forKey: seenUserMessageOrder.removeFirst())
+            }
+        }
+        seenUserMessages[messageID] = text
+        return [.userMessage(messageID: messageID, text: text)]
     }
 
     private func isLate(_ id: String?) -> Bool {
@@ -193,13 +245,19 @@ final class MuseChatTimeline {
     /// `delta.presentation` is not documented. As seen by other gadgets (muse-gadget-sdk#186) it
     /// describes audio, video or images by a path the gadget may not read, or carries a form as
     /// HTML, with `fallback_text`. Only that text and the kind of media are shown.
-    private func presentation(event: [String: Any], payload: [String: Any]) -> [MuseChatUpdate] {
+    private func presentation(event: [String: Any], payload: [String: Any], inActiveSession: Bool) -> [MuseChatUpdate] {
         let data = payload["data"] as? [String: Any] ?? [:]
         let parent = Self.parent(of: payload) ?? Self.parent(of: data)
         let messageID = Self.nonEmpty(payload["message_id"]) ?? Self.nonEmpty(event["message_id"])
         let late = isLate(parent) || isLate(messageID)
-        let current = parent.map { userIDs.contains($0) || (replies[$0].map { !$0.late } ?? false) }
-            ?? (messageID.map { replies[$0].map { !$0.late } ?? false } ?? !userIDs.isEmpty)
+        let current: Bool
+        if let parent {
+            current = userIDs.contains(parent) || (replies[parent].map { !$0.late } ?? false)
+        } else if let messageID, let reply = replies[messageID] {
+            current = !reply.late
+        } else {
+            current = !userIDs.isEmpty || inActiveSession
+        }
         guard late || current else { return [] }
         let kinds = [("audio", "audio"), ("videos", "video"), ("video", "video"), ("images", "image"),
                      ("image", "image"), ("html", "form")]
@@ -209,13 +267,16 @@ final class MuseChatTimeline {
             (data["fallback_text"] as? String) ?? (payload["fallback_text"] as? String) ?? ""
         ).trimmingCharacters(in: .whitespacesAndNewlines)
         let key = (Self.nonEmpty(payload["id"]) ?? messageID ?? parent ?? "") + "#" + kind
-        guard presented.insert(key).inserted else { return [] }
-        if presented.count > Self.maxTrackedMessages { presented.removeAll() }
         let text = String(decoding: fallback.utf8.prefix(4096), as: UTF8.self)
         let imageLinks = Self.extractImageMarkdown(from: data) + Self.extractImageMarkdown(from: payload)
         var uniqueLinks: [String] = []
         var seenLinks = Set<String>()
         for link in imageLinks where seenLinks.insert(link).inserted { uniqueLinks.append(link) }
+        // Ignore empty internal HTML presentations (such as call start/end cards) that have no
+        // fallback text and no media/file links.
+        if kind == "form", uniqueLinks.isEmpty, text.isEmpty { return [] }
+        guard presented.insert(key).inserted else { return [] }
+        if presented.count > Self.maxTrackedMessages { presented.removeAll() }
         var bodyParts: [String] = []
         if uniqueLinks.isEmpty {
             bodyParts.append(Self.mediaMarker(kind))
@@ -289,7 +350,7 @@ final class MuseChatTimeline {
         }
     }
 
-    private func status(name: String, payload: [String: Any]) -> [MuseChatUpdate] {
+    private func status(name: String, payload: [String: Any], inActiveSession: Bool) -> [MuseChatUpdate] {
         let parent = Self.parent(of: payload)
         // As the ESP32's pending_event: with no turn of its own, a status that names the late
         // request or names no request at all says whether Muse is still working on it.
@@ -298,7 +359,7 @@ final class MuseChatTimeline {
             late?.lastStatus = now()
             return []
         }
-        guard !userIDs.isEmpty else { return [] }
+        guard !userIDs.isEmpty || inActiveSession else { return [] }
         let linked = parent.map { userIDs.contains($0) || replies[$0] != nil } ?? false
         if parent != nil, !linked { return [] }
         if name == "task.status", let status = payload["status"] as? String,
@@ -307,7 +368,7 @@ final class MuseChatTimeline {
             return [.finished]
         }
         if linked || parent == nil { isMuseWorking = Self.isBusy(name: name, payload: payload) }
-        if name == "agent.status", linked {
+        if name == "agent.status", linked || (inActiveSession && parent == nil) {
             let code = payload["activity_code"] as? String
             let isIdle = code == nil || code == "" || code == "online" || code == "idle"
             return [.activity(isIdle ? nil : Self.stripControls(payload["activity_text"] as? String ?? ""))]
@@ -324,7 +385,7 @@ final class MuseChatTimeline {
         return !(code == nil || code == "" || code == "online" || code == "idle")
     }
 
-    private func message(name: String, event: [String: Any], payload: [String: Any]) -> [MuseChatUpdate] {
+    private func message(name: String, event: [String: Any], payload: [String: Any], inActiveSession: Bool) -> [MuseChatUpdate] {
         guard let messageID = Self.nonEmpty(payload["message_id"])
                 ?? Self.nonEmpty(event["message_id"])
                 ?? Self.nonEmpty(payload["id"]),
@@ -333,7 +394,7 @@ final class MuseChatTimeline {
         if replies[messageID]?.late == true || (replies[messageID] == nil && isLate(parent)) {
             return lateMessage(name: name, messageID: messageID, payload: payload)
         }
-        guard !userIDs.isEmpty else {
+        guard !userIDs.isEmpty || inActiveSession else {
             if late != nil, name == "message.assistant" {
                 onNote?(parent == nil ? "late_skip:no_parent" : "late_skip:other_parent")
                 return [.otherMessage]
@@ -341,7 +402,7 @@ final class MuseChatTimeline {
             return []
         }
         var reply = replies[messageID]
-        if let parent, !userIDs.contains(parent), replies[parent] == nil {
+        if let parent, parent != messageID, !userIDs.contains(parent), replies[parent] == nil {
             if reply == nil { ignore(messageID) }
             return name == "message.assistant" ? [.otherMessage] : []
         }
