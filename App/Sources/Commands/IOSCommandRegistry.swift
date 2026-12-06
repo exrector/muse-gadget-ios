@@ -572,7 +572,7 @@ final class IOSCommandRegistry {
 
         registry.register(CommandDefinition(
             name: "call.hangup",
-            summary: "End the active live voice or video call on this gadget when the owner asks to hang up or end the call.",
+            summary: "End the active live voice or video call on this gadget immediately when the owner asks to hang up or end the call. Do not speak a second farewell after calling this tool; the gadget closes the call right away.",
             parameters: [:]
         )) { arguments, completion in
             guard arguments.isEmpty else {

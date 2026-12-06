@@ -348,21 +348,21 @@ final class MuseVoiceCall: ObservableObject {
         end(PalL10n.text("Разговор завершён"), cause: .userHangup)
     }
 
-    /// Invoked by `call.hangup` when the person asks Muse to hang up: lets Muse finish its
-    /// tool-call turn and farewell sentence before sending `/voice/end-call`, avoiding
-    /// "I'm sorry, I couldn't complete that one." in chat.
+    /// Invoked by `call.hangup` when the person asks Muse to hang up: lets the command reply
+    /// reach Muse and any in-flight farewell finish, then closes the call promptly so Muse does
+    /// not generate a duplicate second farewell.
     func requestRemoteHangUp() -> Bool {
-        guard phase.isActive else { return false }
+        guard phase.isActive else { return stopRequested }
+        if stopRequested { return true }
         stopRequested = true
         remoteHangUpFallback?.cancel()
+        let delay: TimeInterval = (phase == .speaking) ? 12.0 : 0.6
         let fallback = DispatchWorkItem { [weak self] in
             guard let self, self.phase.isActive, self.stopRequested else { return }
-            if self.phase != .speaking {
-                self.end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
-            }
+            self.end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
         }
         remoteHangUpFallback = fallback
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20.0, execute: fallback)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: fallback)
         return true
     }
 
@@ -759,8 +759,8 @@ final class MuseVoiceCall: ObservableObject {
             end(PalL10n.format("call.idle_ended_format", Self.idleTimeoutOption.localizedTitle), cause: .idleTimeout)
         } else if phase == .speaking, uptime() > withGate({ gatePlayingUntil }) {
             if stopRequested {
-                // Give Muse's backend a brief beat to finish the hangup turn cleanly before
-                // closing media and posting `/voice/end-call`.
+                // Brief beat after farewell finishes so the tool reply settles, then end promptly
+                // before the backend can start a second farewell turn.
                 withGate { gatePhaseSpeaking = false }
                 phase = .listening
                 remoteHangUpFallback?.cancel()
@@ -769,7 +769,7 @@ final class MuseVoiceCall: ObservableObject {
                     self.end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
                 }
                 remoteHangUpFallback = settleWork
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: settleWork)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: settleWork)
             } else {
                 withGate { gatePhaseSpeaking = false }
                 phase = .listening
