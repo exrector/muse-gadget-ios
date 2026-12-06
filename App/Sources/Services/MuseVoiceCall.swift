@@ -195,6 +195,8 @@ final class MuseVoiceCall: ObservableObject {
     private var lastActivity = Date()
     private static let talkingHold: TimeInterval = 0.6
     private var stopRequested = false
+    private var remoteHangUpTurnSettled = false
+    var isAwaitingRemoteHangUp: Bool { stopRequested && phase.isActive }
     private var timer: Timer?
     private var engineRunning = false
     private var routeObserver: NSObjectProtocol?
@@ -344,22 +346,37 @@ final class MuseVoiceCall: ObservableObject {
         end(PalL10n.text("Разговор завершён"), cause: .userHangup)
     }
 
-    /// Invoked by `call.hangup` when the person asks Muse to hang up: lets the command reply
-    /// reach Muse and any in-flight farewell finish, then closes the call promptly so Muse does
-    /// not generate a duplicate second farewell.
+    /// Invoked by `call.hangup` when the person asks Muse to hang up: waits for the server's
+    /// actual turn-completion event (`delta.message_done` / `agent.status(idle)` / `response.done`
+    /// / `RTCP BYE`) before posting `/voice/end-call`, so Muse never aborts its own turn with
+    /// "I'm sorry, I couldn't complete that one."
     func requestRemoteHangUp() -> Bool {
         guard phase.isActive else { return stopRequested }
         if stopRequested { return true }
         stopRequested = true
+        remoteHangUpTurnSettled = false
+        // Mute outgoing mic while waiting for the server turn to finish so room noise cannot
+        // start a new turn.
+        withGate { gateMuted = true }
         remoteHangUpFallback?.cancel()
-        let delay: TimeInterval = (phase == .speaking) ? 12.0 : 0.6
         let fallback = DispatchWorkItem { [weak self] in
             guard let self, self.phase.isActive, self.stopRequested else { return }
             self.end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
         }
         remoteHangUpFallback = fallback
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: fallback)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15.0, execute: fallback)
         return true
+    }
+
+    /// Called when `/chat/subscribe` or `/voice/realtime` reports the server finished its hangup
+    /// turn (`delta.message_done`, `message.assistant`, `agent.status(idle)`, `task.status(done)`,
+    /// `response.done`, or `hatch.voice.turn_settled`).
+    func notifyServerTurnSettled() {
+        guard phase.isActive, stopRequested else { return }
+        remoteHangUpTurnSettled = true
+        if phase != .speaking {
+            end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
+        }
     }
 
     /// Suspends microphone capture while another app (such as Shortcuts) is open so switch clicks
@@ -408,6 +425,7 @@ final class MuseVoiceCall: ObservableObject {
         startedAt = Date()
         lastActivity = Date()
         stopRequested = false
+        remoteHangUpTurnSettled = false
         withGate {
             gateFenced = false
             gateFenceQuietSince = nil
@@ -748,21 +766,10 @@ final class MuseVoiceCall: ObservableObject {
         } else if phase == .listening, now.timeIntervalSince(lastActivity) > Self.idleTimeout {
             end(PalL10n.format("call.idle_ended_format", Self.idleTimeoutOption.localizedTitle), cause: .idleTimeout)
         } else if phase == .speaking, uptime() > withGate({ gatePlayingUntil }) {
-            if stopRequested {
-                // Brief beat after farewell finishes so the tool reply settles, then end promptly
-                // before the backend can start a second farewell turn.
-                withGate { gatePhaseSpeaking = false }
-                phase = .listening
-                remoteHangUpFallback?.cancel()
-                let settleWork = DispatchWorkItem { [weak self] in
-                    guard let self, self.phase.isActive, self.stopRequested else { return }
-                    self.end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
-                }
-                remoteHangUpFallback = settleWork
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: settleWork)
-            } else {
-                withGate { gatePhaseSpeaking = false }
-                phase = .listening
+            withGate { gatePhaseSpeaking = false }
+            phase = .listening
+            if stopRequested && remoteHangUpTurnSettled {
+                end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
             }
         }
     }
@@ -846,6 +853,9 @@ final class MuseVoiceCall: ObservableObject {
             replyAudioOpen = true
         case "response.output_audio.done", "response.done":
             replyAudioOpen = false
+            if type == "response.done", stopRequested { notifyServerTurnSettled() }
+        case "hatch.voice.turn_settled":
+            if stopRequested { notifyServerTurnSettled() }
         case "conversation.item.added":
             let item = event["item"] as? [String: Any]
             if item?["type"] as? String == "session_control",
