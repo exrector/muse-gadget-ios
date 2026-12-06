@@ -902,19 +902,7 @@ final class MuseAppModel: ObservableObject {
             self.voiceCall.isMuted = muted
             return true
         }
-        environment.nativeServices.onCameraPhotoCaptured = { [weak self] jpeg in
-            guard let self else { return }
-            let preview = MuseJPEG.bounded(jpeg, maxBytes: 128 * 1024, maxDimension: 640)
-                .flatMap(UIImage.init(data:)) ?? UIImage(data: jpeg)
-            guard let preview else { return }
-            let item = MuseChatItem(
-                author: .muse,
-                text: PalL10n.text("Снимок камеры"),
-                image: preview,
-                sessionID: self.activeChatSessionID
-            )
-            self.chatItems.append(item)
-        }
+        environment.nativeServices.onCameraPhotoCaptured = nil
         environment.pairing.onStateChange = { [weak self] state in
             guard let self else { return }
             self.pairingState = state

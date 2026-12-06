@@ -1010,6 +1010,22 @@ final class MuseGadgetLegacyTests: XCTestCase {
         let links = MuseChatTimeline.extractImageMarkdown(from: payload)
         XCTAssertEqual(links.count, 1)
         XCTAssertEqual(links.first, "![Селфи](sandbox://workspace/selfie-front-2026-12-06.jpg)")
+
+        // When delta.presentation carries both data.images and an identical fallback_text link,
+        // the image must appear only once.
+        let timeline = MuseChatTimeline()
+        timeline.setActiveSession("gadget-1")
+        XCTAssertEqual(
+            timeline.feed(chatEvent("delta.presentation", [
+                "session_id": "gadget-1",
+                "message_id": "widget-1",
+                "data": [
+                    "images": [["path": "sandbox://workspace/cam.jpg", "label": "Фото с задней камеры"]],
+                    "fallback_text": "![Фото с задней камеры](sandbox://workspace/cam.jpg)"
+                ]
+            ])),
+            [.presentation(id: "widget-1#image", text: "![Фото с задней камеры](sandbox://workspace/cam.jpg)", late: false)]
+        )
     }
 
     func testTimelineStripsControlCharactersAndFinishesOnTerminalTask() {
