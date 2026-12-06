@@ -149,3 +149,5 @@ Pal Again costs **$1** on the App Store. Each user supplies their own Muse Gadge
 
 The source remains public so anyone can inspect it, contribute improvements or build it themselves. Buying the App Store version is the simplest way to install Pal Again and directly support continued development.
 
+You can also support the project with a tip on [Buy Me a Coffee](https://buymeacoffee.com/exrector).
+
