@@ -138,8 +138,6 @@ final class MuseVoiceCall: ObservableObject {
     /// How long a reply waits for Muse's server before the call gives up on connecting.
     private static let connectWait: TimeInterval = 15
     private var connectAttemptsUntil = Date()
-    private static let speakingSettle: TimeInterval = 1.0
-    private var audibleSpans: [(start: TimeInterval, end: TimeInterval)] = []
 
     private let runtime: MuseRuntime
     private var media: MuseMediaSession?
@@ -157,7 +155,6 @@ final class MuseVoiceCall: ObservableObject {
     static let greetingKey = "museGreetsFirst"
     /// "Muse Greets First", on unless turned off, for both kinds of call.
     static var greets: Bool { UserDefaults.standard.object(forKey: greetingKey) as? Bool ?? true }
-    private static let mediaTimeout: TimeInterval = 10
     /// The "Video Calls with Muse's Avatar (Beta)" setting, on unless turned off: a call over the
     /// video-call media path, with Muse's own video. Off keeps the realtime voice call.
     static var usesMedia: Bool {
@@ -199,7 +196,6 @@ final class MuseVoiceCall: ObservableObject {
     private static let talkingHold: TimeInterval = 0.6
     private var stopRequested = false
     private var timer: Timer?
-    private var lastSRCheck = Date.distantPast
     private var engineRunning = false
     private var routeObserver: NSObjectProtocol?
     private var configurationObserver: NSObjectProtocol?
@@ -586,6 +582,12 @@ final class MuseVoiceCall: ObservableObject {
             media.onLost = { [weak self] in
                 DispatchQueue.main.async { self?.end(PalL10n.text("Связь с Muse прервалась"), cause: .transportLost) }
             }
+            media.onRemoteBye = { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self, self.phase.isActive else { return }
+                    self.end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
+                }
+            }
             self.trace("ice")
             media.connect(timeout: 10) { [weak self] transport in
                 guard let self, self.phase == .connecting else { return }
@@ -674,7 +676,7 @@ final class MuseVoiceCall: ObservableObject {
         videoSubject = nil
         stopAudio()
         if usingCallKit {
-            let endedByUser = reason == PalL10n.text("Разговор завершён")
+            let endedByUser = cause == .userHangup || cause == .callKitEnd
             callKit.endCall(callID: callID, remoteEnded: !endedByUser)
             usingCallKit = false
             callKitAudioActivated = false
@@ -713,21 +715,9 @@ final class MuseVoiceCall: ObservableObject {
         // level, and for a short hold after it so pauses between words do not restart the clip.
         // Muse's quiet background stream between replies no longer counts.
         let talking = audioSnap.audibleSamples > 0 || (audioSnap.lastAudibleReadUptime > 0 && clock - audioSnap.lastAudibleReadUptime < Self.talkingHold)
-        if let media, phase.isActive, phase != .connecting {
-            if now.timeIntervalSince(media.lastMedia) > Self.mediaTimeout {
-                end(PalL10n.text("Связь с Muse прервалась"), cause: .mediaTimeout)
-                return
-            }
+        if media != nil, phase.isActive, phase != .connecting {
             let spoke = withGate { lastMicSpeech }
             if clock - spoke < 0.5 { lastActivity = now }
-        }
-        if engineRunning, phase.isActive, phase != .connecting, now.timeIntervalSince(lastSRCheck) >= 1.0 {
-            lastSRCheck = now
-            let currentSR = Int(AVAudioSession.sharedInstance().sampleRate.rounded())
-            if engineSampleRate > 0, currentSR > 0, currentSR != engineSampleRate {
-                try? configureAudioSession()
-                restartEngine(reason: "sr_drift_\(engineSampleRate)_to_\(currentSR)")
-            }
         }
         if talking != isVoiceAudible { isVoiceAudible = talking }
         if !talking, !replyAudioOpen { replyHeard = false }
@@ -1339,29 +1329,6 @@ final class MuseVoiceCall: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0.05, MuseVideoRenderer.delay - 0.05), execute: reveal)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.media?.requestKeyframe() }
         }
-    }
-
-    /// 24 kHz to 48 kHz by linear interpolation, as the SDK's _upsample24_to_48.
-    static func upsample24to48(_ pcm: Data) -> Data {
-        let input = pcm.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
-        var output = [Int16](repeating: 0, count: input.count * 2)
-        for index in 0..<input.count {
-            let current = Int32(input[index])
-            let next = Int32(index + 1 < input.count ? input[index + 1] : input[index])
-            output[2 * index] = Int16(current)
-            output[2 * index + 1] = Int16((current + next) / 2)
-        }
-        return output.withUnsafeBytes { Data($0) }
-    }
-
-    /// 48 kHz to 24 kHz by averaging each pair of samples.
-    static func downsample48to24(_ pcm: Data) -> Data {
-        let input = pcm.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
-        var output = [Int16](repeating: 0, count: input.count / 2)
-        for index in 0..<output.count {
-            output[index] = Int16((Int32(input[2 * index]) + Int32(input[2 * index + 1])) / 2)
-        }
-        return output.withUnsafeBytes { Data($0) }
     }
 
     /// Real-time media playback path: runs directly on `media.queue` (off the main thread),
