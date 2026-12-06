@@ -2705,6 +2705,73 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertFalse(markup.attachments[0].isImage)
     }
 
+    func testHealthKitBlockerOrder() {
+        XCTAssertEqual(
+            MuseHealthKit.evaluateBlocker(enabled: false, available: true, foreground: true, connected: true, remoteAllowed: true),
+            "healthkit_unavailable_in_this_build"
+        )
+        XCTAssertEqual(
+            MuseHealthKit.evaluateBlocker(enabled: true, available: false, foreground: true, connected: true, remoteAllowed: true),
+            "healthkit_unavailable_on_device"
+        )
+        XCTAssertEqual(
+            MuseHealthKit.evaluateBlocker(enabled: true, available: true, foreground: false, connected: true, remoteAllowed: true),
+            "foreground_required"
+        )
+        XCTAssertEqual(
+            MuseHealthKit.evaluateBlocker(enabled: true, available: true, foreground: true, connected: false, remoteAllowed: true),
+            "healthkit_not_connected"
+        )
+        XCTAssertEqual(
+            MuseHealthKit.evaluateBlocker(enabled: true, available: true, foreground: true, connected: true, remoteAllowed: false),
+            "muse_health_turned_off_by_owner"
+        )
+        XCTAssertNil(
+            MuseHealthKit.evaluateBlocker(enabled: true, available: true, foreground: true, connected: true, remoteAllowed: true)
+        )
+    }
+
+    func testHealthKitIntParamParsing() {
+        XCTAssertEqual(MuseHealthKit.parseIntParam([:], key: "days", defaultValue: 7, max: 30), 7)
+        XCTAssertEqual(MuseHealthKit.parseIntParam(["days": 14, "extra_future_key": "ignored"], key: "days", defaultValue: 7, max: 30), 14)
+        XCTAssertEqual(MuseHealthKit.parseIntParam(["days": 1], key: "days", defaultValue: 7, max: 30), 1)
+        XCTAssertEqual(MuseHealthKit.parseIntParam(["days": 30], key: "days", defaultValue: 7, max: 30), 30)
+        XCTAssertNil(MuseHealthKit.parseIntParam(["days": 0], key: "days", defaultValue: 7, max: 30))
+        XCTAssertNil(MuseHealthKit.parseIntParam(["days": 31], key: "days", defaultValue: 7, max: 30))
+        XCTAssertNil(MuseHealthKit.parseIntParam(["days": 3.5], key: "days", defaultValue: 7, max: 30))
+        XCTAssertNil(MuseHealthKit.parseIntParam(["days": true], key: "days", defaultValue: 7, max: 30))
+        XCTAssertNil(MuseHealthKit.parseIntParam(["days": "7"], key: "days", defaultValue: 7, max: 30))
+    }
+
+    func testHealthKitSleepAndWorkoutHelpers() {
+        XCTAssertTrue(MuseHealthKit.isAsleepStage("asleep"))
+        XCTAssertTrue(MuseHealthKit.isAsleepStage("core"))
+        XCTAssertTrue(MuseHealthKit.isAsleepStage("deep"))
+        XCTAssertTrue(MuseHealthKit.isAsleepStage("rem"))
+        XCTAssertFalse(MuseHealthKit.isAsleepStage("awake"))
+        XCTAssertFalse(MuseHealthKit.isAsleepStage("in_bed"))
+        XCTAssertEqual(MuseHealthKit.workoutActivityName(.running), "running")
+        XCTAssertEqual(MuseHealthKit.workoutActivityName(.cycling), "cycling")
+        XCTAssertEqual(MuseHealthKit.workoutActivityName(.highIntensityIntervalTraining), "hiit")
+    }
+
+    func testHealthKitRegistersReadOnlyCommandsAndValidatesArgs() {
+        let registry = IOSCommandRegistry()
+        let service = MuseHealthKit()
+        service.register(in: registry, force: true)
+        let names = Set(registry.commandSpecs.keys)
+        for expected in ["health.summary", "health.activity", "health.sleep", "health.heart_rate", "health.workouts"] {
+            XCTAssertTrue(names.contains(expected), "Missing command \(expected)")
+        }
+        let exp = expectation(description: "invalid_arguments")
+        registry.invoke(name: "health.summary", arguments: ["days": 999]) { result in
+            XCTAssertFalse(result.success)
+            XCTAssertEqual(result.value["error"] as? String, "invalid_arguments")
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 2)
+    }
+
     private func acknowledgedTimeline() -> MuseChatTimeline {
         let timeline = MuseChatTimeline()
         timeline.expectRequest()
