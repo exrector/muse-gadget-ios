@@ -7,3 +7,7 @@
 "NSMotionUsageDescription" = "El acceso a los sensores de movimiento permite que tu Muse emparejado lea una muestra corta de los sensores de movimiento de este dispositivo mientras esta app está abierta en pantalla.";
 "NSHealthShareUsageDescription" = "El acceso a Apple Health permite que tu Muse vinculado lea datos de salud, actividad, sueño, medidas corporales, constantes vitales y nutrición cuando lo actives en Ajustes.";
 "NSHealthUpdateUsageDescription" = "El permiso de escritura en Apple Health permite que tu Muse vinculado guarde registros que le pidas anotar, como peso, agua, presión arterial, nutrición, síntomas, sueño y entrenos.";
+"NSCalendarsUsageDescription" = "El acceso al calendario permite que Muse lea y cree eventos cuando se lo pidas.";
+"NSCalendarsFullAccessUsageDescription" = "El acceso al calendario permite que Muse lea y cree eventos cuando se lo pidas.";
+"NSRemindersUsageDescription" = "El acceso a los recordatorios permite que Muse lea y cree recordatorios cuando se lo pidas.";
+"NSRemindersFullAccessUsageDescription" = "El acceso a los recordatorios permite que Muse lea y cree recordatorios cuando se lo pidas.";

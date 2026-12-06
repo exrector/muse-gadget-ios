@@ -7,3 +7,7 @@
 "NSMotionUsageDescription" = "モーションへのアクセスにより、ペアリング済みのMuseがこのアプリを開いている間にこのデバイスのモーションセンサーの短いサンプルを読み取ることができます。";
 "NSHealthShareUsageDescription" = "設定でヘルスケアへのアクセスを有効にすると、ペアリング済みのMuseが健康・アクティビティ・睡眠・身体測定・バイタル・栄養データを読み取れます。";
 "NSHealthUpdateUsageDescription" = "ヘルスケアへの書き込み権限により、体重・水分・血圧・栄養・症状・睡眠・ワークアウトなど、あなたが依頼した記録をMuseが保存できます。";
+"NSCalendarsUsageDescription" = "カレンダーへのアクセスにより、Museがあなたの依頼に応じて予定を読み取り・作成できます。";
+"NSCalendarsFullAccessUsageDescription" = "カレンダーへのアクセスにより、Museがあなたの依頼に応じて予定を読み取り・作成できます。";
+"NSRemindersUsageDescription" = "リマインダーへのアクセスにより、Museがあなたの依頼に応じてリマインダーを読み取り・作成できます。";
+"NSRemindersFullAccessUsageDescription" = "リマインダーへのアクセスにより、Museがあなたの依頼に応じてリマインダーを読み取り・作成できます。";

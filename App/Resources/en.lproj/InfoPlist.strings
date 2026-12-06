@@ -7,3 +7,7 @@
 "NSMotionUsageDescription" = "Motion access lets your paired Muse read a short sample of this device's motion sensors while this app is open on screen.";
 "NSHealthShareUsageDescription" = "Apple Health access lets your paired Muse read your health, activity, sleep, body, vitals, and nutrition data when you enable Health access in Settings.";
 "NSHealthUpdateUsageDescription" = "Apple Health write access lets your paired Muse save health entries you ask it to record, such as weight, water, blood pressure, nutrition, symptoms, sleep, and workouts.";
+"NSCalendarsUsageDescription" = "Calendar access lets Muse read and create events when you ask.";
+"NSCalendarsFullAccessUsageDescription" = "Calendar access lets Muse read and create events when you ask.";
+"NSRemindersUsageDescription" = "Reminders access lets Muse read and create reminders when you ask.";
+"NSRemindersFullAccessUsageDescription" = "Reminders access lets Muse read and create reminders when you ask.";

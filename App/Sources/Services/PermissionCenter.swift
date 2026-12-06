@@ -192,22 +192,30 @@ final class PermissionCenter: NSObject {
             }
         case .calendar:
             if #available(iOS 17.0, *) {
-                eventStore.requestFullAccessToEvents { [weak self] _, _ in
-                    DispatchQueue.main.async { completion(self?.status(for: permission) ?? .unavailable) }
+                eventStore.requestFullAccessToEvents { [weak self] granted, _ in
+                    DispatchQueue.main.async {
+                        completion(granted ? .granted : (self?.status(for: permission) ?? .unavailable))
+                    }
                 }
             } else {
-                eventStore.requestAccess(to: .event) { [weak self] _, _ in
-                    DispatchQueue.main.async { completion(self?.status(for: permission) ?? .unavailable) }
+                eventStore.requestAccess(to: .event) { [weak self] granted, _ in
+                    DispatchQueue.main.async {
+                        completion(granted ? .granted : (self?.status(for: permission) ?? .unavailable))
+                    }
                 }
             }
         case .reminders:
             if #available(iOS 17.0, *) {
-                eventStore.requestFullAccessToReminders { [weak self] _, _ in
-                    DispatchQueue.main.async { completion(self?.status(for: permission) ?? .unavailable) }
+                eventStore.requestFullAccessToReminders { [weak self] granted, _ in
+                    DispatchQueue.main.async {
+                        completion(granted ? .granted : (self?.status(for: permission) ?? .unavailable))
+                    }
                 }
             } else {
-                eventStore.requestAccess(to: .reminder) { [weak self] _, _ in
-                    DispatchQueue.main.async { completion(self?.status(for: permission) ?? .unavailable) }
+                eventStore.requestAccess(to: .reminder) { [weak self] granted, _ in
+                    DispatchQueue.main.async {
+                        completion(granted ? .granted : (self?.status(for: permission) ?? .unavailable))
+                    }
                 }
             }
         }
