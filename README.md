@@ -1,8 +1,8 @@
 # Pal Again for iOS and iPadOS
 
-## **FOR OLD, OUTDATED iPhone AND iPad MODELS**
+## **FOR OLD, OUTDATED iPhone, iPad, AND iPod touch MODELS**
 
-### **Pal Again turns an old iPhone or iPad, one that Apple no longer updates to the latest iOS or that lies unused in a drawer, into a Muse gadget: the same kind of device as the ESP32 boards and Raspberry Pi computers from [Muse Gadgets](https://gadgets.muse.ai/).**
+### **Pal Again turns an old iPhone, iPad, or iPod touch — one that Apple no longer updates to the latest iOS or that lies unused in a drawer — into a Muse AI gadget: the same kind of device as the ESP32 boards and Raspberry Pi computers from [Muse Gadgets](https://gadgets.muse.ai/).**
 
 <p align="center">
   <img src="Docs/images/iphone-6s-1.jpg" height="300" alt="Pal Again chat with Muse on iPhone 6s">
@@ -17,25 +17,26 @@
 **Two ways to get Pal Again:**
 
 - **Stable: [Pal Again on the App Store](https://apps.apple.com/us/app/pal-again/id6830354776).** Install it and it just works, and updates arrive on their own. It is a one-time $1, which covers the Apple Developer Program needed to publish it.
-- **Beta: [Pal Again 2.0.2 on TestFlight](https://testflight.apple.com/join/C3nYXZ7W).** Free and ahead of the App Store, with the newest fixes and opt-in testing statistics, but expect rough edges. Installing it replaces the App Store version on that device, and you can go back to the App Store version at any time. New TestFlight installs need iOS 16 or newer, unfortunately: on iOS 15 keep TestFlight if it is already installed, otherwise use the App Store version.
+- **Beta: [Pal Again 2.1 on TestFlight](https://testflight.apple.com/join/C3nYXZ7W).** Free and ahead of the App Store, with the newest features and fixes. Installing it replaces the App Store version on that device, and you can switch back to the App Store release at any time. New TestFlight installs need iOS 16 or newer, unfortunately: on iOS 15 keep TestFlight if it is already installed, otherwise use the App Store version.
 
-The old device becomes a screen, microphone, speaker, camera and sensor companion for Muse, with a chat you can type or talk into. Tested on an iPhone 6s from 2015 with iOS 15 and an iPad (6th generation) from 2018 with iPadOS 17.
+The device becomes a screen, microphone, speaker, camera, health, smart-home, and sensor companion for Muse, with live voice & video calls and a rich chat. Tested on an iPhone 6s from 2015 with iOS 15.8.8 and an iPad (6th generation) from 2018 with iPadOS 17.7.11, and compatible with iPhone, iPad, and iPod touch running iOS / iPadOS 15 or newer.
 
 > This is an independent open-source community project. Muse and related marks belong to their respective owners. Muse Gadget SDK tokens are governed separately by the [Muse Gadget SDK Token Terms](https://gadgets.muse.ai/sdk-terms).
 
-## Version 2.0 beta: talk with Muse live
+## Version 2.1: live calls, Hey Muse, Apple Health & Apple Home
 
-This branch, `feature/2.0-video`, is version 2.0. It adds a live conversation with Muse on top of everything in 1.x:
+Version 2.1 on `main` brings a full companion experience on top of the Muse Gadget SDK:
 
-- **Voice.** A phone button beside the microphone starts a hands-free conversation, and Muse answers in its own voice.
-- **Video.** With **Video Calls with Muse's Avatar** on, the conversation is a video call: Muse shows its face and its lips move with its voice, as in the Muse app.
-- **Reset App** in Settings returns the gadget to its first-launch state, and the setup guide can be closed without finishing it.
+- **Live Voice & Video Calls.** Hands-free voice calls and live video calls with Muse's talking avatar (each can be toggled independently). Uses CallKit and real-time 48 kHz audio so calls stay alive when switching apps or running Siri Shortcuts. Supports **Full Duplex** (interrupt Muse anytime by voice), voice hang-up, live chat transcript streaming, and swipe-down to chat on iPhone with a green return banner.
+- **Local "Hey Muse" Wake Word.** Say "Hey Muse" on the main screen to start a live call — processed completely locally on device before any audio is sent.
+- **Apple Health (Read, Write & Delete own entries).** Ask Muse about steps, activity, sleep stages, heart rate, resting HR, HRV, weight & body measurements, blood pressure, SpO2, temperature, glucose, nutrition, hydration, symptoms, and workouts — and ask Muse to log entries directly into Apple Health (or delete entries created by Pal Again). Works on iPhone (iOS 15+) and iPad (iPadOS 17+).
+- **Apple Home (HomeKit, iOS/iPadOS 16.2+).** Discover and control lights, outlets, switches, climate, scenes, and automations by voice or chat, with on-device tap confirmation for locks, garage doors, and security systems.
+- **Direct Calendar & Reminders.** Muse reads and creates Apple Calendar events and Reminders directly via EventKit without leaving the app.
+- **Rich Chat, Media & Thinking Bubble.** Inline photos, camera snapshots (with GPS/EXIF stripped), PDFs, and workspace documents with native QuickLook preview, Share, Save, and Markup; a native animated thinking bubble driven by server status; and an encrypted offline voice note queue.
 
 > **Calls depend on your Muse account.** Meta turns voice and video calls on or off for each account on its side, and can change that at any time. **If the Muse app on your phone has no call button, calls will not work on the gadget either**, and the gadget reports that Muse did not accept the call (HTTP 404). Chat, photos, voice notes and commands keep working. Pal Again cannot change this; calls return by themselves when Meta turns them back on. The same is reported for the SDK's own clients in [muse-gadget-sdk#310](https://github.com/facebookincubator/muse-gadget-sdk/issues/310).
 
-> **In a video call the chat fills in only after you hang up.** A video call goes through Meta's media server, which sends Muse's voice and picture but no text, so the conversation appears in the chat once Muse records it at the end of the call. **With Video Calls with Muse's Avatar off, a voice call shows every sentence live**, both on the avatar and in the chat. This is a limit of Muse's video calls today, not of Pal Again, and it will change only when Muse's server and the [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk) add text to video calls.
-
-Both kinds of call were checked on an iPhone 6s with iOS 15.8.8 and an iPad (6th generation) with iPadOS 17.7.11. Version 2.0.2 is tested through its own [TestFlight link](https://testflight.apple.com/join/C3nYXZ7W); a build appears there after Apple's beta review, and installing it replaces the App Store version on that device. See the [user guide](Docs/USER-GUIDE.md#live-calls-with-muse) and the [changelog](CHANGELOG.md).
+Verified on an iPhone 6s with iOS 15.8.8 and an iPad (6th generation) with iPadOS 17.7.11. See the [user guide](Docs/USER-GUIDE.md) and the [changelog](CHANGELOG.md).
 
 ## How it works
 
@@ -50,17 +51,20 @@ Where it differs from the Linux SDK: iOS has no shell, so instead of `system.run
 
 ## What it does
 
-- **Chat with Muse** from the gadget by text, photo or voice note, with history that stays on the device.
-- **Live conversation with Muse** (2.0 beta): hands-free by voice, or as a video call with Muse's own talking avatar.
-- **A living avatar** with Muse's own face and name, moving as it listens, thinks and speaks. They arrive by themselves after pairing: see the [user guide](Docs/USER-GUIDE.md#muses-avatar-and-name).
-- **Widgets** in every size the device offers, on the home screen and on the lock screen where iOS allows it, with Muse's still picture, name and current card, including a running timer.
-- **Guided setup** in five steps, so nobody needs a terminal to pair a device.
-- **Device features Muse can use:** screen captions and cards, speech, vibration, flashlight, brightness, camera, location, motion sensors and device health.
-- **Apple Shortcuts:** Muse can run shortcuts you allow, which reaches the Home app, reminders, messages and more.
-- **Your local network:** Muse can find devices on your Wi-Fi and send web requests to the ones you allow.
-- **History sync** between devices on one Apple ID through iCloud.
-- **English and Russian interface** selected by iOS, including localized permission prompts. The per-app language can be changed in iOS Settings; there is no separate language switch inside Pal Again.
-- **System appearance** with a turquoise-blue design that follows Light and Dark Mode on iOS 15 and newer.
+- **Chat with Muse** by text, photo, document, or voice note (with an encrypted offline voice queue), inline QuickLook preview/Save/Share for media & PDFs, and a native animated thinking bubble.
+- **Live voice & video calls** with Muse's talking avatar, CallKit background survival, Full Duplex barge-in, voice hang-up, and live chat turns.
+- **Local "Hey Muse" wake word** on the main screen.
+- **Apple Health (read, write & delete own entries)** for activity, sleep, heart rate, body measurements, vitals, nutrition, symptoms, workouts, and profile.
+- **Apple Home (HomeKit, iOS/iPadOS 16.2+)** for lights, outlets, climate, scenes, and automations.
+- **Direct Calendar & Reminders** via EventKit, plus smart timers and notifications.
+- **A living avatar** with Muse's own face and name, synced automatically after pairing.
+- **Widgets** in every size the device offers, on the home screen and lock screen, with Muse's picture, name, current card, and running timer.
+- **Guided setup** in five steps, plus **Reset App** in Settings.
+- **Device features Muse can use:** screen captions and cards, speech, vibration/haptics, flashlight, brightness, camera (EXIF/GPS stripped), location, motion & barometer sensors, clipboard, and device health.
+- **Apple Shortcuts & local network:** queued Shortcut runs and local-network HTTP requests, each approved by a tap on the device.
+- **History sync** between devices on one Apple ID through iCloud (and optional encrypted peer-to-peer Wi-Fi sync).
+- **5-language interface:** English, Russian, Spanish, Japanese, and Simplified Chinese, including localized system permission prompts.
+- **System appearance** with Light and Dark Mode support on iOS / iPadOS 15 and newer.
 
 
 ## A new role for an old device
@@ -94,7 +98,7 @@ Pal Again lets you choose between **Main Chat** and **Side Chats**, the separate
 
 ## Requirements
 
-- iPhone or iPad as the gadget. **Confirmed so far:** iPhone 6s with iOS 15.8.8 and iPad (6th generation) with iPadOS 17.7.11. These are the oldest devices we have to test on, not a known limit. The app can be installed on iOS or iPadOS 15 or newer, so other devices may work, and you are welcome to try: older iPads that run iPadOS 15, such as iPad Air 2 or iPad mini 4, would help the most. Whether it works or not, please [open an issue](https://github.com/exrector/muse-gadget-ios/issues) with the device model, system version and what you tried, and we will add the result here. Never include your SDK Token.
+- iPhone, iPad, or iPod touch as the gadget. **Confirmed so far:** iPhone 6s with iOS 15.8.8 and iPad (6th generation) with iPadOS 17.7.11. These are the oldest devices we have to test on, not a known limit. The app can be installed on iPhone, iPad, and iPod touch running iOS or iPadOS 15 or newer. Whether it works or not on your device, please [open an issue](https://github.com/exrector/muse-gadget-ios/issues) with the device model, system version and what you tried, and we will add the result here. Never include your SDK Token.
 - A different phone with the Muse app. A phone running Muse cannot be its own gadget, because it does not see its own Bluetooth signal.
 - An SDK Token from [gadgets.muse.ai](https://gadgets.muse.ai/settings/sdk-tokens). One token can serve several gadgets.
 - The app itself: [Pal Again on the App Store](https://apps.apple.com/us/app/pal-again/id6830354776) as a one-time $1 purchase that covers the Apple Developer Program, or the free [TestFlight beta](https://testflight.apple.com/join/C3nYXZ7W) for builds before release (TestFlight itself can no longer be installed on iOS or iPadOS older than 16, unfortunately. If it is already on an iOS 15 device such as the iPhone 6s, it keeps working, so do not delete it. Otherwise use the App Store version there). You can also build it from source with a Mac and Xcode by following [BUILDING.md](Docs/BUILDING.md).
@@ -107,9 +111,7 @@ The core works on the devices below, but much of it is new and long-running stab
 
 | State | Features |
 |---|---|
-| Verified on a device | Pairing, connecting to Muse, text chat, photos, voice notes, chat history, token rotation, reconnecting, vibration, a second gadget on one token, live voice conversation and video calls (2.0 beta), Reset App |
-| Partly verified | iCloud sync (iPad to iPhone only), Apple Shortcuts (simple shortcuts, without checking a returned result) |
-| Built, not yet verified on a device | Camera, location, motion, speech and flashlight commands, brightness, screen cards, local network commands, hold-to-record |
+| Verified on real devices (iPhone 6s iOS 15.8.8 & iPad 6th gen iPadOS 17.7.11) | Pairing, connecting to Muse, text chat, inline photos & PDFs (QuickLook), voice notes & offline queue, chat history, token rotation, reconnecting, camera capture (EXIF/GPS stripped), live voice & video calls (CallKit, Full Duplex, voice hang-up), local "Hey Muse" wake word, Apple Health (read, write & delete own entries), Apple Home (iPadOS 16.2+), Calendar & Reminders, timers & notifications, local network discovery, Apple Shortcuts, thinking bubble, vibration/haptics, Reset App |
 | Built, off by default | Encrypted chat sync directly between gadgets over Wi-Fi, for devices on different Apple IDs |
 | Not built yet | Spoken replies to text messages, photo sync, an SSH client, WebSocket, MQTT, UDP and SSDP for local devices |
 
