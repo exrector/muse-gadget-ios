@@ -5,3 +5,5 @@
 "NSLocationWhenInUseUsageDescription" = "La ubicación identifica la red Wi-Fi actual durante el emparejamiento, y permite que tu Muse emparejado lea la ubicación de este dispositivo mientras esta app está abierta en pantalla.";
 "NSMicrophoneUsageDescription" = "El micrófono permite grabar mensajes y llamadas de voz. Si activas Hey Muse, la app analiza el audio localmente para detectar la frase mientras está en primer plano; no se envía audio a Muse antes de detectarla.";
 "NSMotionUsageDescription" = "El acceso a los sensores de movimiento permite que tu Muse emparejado lea una muestra corta de los sensores de movimiento de este dispositivo mientras esta app está abierta en pantalla.";
+"NSHealthShareUsageDescription" = "El acceso a Apple Health permite que tu Muse vinculado lea datos de salud, actividad, sueño, medidas corporales, constantes vitales y nutrición cuando lo actives en Ajustes.";
+"NSHealthUpdateUsageDescription" = "El permiso de escritura en Apple Health permite que tu Muse vinculado guarde registros que le pidas anotar, como peso, agua, presión arterial, nutrición, síntomas, sueño y entrenos.";

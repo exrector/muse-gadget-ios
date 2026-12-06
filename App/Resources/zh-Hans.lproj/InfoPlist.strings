@@ -5,3 +5,5 @@
 "NSLocationWhenInUseUsageDescription" = "位置用于在配对期间识别当前 Wi-Fi 网络；已配对的 Muse 也可以在 App 显示于屏幕时读取此设备的位置。";
 "NSMicrophoneUsageDescription" = "麦克风用于录制语音消息和通话。启用 Hey Muse 后，App 在前台时会在本地分析音频以检测唤醒词；检测到之前不会向 Muse 发送音频。";
 "NSMotionUsageDescription" = "允许访问运动传感器后，已配对的 Muse 可以在 App 显示于屏幕时读取此设备运动传感器的简短数据。";
+"NSHealthShareUsageDescription" = "在设置中开启健康访问后，已配对的 Muse 可读取您的健康、活动、睡眠、身体测量、生命体征和营养数据。";
+"NSHealthUpdateUsageDescription" = "健康写入权限允许已配对的 Muse 按您的要求保存健康记录，例如体重、饮水、血压、营养、症状、睡眠和体能训练。";
