@@ -4051,23 +4051,46 @@ struct MuseDocumentPreview: Identifiable {
 
 private struct MuseQuickLook: UIViewControllerRepresentable {
     let url: URL
+    @Environment(\.dismiss) private var dismiss
 
-    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
+    func makeCoordinator() -> Coordinator { Coordinator(url: url, dismiss: dismiss) }
 
-    func makeUIViewController(context: Context) -> QLPreviewController {
-        let controller = QLPreviewController()
-        controller.dataSource = context.coordinator
-        return controller
+    func makeUIViewController(context: Context) -> UINavigationController {
+        let preview = QLPreviewController()
+        preview.dataSource = context.coordinator
+        preview.navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: PalL10n.text("Готово"),
+            style: .done,
+            target: context.coordinator,
+            action: #selector(Coordinator.close)
+        )
+        // Wrapping QLPreviewController in a UINavigationController restores Apple's native
+        // QuickLook chrome: Share (Save to Files, Save Image, AirDrop, Print), Markup, and title.
+        let nav = UINavigationController(rootViewController: preview)
+        context.coordinator.preview = preview
+        return nav
     }
 
-    func updateUIViewController(_ controller: QLPreviewController, context: Context) {
+    func updateUIViewController(_ nav: UINavigationController, context: Context) {
         context.coordinator.url = url
-        controller.reloadData()
+        context.coordinator.dismiss = dismiss
+        context.coordinator.preview?.reloadData()
     }
 
     final class Coordinator: NSObject, QLPreviewControllerDataSource {
         var url: URL
-        init(url: URL) { self.url = url }
+        var dismiss: DismissAction
+        weak var preview: QLPreviewController?
+
+        init(url: URL, dismiss: DismissAction) {
+            self.url = url
+            self.dismiss = dismiss
+        }
+
+        @objc func close() {
+            dismiss()
+        }
+
         func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
         func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
             url as NSURL
