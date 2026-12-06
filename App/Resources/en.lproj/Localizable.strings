@@ -495,3 +495,15 @@
 "Голосовые звонки и видеозвонки с аватаром Muse включаются в Настройках независимо друг от друга. Звонок работает через CallKit и real-time аудио 48 кГц, поэтому не обрывается при запуске Быстрых команд Siri. В режиме «Полный дуплекс» Muse можно перебивать голосом. На iPhone экран звонка можно смахнуть свайпом вниз, чтобы посмотреть чат, и вернуться по зелёной плашке сверху." = "Voice calls and video calls with Muse's avatar can be enabled independently in Settings. Calls use CallKit and real-time 48 kHz audio so they stay alive when running Siri Shortcuts. In Full Duplex mode you can interrupt Muse by voice. On iPhone, swipe down on the call screen to view the chat and tap the green banner at the top to return.";
 "Камера, микрофон, геопозиция, Bluetooth и локальная сеть используются только для соответствующих функций. Быстрые команды Siri и новые устройства локальной сети требуют вашего подтверждения (на iPhone запрос появляется прямо поверх экрана звонка)." = "Camera, microphone, location, Bluetooth, and local network access are used only for their related features. Siri Shortcuts and new local-network devices require your confirmation (on iPhone, the prompt appears right over the call screen).";
 "Сначала проверьте зелёный статус подключения. Затем откройте системные настройки разрешений или нажмите «Обновить чаты». Технический отчёт можно подготовить внизу настроек (сообщения и токены в него не входят), а для быстрой связи напишите на support@exrector.com." = "First check for the green connected status. Then review system permissions or tap Refresh Chats. You can prepare a technical report at the bottom of Settings (messages and tokens are never included), or email support@exrector.com for quick help.";
+
+/* Apple HealthKit */
+"Здоровье (Apple Health)" = "Health (Apple Health)";
+"Только чтение: Muse получает сводки активности, сна, пульса и тренировок по вашему запросу." = "Read-only: Muse receives activity, sleep, heart rate, and workout summaries when you ask.";
+"Недоступно на этом устройстве. Apple Health поддерживается на iPhone и на iPad с iPadOS 17 или новее." = "Unavailable on this device. Apple Health is supported on iPhone and on iPad with iPadOS 17 or later.";
+"Подключено" = "Connected";
+"Подключить" = "Connect";
+"Muse читает данные Здоровья" = "Allow Muse to read Apple Health";
+"Включите, чтобы разрешить Muse читать сводки Apple Health (шаги, активность, сон, пульс, тренировки). Доступ к категориям можно изменить в приложении «Здоровье» → Доступ → Pal Again." = "Turn on to allow Muse to read Apple Health summaries (steps, activity, sleep, heart rate, workouts). You can change per-category access anytime in the Health app → Sharing → Apps → Pal Again.";
+"Настройки доступа" = "Access Settings";
+"Отключить Apple Health" = "Disconnect Apple Health";
+"Apple Health: подключено" = "Apple Health: connected";

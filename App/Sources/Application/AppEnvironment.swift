@@ -61,6 +61,7 @@ final class AppEnvironment {
     let vmImages: MuseVMImageService
     let commands: IOSCommandRegistry
     let homeKit: MuseHomeKit
+    let healthKit: MuseHealthKit
     let pairing: PairingCoordinator
     let runtime: MuseRuntime
     let chatStore = MuseChatStore()
@@ -92,6 +93,8 @@ final class AppEnvironment {
         )
         let homeKit = MuseHomeKit(approvals: approvals)
         homeKit.register(in: commands)
+        let healthKit = MuseHealthKit()
+        healthKit.register(in: commands)
         let pairing = PairingCoordinator(identity: identity, credentials: credentialStore)
         let runtime = MuseRuntime(identity: identity, commands: commands, credentialStore: credentialStore)
         vmImages.readVMFile = { [weak runtime] path, maxBytes, completion in
@@ -119,6 +122,7 @@ final class AppEnvironment {
         self.vmImages = vmImages
         self.commands = commands
         self.homeKit = homeKit
+        self.healthKit = healthKit
         self.pairing = pairing
         self.runtime = runtime
 
@@ -171,6 +175,7 @@ final class AppEnvironment {
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
         activeObserver = nil
         homeKit.disconnect()
+        healthKit.disconnect()
         runtime.stop()
         pairing.stop()
         chatPeers.stop()

@@ -2759,6 +2759,68 @@ private struct HomeKitPermissionRow: View {
     }
 }
 
+/// Apple Health is read-only and requires explicit owner opt-in in Settings (App Review 5.1.3).
+private struct HealthKitPermissionRow: View {
+    @ObservedObject var service: MuseHealthKit
+    let openSettings: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "heart.fill")
+                        .foregroundColor(!MuseHealthKit.isAvailable ? MuseTheme.secondary : (service.connected ? MuseTheme.mint : MuseTheme.blue))
+                        .frame(width: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(PalL10n.text("Здоровье (Apple Health)")).font(.subheadline.weight(.semibold))
+                        if MuseHealthKit.isAvailable {
+                            Text(PalL10n.text("Только чтение: Muse получает сводки активности, сна, пульса и тренировок по вашему запросу."))
+                                .font(.caption).foregroundColor(MuseTheme.secondary)
+                        } else {
+                            Text(PalL10n.text("Недоступно на этом устройстве. Apple Health поддерживается на iPhone и на iPad с iPadOS 17 или новее."))
+                                .font(.caption).foregroundColor(MuseTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                Spacer(minLength: 8)
+                Button(!MuseHealthKit.isAvailable
+                    ? PalL10n.text("Недоступно")
+                    : (service.connected ? PalL10n.text("Подключено") : PalL10n.text("Подключить"))) {
+                    guard MuseHealthKit.isAvailable, !service.connected else { return }
+                    service.connect()
+                }
+                .font(.caption.weight(.bold))
+                .buttonStyle(.bordered)
+                .tint(!MuseHealthKit.isAvailable ? MuseTheme.secondary : (service.connected ? MuseTheme.mint : MuseTheme.blue))
+                .disabled(!MuseHealthKit.isAvailable || service.connected || service.requesting)
+            }
+            .opacity(MuseHealthKit.isAvailable ? 1 : 0.65)
+            if MuseHealthKit.isAvailable, service.connected {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle(PalL10n.text("Muse читает данные Здоровья"), isOn: Binding(
+                        get: { service.remoteAllowed }, set: { service.setRemoteAllowed($0) }
+                    ))
+                    .font(.subheadline.weight(.medium))
+                    .tint(MuseTheme.accent)
+                    Text(PalL10n.text("Включите, чтобы разрешить Muse читать сводки Apple Health (шаги, активность, сон, пульс, тренировки). Доступ к категориям можно изменить в приложении «Здоровье» → Доступ → Pal Again."))
+                        .font(.caption)
+                        .foregroundColor(MuseTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 14) {
+                        Button(PalL10n.text("Настройки доступа")) { openSettings() }
+                            .font(.caption.weight(.semibold))
+                        Button(PalL10n.text("Отключить Apple Health"), role: .destructive) { service.disconnect() }
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+                .padding(.leading, 42)
+            }
+        }
+        .padding(.vertical, 9)
+    }
+}
+
 private struct PermissionRow: View {
     let permission: AppPermission
     let state: PermissionState
@@ -5014,6 +5076,10 @@ private struct MuseSettingsView: View {
                     if MuseHomeKit.enabled {
                         Divider().overlay(MuseTheme.stroke)
                         HomeKitPermissionRow(service: model.environment.homeKit) { model.openSystemSettings() }
+                    }
+                    if MuseHealthKit.enabled {
+                        Divider().overlay(MuseTheme.stroke)
+                        HealthKitPermissionRow(service: model.environment.healthKit) { model.openSystemSettings() }
                     }
                     Button("Открыть системные настройки") {
                         model.openSystemSettings()
