@@ -253,12 +253,14 @@ final class MuseChatTimeline {
         let messageID = Self.nonEmpty(payload["message_id"]) ?? Self.nonEmpty(event["message_id"])
         let late = isLate(parent) || isLate(messageID)
         let current: Bool
-        if let parent {
+        if inActiveSession {
+            current = true
+        } else if let parent {
             current = userIDs.contains(parent) || (replies[parent].map { !$0.late } ?? false)
         } else if let messageID, let reply = replies[messageID] {
             current = !reply.late
         } else {
-            current = !userIDs.isEmpty || inActiveSession
+            current = !userIDs.isEmpty
         }
         guard late || current else { return [] }
         let kinds = [("audio", "audio"), ("videos", "video"), ("video", "video"), ("images", "image"),
