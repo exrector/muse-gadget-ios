@@ -2760,7 +2760,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
         let service = MuseHealthKit()
         service.register(in: registry, force: true)
         let names = Set(registry.commandSpecs.keys)
-        for expected in ["health.summary", "health.activity", "health.sleep", "health.heart_rate", "health.workouts"] {
+        for expected in ["health.summary", "health.activity", "health.sleep", "health.heart_rate", "health.body", "health.vitals", "health.workouts"] {
             XCTAssertTrue(names.contains(expected), "Missing command \(expected)")
         }
         let exp = expectation(description: "invalid_arguments")

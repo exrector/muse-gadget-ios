@@ -2774,8 +2774,9 @@ private struct HealthKitPermissionRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(PalL10n.text("Здоровье (Apple Health)")).font(.subheadline.weight(.semibold))
                         if MuseHealthKit.isAvailable {
-                            Text(PalL10n.text("Только чтение: Muse получает сводки активности, сна, пульса и тренировок по вашему запросу."))
+                            Text(PalL10n.text("Только чтение: Muse получает сводки активности, сна, пульса, веса, витальных показателей и тренировок. Для синхронизации данных между iPhone и iPad включите «Здоровье» в настройках iCloud."))
                                 .font(.caption).foregroundColor(MuseTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         } else {
                             Text(PalL10n.text("Недоступно на этом устройстве. Apple Health поддерживается на iPhone и на iPad с iPadOS 17 или новее."))
                                 .font(.caption).foregroundColor(MuseTheme.secondary)
@@ -2803,11 +2804,14 @@ private struct HealthKitPermissionRow: View {
                     ))
                     .font(.subheadline.weight(.medium))
                     .tint(MuseTheme.accent)
-                    Text(PalL10n.text("Включите, чтобы разрешить Muse читать сводки Apple Health (шаги, активность, сон, пульс, тренировки). Доступ к категориям можно изменить в приложении «Здоровье» → Доступ → Pal Again."))
+                    Text(PalL10n.text("Если данные с iPhone или Apple Watch не видны на этом устройстве, проверьте Настройки iOS → Apple Account → iCloud → Здоровье. Категории можно изменить в приложении «Здоровье» → Доступ → Pal Again."))
                         .font(.caption)
                         .foregroundColor(MuseTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 14) {
+                        Button(PalL10n.text("Обновить категории")) { service.connect() }
+                            .font(.caption.weight(.semibold))
+                            .disabled(service.requesting)
                         Button(PalL10n.text("Настройки доступа")) { openSettings() }
                             .font(.caption.weight(.semibold))
                         Button(PalL10n.text("Отключить Apple Health"), role: .destructive) { service.disconnect() }
