@@ -60,7 +60,9 @@
 		<string>_spotify-connect._tcp</string>
 	</array>
 	<key>NSHealthShareUsageDescription</key>
-	<string>Apple Health access lets your paired Muse read summary activity, sleep, heart rate, and workout data when you explicitly enable Health access in Settings.</string>
+	<string>Apple Health access lets your paired Muse read your health, activity, sleep, body, vitals, and nutrition data when you enable Health access in Settings.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Apple Health write access lets your paired Muse save health entries you ask it to record, such as weight, water, blood pressure, nutrition, symptoms, sleep, and workouts.</string>
 	<key>NSHomeKitUsageDescription</key>
 	<string>Apple Home access lets you choose lights and control them on this device.</string>
 	<key>NSCameraUsageDescription</key>

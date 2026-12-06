@@ -498,11 +498,11 @@
 
 /* Apple HealthKit */
 "Здоровье (Apple Health)" = "Health (Apple Health)";
-"Только чтение: Muse получает сводки активности, сна, пульса, веса, витальных показателей и тренировок. Для синхронизации данных между iPhone и iPad включите «Здоровье» в настройках iCloud." = "Read-only: Muse receives activity, sleep, heart rate, weight, vitals, and workout summaries. To sync data between iPhone and iPad, enable Health in iCloud settings.";
+"Чтение и запись: Muse получает сводки и может записывать показатели по вашей просьбе (вес, воду, давление, питание, сон, тренировки, самочувствие). Для синхронизации между iPhone и iPad включите «Здоровье» в iCloud." = "Read & write: Muse reads summaries and can log entries when you ask (weight, water, blood pressure, nutrition, sleep, workouts, symptoms). Enable Health in iCloud to sync between iPhone and iPad.";
 "Недоступно на этом устройстве. Apple Health поддерживается на iPhone и на iPad с iPadOS 17 или новее." = "Unavailable on this device. Apple Health is supported on iPhone and on iPad with iPadOS 17 or later.";
 "Подключено" = "Connected";
 "Подключить" = "Connect";
-"Muse читает данные Здоровья" = "Allow Muse to read Apple Health";
+"Доступ Muse к Apple Health" = "Allow Muse access to Apple Health";
 "Если данные с iPhone или Apple Watch не видны на этом устройстве, проверьте Настройки iOS → Apple Account → iCloud → Здоровье. Категории можно изменить в приложении «Здоровье» → Доступ → Pal Again." = "If data from iPhone or Apple Watch does not appear on this device, check Settings → Apple Account → iCloud → Health. You can change per-category access in the Health app → Sharing → Apps → Pal Again.";
 "Обновить категории" = "Update Categories";
 "Настройки доступа" = "Access Settings";
