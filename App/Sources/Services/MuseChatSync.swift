@@ -12,6 +12,18 @@ struct MuseServerChatMessage: Equatable {
 /// one wrapper shape. Only user and assistant text is imported; tool calls and hidden reasoning are
 /// ignored.
 enum MuseServerHistory {
+    private static let iso8601Fractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let iso8601Plain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
     static func parse(_ data: Data, now: Date = Date()) -> [MuseServerChatMessage] {
         guard let root = try? JSONSerialization.jsonObject(with: data) else { return [] }
         var raw: [(author: MuseChatItem.Author, text: String, id: String, sessionID: String?, date: Date?)] = []
@@ -69,7 +81,10 @@ enum MuseServerHistory {
             for item in content {
                 guard let dict = item as? [String: Any] else { continue }
                 let type = (dict["type"] as? String ?? "").lowercased()
-                if parts.isEmpty, type == "text", let text = string(dict["text"]), !text.isEmpty {
+                if parts.isEmpty,
+                   let text = string(dict["text"]) ?? string(dict["display_text"]) ?? string(dict["fallback_text"]),
+                   !text.isEmpty,
+                   (type == "text" || type == "markdown" || type == "rich_text" || type.isEmpty) {
                     parts.append(text)
                 } else if type != "text" {
                     parts.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: dict))
@@ -81,16 +96,31 @@ enum MuseServerHistory {
         } else if parts.isEmpty, let value = object["content"] as? String, !value.isEmpty {
             parts.append(value)
         }
+        if parts.isEmpty {
+            if let transcript = string(object["transcript"]) {
+                parts.append(transcript)
+            } else if let transcript = object["transcript"] as? [String: Any],
+                      let messages = transcript["messages"] as? [[String: Any]] {
+                let texts = messages.compactMap { msg -> String? in
+                    guard (msg["role"] as? String)?.lowercased() != "user" else { return nil }
+                    if let blocks = msg["content"] as? [[String: Any]] {
+                        let joined = blocks.compactMap { string($0["text"]) }.joined(separator: "\n")
+                        return joined.isEmpty ? nil : joined
+                    }
+                    return string(msg["text"]) ?? string(msg["display_text"])
+                }
+                if !texts.isEmpty { parts.append(texts.joined(separator: "\n")) }
+            }
+        }
         var extraMedia = MuseChatTimeline.extractImageMarkdown(from: object)
         if let payload = object["payload"] as? [String: Any] {
             extraMedia.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: payload))
             if let data = payload["data"] as? [String: Any] {
                 extraMedia.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: data))
             }
-            // Also honor any sandbox:/ markdown link inside fallback_text if no structured path was found.
             if extraMedia.isEmpty {
-                for fb in [payload["fallback_text"] as? String, (payload["data"] as? [String: Any])?["fallback_text"] as? String] {
-                    if let fb, fb.range(of: "sandbox:", options: .caseInsensitive) != nil {
+                for fb in [string(payload["fallback_text"]), string((payload["data"] as? [String: Any])?["fallback_text"])] {
+                    if let fb {
                         extraMedia.append(fb)
                         break
                     }
@@ -144,7 +174,7 @@ enum MuseServerHistory {
                 if let raw = Double(string) {
                     return Date(timeIntervalSince1970: raw > 10_000_000_000 ? raw / 1_000 : raw)
                 }
-                if let parsed = ISO8601DateFormatter().date(from: string) { return parsed }
+                if let parsed = iso8601Fractional.date(from: string) ?? iso8601Plain.date(from: string) { return parsed }
             }
         }
         return nil

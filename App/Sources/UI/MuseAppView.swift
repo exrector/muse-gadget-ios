@@ -604,13 +604,12 @@ final class MuseAppModel: ObservableObject {
     private var waitingForSettingsReturn = false
     private var chatTimeline = MuseChatTimeline()
     private var replyItemIDs: [String: UUID] = [:]
-    private var replyTimeout: DispatchWorkItem?
-    private var replyDetach: DispatchWorkItem?
     private var recordingTimer: Timer?
     private var isDrainingVoiceOutbox = false
     private var requestGeneration = 0
     private var pendingUserItemID: UUID?
     private var serverHistorySyncInFlight = false
+    private var pendingServerHistorySync = false
     private var heyMuseSubscriptions = Set<AnyCancellable>()
     private var callAutoDismissWork: DispatchWorkItem?
     private var cardTimerWorkItem: DispatchWorkItem?
@@ -1664,7 +1663,6 @@ final class MuseAppModel: ObservableObject {
             }
             pendingUserItemID = nil
             apply(chatTimeline.acknowledge(response))
-            if isAwaitingReply { scheduleReplyTimeout() }
         case .failure(let error):
             environment.diagnostics.record("request_finish", detail: MuseDiagnostics.requestFailureDetail(error))
             pendingUserItemID = nil
@@ -1680,103 +1678,7 @@ final class MuseAppModel: ObservableObject {
         flushPendingCompletedTimer()
     }
 
-    /// As the SDK's ESP32 firmware does (b4bee64): 20 s after Muse took the request, if it still says
-    /// it is working, the gadget stops waiting and keeps the reply for when it comes. A reply that has
-    /// not come after 120 s is kept the same way.
-    private func scheduleReplyTimeout() {
-        replyTimeout?.cancel()
-        replyDetach?.cancel()
-        let generation = requestGeneration
-        let detach = DispatchWorkItem { [weak self] in
-            guard let self, generation == self.requestGeneration, self.isAwaitingReply,
-                  self.chatTimeline.isMuseWorking else { return }
-            self.letGoOfReply(
-                note: "Muse ещё работает над этим. Ответ появится здесь, когда будет готов.",
-                detail: "muse_still_working"
-            )
-        }
-        replyDetach = detach
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: detach)
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, generation == self.requestGeneration, self.isAwaitingReply else { return }
-            self.letGoOfReply(
-                note: "Muse пока не ответил. Если ответ придёт позже, он появится здесь.",
-                detail: "reply_timeout"
-            )
-        }
-        replyTimeout = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 120, execute: work)
-    }
-
-    /// A message in the open chat that answers no request of this gadget, such as one Muse posted
-    /// after a call or a request from the Muse app: the live events don't say which, so the chat's
-    /// history is read a moment later, once the message is finished.
-    private var historySyncWork: DispatchWorkItem?
-    private func scheduleHistorySync() {
-        historySyncWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.environment.diagnostics.record("history_sync", detail: "other_message")
-            self?.syncServerHistory()
-        }
-        historySyncWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
-    }
-
-    private func letGoOfReply(note: String, detail: String) {
-        let bound = chatTimeline.detachCurrentRequest()
-        finishWaitingForReply()
-        guard bound else { return }
-        environment.diagnostics.record("reply_detached", detail: detail)
-        chatItems.append(MuseChatItem(author: .system, text: PalL10n.text(note), sessionID: activeChatSessionID))
-        checkHistoryForLateReply(attempt: 0, since: Date())
-    }
-
-    /// A safety net the ESP32 lacks: while a late reply is awaited, read the chat's history every 45 s
-    /// for ten minutes. The result is noted without content; replies from this chat are merged in.
-    private func checkHistoryForLateReply(attempt: Int, since: Date) {
-        guard attempt < 14 else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
-            guard let self, self.chatTimeline.isWaitingForLateReply else { return }
-            let session = self.chatTimeline.currentSessionID
-            self.environment.runtime.fetchChatHistory(limit: 10, sessionID: session) { [weak self] result in
-                guard let self else { return }
-                switch result {
-                case .failure(let error):
-                    let status: String
-                    if case MuseRuntimeError.requestFailed(let code) = error { status = String(code) } else { status = "error" }
-                    self.environment.diagnostics.record("late", detail: "hist:\(status)")
-                case .success(let data):
-                    let messages = MuseServerHistory.parse(data)
-                    let inChat = messages.filter { session == nil || $0.sessionID == session }
-                    let known = Set(self.chatItems.compactMap(\.museMessageID))
-                    let newReplies = inChat.filter {
-                        $0.author == .muse && $0.createdAt > since && !known.contains($0.messageID)
-                    }
-                    self.environment.diagnostics.record(
-                        "late", detail: "hist:200:n=\(messages.count):chat=\(inChat.count):new=\(newReplies.count)"
-                    )
-                    if !newReplies.isEmpty {
-                        self.chatTimeline.forgetLateRequest(reason: "history")
-                        self.environment.diagnostics.record("late_reply", detail: "history")
-                        self.chatItems = MuseChatMerge.mergeServer(
-                            local: self.chatItems, server: newReplies,
-                            clearedBefore: self.environment.chatCloud.clearedBefore
-                        )
-                        self.replyItemIDs = Dictionary(uniqueKeysWithValues: self.chatItems.compactMap { item in
-                            item.museMessageID.map { ($0, item.id) }
-                        })
-                    }
-                }
-                self.checkHistoryForLateReply(attempt: attempt + 1, since: since)
-            }
-        }
-    }
-
     private func finishWaitingForReply() {
-        replyTimeout?.cancel()
-        replyTimeout = nil
-        replyDetach?.cancel()
-        replyDetach = nil
         isAwaitingReply = false
         museActivity = nil
     }
@@ -1849,7 +1751,7 @@ final class MuseAppModel: ObservableObject {
                 let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
                 let marker = PalL10n.text(String(lines.first ?? ""))
                 let body = lines.count > 1 ? "\n" + lines[1] : ""
-                let item = MuseChatItem(author: .muse, text: marker + body, sessionID: activeChatSessionID)
+                let item = MuseChatItem(author: .muse, text: marker + body, museMessageID: id, sessionID: activeChatSessionID)
                 replyItemIDs[id] = item.id
                 chatItems.append(item)
                 environment.diagnostics.record("presentation", detail: late ? "late" : "current")
@@ -1866,7 +1768,7 @@ final class MuseAppModel: ObservableObject {
                 experimentalReplyQuestion = question
                 experimentalOptionGate = MuseReplySelectionGate(question: question)
             case .otherMessage:
-                scheduleHistorySync()
+                syncServerHistory()
             case .activity(let text):
                 museActivity = text?.isEmpty == false ? text : nil
             case .finished:
@@ -1875,38 +1777,47 @@ final class MuseAppModel: ObservableObject {
         }
     }
 
-    /// Stops waiting, not Muse: Muse has no cancel route for chat, so its reply still arrives later.
+    /// Stops waiting, not Muse: Muse has no cancel route for chat, so its reply still arrives over `/chat/subscribe`.
     func stopCurrentReply() {
         guard isSendingChat || isAwaitingReply else { return }
         requestGeneration += 1
         pendingUserItemID = nil
         isSendingChat = false
-        if chatTimeline.hasBoundRequest {
-            letGoOfReply(
-                note: "Ожидание остановлено. Если Muse всё же ответит, ответ появится здесь.",
-                detail: "user_stopped_waiting"
-            )
-        } else {
-            chatTimeline.stopCurrentReply()
-            finishWaitingForReply()
-        }
+        chatTimeline.stopCurrentReply()
+        finishWaitingForReply()
     }
 
     private func syncServerHistory() {
-        guard !serverHistorySyncInFlight else { return }
+        if serverHistorySyncInFlight {
+            pendingServerHistorySync = true
+            return
+        }
+        let requestedSession = activeChatSessionID
         serverHistorySyncInFlight = true
         isRefreshingChats = true
-        environment.runtime.fetchChatHistory(limit: 50, sessionID: activeChatSessionID) { [weak self] result in
+        environment.runtime.fetchChatHistory(limit: 50, sessionID: requestedSession) { [weak self] result in
             guard let self else { return }
             self.serverHistorySyncInFlight = false
             self.isRefreshingChats = false
+            defer {
+                if self.pendingServerHistorySync {
+                    self.pendingServerHistorySync = false
+                    self.syncServerHistory()
+                }
+            }
+            guard self.activeChatSessionID == requestedSession else { return }
             guard case .success(let data) = result else { return }
             let server = MuseServerHistory.parse(data)
-            if !self.liveCallItemIDs.isEmpty, !self.isVoiceCallOpen, let start = self.liveCallStartedAt,
-               server.contains(where: { $0.createdAt >= start.addingTimeInterval(-5) }) {
-                self.chatItems.removeAll { self.liveCallItemIDs.contains($0.id) }
-                self.liveCallItemIDs.removeAll()
-                self.liveCallStartedAt = nil
+            if !self.liveCallItemIDs.isEmpty, !self.isVoiceCallOpen {
+                // Remove only stand-in items that are now represented by real server messages.
+                self.chatItems.removeAll { item in
+                    guard self.liveCallItemIDs.contains(item.id) else { return false }
+                    return server.contains { $0.author == item.author && $0.text == item.text }
+                }
+                self.liveCallItemIDs = self.liveCallItemIDs.filter { id in
+                    self.chatItems.contains { $0.id == id }
+                }
+                if self.liveCallItemIDs.isEmpty { self.liveCallStartedAt = nil }
             }
             guard !server.isEmpty else { return }
             let merged = MuseChatMerge.mergeServer(
@@ -1927,9 +1838,8 @@ final class MuseAppModel: ObservableObject {
     }
 
     /// The gadget cannot list the account's chats (muse-gadget-sdk#336), so it cannot see one deleted
-    /// in the Muse app. A chat that existed, having messages with IDs from Muse, is asked for its
-    /// history: when Muse no longer has it (404, or no messages at all), it leaves the list with its
-    /// messages here. Runs on connecting and on Refresh Chats.
+    /// in the Muse app. A chat that existed, having messages with IDs from Muse, is removed locally
+    /// only when Muse explicitly reports HTTP 404/410 (never on a transient empty payload).
     private func pruneDeletedChats() {
         let existed = chatSessions.filter { session in
             chatItems.contains { $0.sessionID == session.id && $0.museMessageID != nil }
@@ -1939,9 +1849,8 @@ final class MuseAppModel: ObservableObject {
                 guard let self else { return }
                 let gone: Bool
                 switch result {
-                case .failure(MuseRuntimeError.requestFailed(let status)): gone = status == 404
-                case .failure: gone = false
-                case .success(let data): gone = MuseServerHistory.parse(data).isEmpty
+                case .failure(MuseRuntimeError.requestFailed(let status)): gone = status == 404 || status == 410
+                case .failure, .success: gone = false
                 }
                 guard gone else { return }
                 self.environment.diagnostics.record("chat_pruned")
@@ -4022,9 +3931,10 @@ private struct MuseFullScreenReply: View {
     @State private var textSize: CGFloat = 24
 
     var body: some View {
+        let cleanedText = MuseSandboxMarkup.parse(MuseWidgetMarkup.parse(item.text).text).text
         NavigationView {
             ScrollView {
-                Text(MuseChatMarkdown.attributed(item.text))
+                Text(MuseChatMarkdown.attributed(cleanedText.isEmpty ? item.text : cleanedText))
                     .font(.system(size: textSize, weight: .regular, design: .rounded))
                     .frame(maxWidth: 760, alignment: .leading)
                     .padding(28)
