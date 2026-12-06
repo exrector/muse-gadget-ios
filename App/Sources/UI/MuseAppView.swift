@@ -252,6 +252,7 @@ final class MuseChatAttachmentStore: ObservableObject {
 
     @Published private(set) var states: [String: EntryState] = [:]
     @Published var activePreview: MuseDocumentPreview?
+    private var pendingOpenPaths: Set<String> = []
     private let directory: URL
     private static let maxAttachmentBytes = 8 * 1024 * 1024
 
@@ -277,6 +278,7 @@ final class MuseChatAttachmentStore: ObservableObject {
             if openWhenReady { activePreview = MuseDocumentPreview(url: url) }
             return
         }
+        if openWhenReady { pendingOpenPaths.insert(attachment.vmPath) }
         if case .loading = states[attachment.vmPath] { return }
 
         let destination = cacheFileURL(for: attachment.vmPath)
@@ -296,7 +298,7 @@ final class MuseChatAttachmentStore: ObservableObject {
                 case .success(let data) where !data.isEmpty:
                     do {
                         try FileManager.default.createDirectory(
-                            at: self.directory,
+                            at: destination.deletingLastPathComponent(),
                             withIntermediateDirectories: true,
                             attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication]
                         )
@@ -310,13 +312,16 @@ final class MuseChatAttachmentStore: ObservableObject {
                             ? (MuseImageScaler.scaled(data, maxPixelSize: 1_400) ?? UIImage(data: data))
                             : nil
                         self.states[attachment.vmPath] = .ready(url: destination, image: image)
-                        if openWhenReady {
+                        let shouldOpen = openWhenReady || self.pendingOpenPaths.remove(attachment.vmPath) != nil
+                        if shouldOpen {
                             self.activePreview = MuseDocumentPreview(url: destination)
                         }
                     } catch {
+                        self.pendingOpenPaths.remove(attachment.vmPath)
                         self.states[attachment.vmPath] = .failed
                     }
                 default:
+                    self.pendingOpenPaths.remove(attachment.vmPath)
                     self.states[attachment.vmPath] = .failed
                 }
             }
@@ -330,7 +335,11 @@ final class MuseChatAttachmentStore: ObservableObject {
         let safeChars = rawName.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" }
         let safeName = String(safeChars).trimmingCharacters(in: CharacterSet(charactersIn: "."))
         let finalName = safeName.isEmpty ? "attachment" : safeName
-        return directory.appendingPathComponent("\(digest)-\(finalName)", isDirectory: false)
+        // Keep the original filename clean (so QuickLook & "Save to Files" use the real name)
+        // while isolating collisions by hash subdirectory.
+        return directory
+            .appendingPathComponent(digest, isDirectory: true)
+            .appendingPathComponent(finalName, isDirectory: false)
     }
 }
 
@@ -1678,6 +1687,11 @@ final class MuseAppModel: ObservableObject {
                 if let itemID = replyItemIDs[messageID],
                    let index = chatItems.firstIndex(where: { $0.id == itemID }) {
                     chatItems[index].text = text
+                } else if let pendingID = pendingUserItemID,
+                          let index = chatItems.firstIndex(where: { $0.id == pendingID && $0.museMessageID == nil }) {
+                    chatItems[index].museMessageID = messageID
+                    replyItemIDs[messageID] = chatItems[index].id
+                    pendingUserItemID = nil
                 } else if let index = chatItems.lastIndex(where: {
                     $0.sessionID == activeChatSessionID && $0.author == .user && $0.museMessageID == nil
                         && $0.text == text && abs($0.createdAt.timeIntervalSinceNow) < 30
@@ -1736,12 +1750,15 @@ final class MuseAppModel: ObservableObject {
                 }
                 _ = done
             case .presentation(let id, let text, let late):
-                guard replyItemIDs[id] == nil else { break }
+                // Strip the `#kind` deduplication suffix so museMessageID matches `/chat/history`.
+                let baseID = id.split(separator: "#", maxSplits: 1).first.map(String.init).flatMap { $0.isEmpty ? nil : $0 } ?? id
+                guard replyItemIDs[id] == nil, replyItemIDs[baseID] == nil else { break }
                 let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
                 let marker = PalL10n.text(String(lines.first ?? ""))
                 let body = lines.count > 1 ? "\n" + lines[1] : ""
-                let item = MuseChatItem(author: .muse, text: marker + body, museMessageID: id, sessionID: activeChatSessionID)
+                let item = MuseChatItem(author: .muse, text: marker + body, museMessageID: baseID, sessionID: activeChatSessionID)
                 replyItemIDs[id] = item.id
+                replyItemIDs[baseID] = item.id
                 chatItems.append(item)
                 environment.diagnostics.record("presentation", detail: late ? "late" : "current")
             case .replyQuestion(let question):
