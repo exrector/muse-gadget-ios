@@ -237,6 +237,14 @@ final class IOSCommandRegistry {
     ) -> IOSCommandRegistry {
         let registry = IOSCommandRegistry()
 
+        let iso8601Fractional = ISO8601DateFormatter()
+        iso8601Fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let iso8601Plain = ISO8601DateFormatter()
+        iso8601Plain.formatOptions = [.withInternetDateTime]
+        let parseISO8601: (String) -> Date? = { raw in
+            iso8601Fractional.date(from: raw) ?? iso8601Plain.date(from: raw)
+        }
+
         registry.register(CommandDefinition(
             name: MuseDeviceDescription.guideCommand,
             summary: "This device's usage guide (Markdown): what it is, its controls and limits.",
@@ -461,10 +469,9 @@ final class IOSCommandRegistry {
                 "notes": ["type": "string", "description": "Event notes."]
             ]
         )) { arguments, completion in
-            let formatter = ISO8601DateFormatter()
             guard let title = arguments["title"] as? String, !title.isEmpty, title.count <= 200,
-                  let startRaw = arguments["start_at"] as? String, let start = formatter.date(from: startRaw),
-                  let endRaw = arguments["end_at"] as? String, let end = formatter.date(from: endRaw), end > start else {
+                  let startRaw = arguments["start_at"] as? String, let start = parseISO8601(startRaw),
+                  let endRaw = arguments["end_at"] as? String, let end = parseISO8601(endRaw), end > start else {
                 completion(CommandResult(success: false, value: ["error": "invalid_event"])); return
             }
             nativeServices.calendarCreate(title: title, start: start, end: end, location: arguments["location"] as? String, notes: arguments["notes"] as? String, completion: completion)
@@ -474,8 +481,7 @@ final class IOSCommandRegistry {
             name: "reminder.list",
             summary: "List reminders directly from this device without opening Shortcuts.",
             parameters: [:]
-        )) { arguments, completion in
-            guard arguments.isEmpty else { completion(CommandResult(success: false, value: ["error": "invalid_arguments"])); return }
+        )) { _, completion in
             nativeServices.remindersList(completion: completion)
         }
 
@@ -489,7 +495,7 @@ final class IOSCommandRegistry {
             ]
         )) { arguments, completion in
             guard let title = arguments["title"] as? String, !title.isEmpty, title.count <= 200 else { completion(CommandResult(success: false, value: ["error": "invalid_title"])); return }
-            let due = (arguments["due_at"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) }
+            let due = (arguments["due_at"] as? String).flatMap(parseISO8601)
             if arguments["due_at"] != nil && due == nil { completion(CommandResult(success: false, value: ["error": "invalid_due_at"])); return }
             nativeServices.reminderCreate(title: title, dueAt: due, notes: arguments["notes"] as? String, completion: completion)
         }
@@ -538,11 +544,7 @@ final class IOSCommandRegistry {
             name: "notification.list",
             summary: "List pending one-shot notifications scheduled by this app.",
             parameters: [:]
-        )) { arguments, completion in
-            guard arguments.isEmpty else {
-                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
-                return
-            }
+        )) { _, completion in
             nativeServices.listNotifications(completion: completion)
         }
 
@@ -562,11 +564,7 @@ final class IOSCommandRegistry {
             name: "call.start",
             summary: "Start a live voice call on this gadget when the app is open, connected and no call is active.",
             parameters: [:]
-        )) { arguments, completion in
-            guard arguments.isEmpty else {
-                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
-                return
-            }
+        )) { _, completion in
             nativeServices.startCall(completion: completion)
         }
 
@@ -574,11 +572,7 @@ final class IOSCommandRegistry {
             name: "call.hangup",
             summary: "End the active live voice or video call on this gadget immediately when the owner asks to hang up or end the call. Do not speak a second farewell after calling this tool; the gadget closes the call right away.",
             parameters: [:]
-        )) { arguments, completion in
-            guard arguments.isEmpty else {
-                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
-                return
-            }
+        )) { _, completion in
             nativeServices.hangUpCall(completion: completion)
         }
 
@@ -586,11 +580,7 @@ final class IOSCommandRegistry {
             name: "call.mute",
             summary: "Mute the microphone of the active live voice or video call. Fails when no call is active.",
             parameters: [:]
-        )) { arguments, completion in
-            guard arguments.isEmpty else {
-                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
-                return
-            }
+        )) { _, completion in
             nativeServices.setCallMuted(true, completion: completion)
         }
 
@@ -598,11 +588,7 @@ final class IOSCommandRegistry {
             name: "call.unmute",
             summary: "Unmute the microphone of the active live voice or video call when the owner explicitly asks.",
             parameters: [:]
-        )) { arguments, completion in
-            guard arguments.isEmpty else {
-                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
-                return
-            }
+        )) { _, completion in
             nativeServices.setCallMuted(false, completion: completion)
         }
 
@@ -772,11 +758,7 @@ final class IOSCommandRegistry {
             name: "motion.barometer",
             summary: "Read one relative-altitude and pressure sample from this device's barometer when available.",
             parameters: [:]
-        )) { arguments, completion in
-            guard arguments.isEmpty else {
-                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
-                return
-            }
+        )) { _, completion in
             nativeServices.motionBarometer(completion: completion)
         }
 

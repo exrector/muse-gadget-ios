@@ -212,11 +212,14 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
         remoteAllowed = false; status = ""
     }
 
+    private var readyWaiters: [(String?) -> Void] = []
+
     func homeManagerDidUpdateHomes(_ manager: HMHomeManager) {
         DispatchQueue.main.async { [weak self, weak manager] in
             guard let self, let manager, self.manager === manager else { return }
             self.loaded = true
             self.refresh()
+            self.flushReadyWaiters()
         }
     }
 
@@ -224,7 +227,18 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
         DispatchQueue.main.async { [weak self, weak manager] in
             guard let self, let manager, self.manager === manager else { return }
             self.refresh()
+            if self.loaded || !self.authorized {
+                self.flushReadyWaiters()
+            }
         }
+    }
+
+    private func flushReadyWaiters() {
+        guard !readyWaiters.isEmpty else { return }
+        let waiters = readyWaiters
+        readyWaiters.removeAll()
+        let reason = blocker()
+        for waiter in waiters { waiter(reason) }
     }
 
     /// Every home, accessory, service and characteristic, including vendor-specific ones.
@@ -282,8 +296,8 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
         return nil
     }
 
-    /// Connects on demand and gives HomeKit a few seconds to load homes before giving up.
-    private func whenReady(_ attempt: Int = 0, _ body: @escaping (String?) -> Void) {
+    /// Connects on demand and waits for `homeManagerDidUpdateHomes` delegate callback (with a 5 s safety cap).
+    private func whenReady(_ body: @escaping (String?) -> Void) {
         dispatchPrecondition(condition: .onQueue(.main))
         if manager == nil, UIApplication.shared.applicationState == .active,
            UserDefaults.standard.bool(forKey: Self.connectedKey) {
@@ -291,10 +305,14 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
         }
         refresh()
         let reason = blocker()
-        if (reason == "homekit_still_loading" || reason == "homekit_access_denied_in_ios_settings" && !loaded),
-           manager != nil, attempt < 20 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                self?.whenReady(attempt + 1, body)
+        let waitingForLoad = (reason == "homekit_still_loading" || (reason == "homekit_access_denied_in_ios_settings" && !loaded))
+        if waitingForLoad, manager != nil {
+            let wasEmpty = readyWaiters.isEmpty
+            readyWaiters.append(body)
+            if wasEmpty {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) { [weak self] in
+                    self?.flushReadyWaiters()
+                }
             }
             return
         }
@@ -479,7 +497,8 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
             }
         }
         group.notify(queue: .main) {
-            completion(CommandResult(success: true, value: ["results": results]))
+            let anySucceeded = results.contains { $0["error"] == nil }
+            completion(CommandResult(success: anySucceeded, value: ["results": results]))
         }
     }
 
@@ -660,10 +679,7 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
             name: "home.inventory",
             summary: "The whole Apple Home: homes, rooms, accessories with every service and current characteristic value, scenes and automations. Call it to learn exact names and current states.",
             parameters: [:]
-        )) { args, completion in
-            guard args.isEmpty else {
-                completion(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
-            }
+        )) { _, completion in
             run(15, completion) { service, finish in
                 finish(CommandResult(success: true, value: service.inventoryValue()))
             }
@@ -677,7 +693,6 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
             "all": ["type": "boolean", "description": "Accepted for compatibility; every match in one home is used anyway."]
         ]
         let characteristic = ["type": "string", "description": "Characteristic, e.g. power, brightness, hue, color temperature, target temperature, current temperature, humidity, or any name from home.inventory."]
-        let allowed = Set(selectors.keys).union(["characteristic"])
         for writing in [false, true] {
             let name = writing ? "home.control" : "home.read"
             var required: [String: Any] = ["characteristic": characteristic]
@@ -691,18 +706,20 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
                     : "Read current values of Apple Home devices or sensors.",
                 parameters: required, optional: selectors, timeoutMS: 30_000
             )) { args, completion in
-                let keys = writing ? allowed.union(["value"]) : allowed
-                guard Set(args.keys).isSubset(of: keys), let query = Query(args) else {
+                guard let query = Query(args) else {
                     completion(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
                 }
                 var value: Any?
                 if writing {
-                    guard let object = args["value"] as? [String: Any], object.count == 1 else {
-                        completion(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
+                    if let object = args["value"] as? [String: Any], object.count == 1 {
+                        if let n = object["boolean"] as? NSNumber { value = NSNumber(value: n.boolValue) }
+                        else if let n = object["number"] as? NSNumber, n.doubleValue.isFinite { value = n }
+                        else if let s = object["text"] as? String, s.utf8.count <= 1024 { value = s }
+                    } else if let n = args["value"] as? NSNumber, n.doubleValue.isFinite {
+                        value = n
+                    } else if let s = args["value"] as? String, s.utf8.count <= 1024 {
+                        value = s
                     }
-                    if let n = object["boolean"] as? NSNumber { value = NSNumber(value: n.boolValue) }
-                    else if let n = object["number"] as? NSNumber, n.doubleValue.isFinite { value = n }
-                    else if let s = object["text"] as? String, s.utf8.count <= 1024 { value = s }
                     guard value != nil else {
                         completion(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
                     }
@@ -721,8 +738,7 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
             parameters: ["name": ["type": "string", "description": "Scene name."]],
             optional: ["home": ["type": "string", "description": "Home name if there is more than one."]]
         )) { args, completion in
-            guard let name = args["name"] as? String, !MuseHomeMatch.normalize(name).isEmpty,
-                  Set(args.keys).isSubset(of: ["name", "home"]) else {
+            guard let name = args["name"] as? String, !MuseHomeMatch.normalize(name).isEmpty else {
                 completion(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
             }
             run(25, completion) { service, finish in
@@ -739,9 +755,6 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
                 "home": ["type": "string", "description": "Home name if there is more than one."]
             ]
         )) { args, completion in
-            guard Set(args.keys).isSubset(of: ["action", "name", "home"]) else {
-                completion(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
-            }
             run(25, completion) { service, finish in
                 service.automation(args, completion: finish)
             }

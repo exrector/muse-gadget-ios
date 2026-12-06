@@ -438,7 +438,8 @@ final class NativeCommandServices {
         maxDimension: Int = 1_600,
         completion: @escaping (CommandResult) -> Void
     ) {
-        onMain {
+        onMain { [weak self] in
+            guard let self else { return }
             guard Self.requireForeground(completion),
                   self.requirePermission(.camera, completion: completion) else { return }
             let bytes = min(max(maxBytes, 64 * 1024), 2 * 1024 * 1024)
