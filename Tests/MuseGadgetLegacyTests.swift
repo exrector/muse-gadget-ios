@@ -999,6 +999,19 @@ final class MuseGadgetLegacyTests: XCTestCase {
         )
     }
 
+    func testMediaDeduplicationNormalizesSingleAndDoubleSlashSandboxURLs() {
+        let payload: [String: Any] = [
+            "images": [
+                ["path": "sandbox://workspace/selfie-front-2026-12-06.jpg", "label": "Селфи"],
+                ["path": "sandbox:/workspace/selfie-front-2026-12-06.jpg", "label": "selfie-front-2026-12-06.jpg"],
+                ["path": "/workspace/selfie-front-2026-12-06.jpg"]
+            ]
+        ]
+        let links = MuseChatTimeline.extractImageMarkdown(from: payload)
+        XCTAssertEqual(links.count, 1)
+        XCTAssertEqual(links.first, "![Селфи](sandbox://workspace/selfie-front-2026-12-06.jpg)")
+    }
+
     func testTimelineStripsControlCharactersAndFinishesOnTerminalTask() {
         let timeline = acknowledgedTimeline()
         XCTAssertEqual(
