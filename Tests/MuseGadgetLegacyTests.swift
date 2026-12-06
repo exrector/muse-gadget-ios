@@ -2760,9 +2760,22 @@ final class MuseGadgetLegacyTests: XCTestCase {
         let service = MuseHealthKit()
         service.register(in: registry, force: true)
         let names = Set(registry.commandSpecs.keys)
-        for expected in ["health.summary", "health.activity", "health.sleep", "health.heart_rate", "health.body", "health.vitals", "health.workouts"] {
+        for expected in [
+            "health.summary", "health.activity", "health.sleep", "health.heart_rate",
+            "health.body", "health.vitals", "health.workouts", "health.profile",
+            "health.log", "health.log_blood_pressure", "health.log_workout", "health.log_sleep"
+        ] {
             XCTAssertTrue(names.contains(expected), "Missing command \(expected)")
         }
+        XCTAssertNotNil(MuseHealthKit.logMetricSpec(for: "weight_kg"))
+        XCTAssertNotNil(MuseHealthKit.logMetricSpec(for: "water_ml"))
+        XCTAssertNotNil(MuseHealthKit.logMetricSpec(for: "oxygen_saturation_percent"))
+        XCTAssertNil(MuseHealthKit.logMetricSpec(for: "nonexistent_metric"))
+        XCTAssertEqual(MuseHealthKit.workoutActivityType(for: "running"), .running)
+        XCTAssertEqual(MuseHealthKit.workoutActivityType(for: "strength"), .functionalStrengthTraining)
+        XCTAssertNotNil(MuseHealthKit.sleepCategoryValue(for: "asleep"))
+        XCTAssertNotNil(MuseHealthKit.sleepCategoryValue(for: "rem"))
+        XCTAssertNil(MuseHealthKit.sleepCategoryValue(for: "unknown_stage"))
         let exp = expectation(description: "invalid_arguments")
         registry.invoke(name: "health.summary", arguments: ["days": 999]) { result in
             XCTAssertFalse(result.success)

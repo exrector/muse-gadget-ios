@@ -3,9 +3,9 @@ import HealthKit
 import SwiftUI
 import UIKit
 
-/// Read-only Apple Health integration for Muse.
+/// Full Apple Health integration (read + write) for Muse.
 ///
-/// Follows Apple's HealthKit privacy model (App Review 5.1.3):
+/// Follows Apple's HealthKit privacy model:
 /// - Never prompts for HealthKit authorization at app launch or from a remote command.
 /// - Requires explicit owner action in Settings to connect Apple Health and approve categories.
 /// - Never treats empty HealthKit query results as a permission denial (iOS intentionally
@@ -36,60 +36,100 @@ final class MuseHealthKit: ObservableObject {
     private static let connectedKey = "MuseHealthKit.connected"
     private static let remotePreferenceKey = "MuseHealthKit.remoteAllowed"
 
-    static var readTypes: Set<HKObjectType> {
-        var types = Set<HKObjectType>()
-        let quantities: [HKQuantityTypeIdentifier] = [
-            // Activity & fitness
-            .stepCount,
-            .activeEnergyBurned,
-            .basalEnergyBurned,
-            .distanceWalkingRunning,
-            .distanceCycling,
-            .flightsClimbed,
-            .appleExerciseTime,
-            .appleStandTime,
-            .vo2Max,
-            // Body measurements
-            .bodyMass,
-            .height,
-            .bodyMassIndex,
-            .bodyFatPercentage,
-            .leanBodyMass,
-            .waistCircumference,
-            // Heart & vitals
-            .heartRate,
-            .restingHeartRate,
-            .walkingHeartRateAverage,
-            .heartRateVariabilitySDNN,
-            .bloodPressureSystolic,
-            .bloodPressureDiastolic,
-            .oxygenSaturation,
-            .respiratoryRate,
-            .bodyTemperature,
-            .bloodGlucose,
-            // Nutrition & hydration
-            .dietaryWater,
-            .dietaryEnergyConsumed,
-            .dietaryProtein,
-            .dietaryCarbohydrates,
-            .dietaryFatTotal,
-            .dietaryCaffeine
-        ]
-        for id in quantities {
+    static let symptomIdentifiers: [(name: String, id: HKCategoryTypeIdentifier)] = [
+        ("headache", .headache),
+        ("fatigue", .fatigue),
+        ("fever", .fever),
+        ("coughing", .coughing),
+        ("sore_throat", .soreThroat),
+        ("nausea", .nausea),
+        ("dizziness", .dizziness),
+        ("mood_changes", .moodChanges)
+    ]
+
+    /// Quantity types that support BOTH reading and writing in HealthKit.
+    private static let writableQuantityIdentifiers: [HKQuantityTypeIdentifier] = [
+        // Activity & fitness
+        .stepCount,
+        .activeEnergyBurned,
+        .distanceWalkingRunning,
+        .distanceCycling,
+        .flightsClimbed,
+        // Body measurements
+        .bodyMass,
+        .height,
+        .bodyMassIndex,
+        .bodyFatPercentage,
+        .leanBodyMass,
+        .waistCircumference,
+        // Heart & vitals
+        .heartRate,
+        .bloodPressureSystolic,
+        .bloodPressureDiastolic,
+        .oxygenSaturation,
+        .respiratoryRate,
+        .bodyTemperature,
+        .bloodGlucose,
+        // Nutrition & hydration
+        .dietaryWater,
+        .dietaryEnergyConsumed,
+        .dietaryProtein,
+        .dietaryCarbohydrates,
+        .dietaryFatTotal,
+        .dietarySugar,
+        .dietaryFiber,
+        .dietarySodium,
+        .dietaryCaffeine
+    ]
+
+    /// Quantity types that are read-only / system-computed in HealthKit.
+    private static let readOnlyQuantityIdentifiers: [HKQuantityTypeIdentifier] = [
+        .basalEnergyBurned,
+        .appleExerciseTime,
+        .appleStandTime,
+        .vo2Max,
+        .restingHeartRate,
+        .walkingHeartRateAverage,
+        .heartRateVariabilitySDNN
+    ]
+
+    static var writeTypes: Set<HKSampleType> {
+        var types = Set<HKSampleType>()
+        for id in writableQuantityIdentifiers {
             if let q = HKObjectType.quantityType(forIdentifier: id) {
                 types.insert(q)
             }
         }
-        let categories: [HKCategoryTypeIdentifier] = [
+        let writableCategories: [HKCategoryTypeIdentifier] = [
             .sleepAnalysis,
             .mindfulSession
-        ]
-        for id in categories {
+        ] + symptomIdentifiers.map(\.id)
+        for id in writableCategories {
             if let c = HKObjectType.categoryType(forIdentifier: id) {
                 types.insert(c)
             }
         }
         types.insert(HKObjectType.workoutType())
+        return types
+    }
+
+    static var readTypes: Set<HKObjectType> {
+        var types = Set<HKObjectType>(writeTypes)
+        for id in readOnlyQuantityIdentifiers {
+            if let q = HKObjectType.quantityType(forIdentifier: id) {
+                types.insert(q)
+            }
+        }
+        let characteristics: [HKCharacteristicTypeIdentifier] = [
+            .dateOfBirth,
+            .biologicalSex,
+            .bloodType
+        ]
+        for id in characteristics {
+            if let ch = HKObjectType.characteristicType(forIdentifier: id) {
+                types.insert(ch)
+            }
+        }
         return types
     }
 
@@ -106,8 +146,8 @@ final class MuseHealthKit: ObservableObject {
         }
     }
 
-    /// Requests HealthKit read authorization. Also safe to call when already connected so iOS
-    /// prompts for any newly added read categories (e.g., weight, blood pressure, hydration).
+    /// Requests HealthKit read + write authorization. Also safe to call when already connected
+    /// so iOS prompts for any newly added categories or write permissions.
     func connect() {
         dispatchPrecondition(condition: .onQueue(.main))
         guard Self.enabled, Self.isAvailable, !requesting else { return }
@@ -115,7 +155,7 @@ final class MuseHealthKit: ObservableObject {
         self.store = healthStore
         let wasConnected = connected
         requesting = true
-        healthStore.requestAuthorization(toShare: [], read: Self.readTypes) { [weak self] success, error in
+        healthStore.requestAuthorization(toShare: Self.writeTypes, read: Self.readTypes) { [weak self] success, error in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.requesting = false
@@ -207,6 +247,26 @@ final class MuseHealthKit: ObservableObject {
         let value = n.intValue
         guard value >= 1 && value <= maxValue else { return nil }
         return value
+    }
+
+    static func parseDoubleParam(_ args: [String: Any], key: String) -> Double? {
+        guard let raw = args[key] else { return nil }
+        guard let n = raw as? NSNumber,
+              CFGetTypeID(n) != CFBooleanGetTypeID(),
+              n.doubleValue.isFinite else {
+            return nil
+        }
+        return n.doubleValue
+    }
+
+    static func parseISODate(_ raw: Any?) -> Date? {
+        guard let text = raw as? String, !text.isEmpty else { return nil }
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = fractional.date(from: text) { return d }
+        let standard = ISO8601DateFormatter()
+        standard.formatOptions = [.withInternetDateTime]
+        return standard.date(from: text)
     }
 
     private static func once(
@@ -410,6 +470,29 @@ final class MuseHealthKit: ObservableObject {
         }
     }
 
+    static func sleepCategoryValue(for stage: String) -> Int? {
+        let key = stage.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if #available(iOS 16.0, *) {
+            switch key {
+            case "asleep", "asleep_unspecified": return HKCategoryValueSleepAnalysis.asleepUnspecified.rawValue
+            case "core": return HKCategoryValueSleepAnalysis.asleepCore.rawValue
+            case "deep": return HKCategoryValueSleepAnalysis.asleepDeep.rawValue
+            case "rem": return HKCategoryValueSleepAnalysis.asleepREM.rawValue
+            case "awake": return HKCategoryValueSleepAnalysis.awake.rawValue
+            case "in_bed": return HKCategoryValueSleepAnalysis.inBed.rawValue
+            default: return nil
+            }
+        } else {
+            switch key {
+            case "asleep", "asleep_unspecified", "core", "deep", "rem":
+                return HKCategoryValueSleepAnalysis.asleep.rawValue
+            case "awake": return HKCategoryValueSleepAnalysis.awake.rawValue
+            case "in_bed": return HKCategoryValueSleepAnalysis.inBed.rawValue
+            default: return nil
+            }
+        }
+    }
+
     static func isAsleepStage(_ stage: String) -> Bool {
         stage == "asleep" || stage == "core" || stage == "deep" || stage == "rem"
     }
@@ -440,9 +523,90 @@ final class MuseHealthKit: ObservableObject {
         }
     }
 
+    static func workoutActivityType(for name: String) -> HKWorkoutActivityType {
+        switch name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "running", "run": return .running
+        case "walking", "walk": return .walking
+        case "cycling", "bike", "bicycle": return .cycling
+        case "swimming", "swim": return .swimming
+        case "hiking", "hike": return .hiking
+        case "yoga": return .yoga
+        case "functional_strength_training", "strength", "gym", "weights": return .functionalStrengthTraining
+        case "traditional_strength_training": return .traditionalStrengthTraining
+        case "hiit", "high_intensity_interval_training": return .highIntensityIntervalTraining
+        case "core_training", "core": return .coreTraining
+        case "elliptical": return .elliptical
+        case "rowing", "row": return .rowing
+        case "stair_climbing", "stairs": return .stairClimbing
+        case "pilates": return .pilates
+        case "tennis": return .tennis
+        case "basketball": return .basketball
+        case "soccer", "football": return .soccer
+        case "cooldown": return .cooldown
+        case "mind_and_body": return .mindAndBody
+        case "flexibility", "stretching": return .flexibility
+        default: return .other
+        }
+    }
+
+    static func severityName(_ rawValue: Int) -> String {
+        switch HKCategoryValueSeverity(rawValue: rawValue) {
+        case .notPresent: return "not_present"
+        case .mild: return "mild"
+        case .moderate: return "moderate"
+        case .severe: return "severe"
+        default: return "unspecified"
+        }
+    }
+
     private static let emptyNote = "No HealthKit samples returned for this period; either no data is synced to this device (check iCloud Health sync), nothing was recorded, or read access for these categories was not enabled in Apple Health."
 
-    // MARK: - Command Implementations
+    // MARK: - Read Implementations
+
+    private func fetchProfile(completion: @escaping (CommandResult) -> Void) {
+        guard let store else {
+            completion(CommandResult(success: false, value: ["error": "healthkit_not_connected"]))
+            return
+        }
+        var payload: [String: Any] = [:]
+        var hasAny = false
+        if let dob = try? store.dateOfBirthComponents(),
+           let birthDate = Calendar.current.date(from: dob) {
+            hasAny = true
+            let age = Calendar.current.dateComponents([.year], from: birthDate, to: Date()).year
+            if let age { payload["age_years"] = age }
+            if let y = dob.year, let m = dob.month, let d = dob.day {
+                payload["date_of_birth"] = String(format: "%04d-%02d-%02d", y, m, d)
+            }
+        }
+        if let sex = try? store.biologicalSex().biologicalSex, sex != .notSet {
+            hasAny = true
+            switch sex {
+            case .female: payload["biological_sex"] = "female"
+            case .male: payload["biological_sex"] = "male"
+            case .other: payload["biological_sex"] = "other"
+            default: break
+            }
+        }
+        if let blood = try? store.bloodType().bloodType, blood != .notSet {
+            hasAny = true
+            switch blood {
+            case .aPositive: payload["blood_type"] = "A+"
+            case .aNegative: payload["blood_type"] = "A-"
+            case .bPositive: payload["blood_type"] = "B+"
+            case .bNegative: payload["blood_type"] = "B-"
+            case .abPositive: payload["blood_type"] = "AB+"
+            case .abNegative: payload["blood_type"] = "AB-"
+            case .oPositive: payload["blood_type"] = "O+"
+            case .oNegative: payload["blood_type"] = "O-"
+            default: break
+            }
+        }
+        if !hasAny {
+            payload["note"] = Self.emptyNote
+        }
+        completion(CommandResult(success: true, value: payload))
+    }
 
     private func fetchSummary(days: Int, completion: @escaping (CommandResult) -> Void) {
         guard let store else {
@@ -450,7 +614,6 @@ final class MuseHealthKit: ObservableObject {
             return
         }
         let window = Self.periodWindow(days: days)
-        // Sleep for "today" starts the evening before, so extend sleep lookback by 12 hours.
         let sleepStart = window.start.addingTimeInterval(-12 * 3600)
         let bpmUnit = HKUnit.count().unitDivided(by: .minute())
         let msUnit = HKUnit.secondUnit(with: .milli)
@@ -518,7 +681,6 @@ final class MuseHealthKit: ObservableObject {
         queryQuantitySamples(store: store, identifier: .heartRateVariabilitySDNN, start: window.start, end: window.end, limit: 50) { s in
             lock.withLock { hrvSamples = s }; group.leave()
         }
-        // Latest weight even if logged before the requested window
         group.enter()
         queryQuantitySamples(store: store, identifier: .bodyMass, start: nil, end: window.end, limit: 1) { s in
             lock.withLock { weightSamples = s }; group.leave()
@@ -936,8 +1098,12 @@ final class MuseHealthKit: ObservableObject {
         var proteinG: Double?
         var carbsG: Double?
         var fatG: Double?
+        var sugarG: Double?
+        var fiberG: Double?
+        var sodiumMg: Double?
         var caffeineMg: Double?
         var mindfulSamples: [HKCategorySample] = []
+        var symptomEntries: [[String: Any]] = []
 
         group.enter()
         queryBloodPressure(store: store, start: window.start, end: window.end, limit: 20) { c in
@@ -984,12 +1150,38 @@ final class MuseHealthKit: ObservableObject {
             lock.withLock { fatG = v }; group.leave()
         }
         group.enter()
+        queryCumulativeSum(store: store, identifier: .dietarySugar, unit: .gram(), start: window.start, end: window.end) { v in
+            lock.withLock { sugarG = v }; group.leave()
+        }
+        group.enter()
+        queryCumulativeSum(store: store, identifier: .dietaryFiber, unit: .gram(), start: window.start, end: window.end) { v in
+            lock.withLock { fiberG = v }; group.leave()
+        }
+        group.enter()
+        queryCumulativeSum(store: store, identifier: .dietarySodium, unit: .gramUnit(with: .milli), start: window.start, end: window.end) { v in
+            lock.withLock { sodiumMg = v }; group.leave()
+        }
+        group.enter()
         queryCumulativeSum(store: store, identifier: .dietaryCaffeine, unit: .gramUnit(with: .milli), start: window.start, end: window.end) { v in
             lock.withLock { caffeineMg = v }; group.leave()
         }
         group.enter()
         queryCategorySamples(store: store, identifier: .mindfulSession, start: window.start, end: window.end) { s in
             lock.withLock { mindfulSamples = s }; group.leave()
+        }
+        for (symptomName, symptomID) in Self.symptomIdentifiers {
+            group.enter()
+            queryCategorySamples(store: store, identifier: symptomID, start: window.start, end: window.end, limit: 20, ascending: false) { samples in
+                let mapped: [[String: Any]] = samples.map { s in
+                    [
+                        "symptom": symptomName,
+                        "severity": Self.severityName(s.value),
+                        "timestamp": Self.isoString(s.endDate)
+                    ]
+                }
+                lock.withLock { symptomEntries.append(contentsOf: mapped) }
+                group.leave()
+            }
         }
 
         group.notify(queue: .main) {
@@ -1052,11 +1244,18 @@ final class MuseHealthKit: ObservableObject {
             if let proteinG { payload["dietary_protein_g"] = Self.round1(proteinG); hasAnyData = true }
             if let carbsG { payload["dietary_carbs_g"] = Self.round1(carbsG); hasAnyData = true }
             if let fatG { payload["dietary_fat_g"] = Self.round1(fatG); hasAnyData = true }
+            if let sugarG { payload["dietary_sugar_g"] = Self.round1(sugarG); hasAnyData = true }
+            if let fiberG { payload["dietary_fiber_g"] = Self.round1(fiberG); hasAnyData = true }
+            if let sodiumMg { payload["dietary_sodium_mg"] = Self.round1(sodiumMg); hasAnyData = true }
             if let caffeineMg { payload["caffeine_mg"] = Self.round1(caffeineMg); hasAnyData = true }
             if !mindfulSamples.isEmpty {
                 hasAnyData = true
                 let mins = mindfulSamples.reduce(0.0) { $0 + max(0, $1.endDate.timeIntervalSince($1.startDate)) } / 60.0
                 payload["mindful_minutes"] = Self.round1(mins)
+            }
+            if !symptomEntries.isEmpty {
+                hasAnyData = true
+                payload["symptoms"] = symptomEntries
             }
             if !hasAnyData {
                 payload["note"] = Self.emptyNote
@@ -1103,6 +1302,292 @@ final class MuseHealthKit: ObservableObject {
         }
     }
 
+    // MARK: - Write Implementations
+
+    struct LogMetricSpec {
+        let identifier: HKQuantityTypeIdentifier
+        let unit: HKUnit
+        let unitLabel: String
+        let isFractionPercent: Bool
+        let minValue: Double
+        let maxValue: Double
+    }
+
+    static func logMetricSpec(for rawName: String) -> LogMetricSpec? {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let bpm = HKUnit.count().unitDivided(by: .minute())
+        let mmolL = HKUnit.moleUnit(with: .milli, molarMass: HKUnitMolarMassBloodGlucose).unitDivided(by: .liter())
+        switch name {
+        case "weight_kg", "weight", "body_mass":
+            return LogMetricSpec(identifier: .bodyMass, unit: .gramUnit(with: .kilo), unitLabel: "kg", isFractionPercent: false, minValue: 1, maxValue: 500)
+        case "height_cm", "height":
+            return LogMetricSpec(identifier: .height, unit: .meterUnit(with: .centi), unitLabel: "cm", isFractionPercent: false, minValue: 30, maxValue: 280)
+        case "bmi", "body_mass_index":
+            return LogMetricSpec(identifier: .bodyMassIndex, unit: .count(), unitLabel: "bmi", isFractionPercent: false, minValue: 5, maxValue: 100)
+        case "body_fat_percent", "body_fat":
+            return LogMetricSpec(identifier: .bodyFatPercentage, unit: .percent(), unitLabel: "%", isFractionPercent: true, minValue: 1, maxValue: 80)
+        case "lean_body_mass_kg", "lean_body_mass":
+            return LogMetricSpec(identifier: .leanBodyMass, unit: .gramUnit(with: .kilo), unitLabel: "kg", isFractionPercent: false, minValue: 1, maxValue: 300)
+        case "waist_cm", "waist":
+            return LogMetricSpec(identifier: .waistCircumference, unit: .meterUnit(with: .centi), unitLabel: "cm", isFractionPercent: false, minValue: 20, maxValue: 250)
+        case "heart_rate_bpm", "heart_rate", "pulse":
+            return LogMetricSpec(identifier: .heartRate, unit: bpm, unitLabel: "bpm", isFractionPercent: false, minValue: 20, maxValue: 260)
+        case "oxygen_saturation_percent", "spo2", "oxygen":
+            return LogMetricSpec(identifier: .oxygenSaturation, unit: .percent(), unitLabel: "%", isFractionPercent: true, minValue: 50, maxValue: 100)
+        case "respiratory_rate_bpm", "respiratory_rate":
+            return LogMetricSpec(identifier: .respiratoryRate, unit: bpm, unitLabel: "breaths/min", isFractionPercent: false, minValue: 4, maxValue: 80)
+        case "body_temperature_c", "temperature_c", "temperature":
+            return LogMetricSpec(identifier: .bodyTemperature, unit: .degreeCelsius(), unitLabel: "C", isFractionPercent: false, minValue: 30, maxValue: 44)
+        case "blood_glucose_mmol_l", "glucose_mmol_l", "glucose":
+            return LogMetricSpec(identifier: .bloodGlucose, unit: mmolL, unitLabel: "mmol/L", isFractionPercent: false, minValue: 0.5, maxValue: 40)
+        case "water_ml", "water":
+            return LogMetricSpec(identifier: .dietaryWater, unit: .literUnit(with: .milli), unitLabel: "ml", isFractionPercent: false, minValue: 1, maxValue: 10_000)
+        case "calories_kcal", "dietary_energy_kcal", "calories":
+            return LogMetricSpec(identifier: .dietaryEnergyConsumed, unit: .kilocalorie(), unitLabel: "kcal", isFractionPercent: false, minValue: 1, maxValue: 15_000)
+        case "protein_g", "protein":
+            return LogMetricSpec(identifier: .dietaryProtein, unit: .gram(), unitLabel: "g", isFractionPercent: false, minValue: 0.1, maxValue: 1_000)
+        case "carbs_g", "carbohydrates_g", "carbs":
+            return LogMetricSpec(identifier: .dietaryCarbohydrates, unit: .gram(), unitLabel: "g", isFractionPercent: false, minValue: 0.1, maxValue: 2_000)
+        case "fat_g", "fat":
+            return LogMetricSpec(identifier: .dietaryFatTotal, unit: .gram(), unitLabel: "g", isFractionPercent: false, minValue: 0.1, maxValue: 1_000)
+        case "sugar_g", "sugar":
+            return LogMetricSpec(identifier: .dietarySugar, unit: .gram(), unitLabel: "g", isFractionPercent: false, minValue: 0.1, maxValue: 1_000)
+        case "fiber_g", "fiber":
+            return LogMetricSpec(identifier: .dietaryFiber, unit: .gram(), unitLabel: "g", isFractionPercent: false, minValue: 0.1, maxValue: 500)
+        case "sodium_mg", "sodium":
+            return LogMetricSpec(identifier: .dietarySodium, unit: .gramUnit(with: .milli), unitLabel: "mg", isFractionPercent: false, minValue: 1, maxValue: 25_000)
+        case "caffeine_mg", "caffeine":
+            return LogMetricSpec(identifier: .dietaryCaffeine, unit: .gramUnit(with: .milli), unitLabel: "mg", isFractionPercent: false, minValue: 1, maxValue: 2_000)
+        case "steps":
+            return LogMetricSpec(identifier: .stepCount, unit: .count(), unitLabel: "steps", isFractionPercent: false, minValue: 1, maxValue: 200_000)
+        case "active_energy_kcal":
+            return LogMetricSpec(identifier: .activeEnergyBurned, unit: .kilocalorie(), unitLabel: "kcal", isFractionPercent: false, minValue: 1, maxValue: 15_000)
+        case "distance_km":
+            return LogMetricSpec(identifier: .distanceWalkingRunning, unit: .meterUnit(with: .kilo), unitLabel: "km", isFractionPercent: false, minValue: 0.01, maxValue: 300)
+        case "cycling_km":
+            return LogMetricSpec(identifier: .distanceCycling, unit: .meterUnit(with: .kilo), unitLabel: "km", isFractionPercent: false, minValue: 0.01, maxValue: 500)
+        case "flights_climbed":
+            return LogMetricSpec(identifier: .flightsClimbed, unit: .count(), unitLabel: "flights", isFractionPercent: false, minValue: 1, maxValue: 1_000)
+        default:
+            return nil
+        }
+    }
+
+    private func saveSample(
+        _ sample: HKSample,
+        summaryPayload: [String: Any],
+        completion: @escaping (CommandResult) -> Void
+    ) {
+        guard let store else {
+            completion(CommandResult(success: false, value: ["error": "healthkit_not_connected"]))
+            return
+        }
+        store.save(sample) { success, error in
+            DispatchQueue.main.async {
+                if success {
+                    var payload = summaryPayload
+                    payload["saved"] = true
+                    completion(CommandResult(success: true, value: payload))
+                } else {
+                    completion(CommandResult(success: false, value: [
+                        "error": "healthkit_write_failed",
+                        "detail": error?.localizedDescription ?? "HealthKit refused to save the sample. Ensure write permission is enabled in Apple Health."
+                    ]))
+                }
+            }
+        }
+    }
+
+    private func logMetric(_ args: [String: Any], completion: @escaping (CommandResult) -> Void) {
+        guard let rawMetric = args["metric"] as? String else {
+            completion(CommandResult(success: false, value: ["error": "invalid_arguments", "detail": "metric is required"]))
+            return
+        }
+        let metric = rawMetric.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let now = Date()
+        let start = Self.parseISODate(args["start"]) ?? Self.parseISODate(args["timestamp"]) ?? now
+        let end = Self.parseISODate(args["end"]) ?? start
+
+        // Mindful minutes
+        if metric == "mindful_minutes" || metric == "mindfulness" {
+            guard let mins = Self.parseDoubleParam(args, key: "value"), mins > 0, mins <= 600,
+                  let type = HKObjectType.categoryType(forIdentifier: .mindfulSession) else {
+                completion(CommandResult(success: false, value: ["error": "invalid_arguments", "detail": "value (minutes 1..600) is required"]))
+                return
+            }
+            let sessionEnd = Self.parseISODate(args["end"]) ?? start
+            let sessionStart = Self.parseISODate(args["start"]) ?? sessionEnd.addingTimeInterval(-mins * 60.0)
+            let sample = HKCategorySample(type: type, value: HKCategoryValue.notApplicable.rawValue, start: sessionStart, end: sessionEnd)
+            saveSample(sample, summaryPayload: [
+                "metric": "mindful_minutes",
+                "value": Self.round1(mins),
+                "unit": "min",
+                "start": Self.isoString(sessionStart),
+                "end": Self.isoString(sessionEnd)
+            ], completion: completion)
+            return
+        }
+
+        // Symptoms
+        if let symptom = Self.symptomIdentifiers.first(where: { $0.name == metric }) {
+            guard let type = HKObjectType.categoryType(forIdentifier: symptom.id) else {
+                completion(CommandResult(success: false, value: ["error": "healthkit_type_unavailable"]))
+                return
+            }
+            let rawSeverity = (args["severity"] as? String)?.lowercased()
+            let severityValue: Int
+            switch rawSeverity {
+            case "not_present", "none": severityValue = HKCategoryValueSeverity.notPresent.rawValue
+            case "mild": severityValue = HKCategoryValueSeverity.mild.rawValue
+            case "severe": severityValue = HKCategoryValueSeverity.severe.rawValue
+            case "moderate", nil: severityValue = HKCategoryValueSeverity.moderate.rawValue
+            default:
+                if let n = Self.parseDoubleParam(args, key: "value") {
+                    switch Int(n.rounded()) {
+                    case 0: severityValue = HKCategoryValueSeverity.notPresent.rawValue
+                    case 1: severityValue = HKCategoryValueSeverity.mild.rawValue
+                    case 3: severityValue = HKCategoryValueSeverity.severe.rawValue
+                    default: severityValue = HKCategoryValueSeverity.moderate.rawValue
+                    }
+                } else {
+                    severityValue = HKCategoryValueSeverity.moderate.rawValue
+                }
+            }
+            let sample = HKCategorySample(type: type, value: severityValue, start: start, end: max(start, end))
+            saveSample(sample, summaryPayload: [
+                "metric": symptom.name,
+                "severity": Self.severityName(severityValue),
+                "timestamp": Self.isoString(start)
+            ], completion: completion)
+            return
+        }
+
+        // Quantity metrics
+        guard let spec = Self.logMetricSpec(for: metric),
+              let rawVal = Self.parseDoubleParam(args, key: "value"),
+              rawVal >= spec.minValue && rawVal <= spec.maxValue,
+              let type = HKObjectType.quantityType(forIdentifier: spec.identifier) else {
+            completion(CommandResult(success: false, value: [
+                "error": "invalid_arguments",
+                "detail": "Unknown metric or out-of-range value."
+            ]))
+            return
+        }
+        let storedVal = spec.isFractionPercent ? (rawVal / 100.0) : rawVal
+        let quantity = HKQuantity(unit: spec.unit, doubleValue: storedVal)
+        let sample = HKQuantitySample(type: type, quantity: quantity, start: start, end: max(start, end))
+        saveSample(sample, summaryPayload: [
+            "metric": metric,
+            "value": Self.round2(rawVal),
+            "unit": spec.unitLabel,
+            "timestamp": Self.isoString(start)
+        ], completion: completion)
+    }
+
+    private func logBloodPressure(_ args: [String: Any], completion: @escaping (CommandResult) -> Void) {
+        guard let sys = Self.parseDoubleParam(args, key: "systolic_mmhg"),
+              let dia = Self.parseDoubleParam(args, key: "diastolic_mmhg"),
+              sys >= 40, sys <= 300, dia >= 20, dia <= 200, sys > dia,
+              let bpType = HKObjectType.correlationType(forIdentifier: .bloodPressure),
+              let sysType = HKObjectType.quantityType(forIdentifier: .bloodPressureSystolic),
+              let diaType = HKObjectType.quantityType(forIdentifier: .bloodPressureDiastolic) else {
+            completion(CommandResult(success: false, value: [
+                "error": "invalid_arguments",
+                "detail": "Valid systolic_mmhg and diastolic_mmhg are required."
+            ]))
+            return
+        }
+        let at = Self.parseISODate(args["timestamp"]) ?? Date()
+        let mmHg = HKUnit.millimeterOfMercury()
+        let sysSample = HKQuantitySample(type: sysType, quantity: HKQuantity(unit: mmHg, doubleValue: sys), start: at, end: at)
+        let diaSample = HKQuantitySample(type: diaType, quantity: HKQuantity(unit: mmHg, doubleValue: dia), start: at, end: at)
+        let correlation = HKCorrelation(type: bpType, start: at, end: at, objects: [sysSample, diaSample])
+        saveSample(correlation, summaryPayload: [
+            "systolic_mmhg": Int(sys.rounded()),
+            "diastolic_mmhg": Int(dia.rounded()),
+            "timestamp": Self.isoString(at)
+        ], completion: completion)
+    }
+
+    private func logWorkout(_ args: [String: Any], completion: @escaping (CommandResult) -> Void) {
+        guard let activityName = args["activity_type"] as? String, !activityName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let durationMin = Self.parseDoubleParam(args, key: "duration_minutes"),
+              durationMin >= 1, durationMin <= 1440 else {
+            completion(CommandResult(success: false, value: [
+                "error": "invalid_arguments",
+                "detail": "activity_type and duration_minutes (1..1440) are required."
+            ]))
+            return
+        }
+        let end: Date
+        let start: Date
+        if let parsedStart = Self.parseISODate(args["start"]) {
+            start = parsedStart
+            end = Self.parseISODate(args["end"]) ?? parsedStart.addingTimeInterval(durationMin * 60.0)
+        } else {
+            end = Self.parseISODate(args["end"]) ?? Date()
+            start = end.addingTimeInterval(-durationMin * 60.0)
+        }
+        guard end > start else {
+            completion(CommandResult(success: false, value: ["error": "invalid_arguments", "detail": "end must be after start"]))
+            return
+        }
+        let type = Self.workoutActivityType(for: activityName)
+        let energy: HKQuantity? = Self.parseDoubleParam(args, key: "active_energy_kcal").flatMap { kcal in
+            kcal > 0 && kcal <= 15_000 ? HKQuantity(unit: .kilocalorie(), doubleValue: kcal) : nil
+        }
+        let distance: HKQuantity? = Self.parseDoubleParam(args, key: "distance_km").flatMap { km in
+            km > 0 && km <= 500 ? HKQuantity(unit: .meterUnit(with: .kilo), doubleValue: km) : nil
+        }
+        let workout = HKWorkout(
+            activityType: type,
+            start: start,
+            end: end,
+            duration: end.timeIntervalSince(start),
+            totalEnergyBurned: energy,
+            totalDistance: distance,
+            metadata: nil
+        )
+        var summary: [String: Any] = [
+            "activity_type": Self.workoutActivityName(type),
+            "start": Self.isoString(start),
+            "end": Self.isoString(end),
+            "duration_minutes": Self.round1(workout.duration / 60.0)
+        ]
+        if let kcal = energy?.doubleValue(for: .kilocalorie()) { summary["active_energy_kcal"] = Self.round1(kcal) }
+        if let km = distance?.doubleValue(for: .meterUnit(with: .kilo)) { summary["distance_km"] = Self.round2(km) }
+        saveSample(workout, summaryPayload: summary, completion: completion)
+    }
+
+    private func logSleep(_ args: [String: Any], completion: @escaping (CommandResult) -> Void) {
+        guard let start = Self.parseISODate(args["start"]),
+              let end = Self.parseISODate(args["end"]),
+              end > start,
+              end.timeIntervalSince(start) <= 36 * 3600,
+              let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else {
+            completion(CommandResult(success: false, value: [
+                "error": "invalid_arguments",
+                "detail": "Valid ISO-8601 start and end (end > start, max 36h) are required."
+            ]))
+            return
+        }
+        let stageName = (args["stage"] as? String) ?? "asleep"
+        guard let value = Self.sleepCategoryValue(for: stageName) else {
+            completion(CommandResult(success: false, value: [
+                "error": "invalid_arguments",
+                "detail": "stage must be asleep, in_bed, core, deep, rem, or awake."
+            ]))
+            return
+        }
+        let sample = HKCategorySample(type: type, value: value, start: start, end: end)
+        saveSample(sample, summaryPayload: [
+            "stage": Self.sleepStageName(for: value),
+            "start": Self.isoString(start),
+            "end": Self.isoString(end),
+            "duration_hours": Self.round2(end.timeIntervalSince(start) / 3600.0)
+        ], completion: completion)
+    }
+
     // MARK: - Registration
 
     func register(in registry: IOSCommandRegistry, force: Bool = false) {
@@ -1123,9 +1608,11 @@ final class MuseHealthKit: ObservableObject {
             }
         }
 
+        // --- Read commands ---
+
         registry.register(CommandDefinition(
             name: "health.summary",
-            summary: "Read-only Apple Health summary (steps, active/basal energy, distance, flights, exercise/stand minutes, heart rate, resting HR, HRV, latest weight, water, sleep hours, workout count) for today or the last N days.",
+            summary: "Apple Health summary (steps, active/basal energy, distance, flights, exercise/stand minutes, heart rate, resting HR, HRV, latest weight, water, sleep hours, workout count) for today or the last N days.",
             parameters: [:],
             optional: [
                 "days": ["type": "integer", "description": "Number of calendar days ending today (1 to 30, default 1 = today)."]
@@ -1142,7 +1629,7 @@ final class MuseHealthKit: ObservableObject {
 
         registry.register(CommandDefinition(
             name: "health.activity",
-            summary: "Read-only daily Apple Health activity totals (steps, active kcal, walking/running/cycling km, flights climbed, exercise/stand minutes) for the last N days.",
+            summary: "Daily Apple Health activity totals (steps, active kcal, walking/running/cycling km, flights climbed, exercise/stand minutes) for the last N days.",
             parameters: [:],
             optional: [
                 "days": ["type": "integer", "description": "Number of calendar days ending today (1 to 30, default 7)."]
@@ -1159,7 +1646,7 @@ final class MuseHealthKit: ObservableObject {
 
         registry.register(CommandDefinition(
             name: "health.sleep",
-            summary: "Read-only Apple Health sleep intervals and stage totals (asleep, core, deep, REM, awake, in_bed) for the last N days.",
+            summary: "Apple Health sleep intervals and stage totals (asleep, core, deep, REM, awake, in_bed) for the last N days.",
             parameters: [:],
             optional: [
                 "days": ["type": "integer", "description": "Number of calendar days ending today (1 to 30, default 7)."]
@@ -1176,7 +1663,7 @@ final class MuseHealthKit: ObservableObject {
 
         registry.register(CommandDefinition(
             name: "health.heart_rate",
-            summary: "Read-only Apple Health heart rate stats (min, avg, max, latest bpm), resting HR, walking HR average, and HRV (SDNN ms) for the last N days.",
+            summary: "Apple Health heart rate stats (min, avg, max, latest bpm), resting HR, walking HR average, and HRV (SDNN ms) for the last N days.",
             parameters: [:],
             optional: [
                 "days": ["type": "integer", "description": "Number of calendar days ending today (1 to 30, default 7)."]
@@ -1193,7 +1680,7 @@ final class MuseHealthKit: ObservableObject {
 
         registry.register(CommandDefinition(
             name: "health.body",
-            summary: "Read-only Apple Health body measurements: latest weight (kg) and weight history, height (cm), BMI, body fat %, lean body mass, and waist circumference.",
+            summary: "Apple Health body measurements: latest weight (kg) and weight history, height (cm), BMI, body fat %, lean body mass, and waist circumference.",
             parameters: [:],
             optional: [
                 "days": ["type": "integer", "description": "Weight history lookback in days (1 to 365, default 90)."],
@@ -1212,7 +1699,7 @@ final class MuseHealthKit: ObservableObject {
 
         registry.register(CommandDefinition(
             name: "health.vitals",
-            summary: "Read-only Apple Health vitals, hydration, nutrition, and mindfulness: blood pressure, SpO2, respiratory rate, body temperature, blood glucose, VO2 Max, water, dietary calories/macros/caffeine, mindful minutes.",
+            summary: "Apple Health vitals, hydration, nutrition, mindfulness, and symptoms: blood pressure, SpO2, respiratory rate, body temperature, blood glucose, VO2 Max, water, dietary calories/macros/sugar/fiber/sodium/caffeine, mindful minutes, symptoms.",
             parameters: [:],
             optional: [
                 "days": ["type": "integer", "description": "Lookback window in days (1 to 90, default 14)."]
@@ -1229,7 +1716,7 @@ final class MuseHealthKit: ObservableObject {
 
         registry.register(CommandDefinition(
             name: "health.workouts",
-            summary: "Read-only list of recent Apple Health workouts (activity type, start/end, duration, active kcal, distance).",
+            summary: "List of recent Apple Health workouts (activity type, start/end, duration, active kcal, distance).",
             parameters: [:],
             optional: [
                 "days": ["type": "integer", "description": "Lookback window in days (1 to 90, default 30)."],
@@ -1243,6 +1730,88 @@ final class MuseHealthKit: ObservableObject {
             }
             run(completion) { service, finish in
                 service.fetchWorkouts(days: days, limit: limit, completion: finish)
+            }
+        }
+
+        registry.register(CommandDefinition(
+            name: "health.profile",
+            summary: "Apple Health basic profile characteristics: age / date of birth, biological sex, and blood type.",
+            parameters: [:]
+        )) { _, completion in
+            run(completion) { service, finish in
+                service.fetchProfile(completion: finish)
+            }
+        }
+
+        // --- Write commands ---
+
+        registry.register(CommandDefinition(
+            name: "health.log",
+            summary: "Save a health entry to Apple Health. Supported metrics: weight_kg, height_cm, bmi, body_fat_percent, lean_body_mass_kg, waist_cm, heart_rate_bpm, oxygen_saturation_percent, respiratory_rate_bpm, body_temperature_c, blood_glucose_mmol_l, water_ml, calories_kcal, protein_g, carbs_g, fat_g, sugar_g, fiber_g, sodium_mg, caffeine_mg, steps, active_energy_kcal, distance_km, cycling_km, flights_climbed, mindful_minutes, or symptoms (headache, fatigue, fever, coughing, sore_throat, nausea, dizziness, mood_changes).",
+            parameters: [
+                "metric": ["type": "string", "description": "Metric or symptom name from the supported list."]
+            ],
+            optional: [
+                "value": ["type": "number", "description": "Numeric value in the metric's unit (required for quantitative metrics and mindful_minutes)."],
+                "severity": ["type": "string", "description": "For symptoms: mild, moderate (default), severe, or not_present."],
+                "timestamp": ["type": "string", "description": "Optional ISO-8601 timestamp (default: now)."],
+                "start": ["type": "string", "description": "Optional ISO-8601 start time."],
+                "end": ["type": "string", "description": "Optional ISO-8601 end time."]
+            ]
+        )) { args, completion in
+            run(completion) { service, finish in
+                service.logMetric(args, completion: finish)
+            }
+        }
+
+        registry.register(CommandDefinition(
+            name: "health.log_blood_pressure",
+            summary: "Save a blood pressure reading (systolic and diastolic mmHg) to Apple Health.",
+            parameters: [
+                "systolic_mmhg": ["type": "number", "description": "Systolic blood pressure in mmHg (e.g. 120)."],
+                "diastolic_mmhg": ["type": "number", "description": "Diastolic blood pressure in mmHg (e.g. 80)."]
+            ],
+            optional: [
+                "timestamp": ["type": "string", "description": "Optional ISO-8601 timestamp (default: now)."]
+            ]
+        )) { args, completion in
+            run(completion) { service, finish in
+                service.logBloodPressure(args, completion: finish)
+            }
+        }
+
+        registry.register(CommandDefinition(
+            name: "health.log_workout",
+            summary: "Save a workout to Apple Health (running, walking, cycling, swimming, hiking, yoga, strength, hiit, core, rowing, pilates, etc.).",
+            parameters: [
+                "activity_type": ["type": "string", "description": "Workout type, e.g. running, walking, cycling, swimming, yoga, strength, hiit."],
+                "duration_minutes": ["type": "number", "description": "Workout duration in minutes (1 to 1440)."]
+            ],
+            optional: [
+                "start": ["type": "string", "description": "Optional ISO-8601 start time (if omitted, ends at now or end)."],
+                "end": ["type": "string", "description": "Optional ISO-8601 end time."],
+                "active_energy_kcal": ["type": "number", "description": "Optional active calories burned (kcal)."],
+                "distance_km": ["type": "number", "description": "Optional distance (km)."]
+            ]
+        )) { args, completion in
+            run(completion) { service, finish in
+                service.logWorkout(args, completion: finish)
+            }
+        }
+
+        registry.register(CommandDefinition(
+            name: "health.log_sleep",
+            summary: "Save a sleep interval to Apple Health.",
+            parameters: [
+                "start": ["type": "string", "description": "ISO-8601 start time of sleep."],
+                "end": ["type": "string", "description": "ISO-8601 end time of sleep."]
+            ],
+            optional: [
+                "stage": ["type": "string", "description": "asleep (default), in_bed, core, deep, rem, or awake."]
+            ]
+        )) { args, completion in
+            run(completion) { service, finish in
+                service.logSleep(args, completion: finish)
             }
         }
     }

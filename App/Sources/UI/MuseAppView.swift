@@ -2774,7 +2774,7 @@ private struct HealthKitPermissionRow: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(PalL10n.text("Здоровье (Apple Health)")).font(.subheadline.weight(.semibold))
                         if MuseHealthKit.isAvailable {
-                            Text(PalL10n.text("Только чтение: Muse получает сводки активности, сна, пульса, веса, витальных показателей и тренировок. Для синхронизации данных между iPhone и iPad включите «Здоровье» в настройках iCloud."))
+                            Text(PalL10n.text("Чтение и запись: Muse получает сводки и может записывать показатели по вашей просьбе (вес, воду, давление, питание, сон, тренировки, самочувствие). Для синхронизации между iPhone и iPad включите «Здоровье» в iCloud."))
                                 .font(.caption).foregroundColor(MuseTheme.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else {
@@ -2799,7 +2799,7 @@ private struct HealthKitPermissionRow: View {
             .opacity(MuseHealthKit.isAvailable ? 1 : 0.65)
             if MuseHealthKit.isAvailable, service.connected {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle(PalL10n.text("Muse читает данные Здоровья"), isOn: Binding(
+                    Toggle(PalL10n.text("Доступ Muse к Apple Health"), isOn: Binding(
                         get: { service.remoteAllowed }, set: { service.setRemoteAllowed($0) }
                     ))
                     .font(.subheadline.weight(.medium))

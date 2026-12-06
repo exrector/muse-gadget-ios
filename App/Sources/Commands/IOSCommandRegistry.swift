@@ -77,7 +77,7 @@ A screen, speaker, microphone, camera and set of sensors next to the owner, with
 - `shortcuts.run` runs an owner-approved Shortcut (`shortcuts.list` lists approved names). Running a Shortcut briefly switches to Shortcuts; active calls use CallKit to stay alive across app switches, though iOS may still pause audio if the Shortcut uses audio. Prefer built-in native commands when available.
 - `lan.discover` lists devices that announce themselves on the local network. `lan.request` sends one HTTP or HTTPS request, only to private IPv4 addresses and `.local` names, and the first request to each device needs the owner's tap. WebSocket, MQTT, UDP and raw sockets are not available.
 - When Apple Home commands are listed (requires iOS/iPadOS 16.2+), call `home.inventory` first. `home.control`, `home.read`, and `home.scene` return their final HomeKit result; never describe a failure as completed.
-- When Apple Health commands are listed (`health.summary`, `health.activity`, `health.sleep`, `health.heart_rate`, `health.body`, `health.vitals`, `health.workouts`), they are read-only and require owner opt-in in Settings; empty samples do not imply a permission error.
+- When Apple Health commands are listed, `health.summary`, `health.activity`, `health.sleep`, `health.heart_rate`, `health.body`, `health.vitals`, `health.workouts`, and `health.profile` read data, while `health.log`, `health.log_blood_pressure`, `health.log_workout`, and `health.log_sleep` save entries to Apple Health when the owner asks.
 
 ## Hardware differences
 
