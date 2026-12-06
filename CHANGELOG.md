@@ -14,7 +14,7 @@ What changed in each version of Pal Again. Device checks are listed in [Docs/PRO
 - **Native Thinking Bubble in Chat.** Smooth animated thinking bubble driven directly by server `agent.status` and `task.status` events.
 - **Inline Chat Media & Documents.** Photos, camera snapshots, PDFs, and workspace files sent by Muse render inline with native QuickLook preview, Share, Save, and Markup.
 - **Offline Encrypted Voice Note Queue.** Voice notes recorded without a connection are encrypted locally and sent automatically when reconnected.
-- **Welcome Share Card & TestFlight Release Banner.** One-time share banner with App Store, TestFlight, and GitHub links, plus an App Store link banner in TestFlight builds.
+- **TestFlight Release Banner.** TestFlight builds show a compact top banner with a direct link to the official App Store release.
 - **Full 5-Language Localization.** English, Russian, Spanish, Japanese, and Simplified Chinese are 100% synced across all UI and system permission strings.
 
 ### Fixed
