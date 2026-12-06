@@ -62,8 +62,9 @@ final class MuseHealthKit: ObservableObject {
 
     init() {
         let wasConnected = UserDefaults.standard.bool(forKey: Self.connectedKey)
-        // Explicit opt-in: default is false until the owner enables Muse access in Settings.
-        let pref = UserDefaults.standard.object(forKey: Self.remotePreferenceKey) as? Bool ?? false
+        // Explicit opt-in happens when the owner taps Connect and approves the HealthKit sheet.
+        // Once connected, Muse access is on by default and can be toggled off anytime in Settings.
+        let pref = UserDefaults.standard.object(forKey: Self.remotePreferenceKey) as? Bool ?? true
         self.connected = Self.isAvailable && wasConnected
         self.remotePreference = pref
         self.remoteAllowed = Self.isAvailable && wasConnected && pref
@@ -84,8 +85,10 @@ final class MuseHealthKit: ObservableObject {
                 self.requesting = false
                 if success {
                     self.connected = true
+                    self.remotePreference = true
                     UserDefaults.standard.set(true, forKey: Self.connectedKey)
-                    self.remoteAllowed = self.remotePreference
+                    UserDefaults.standard.set(true, forKey: Self.remotePreferenceKey)
+                    self.remoteAllowed = true
                     self.show(PalL10n.text("Apple Health: подключено"))
                 } else if let error {
                     self.show(error.localizedDescription)
