@@ -329,7 +329,7 @@ final class PermissionCenter: NSObject {
 
     private func map(_ status: EKAuthorizationStatus) -> PermissionState {
         switch status {
-        case .authorized: return .granted
+        case .authorized, .fullAccess, .writeOnly: return .granted
         case .denied: return .denied
         case .restricted: return .restricted
         case .notDetermined: return .notDetermined

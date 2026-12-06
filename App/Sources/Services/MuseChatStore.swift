@@ -72,7 +72,8 @@ final class MuseChatStore {
 
     /// Coalesces the burst of writes that a streamed reply would otherwise cause.
     func scheduleSave(_ items: [MuseChatItem]) {
-        queue.async {
+        queue.async { [weak self] in
+            guard let self else { return }
             self.pendingItems = items
             self.pendingSave?.cancel()
             let work = DispatchWorkItem { [weak self] in self?.writePending() }

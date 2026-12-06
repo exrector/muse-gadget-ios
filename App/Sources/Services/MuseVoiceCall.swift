@@ -875,7 +875,7 @@ final class MuseVoiceCall: ObservableObject {
         // Plain play-and-record on the loudspeaker at media volume. The voice modes switch an
         // iPhone to its quieter call volume, and their processing kept Muse's server from hearing
         // the end of speech; the SDK relies on half duplex, not device processing, against echo.
-        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
         // Pin to 48 kHz (native hardware & Opus rate, exact 2:1 multiple of 24 kHz) so switching
         // through Shortcuts does not leave AVAudioSession at 44.1 kHz against a 24 kHz engine.
         try? session.setPreferredSampleRate(48_000)
@@ -1682,11 +1682,8 @@ final class MuseCallKitCoordinator: NSObject, CXProviderDelegate {
     private var pendingStart: (id: String, onStarted: () -> Void)?
 
     static func providerConfiguration(appName: String? = nil) -> CXProviderConfiguration {
-        let name = appName
-            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
-            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
-            ?? "Pal Again"
-        let config = CXProviderConfiguration(localizedName: name)
+        _ = appName
+        let config = CXProviderConfiguration()
         config.supportsVideo = true
         config.maximumCallGroups = 1
         config.maximumCallsPerCallGroup = 1
@@ -1778,7 +1775,7 @@ final class MuseCallKitCoordinator: NSObject, CXProviderDelegate {
             return
         }
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+        try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
         try? session.setPreferredSampleRate(48_000)
         try? session.setPreferredIOBufferDuration(0.02)
         provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: Date())

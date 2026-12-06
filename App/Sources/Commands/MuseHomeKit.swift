@@ -594,9 +594,14 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
     // MARK: - Inventory
 
     private static let hiddenCharacteristics: Set<String> = [
-        HMCharacteristicTypeName, HMCharacteristicTypeIdentify, HMCharacteristicTypeManufacturer,
-        HMCharacteristicTypeModel, HMCharacteristicTypeSerialNumber, HMCharacteristicTypeFirmwareVersion,
-        HMCharacteristicTypeHardwareVersion, HMCharacteristicTypeSoftwareVersion
+        HMCharacteristicTypeName,
+        HMCharacteristicTypeIdentify,
+        "00000020-0000-1000-8000-0026BB765291", // HAP Manufacturer
+        "00000021-0000-1000-8000-0026BB765291", // HAP Model
+        "00000030-0000-1000-8000-0026BB765291", // HAP Serial Number
+        "00000052-0000-1000-8000-0026BB765291", // HAP Firmware Revision
+        HMCharacteristicTypeHardwareVersion,
+        HMCharacteristicTypeSoftwareVersion
     ]
 
     /// The whole home as Muse needs it: rooms, accessories with their current values and what

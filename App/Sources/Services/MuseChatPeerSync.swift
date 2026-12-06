@@ -145,7 +145,8 @@ final class MuseChatPeerSync {
     }
 
     func publish(_ items: [MuseChatItem], clearedBefore: Date?) {
-        queue.async {
+        queue.async { [weak self] in
+            guard let self else { return }
             self.pendingPublish?.cancel()
             let work = DispatchWorkItem { [weak self] in
                 guard let self else { return }

@@ -550,9 +550,9 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             "message": selection.label,
             "output_modality": "text",
             "metadata": ["message_origin": selection.messageOrigin]
-        ], sessionID: sessionID) { result in
+        ], sessionID: sessionID) { [weak self] result in
             if case .success = result, let mutation = selection.stateMutation {
-                self.requestJSON(method: "POST", path: "/widgets/state", fields: mutation) { [weak self] stateResult in
+                self?.requestJSON(method: "POST", path: "/widgets/state", fields: mutation) { [weak self] stateResult in
                     guard let self else { return }
                     switch stateResult {
                     case .success(let response) where (200..<300).contains(response.status):
@@ -695,7 +695,8 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
               let body = try? JSONSerialization.data(withJSONObject: ["path": path, "offset": 0, "len": 1]) else {
             completion(nil); return
         }
-        queue.async {
+        queue.async { [weak self] in
+            guard let self else { return }
             self.performRequest(method: "POST", path: "/fs/read", body: body,
                                 headers: [MuseHTTPHeader(name: "Content-Type", value: "application/json")]) { [weak self] result in
                 let allowed: Bool?
