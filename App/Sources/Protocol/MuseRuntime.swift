@@ -180,6 +180,7 @@ enum MuseRuntimeFailure: String {
     case webSocketSend = "websocket_send"
     case pingTimeout = "ping_timeout"
     case pingFailed = "ping_failed"
+    case webSocketFailed = "websocket_failed"
     case webSocketClosed = "websocket_closed"
 }
 
@@ -359,7 +360,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private let credentialStore: CredentialStore
     private let logger = Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "runtime")
     private let queue = DispatchQueue(label: "MuseGadgetLegacy.runtime")
-    private lazy var session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+    private var session: URLSession?
     private var webSocket: URLSessionWebSocketTask?
     private var credentials: DeviceCredentials?
     private var handshake: MuseNoiseXXInitiator?
@@ -416,6 +417,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             self.generation += 1
             self.reconnectFailures = 0
             self.resetConnection()
+            self.recycleSession()
             self.credentials = credentials
             self.fetchVM(generation: self.generation)
         }
@@ -518,6 +520,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             self.credentials = nil
             self.generation += 1
             self.resetConnection()
+            self.recycleSession()
             self.state = .idle
         }
     }
@@ -1034,7 +1037,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         request.timeoutInterval = 20
         request.setValue("Bearer \(vm.authorizationToken)", forHTTPHeaderField: "Authorization")
         request.setValue(MuseAppVersion.userAgent, forHTTPHeaderField: "User-Agent")
-        let task = session.webSocketTask(with: request)
+        let task = activeSession().webSocketTask(with: request)
         task.taskDescription = String(generation)
         webSocket = task
         task.resume()
@@ -1047,6 +1050,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             switch self.state {
             case .connecting, .handshaking, .registering:
                 self.connectivity.note("connect_timeout")
+                self.recycleSession()
                 self.fail(.connectTimeout, "Muse VM connection timed out", reconnect: true)
                 self.checkInternet()
             default:
@@ -2008,8 +2012,9 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         pingTimeout = nil
         connectTimeout?.cancel()
         connectTimeout = nil
-        webSocket?.cancel(with: .goingAway, reason: nil)
+        let socket = webSocket
         webSocket = nil
+        socket?.cancel(with: .goingAway, reason: nil)
         handshake = nil
         transport = nil
         registerID = ""
@@ -2029,6 +2034,20 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             request.timeout.cancel()
             request.completion(.failure(MuseRuntimeError.connectionEnded))
         }
+    }
+
+    private func activeSession() -> URLSession {
+        if let session { return session }
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = false
+        let created = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        session = created
+        return created
+    }
+
+    private func recycleSession() {
+        session?.invalidateAndCancel()
+        session = nil
     }
 
     private func log(_ message: String) {
@@ -2074,6 +2093,24 @@ extension MuseRuntime: URLSessionWebSocketDelegate {
         queue.async {
             guard webSocketTask === self.webSocket, self.credentials != nil else { return }
             self.fail(.webSocketClosed, "Muse VM closed the connection: ws_close=\(closeCode.rawValue) reason_bytes=\(reason?.count ?? 0)", reconnect: true)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        queue.async {
+            guard task === self.webSocket, self.credentials != nil else { return }
+            let httpStatus = (task.response as? HTTPURLResponse)?.statusCode
+            var detail = "Muse VM WebSocket failed"
+            if let httpStatus { detail += " http=\(httpStatus)" }
+            if let error { detail += ": \(self.safeError(error))" }
+            self.connectivity.note(httpStatus.map { "ws_http_\($0)" } ?? "ws_error")
+            self.recycleSession()
+            self.fail(.webSocketFailed, detail, reconnect: true)
+            self.checkInternet()
         }
     }
 }
