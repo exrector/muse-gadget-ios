@@ -1774,9 +1774,6 @@ final class MuseAppModel: ObservableObject {
                 syncServerHistory()
             case .activity(let text):
                 museActivity = text?.isEmpty == false ? text : nil
-                if museActivity == nil, voiceCall.isAwaitingRemoteHangUp {
-                    voiceCall.notifyServerTurnSettled()
-                }
             case .finished:
                 finishWaitingForReply()
                 if voiceCall.isAwaitingRemoteHangUp { voiceCall.notifyServerTurnSettled() }

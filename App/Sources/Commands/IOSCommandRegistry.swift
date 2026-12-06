@@ -570,7 +570,7 @@ final class IOSCommandRegistry {
 
         registry.register(CommandDefinition(
             name: "call.hangup",
-            summary: "End the active live voice or video call on this gadget when the owner asks to hang up or end the call. Do not speak a second farewell after calling this tool; the gadget closes the call cleanly once the current turn finishes.",
+            summary: "ALWAYS call this tool to end the active live voice or video call whenever the owner asks or signals to stop, hang up, finish, or end the conversation in any language or phrasing (e.g. 'end call', 'hang up', 'let's stop for now', 'закончим разговор', 'положи трубку'). Do not rely on built-in hangup and do not speak a second farewell after calling this tool; the gadget closes the call cleanly once the current turn finishes.",
             parameters: [:]
         )) { _, completion in
             nativeServices.hangUpCall(completion: completion)
