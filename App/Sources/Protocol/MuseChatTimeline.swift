@@ -273,7 +273,7 @@ final class MuseChatTimeline {
         let imageLinks = Self.extractImageMarkdown(from: data) + Self.extractImageMarkdown(from: payload)
         var uniqueLinks: [String] = []
         var seenLinks = Set<String>()
-        for link in imageLinks where seenLinks.insert(link).inserted { uniqueLinks.append(link) }
+        for link in imageLinks where seenLinks.insert(Self.canonicalResourceKey(link)).inserted { uniqueLinks.append(link) }
         // Ignore empty internal HTML presentations (such as call start/end cards) that have no
         // fallback text and no media/file links.
         if kind == "form", uniqueLinks.isEmpty, text.isEmpty { return [] }
@@ -318,7 +318,36 @@ final class MuseChatTimeline {
                     "audio", "audio_path", "attachments", "media", "resources"] {
             collect(object[key])
         }
-        return links
+        var unique: [String] = []
+        var seen = Set<String>()
+        for link in links where seen.insert(canonicalResourceKey(link)).inserted {
+            unique.append(link)
+        }
+        return unique
+    }
+
+    /// Normalizes a markdown resource link or raw URL to a canonical deduplication key so
+    /// `sandbox:/workspace/foo.jpg`, `sandbox://workspace/foo.jpg`, and different labels for the
+    /// same file never produce duplicate inline images or attachment cards.
+    static func canonicalResourceKey(_ linkOrURL: String) -> String {
+        var target = linkOrURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let open = target.range(of: "]("), target.hasSuffix(")") {
+            target = String(target[open.upperBound..<target.index(before: target.endIndex)])
+        }
+        let lower = target.lowercased()
+        if lower.hasPrefix("sandbox://") {
+            let rest = String(target.dropFirst("sandbox://".count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return "sandbox:/" + rest.lowercased()
+        }
+        if lower.hasPrefix("sandbox:/") {
+            let rest = String(target.dropFirst("sandbox:/".count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return "sandbox:/" + rest.lowercased()
+        }
+        if lower.hasPrefix("/workspace/") || lower.hasPrefix("workspace/") {
+            let rest = target.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return "sandbox:/" + rest.lowercased()
+        }
+        return lower
     }
 
     static func markdownLinkIfWorkspaceResource(_ raw: String, labelHint: String? = nil) -> String? {

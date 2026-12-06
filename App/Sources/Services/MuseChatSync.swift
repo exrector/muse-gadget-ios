@@ -138,8 +138,15 @@ enum MuseServerHistory {
             }
         }
         let joined = parts.joined(separator: "\n")
-        for link in extraMedia where !joined.contains(link) && !parts.contains(link) {
-            parts.append(link)
+        let joinedLower = joined.lowercased()
+        var seenKeys = Set<String>()
+        for link in extraMedia {
+            let key = MuseChatTimeline.canonicalResourceKey(link)
+            guard seenKeys.insert(key).inserted else { continue }
+            let pathSuffix = key.hasPrefix("sandbox:/") ? String(key.dropFirst("sandbox:/".count)) : key
+            if !joinedLower.contains(pathSuffix) && !joined.contains(link) && !parts.contains(link) {
+                parts.append(link)
+            }
         }
         return parts.isEmpty ? nil : parts.joined(separator: "\n")
     }
