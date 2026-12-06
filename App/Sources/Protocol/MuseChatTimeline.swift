@@ -288,7 +288,13 @@ final class MuseChatTimeline {
         } else {
             bodyParts.append(contentsOf: uniqueLinks)
         }
-        if !text.isEmpty { bodyParts.append(text) }
+        // Do not append fallback_text when it only repeats a workspace/sandbox link already in uniqueLinks.
+        let textRepeatsLink = !uniqueLinks.isEmpty && uniqueLinks.contains { link in
+            let key = Self.canonicalResourceKey(link)
+            let pathSuffix = key.hasPrefix("sandbox:/") ? String(key.dropFirst("sandbox:/".count)) : key
+            return text.lowercased().contains(pathSuffix)
+        }
+        if !text.isEmpty, !textRepeatsLink { bodyParts.append(text) }
         return [.presentation(id: key, text: bodyParts.joined(separator: "\n"), late: late)]
     }
 
