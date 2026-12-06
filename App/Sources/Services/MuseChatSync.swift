@@ -226,10 +226,8 @@ enum MuseChatMerge {
     ) -> [MuseChatItem] {
         var items = local
         for message in server where clearedBefore.map({ message.createdAt > $0 }) ?? true {
-            if let index = items.firstIndex(where: {
-                guard let localID = $0.museMessageID else { return false }
-                return localID == message.messageID || localID.hasPrefix(message.messageID + "#")
-            }) {
+            if let index = items.firstIndex(where: { $0.museMessageID == message.messageID })
+                ?? items.firstIndex(where: { $0.museMessageID?.hasPrefix(message.messageID + "#") == true }) {
                 items[index].museMessageID = message.messageID
                 if items[index].text != message.text { items[index].text = message.text }
                 continue

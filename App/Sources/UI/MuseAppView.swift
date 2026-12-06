@@ -1750,15 +1750,12 @@ final class MuseAppModel: ObservableObject {
                 }
                 _ = done
             case .presentation(let id, let text, let late):
-                // Strip the `#kind` deduplication suffix so museMessageID matches `/chat/history`.
-                let baseID = id.split(separator: "#", maxSplits: 1).first.map(String.init).flatMap { $0.isEmpty ? nil : $0 } ?? id
-                guard replyItemIDs[id] == nil, replyItemIDs[baseID] == nil else { break }
+                guard replyItemIDs[id] == nil else { break }
                 let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
                 let marker = PalL10n.text(String(lines.first ?? ""))
                 let body = lines.count > 1 ? "\n" + lines[1] : ""
-                let item = MuseChatItem(author: .muse, text: marker + body, museMessageID: baseID, sessionID: activeChatSessionID)
+                let item = MuseChatItem(author: .muse, text: marker + body, museMessageID: id, sessionID: activeChatSessionID)
                 replyItemIDs[id] = item.id
-                replyItemIDs[baseID] = item.id
                 chatItems.append(item)
                 environment.diagnostics.record("presentation", detail: late ? "late" : "current")
             case .replyQuestion(let question):
