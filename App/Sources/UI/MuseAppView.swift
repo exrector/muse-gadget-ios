@@ -515,8 +515,18 @@ final class MuseAppModel: ObservableObject {
     private var liveCallStartedAt: Date?
     private func addLiveCallLine(fromUser: Bool, text: String) {
         guard isVoiceCallOpen else { return }
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        let author: MuseChatItem.Author = fromUser ? .user : .muse
+        // If `/chat/subscribe` already delivered this exact line with a server message ID, skip the stand-in.
+        if chatItems.suffix(8).contains(where: {
+            $0.sessionID == activeChatSessionID && $0.author == author && $0.text == clean
+                && abs($0.createdAt.timeIntervalSinceNow) < 15
+        }) {
+            return
+        }
         if liveCallStartedAt == nil { liveCallStartedAt = Date() }
-        let item = MuseChatItem(author: fromUser ? .user : .muse, text: text, sessionID: activeChatSessionID)
+        let item = MuseChatItem(author: author, text: clean, sessionID: activeChatSessionID)
         liveCallItemIDs.insert(item.id)
         chatItems.append(item)
     }
@@ -666,6 +676,7 @@ final class MuseAppModel: ObservableObject {
             .store(in: &heyMuseSubscriptions)
         syncHeyMuse()
         refreshDocuments()
+        chatTimeline.setActiveSession(activeChatSessionID)
         environment.runtime.setChatSession(activeChatSessionID)
         syncTimerCardLifecycle()
     }
@@ -737,6 +748,10 @@ final class MuseAppModel: ObservableObject {
         if let sessionID { UserDefaults.standard.set(sessionID, forKey: Self.activeChatSessionKey) }
         else { UserDefaults.standard.removeObject(forKey: Self.activeChatSessionKey) }
         chatTimeline = MuseChatTimeline()
+        chatTimeline.setActiveSession(sessionID)
+        chatTimeline.onNote = { [weak self] note in
+            self?.environment.diagnostics.record("late", detail: note)
+        }
         replyItemIDs = Dictionary(uniqueKeysWithValues: visibleChatItems.compactMap { item in
             item.museMessageID.map { ($0, item.id) }
         })
@@ -1769,10 +1784,41 @@ final class MuseAppModel: ObservableObject {
     private func apply(_ updates: [MuseChatUpdate]) {
         for update in updates {
             switch update {
+            case .userMessage(let messageID, let text):
+                if let itemID = replyItemIDs[messageID],
+                   let index = chatItems.firstIndex(where: { $0.id == itemID }) {
+                    chatItems[index].text = text
+                } else if let index = chatItems.lastIndex(where: {
+                    $0.sessionID == activeChatSessionID && $0.author == .user && $0.museMessageID == nil
+                        && $0.text == text && abs($0.createdAt.timeIntervalSinceNow) < 30
+                }) {
+                    chatItems[index].museMessageID = messageID
+                    replyItemIDs[messageID] = chatItems[index].id
+                    liveCallItemIDs.remove(chatItems[index].id)
+                } else if !text.isEmpty {
+                    let item = MuseChatItem(
+                        author: .user,
+                        text: text,
+                        museMessageID: messageID,
+                        sessionID: activeChatSessionID
+                    )
+                    replyItemIDs[messageID] = item.id
+                    chatItems.append(item)
+                }
             case .reply(let messageID, let text, let done):
                 if let itemID = replyItemIDs[messageID],
                    let index = chatItems.firstIndex(where: { $0.id == itemID }) {
                     chatItems[index].text = text
+                } else if !text.isEmpty,
+                          let standIn = chatItems.lastIndex(where: {
+                              liveCallItemIDs.contains($0.id) && $0.author == .muse
+                                  && $0.sessionID == activeChatSessionID
+                                  && ($0.text == text || text.hasPrefix($0.text) || $0.text.hasPrefix(text))
+                          }) {
+                    chatItems[standIn].text = text
+                    chatItems[standIn].museMessageID = messageID
+                    replyItemIDs[messageID] = chatItems[standIn].id
+                    liveCallItemIDs.remove(chatItems[standIn].id)
                 } else if !text.isEmpty {
                     let item = MuseChatItem(
                         author: .muse,

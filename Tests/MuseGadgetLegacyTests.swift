@@ -916,6 +916,89 @@ final class MuseGadgetLegacyTests: XCTestCase {
         )
     }
 
+    func testTimelineStreamsLiveVideoCallUserAndAssistantTurns() {
+        let timeline = MuseChatTimeline()
+        timeline.setActiveSession("gadget-1")
+
+        // Meta emits `message.user` twice for the same spoken turn; second must be deduplicated.
+        let userEvent = chatEvent("message.user", [
+            "session_id": "gadget-1",
+            "message_id": "u-call-1",
+            "role": "user",
+            "display_text": "Какие интересные афоризмы ты знаешь?",
+            "display_text_ready": true
+        ])
+        XCTAssertEqual(
+            timeline.feed(userEvent),
+            [.userMessage(messageID: "u-call-1", text: "Какие интересные афоризмы ты знаешь?")]
+        )
+        XCTAssertTrue(timeline.feed(userEvent).isEmpty)
+
+        // Assistant response streams live with self-referencing parent_message_id.
+        XCTAssertEqual(
+            timeline.feed(chatEvent("delta.message_start", [
+                "session_id": "gadget-1", "message_id": "a-call-1"
+            ])),
+            [.reply(messageID: "a-call-1", text: "", done: false)]
+        )
+        XCTAssertEqual(
+            timeline.feed(chatEvent("delta.text_append", [
+                "session_id": "gadget-1", "message_id": "a-call-1", "parent_message_id": "a-call-1", "text": "Вот пара"
+            ])),
+            [.reply(messageID: "a-call-1", text: "Вот пара", done: false)]
+        )
+        XCTAssertEqual(
+            timeline.feed(chatEvent("delta.message_done", [
+                "session_id": "gadget-1", "message_id": "a-call-1"
+            ])),
+            [.reply(messageID: "a-call-1", text: "Вот пара", done: true)]
+        )
+    }
+
+    func testTimelineStreamsProactiveAssistantGreetingInActiveSession() {
+        let timeline = MuseChatTimeline()
+        timeline.setActiveSession("gadget-1")
+
+        // Different session is still ignored.
+        XCTAssertTrue(timeline.feed(chatEvent("delta.text_append", [
+            "session_id": "other-chat", "message_id": "a-other", "text": "nope"
+        ])).isEmpty)
+
+        // Proactive greeting in the open session streams even before any user turn.
+        XCTAssertEqual(
+            timeline.feed(chatEvent("delta.text_append", [
+                "session_id": "gadget-1", "message_id": "a-greet", "text": "Привет!"
+            ])),
+            [.reply(messageID: "a-greet", text: "Привет!", done: false)]
+        )
+        XCTAssertEqual(
+            timeline.feed(chatEvent("delta.message_done", [
+                "session_id": "gadget-1", "message_id": "a-greet"
+            ])),
+            [.reply(messageID: "a-greet", text: "Привет!", done: true)]
+        )
+    }
+
+    func testTimelineIgnoresEmptyCallHTMLPresentation() {
+        let timeline = MuseChatTimeline()
+        timeline.setActiveSession("gadget-1")
+
+        XCTAssertTrue(timeline.feed(chatEvent("delta.presentation", [
+            "session_id": "gadget-1",
+            "message_id": "p-call-start",
+            "data": ["html": "<div>call</div>", "type": "call", "version": 1]
+        ])).isEmpty)
+
+        XCTAssertEqual(
+            timeline.feed(chatEvent("delta.presentation", [
+                "session_id": "gadget-1",
+                "message_id": "p-img-1",
+                "data": ["images": [["path": "/workspace/photo.jpg", "label": "Фото"]]]
+            ])),
+            [.presentation(id: "p-img-1#image", text: "![Фото](sandbox:/workspace/photo.jpg)", late: false)]
+        )
+    }
+
     func testTimelineStripsControlCharactersAndFinishesOnTerminalTask() {
         let timeline = acknowledgedTimeline()
         XCTAssertEqual(
