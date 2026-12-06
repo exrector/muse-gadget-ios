@@ -413,7 +413,7 @@ final class MuseChatTimeline {
                 || Self.terminalStatuses.contains(status)
             if isTerminal {
                 isMuseWorking = false
-                return [.activity(nil), .finished]
+                return [.finished]
             }
             isMuseWorking = true
             let detail = Self.stripControls((payload["activity_text"] as? String) ?? (payload["status_text"] as? String) ?? "")
