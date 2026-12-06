@@ -15,15 +15,7 @@ final class MuseHealthKit: ObservableObject {
         HKHealthStore.isHealthDataAvailable()
     }
 
-    static var enabled: Bool {
-        #if PAL_DEVICE_TEST
-        return true
-        #elseif DEBUG
-        return ProcessInfo.processInfo.arguments.contains("--pal-healthkit")
-        #else
-        return false
-        #endif
-    }
+    static var enabled: Bool { true }
 
     @Published private(set) var connected: Bool
     @Published private(set) var remoteAllowed: Bool

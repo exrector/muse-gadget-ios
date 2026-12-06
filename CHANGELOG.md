@@ -2,6 +2,27 @@
 
 What changed in each version of Pal Again. Device checks are listed in [Docs/PROTOCOL-STATUS.md](Docs/PROTOCOL-STATUS.md).
 
+## 2.1 (Unreleased, branch `feature/gadget-extension-core`)
+
+### Added
+
+- **Apple Health (Read, Write & Delete own entries).** Connect Apple Health in Settings to let Muse read summaries of activity, sleep stages, heart rate, resting HR, HRV, body measurements (weight, height, BMI, body fat, waist), vitals (blood pressure, SpO2, temperature, glucose, VO2 Max), nutrition, hydration, mindfulness, symptoms, workouts, and basic profile — and save new entries (`health.log`, `health.log_blood_pressure`, `health.log_workout`, `health.log_sleep`) or delete entries created by Pal Again (`health.delete`). Works on iPhone (iOS 15+) and iPad (iPadOS 17+).
+- **Apple Home (HomeKit, iOS/iPadOS 16.2+).** Discover and control lights, outlets, switches, climate, scenes, and automations directly from Muse, with on-device confirmation for locks, garage doors, and security systems.
+- **Native Calendar & Reminders.** Muse can read and create Apple Calendar events and Reminders directly via EventKit without switching apps.
+- **Native Live Calls Upgrade.** CallKit integration keeps calls alive when switching apps or running Siri Shortcuts; independent Voice and Video Call toggles; real-time 48 kHz audio ring buffer; Full Duplex barge-in; live call transcripts streamed directly into chat; voice hang-up (`call.hangup`); swipe-down to chat on iPhone with a green return banner.
+- **Local "Hey Muse" Wake Word.** Hands-free voice wake word processed locally on device while the app is open.
+- **Native Thinking Bubble in Chat.** Smooth animated thinking bubble driven directly by server `agent.status` and `task.status` events.
+- **Inline Chat Media & Documents.** Photos, camera snapshots, PDFs, and workspace files sent by Muse render inline with native QuickLook preview, Share, Save, and Markup.
+- **Offline Encrypted Voice Note Queue.** Voice notes recorded without a connection are encrypted locally and sent automatically when reconnected.
+- **Welcome Share Card & TestFlight Release Banner.** One-time share banner with App Store, TestFlight, and GitHub links, plus an App Store link banner in TestFlight builds.
+- **Full 5-Language Localization.** English, Russian, Spanish, Japanese, and Simplified Chinese are 100% synced across all UI and system permission strings.
+
+### Fixed
+
+- Immediate WebSocket upgrade error reporting and `URLSession` recycling on reconnect so startup never hangs silently for 30 s.
+- Stripped EXIF/GPS metadata on camera captures and gallery uploads.
+- HomeKit commands are no longer registered on OS versions below 16.2 (such as iPhone 6s on iOS 15).
+
 ## 2.0.2
 
 - Fixed pairing with current Muse app versions when setup incorrectly stopped with “Couldn't connect to device — This gadget needs a firmware update before it can be set up. Update its firmware, then try again.”

@@ -507,3 +507,10 @@
 "Отключить Apple Health" = "Desconectar Apple Health";
 "Apple Health: подключено" = "Apple Health: conectado";
 "Думает…" = "Pensando…";
+
+/* Welcome share banner & TestFlight release banner */
+"Попробуйте Pal Again — клиент для Muse AI на iPhone, iPad и iPod touch:" = "Prueba Pal Again, un cliente de Muse AI para iPhone, iPad y iPod touch:";
+"Бета-версия TestFlight. После завершения тестирования перейдите на официальный релиз в App Store." = "Versión beta de TestFlight. Cuando termine la prueba, cambia a la versión oficial en el App Store.";
+"App Store" = "App Store";
+"Нравится Pal Again? Поделитесь приложением с друзьями, родственниками и коллегами!" = "¿Te gusta Pal Again? ¡Compártelo con amigos, familiares y compañeros!";
+"Поделиться" = "Compartir";

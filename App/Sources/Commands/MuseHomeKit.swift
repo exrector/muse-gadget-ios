@@ -136,15 +136,7 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
         return false
     }
 
-    static var enabled: Bool {
-        #if PAL_DEVICE_TEST
-        return true
-        #elseif DEBUG
-        return ProcessInfo.processInfo.arguments.contains("--pal-homekit")
-        #else
-        return false
-        #endif
-    }
+    static var enabled: Bool { true }
 
     @Published private(set) var entries: [Entry] = []
     @Published private(set) var scenes: [HMActionSet] = []
@@ -658,7 +650,7 @@ final class MuseHomeKit: NSObject, ObservableObject, HMHomeManagerDelegate {
     // MARK: - Commands
 
     func register(in registry: IOSCommandRegistry) {
-        guard Self.enabled else { return }
+        guard Self.enabled && Self.isOSSupported else { return }
         let run: (TimeInterval, @escaping (CommandResult) -> Void, @escaping (MuseHomeKit, @escaping (CommandResult) -> Void) -> Void) -> Void = { [weak self] seconds, completion, body in
             DispatchQueue.main.async {
                 guard let self else {

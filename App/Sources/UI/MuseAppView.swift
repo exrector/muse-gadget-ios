@@ -3313,6 +3313,12 @@ private struct MuseChatView: View {
                 MuseHomeKitStatus(service: model.environment.homeKit)
             }
 
+            if MuseAppVersion.isTestFlight {
+                MuseTestFlightReleaseBanner()
+            }
+
+            MuseShareAppBanner()
+
             if screenInChat, !phoneLandscape, let card = model.card {
                 MuseWidgetCard(card: card, compact: true) { model.card = nil }
                     .padding(.horizontal, 16)
@@ -4734,6 +4740,140 @@ private struct VoiceRecordButton: View {
                 .accessibilityLabel("Удерживайте, чтобы записать голосовую заметку")
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { model.toggleVoiceRecording() }
+        }
+    }
+}
+
+private enum MusePublicLinks {
+    static let appStore = URL(string: "https://apps.apple.com/us/app/pal-again/id6830354776")!
+    static let testFlight = URL(string: "https://testflight.apple.com/join/C3nYXZ7W")!
+    static let gitHub = URL(string: "https://github.com/exrector/muse-gadget-ios")!
+
+    static var shareText: String {
+        PalL10n.text("Попробуйте Pal Again — клиент для Muse AI на iPhone, iPad и iPod touch:") + "\n\n"
+            + "App Store: \(appStore.absoluteString)\n"
+            + "TestFlight: \(testFlight.absoluteString)\n"
+            + "GitHub: \(gitHub.absoluteString)"
+    }
+
+    static func presentShareSheet() {
+        let controller = UIActivityViewController(activityItems: [shareText], applicationActivities: nil)
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }),
+              let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
+        var top = root
+        while let presented = top.presentedViewController { top = presented }
+        if let popover = controller.popoverPresentationController {
+            popover.sourceView = top.view
+            popover.sourceRect = CGRect(x: top.view.bounds.midX, y: 120, width: 1, height: 1)
+            popover.permittedArrowDirections = .up
+        }
+        top.present(controller, animated: true)
+    }
+}
+
+/// Shown only in TestFlight builds so testers always have a direct path to the official App Store release.
+private struct MuseTestFlightReleaseBanner: View {
+    @State private var hidden = false
+
+    var body: some View {
+        if !hidden {
+            HStack(spacing: 10) {
+                Image(systemName: "app.badge.checkmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(MuseTheme.blue)
+                Text(PalL10n.text("Бета-версия TestFlight. После завершения тестирования перейдите на официальный релиз в App Store."))
+                    .font(.caption)
+                    .foregroundColor(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Link(PalL10n.text("App Store"), destination: MusePublicLinks.appStore)
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(MuseTheme.blue.opacity(0.14))
+                    .foregroundColor(MuseTheme.blue)
+                    .clipShape(Capsule())
+                Button {
+                    withAnimation { hidden = true }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(MuseTheme.secondary)
+                        .padding(4)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .background(MuseTheme.bar)
+            .overlay(alignment: .bottom) { Divider() }
+        }
+    }
+}
+
+/// One-time welcome notice on the main screen inviting the user to share Pal Again with all three links.
+private struct MuseShareAppBanner: View {
+    @AppStorage("MuseShareAppBanner.dismissed.v2") private var dismissed = false
+
+    var body: some View {
+        if !dismissed {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "heart.circle.fill")
+                        .font(.subheadline)
+                        .foregroundColor(MuseTheme.accent)
+                    Text(PalL10n.text("Нравится Pal Again? Поделитесь приложением с друзьями, родственниками и коллегами!"))
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button {
+                        withAnimation { dismissed = true }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(MuseTheme.secondary)
+                            .padding(4)
+                    }
+                    .buttonStyle(.plain)
+                }
+                HStack(spacing: 8) {
+                    Link("App Store", destination: MusePublicLinks.appStore)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(MuseTheme.elevated)
+                        .clipShape(Capsule())
+                    Link("TestFlight", destination: MusePublicLinks.testFlight)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(MuseTheme.elevated)
+                        .clipShape(Capsule())
+                    Link("GitHub", destination: MusePublicLinks.gitHub)
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(MuseTheme.elevated)
+                        .clipShape(Capsule())
+                    Spacer(minLength: 4)
+                    Button {
+                        MusePublicLinks.presentShareSheet()
+                    } label: {
+                        Label(PalL10n.text("Поделиться"), systemImage: "square.and.arrow.up")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(MuseTheme.accent)
+                    .controlSize(.mini)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(MuseTheme.bar)
+            .overlay(alignment: .bottom) { Divider() }
         }
     }
 }
