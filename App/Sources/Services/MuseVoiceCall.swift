@@ -122,7 +122,7 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     static var fullDuplex: Bool {
-        UserDefaults.standard.bool(forKey: fullDuplexKey)
+        UserDefaults.standard.object(forKey: fullDuplexKey) as? Bool ?? true
     }
 
     private static var idleTimeout: TimeInterval { TimeInterval(idleTimeoutOption.rawValue) }
@@ -154,7 +154,7 @@ final class MuseVoiceCall: ObservableObject {
     static let videoCallsKey = "videoCallsWithAvatar"
     static let greetingKey = "museGreetsFirst"
     /// "Muse Greets First", on unless turned off, for both kinds of call.
-    static var greets: Bool { UserDefaults.standard.object(forKey: greetingKey) as? Bool ?? true }
+    static var greets: Bool { UserDefaults.standard.object(forKey: greetingKey) as? Bool ?? false }
     /// The "Video Calls with Muse's Avatar (Beta)" setting, on unless turned off: a call over the
     /// video-call media path, with Muse's own video. Off keeps the realtime voice call.
     static var usesMedia: Bool {

@@ -440,10 +440,10 @@ final class MuseAppModel: ObservableObject {
         didSet { UserDefaults.standard.set(voiceRecordMode.rawValue, forKey: Self.voiceRecordModeKey) }
     }
     /// With this on, a finished recording waits for the user to send it or throw it away.
-    @Published var confirmsVoiceNotes = UserDefaults.standard.bool(forKey: "confirmsVoiceNotes") {
+    @Published var confirmsVoiceNotes = UserDefaults.standard.object(forKey: "confirmsVoiceNotes") as? Bool ?? true {
         didSet { UserDefaults.standard.set(confirmsVoiceNotes, forKey: "confirmsVoiceNotes") }
     }
-    @Published var offlineVoiceQueueEnabled = UserDefaults.standard.bool(forKey: "offlineVoiceQueueEnabled") {
+    @Published var offlineVoiceQueueEnabled = UserDefaults.standard.object(forKey: "offlineVoiceQueueEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(offlineVoiceQueueEnabled, forKey: "offlineVoiceQueueEnabled")
             if offlineVoiceQueueEnabled { drainVoiceOutbox() }
@@ -469,7 +469,7 @@ final class MuseAppModel: ObservableObject {
             syncHeyMuse()
         }
     }
-    @Published var heyMuseEnabled = UserDefaults.standard.bool(forKey: "heyMuseEnabled") {
+    @Published var heyMuseEnabled = UserDefaults.standard.object(forKey: "heyMuseEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(heyMuseEnabled, forKey: "heyMuseEnabled")
             syncHeyMuse()
@@ -2747,11 +2747,6 @@ private struct HomeKitPermissionRow: View {
             if MuseHomeKit.isOSSupported, service.connected {
                 VStack(alignment: .leading, spacing: 8) {
                     if service.authorized {
-                        Toggle(PalL10n.text("Muse управляет домом"), isOn: Binding(
-                            get: { service.remoteAllowed }, set: { service.setRemoteAllowed($0) }
-                        ))
-                        .font(.subheadline.weight(.medium))
-                        .tint(MuseTheme.accent)
                         Text(service.loaded
                             ? PalL10n.format("homekit.summary_format", service.roomCount, service.accessoryCount, service.scenes.count, service.automationCount)
                             : PalL10n.text("Загружаю дом…"))
@@ -2813,11 +2808,6 @@ private struct HealthKitPermissionRow: View {
             .opacity(MuseHealthKit.isAvailable ? 1 : 0.65)
             if MuseHealthKit.isAvailable, service.connected {
                 VStack(alignment: .leading, spacing: 8) {
-                    Toggle(PalL10n.text("Доступ Muse к Apple Health"), isOn: Binding(
-                        get: { service.remoteAllowed }, set: { service.setRemoteAllowed($0) }
-                    ))
-                    .font(.subheadline.weight(.medium))
-                    .tint(MuseTheme.accent)
                     Text(PalL10n.text("Если данные с iPhone или Apple Watch не видны на этом устройстве, проверьте Настройки iOS → Apple Account → iCloud → Здоровье. Категории можно изменить в приложении «Здоровье» → Доступ → Pal Again."))
                         .font(.caption)
                         .foregroundColor(MuseTheme.secondary)
