@@ -413,8 +413,11 @@ final class MuseChatTimeline {
                 || Self.terminalStatuses.contains(status)
             if isTerminal {
                 isMuseWorking = false
-                return [.finished]
+                return [.activity(nil), .finished]
             }
+            isMuseWorking = true
+            let detail = Self.stripControls((payload["activity_text"] as? String) ?? (payload["status_text"] as? String) ?? "")
+            return [.activity(detail)]
         }
         if linked || parent == nil { isMuseWorking = Self.isBusy(name: name, payload: payload) }
         if name == "agent.status", linked || (inActiveSession && parent == nil) {

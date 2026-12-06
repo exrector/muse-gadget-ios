@@ -2791,6 +2791,46 @@ final class MuseGadgetLegacyTests: XCTestCase {
         wait(for: [exp], timeout: 2)
     }
 
+    func testTimelineEmitsThinkingActivityForAgentAndTaskStatus() {
+        let timeline = MuseChatTimeline()
+        timeline.setActiveSession("main")
+
+        // agent.status with non-idle code and empty activity_text still emits active (non-nil) thinking state
+        let thinking = timeline.consume(chatEvent("agent.status", [
+            "session_id": "main",
+            "activity_code": "thinking",
+            "activity_text": ""
+        ]))
+        XCTAssertEqual(thinking, [.activity("")])
+        XCTAssertTrue(timeline.isMuseWorking)
+
+        // task.status running emits activity
+        let taskRunning = timeline.consume(chatEvent("task.status", [
+            "session_id": "main",
+            "status": "running",
+            "status_text": "Проверяю данные…"
+        ]))
+        XCTAssertEqual(taskRunning, [.activity("Проверяю данные…")])
+        XCTAssertTrue(timeline.isMuseWorking)
+
+        // task.status terminal clears activity and finishes
+        let taskDone = timeline.consume(chatEvent("task.status", [
+            "session_id": "main",
+            "status": "completed",
+            "is_terminal": true
+        ]))
+        XCTAssertEqual(taskDone, [.activity(nil), .finished])
+        XCTAssertFalse(timeline.isMuseWorking)
+
+        // agent.status idle clears activity
+        let idle = timeline.consume(chatEvent("agent.status", [
+            "session_id": "main",
+            "activity_code": "idle"
+        ]))
+        XCTAssertEqual(idle, [.activity(nil)])
+        XCTAssertFalse(timeline.isMuseWorking)
+    }
+
     private func acknowledgedTimeline() -> MuseChatTimeline {
         let timeline = MuseChatTimeline()
         timeline.expectRequest()

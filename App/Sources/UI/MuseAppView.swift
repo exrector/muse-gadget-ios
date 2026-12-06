@@ -552,7 +552,9 @@ final class MuseAppModel: ObservableObject {
     }
     @Published var isSendingChat = false
     @Published var isAwaitingReply = false
+    @Published var isMuseThinking = false
     @Published var museActivity: String?
+    var showsThinkingBubble: Bool { isAwaitingReply || isMuseThinking }
     @Published var approvalPrompt: MuseApprovalPrompt?
     @Published var card: MuseCard? = MuseCard.loadPinned() {
         didSet {
@@ -757,6 +759,8 @@ final class MuseAppModel: ObservableObject {
         else { UserDefaults.standard.removeObject(forKey: Self.activeChatSessionKey) }
         chatTimeline = MuseChatTimeline()
         chatTimeline.setActiveSession(sessionID)
+        isMuseThinking = false
+        museActivity = nil
         chatTimeline.onNote = { [weak self] note in
             self?.environment.diagnostics.record("late", detail: note)
         }
@@ -1221,7 +1225,7 @@ final class MuseAppModel: ObservableObject {
     private var avatarState: MuseAvatarState {
         if deviceAudio == .speaking { return .speaking }
         if deviceAudio == .listening || isRecordingVoice { return .listening }
-        return isAwaitingReply || museActivity != nil ? .thinking : .idle
+        return isAwaitingReply || isMuseThinking || museActivity != nil ? .thinking : .idle
     }
 
     private func reloadAvatarAnimations() {
@@ -1677,6 +1681,7 @@ final class MuseAppModel: ObservableObject {
 
     private func finishWaitingForReply() {
         isAwaitingReply = false
+        isMuseThinking = false
         museActivity = nil
     }
 
@@ -1737,7 +1742,10 @@ final class MuseAppModel: ObservableObject {
                     finishWaitingForReply()
                     if voiceCall.isAwaitingRemoteHangUp { voiceCall.notifyServerTurnSettled() }
                 }
-                else if !text.isEmpty { museActivity = nil }
+                else if !text.isEmpty {
+                    isMuseThinking = false
+                    museActivity = nil
+                }
             case .lateReply(let messageID, let text, let done):
                 if let itemID = replyItemIDs[messageID],
                    let index = chatItems.firstIndex(where: { $0.id == itemID }) {
@@ -1773,7 +1781,13 @@ final class MuseAppModel: ObservableObject {
             case .otherMessage:
                 syncServerHistory()
             case .activity(let text):
-                museActivity = text?.isEmpty == false ? text : nil
+                if let text {
+                    isMuseThinking = true
+                    museActivity = text.isEmpty ? nil : text
+                } else {
+                    isMuseThinking = false
+                    museActivity = nil
+                }
             case .finished:
                 finishWaitingForReply()
                 if voiceCall.isAwaitingRemoteHangUp { voiceCall.notifyServerTurnSettled() }
@@ -3354,14 +3368,9 @@ private struct MuseChatView: View {
                         .padding(12)
                     }
 
-                    if model.isAwaitingReply {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text(model.museActivity ?? PalL10n.text("Muse отвечает…"))
-                                .font(.subheadline)
-                                .foregroundColor(MuseTheme.secondary)
-                            Spacer(minLength: 0)
-                        }
+                    if model.showsThinkingBubble {
+                        ThinkingBubble(text: model.museActivity)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
 
                     Spacer(minLength: 70)
@@ -3397,6 +3406,10 @@ private struct MuseChatView: View {
             }
             .onChange(of: model.visibleChatItems.last?.text) { _ in
                 proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
+            }
+            .onChange(of: model.showsThinkingBubble) { shown in
+                guard shown else { return }
+                withAnimation { proxy.scrollTo(Self.bottomAnchor, anchor: .bottom) }
             }
             }
 
@@ -3980,10 +3993,10 @@ private struct MuseChatHeader: View {
                 MuseWidgetCard(card: card, compact: true) { model.card = nil }
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if model.isAwaitingReply {
+            if model.showsThinkingBubble {
                 ProgressView()
                     .scaleEffect(0.8)
-                    .accessibilityLabel("Muse отвечает…")
+                    .accessibilityLabel(PalL10n.text("Думает…"))
             }
             MuseCompactChatTools(model: model)
             MuseSettingsButton(model: model, showsTitle: false)
@@ -4721,6 +4734,48 @@ private struct VoiceRecordButton: View {
                 .accessibilityLabel("Удерживайте, чтобы записать голосовую заметку")
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { model.toggleVoiceRecording() }
+        }
+    }
+}
+
+private struct ThinkingBubble: View {
+    let text: String?
+
+    var body: some View {
+        HStack {
+            HStack(spacing: 10) {
+                ThinkingDots()
+                Text(text?.isEmpty == false ? text! : PalL10n.text("Думает…"))
+                    .font(.subheadline)
+                    .foregroundColor(MuseTheme.secondary)
+                    .lineLimit(2)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(MuseTheme.elevated)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            Spacer(minLength: 45)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct ThinkingDots: View {
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.08)) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 5) {
+                ForEach(0..<3, id: \.self) { index in
+                    let wave = sin((t * 3.4) - (Double(index) * 0.85))
+                    let scale = 0.72 + 0.28 * ((wave + 1) / 2)
+                    let opacity = 0.35 + 0.65 * ((wave + 1) / 2)
+                    Circle()
+                        .fill(MuseTheme.secondary)
+                        .frame(width: 7, height: 7)
+                        .scaleEffect(scale)
+                        .opacity(opacity)
+                }
+            }
         }
     }
 }
