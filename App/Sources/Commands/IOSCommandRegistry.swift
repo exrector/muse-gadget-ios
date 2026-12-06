@@ -67,16 +67,16 @@ A screen, speaker, microphone, camera and set of sensors next to the owner, with
 
 - It works only while Pal Again is open on screen. iOS suspends apps in the background, so commands then fail with `foreground_required`. Ask the owner to open the app rather than retrying.
 - Protected features need an iOS permission the owner already gave. A command never shows a permission prompt; it fails with `permission_required`, and only the owner can allow it in iOS Settings.
-- `display.set_caption` and `display.show_card` put text on the screen until `display.clear_card`. A `timer` card rings, posts a notification, and messages chat at zero. Use `![title](sandbox:/workspace/...)` or `[name](sandbox:/workspace/...)` for inline chat media, and `display.draw_file` to pin an image beside chat until `display.clear_image`.
-- `notification.schedule`, `notification.list`, and `notification.cancel` manage local notifications (needs notification permission).
-- `calendar.*` and `reminder.*` use EventKit directly without opening Shortcuts (needs calendar/reminder permission).
-- `display.set_avatar`, `display.set_name` and `display.play_avatar` set Muse's face and name on this gadget; change only when asked.
-- `audio.speak` uses the speaker; `voice.record` records ~2 s while on screen. `call.start`, `call.mute`, `call.unmute`, and `call.hangup` control live calls.
+- `display.set_caption` / `display.show_card` show text until `display.clear_card` (`timer` rings, notifies, and messages chat at zero). Send workspace files/presentations (`![title](sandbox:/workspace/...)` or `[name](sandbox:/workspace/...)`) for inline chat media, or `display.draw_file` to pin an image beside chat.
+- `camera.capture` returns JPEG to Muse only (never shows it automatically); save to `/workspace/...` and send to chat (or `display.draw_file`) to show it to the owner.
+- `notification.*` manages local notifications; `calendar.*` and `reminder.*` use EventKit directly without Shortcuts.
+- `display.set_avatar`, `display.set_name` and `display.play_avatar` set Muse's face and name; change only when asked.
+- `audio.speak` speaks aloud; `voice.record` records ~2 s. `call.start`, `call.mute`, `call.unmute`, `call.hangup` control live calls (after `call.hangup`, do not speak a second farewell).
 - `motion.snapshot`, `motion.sample`, `motion.barometer`, and `motion.steps` read foreground motion, barometer, and short step intervals.
 - `haptics.impact` and `haptics.play` (on supported iPhones) trigger haptics.
 - `shortcuts.run` runs an owner-approved Shortcut (`shortcuts.list` lists approved names). Running a Shortcut briefly switches to Shortcuts; active calls use CallKit to stay alive across app switches, though iOS may still pause audio if the Shortcut uses audio. Prefer built-in native commands when available.
 - `lan.discover` lists devices that announce themselves on the local network. `lan.request` sends one HTTP or HTTPS request, only to private IPv4 addresses and `.local` names, and the first request to each device needs the owner's tap. WebSocket, MQTT, UDP and raw sockets are not available.
-- When Apple Home commands are listed, call `home.inventory` before using names you do not already know. It returns only the names and available functions the owner allowed. `home.control`, `home.read`, and `home.scene` return their final HomeKit result; a failed result must never be described as completed.
+- When Apple Home commands are listed (requires iOS/iPadOS 16.2+), call `home.inventory` first. `home.control`, `home.read`, and `home.scene` return their final HomeKit result; never describe a failure as completed.
 
 ## Hardware differences
 
@@ -570,7 +570,7 @@ final class IOSCommandRegistry {
 
         registry.register(CommandDefinition(
             name: "call.hangup",
-            summary: "End the active live voice or video call on this gadget immediately when the owner asks to hang up or end the call. Do not speak a second farewell after calling this tool; the gadget closes the call right away.",
+            summary: "End the active live voice or video call on this gadget when the owner asks to hang up or end the call. Do not speak a second farewell after calling this tool; the gadget closes the call cleanly once the current turn finishes.",
             parameters: [:]
         )) { _, completion in
             nativeServices.hangUpCall(completion: completion)
@@ -695,7 +695,7 @@ final class IOSCommandRegistry {
         // Results travel over link.result, which Muse bounds at 256 KiB after base64.
         registry.register(CommandDefinition(
             name: "camera.capture",
-            summary: "Capture a compact JPEG from the back or front camera while the app is visible and camera access is granted.",
+            summary: "Capture a compact JPEG from the back or front camera while the app is visible and camera access is granted. Returns JPEG data to Muse only; does not display the photo in chat or on screen automatically—to show it to the owner, save it under /workspace/... and send it as a chat file/presentation (or call display.draw_file).",
             parameters: [:],
             optional: [
                 "camera": ["type": "string", "description": "Camera to use: back (default) or front."]
