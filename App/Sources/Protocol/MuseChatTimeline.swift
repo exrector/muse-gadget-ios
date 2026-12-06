@@ -394,6 +394,17 @@ final class MuseChatTimeline {
         }
     }
 
+    private static let idleActivityCodes: Set<String> = [
+        "", "online", "idle", "ready", "available", "offline", "sleeping", "standby", "away", "done", "completed"
+    ]
+    private static let activeActivityCodes: Set<String> = [
+        "thinking", "working", "busy", "typing", "searching", "processing",
+        "planning", "generating", "responding", "running", "tool_use", "calling_tool"
+    ]
+    private static let activeTaskStatuses: Set<String> = [
+        "running", "in_progress", "working", "thinking", "started", "executing", "processing"
+    ]
+
     private func status(name: String, payload: [String: Any], inActiveSession: Bool) -> [MuseChatUpdate] {
         let parent = Self.parent(of: payload)
         // As the ESP32's pending_event: with no turn of its own, a status that names the late
@@ -407,7 +418,7 @@ final class MuseChatTimeline {
         let linked = parent.map { userIDs.contains($0) || replies[$0] != nil } ?? false
         if parent != nil, !linked { return [] }
         if name == "task.status" {
-            let status = (payload["status"] as? String) ?? ""
+            let status = ((payload["status"] as? String) ?? "").lowercased()
             let isTerminal = (payload["is_terminal"] as? Bool == true)
                 || (payload["done"] as? Bool == true)
                 || Self.terminalStatuses.contains(status)
@@ -415,26 +426,38 @@ final class MuseChatTimeline {
                 isMuseWorking = false
                 return [.finished]
             }
-            isMuseWorking = true
             let detail = Self.stripControls((payload["activity_text"] as? String) ?? (payload["status_text"] as? String) ?? "")
-            return [.activity(detail)]
+            let active = Self.activeTaskStatuses.contains(status) && (linked || !userIDs.isEmpty || !detail.isEmpty)
+            isMuseWorking = active
+            return active ? [.activity(detail)] : []
         }
-        if linked || parent == nil { isMuseWorking = Self.isBusy(name: name, payload: payload) }
         if name == "agent.status", linked || (inActiveSession && parent == nil) {
-            let code = payload["activity_code"] as? String
-            let isIdle = code == nil || code == "" || code == "online" || code == "idle"
-            return [.activity(isIdle ? nil : Self.stripControls(payload["activity_text"] as? String ?? ""))]
+            let code = ((payload["activity_code"] as? String) ?? "").lowercased()
+            let detail = Self.stripControls(payload["activity_text"] as? String ?? "")
+            let isIdle = Self.idleActivityCodes.contains(code)
+            if isIdle {
+                isMuseWorking = false
+                return [.activity(nil)]
+            }
+            let isActive = Self.activeActivityCodes.contains(code) || !detail.isEmpty
+            guard isActive else { return [] }
+            // Ignore unlinked empty status snapshots emitted right after subscribing before any turn.
+            if !linked && userIDs.isEmpty && detail.isEmpty { return [] }
+            isMuseWorking = true
+            return [.activity(detail)]
         }
         return []
     }
 
     private static func isBusy(name: String, payload: [String: Any]) -> Bool {
         if name == "task.status" {
-            guard let status = payload["status"] as? String else { return false }
-            return !terminalStatuses.contains(status)
+            let status = ((payload["status"] as? String) ?? "").lowercased()
+            return activeTaskStatuses.contains(status)
         }
-        let code = payload["activity_code"] as? String
-        return !(code == nil || code == "" || code == "online" || code == "idle")
+        let code = ((payload["activity_code"] as? String) ?? "").lowercased()
+        let detail = Self.stripControls(payload["activity_text"] as? String ?? "")
+        if idleActivityCodes.contains(code) { return false }
+        return activeActivityCodes.contains(code) || !detail.isEmpty
     }
 
     private func message(name: String, event: [String: Any], payload: [String: Any], inActiveSession: Bool) -> [MuseChatUpdate] {

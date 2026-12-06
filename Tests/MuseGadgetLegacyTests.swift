@@ -2795,9 +2795,22 @@ final class MuseGadgetLegacyTests: XCTestCase {
         let timeline = MuseChatTimeline()
         timeline.setActiveSession("main")
 
-        // agent.status with non-idle code and empty activity_text still emits active (non-nil) thinking state
+        // Idle / non-working status snapshots right after launch must NOT trigger thinking bubble
+        XCTAssertEqual(timeline.feed(chatEvent("agent.status", [
+            "session_id": "main", "activity_code": "ready", "activity_text": ""
+        ])), [.activity(nil)])
+        XCTAssertFalse(timeline.isMuseWorking)
+        XCTAssertEqual(timeline.feed(chatEvent("agent.status", [
+            "session_id": "main", "activity_code": "thinking", "activity_text": ""
+        ])), [])
+        XCTAssertFalse(timeline.isMuseWorking)
+
+        // Once a user turn exists, active agent.status with empty activity_text emits active thinking
+        timeline.expectRequest()
+        _ = timeline.acknowledge(["message_id": "user-1", "session_id": "main"])
         let thinking = timeline.feed(chatEvent("agent.status", [
             "session_id": "main",
+            "reply_to_message_id": "user-1",
             "activity_code": "thinking",
             "activity_text": ""
         ]))
