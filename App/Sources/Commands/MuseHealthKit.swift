@@ -7,8 +7,7 @@ import UIKit
 ///
 /// Follows Apple's HealthKit privacy model (App Review 5.1.3):
 /// - Never prompts for HealthKit authorization at app launch or from a remote command.
-/// - Requires explicit owner action to connect Apple Health AND an explicit opt-in toggle
-///   allowing Muse to read HealthKit aggregates.
+/// - Requires explicit owner action in Settings to connect Apple Health and approve categories.
 /// - Never treats empty HealthKit query results as a permission denial (iOS intentionally
 ///   hides read authorization state from apps).
 final class MuseHealthKit: ObservableObject {
@@ -40,21 +39,55 @@ final class MuseHealthKit: ObservableObject {
     static var readTypes: Set<HKObjectType> {
         var types = Set<HKObjectType>()
         let quantities: [HKQuantityTypeIdentifier] = [
+            // Activity & fitness
             .stepCount,
             .activeEnergyBurned,
+            .basalEnergyBurned,
             .distanceWalkingRunning,
+            .distanceCycling,
+            .flightsClimbed,
             .appleExerciseTime,
+            .appleStandTime,
+            .vo2Max,
+            // Body measurements
+            .bodyMass,
+            .height,
+            .bodyMassIndex,
+            .bodyFatPercentage,
+            .leanBodyMass,
+            .waistCircumference,
+            // Heart & vitals
             .heartRate,
             .restingHeartRate,
-            .heartRateVariabilitySDNN
+            .walkingHeartRateAverage,
+            .heartRateVariabilitySDNN,
+            .bloodPressureSystolic,
+            .bloodPressureDiastolic,
+            .oxygenSaturation,
+            .respiratoryRate,
+            .bodyTemperature,
+            .bloodGlucose,
+            // Nutrition & hydration
+            .dietaryWater,
+            .dietaryEnergyConsumed,
+            .dietaryProtein,
+            .dietaryCarbohydrates,
+            .dietaryFatTotal,
+            .dietaryCaffeine
         ]
         for id in quantities {
             if let q = HKObjectType.quantityType(forIdentifier: id) {
                 types.insert(q)
             }
         }
-        if let sleep = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) {
-            types.insert(sleep)
+        let categories: [HKCategoryTypeIdentifier] = [
+            .sleepAnalysis,
+            .mindfulSession
+        ]
+        for id in categories {
+            if let c = HKObjectType.categoryType(forIdentifier: id) {
+                types.insert(c)
+            }
         }
         types.insert(HKObjectType.workoutType())
         return types
@@ -73,11 +106,14 @@ final class MuseHealthKit: ObservableObject {
         }
     }
 
+    /// Requests HealthKit read authorization. Also safe to call when already connected so iOS
+    /// prompts for any newly added read categories (e.g., weight, blood pressure, hydration).
     func connect() {
         dispatchPrecondition(condition: .onQueue(.main))
         guard Self.enabled, Self.isAvailable, !requesting else { return }
         let healthStore = store ?? HKHealthStore()
         self.store = healthStore
+        let wasConnected = connected
         requesting = true
         healthStore.requestAuthorization(toShare: [], read: Self.readTypes) { [weak self] success, error in
             DispatchQueue.main.async {
@@ -85,10 +121,12 @@ final class MuseHealthKit: ObservableObject {
                 self.requesting = false
                 if success {
                     self.connected = true
-                    self.remotePreference = true
+                    if !wasConnected {
+                        self.remotePreference = true
+                        UserDefaults.standard.set(true, forKey: Self.remotePreferenceKey)
+                    }
                     UserDefaults.standard.set(true, forKey: Self.connectedKey)
-                    UserDefaults.standard.set(true, forKey: Self.remotePreferenceKey)
-                    self.remoteAllowed = true
+                    self.remoteAllowed = self.remotePreference
                     self.show(PalL10n.text("Apple Health: подключено"))
                 } else if let error {
                     self.show(error.localizedDescription)
@@ -275,15 +313,17 @@ final class MuseHealthKit: ObservableObject {
     private func queryQuantitySamples(
         store: HKHealthStore,
         identifier: HKQuantityTypeIdentifier,
-        start: Date,
-        end: Date,
+        start: Date?,
+        end: Date?,
         limit: Int = HKObjectQueryNoLimit,
         completion: @escaping ([HKQuantitySample]) -> Void
     ) {
         guard let type = HKObjectType.quantityType(forIdentifier: identifier) else {
             completion([]); return
         }
-        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+        let predicate: NSPredicate? = (start != nil || end != nil)
+            ? HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+            : nil
         let sort = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
         let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: limit, sortDescriptors: [sort]) { _, samples, _ in
             completion((samples as? [HKQuantitySample]) ?? [])
@@ -291,19 +331,40 @@ final class MuseHealthKit: ObservableObject {
         store.execute(query)
     }
 
-    private func querySleepSamples(
+    private func queryCategorySamples(
         store: HKHealthStore,
+        identifier: HKCategoryTypeIdentifier,
         start: Date,
         end: Date,
+        limit: Int = 500,
+        ascending: Bool = true,
         completion: @escaping ([HKCategorySample]) -> Void
     ) {
-        guard let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else {
+        guard let type = HKObjectType.categoryType(forIdentifier: identifier) else {
             completion([]); return
         }
         let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: [])
-        let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: true)
-        let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: 500, sortDescriptors: [sort]) { _, samples, _ in
+        let sort = NSSortDescriptor(key: HKSampleSortIdentifierStartDate, ascending: ascending)
+        let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: limit, sortDescriptors: [sort]) { _, samples, _ in
             completion((samples as? [HKCategorySample]) ?? [])
+        }
+        store.execute(query)
+    }
+
+    private func queryBloodPressure(
+        store: HKHealthStore,
+        start: Date,
+        end: Date,
+        limit: Int,
+        completion: @escaping ([HKCorrelation]) -> Void
+    ) {
+        guard let type = HKObjectType.correlationType(forIdentifier: .bloodPressure) else {
+            completion([]); return
+        }
+        let predicate = HKQuery.predicateForSamples(withStart: start, end: end, options: .strictStartDate)
+        let sort = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
+        let query = HKSampleQuery(sampleType: type, predicate: predicate, limit: limit, sortDescriptors: [sort]) { _, samples, _ in
+            completion((samples as? [HKCorrelation]) ?? [])
         }
         store.execute(query)
     }
@@ -379,7 +440,7 @@ final class MuseHealthKit: ObservableObject {
         }
     }
 
-    private static let emptyNote = "No HealthKit samples returned for this period; either no data was recorded or read access was not enabled in Apple Health."
+    private static let emptyNote = "No HealthKit samples returned for this period; either no data is synced to this device (check iCloud Health sync), nothing was recorded, or read access for these categories was not enabled in Apple Health."
 
     // MARK: - Command Implementations
 
@@ -393,17 +454,23 @@ final class MuseHealthKit: ObservableObject {
         let sleepStart = window.start.addingTimeInterval(-12 * 3600)
         let bpmUnit = HKUnit.count().unitDivided(by: .minute())
         let msUnit = HKUnit.secondUnit(with: .milli)
+        let kgUnit = HKUnit.gramUnit(with: .kilo)
 
         let group = DispatchGroup()
         let lock = NSLock()
 
         var steps: Double?
         var energy: Double?
+        var basalEnergy: Double?
         var distanceKm: Double?
+        var flights: Double?
         var exerciseMin: Double?
+        var standMin: Double?
+        var waterMl: Double?
         var hrSamples: [HKQuantitySample] = []
         var restingHRSamples: [HKQuantitySample] = []
         var hrvSamples: [HKQuantitySample] = []
+        var weightSamples: [HKQuantitySample] = []
         var sleepSamples: [HKCategorySample] = []
         var workouts: [HKWorkout] = []
 
@@ -416,12 +483,28 @@ final class MuseHealthKit: ObservableObject {
             lock.withLock { energy = v }; group.leave()
         }
         group.enter()
+        queryCumulativeSum(store: store, identifier: .basalEnergyBurned, unit: .kilocalorie(), start: window.start, end: window.end) { v in
+            lock.withLock { basalEnergy = v }; group.leave()
+        }
+        group.enter()
         queryCumulativeSum(store: store, identifier: .distanceWalkingRunning, unit: .meterUnit(with: .kilo), start: window.start, end: window.end) { v in
             lock.withLock { distanceKm = v }; group.leave()
         }
         group.enter()
+        queryCumulativeSum(store: store, identifier: .flightsClimbed, unit: .count(), start: window.start, end: window.end) { v in
+            lock.withLock { flights = v }; group.leave()
+        }
+        group.enter()
         queryCumulativeSum(store: store, identifier: .appleExerciseTime, unit: .minute(), start: window.start, end: window.end) { v in
             lock.withLock { exerciseMin = v }; group.leave()
+        }
+        group.enter()
+        queryCumulativeSum(store: store, identifier: .appleStandTime, unit: .minute(), start: window.start, end: window.end) { v in
+            lock.withLock { standMin = v }; group.leave()
+        }
+        group.enter()
+        queryCumulativeSum(store: store, identifier: .dietaryWater, unit: .literUnit(with: .milli), start: window.start, end: window.end) { v in
+            lock.withLock { waterMl = v }; group.leave()
         }
         group.enter()
         queryQuantitySamples(store: store, identifier: .heartRate, start: window.start, end: window.end, limit: 500) { s in
@@ -435,8 +518,13 @@ final class MuseHealthKit: ObservableObject {
         queryQuantitySamples(store: store, identifier: .heartRateVariabilitySDNN, start: window.start, end: window.end, limit: 50) { s in
             lock.withLock { hrvSamples = s }; group.leave()
         }
+        // Latest weight even if logged before the requested window
         group.enter()
-        querySleepSamples(store: store, start: sleepStart, end: window.end) { s in
+        queryQuantitySamples(store: store, identifier: .bodyMass, start: nil, end: window.end, limit: 1) { s in
+            lock.withLock { weightSamples = s }; group.leave()
+        }
+        group.enter()
+        queryCategorySamples(store: store, identifier: .sleepAnalysis, start: sleepStart, end: window.end) { s in
             lock.withLock { sleepSamples = s }; group.leave()
         }
         group.enter()
@@ -454,8 +542,12 @@ final class MuseHealthKit: ObservableObject {
             var hasAnyData = !workouts.isEmpty
             if let steps { payload["steps"] = Int(steps.rounded()); hasAnyData = true }
             if let energy { payload["active_energy_kcal"] = Self.round1(energy); hasAnyData = true }
+            if let basalEnergy { payload["basal_energy_kcal"] = Self.round1(basalEnergy); hasAnyData = true }
             if let distanceKm { payload["distance_km"] = Self.round2(distanceKm); hasAnyData = true }
+            if let flights { payload["flights_climbed"] = Int(flights.rounded()); hasAnyData = true }
             if let exerciseMin { payload["exercise_minutes"] = Self.round1(exerciseMin); hasAnyData = true }
+            if let standMin { payload["stand_minutes"] = Self.round1(standMin); hasAnyData = true }
+            if let waterMl { payload["water_ml"] = Int(waterMl.rounded()); hasAnyData = true }
 
             if !hrSamples.isEmpty {
                 hasAnyData = true
@@ -471,6 +563,11 @@ final class MuseHealthKit: ObservableObject {
             if let hrv = hrvSamples.first {
                 hasAnyData = true
                 payload["hrv_sdnn_ms"] = Self.round1(hrv.quantity.doubleValue(for: msUnit))
+            }
+            if let weight = weightSamples.first {
+                hasAnyData = true
+                payload["latest_weight_kg"] = Self.round2(weight.quantity.doubleValue(for: kgUnit))
+                payload["latest_weight_at"] = Self.isoString(weight.endDate)
             }
             let asleepSeconds = sleepSamples.reduce(0.0) { acc, sample in
                 let stage = Self.sleepStageName(for: sample.value)
@@ -501,7 +598,10 @@ final class MuseHealthKit: ObservableObject {
         var stepsByDay: [String: Double] = [:]
         var energyByDay: [String: Double] = [:]
         var distanceByDay: [String: Double] = [:]
+        var cyclingByDay: [String: Double] = [:]
+        var flightsByDay: [String: Double] = [:]
         var exerciseByDay: [String: Double] = [:]
+        var standByDay: [String: Double] = [:]
 
         group.enter()
         queryDailySums(store: store, identifier: .stepCount, unit: .count(), start: window.start, end: window.end) { m in
@@ -516,8 +616,20 @@ final class MuseHealthKit: ObservableObject {
             lock.withLock { distanceByDay = m }; group.leave()
         }
         group.enter()
+        queryDailySums(store: store, identifier: .distanceCycling, unit: .meterUnit(with: .kilo), start: window.start, end: window.end) { m in
+            lock.withLock { cyclingByDay = m }; group.leave()
+        }
+        group.enter()
+        queryDailySums(store: store, identifier: .flightsClimbed, unit: .count(), start: window.start, end: window.end) { m in
+            lock.withLock { flightsByDay = m }; group.leave()
+        }
+        group.enter()
         queryDailySums(store: store, identifier: .appleExerciseTime, unit: .minute(), start: window.start, end: window.end) { m in
             lock.withLock { exerciseByDay = m }; group.leave()
+        }
+        group.enter()
+        queryDailySums(store: store, identifier: .appleStandTime, unit: .minute(), start: window.start, end: window.end) { m in
+            lock.withLock { standByDay = m }; group.leave()
         }
 
         group.notify(queue: .main) {
@@ -525,7 +637,10 @@ final class MuseHealthKit: ObservableObject {
             var totalSteps = 0.0
             var totalEnergy = 0.0
             var totalDistance = 0.0
+            var totalCycling = 0.0
+            var totalFlights = 0.0
             var totalExercise = 0.0
+            var totalStand = 0.0
             var hasAnyData = false
 
             for offset in 0..<days {
@@ -534,13 +649,19 @@ final class MuseHealthKit: ObservableObject {
                 let s = stepsByDay[key]
                 let e = energyByDay[key]
                 let d = distanceByDay[key]
+                let cyc = cyclingByDay[key]
+                let fl = flightsByDay[key]
                 let ex = exerciseByDay[key]
-                if s != nil || e != nil || d != nil || ex != nil { hasAnyData = true }
+                let st = standByDay[key]
+                if s != nil || e != nil || d != nil || cyc != nil || fl != nil || ex != nil || st != nil { hasAnyData = true }
                 var row: [String: Any] = ["date": key]
                 if let s { row["steps"] = Int(s.rounded()); totalSteps += s }
                 if let e { row["active_energy_kcal"] = Self.round1(e); totalEnergy += e }
                 if let d { row["distance_km"] = Self.round2(d); totalDistance += d }
+                if let cyc { row["cycling_km"] = Self.round2(cyc); totalCycling += cyc }
+                if let fl { row["flights_climbed"] = Int(fl.rounded()); totalFlights += fl }
                 if let ex { row["exercise_minutes"] = Self.round1(ex); totalExercise += ex }
+                if let st { row["stand_minutes"] = Self.round1(st); totalStand += st }
                 daily.append(row)
             }
 
@@ -553,7 +674,10 @@ final class MuseHealthKit: ObservableObject {
                     "steps": Int(totalSteps.rounded()),
                     "active_energy_kcal": Self.round1(totalEnergy),
                     "distance_km": Self.round2(totalDistance),
-                    "exercise_minutes": Self.round1(totalExercise)
+                    "cycling_km": Self.round2(totalCycling),
+                    "flights_climbed": Int(totalFlights.rounded()),
+                    "exercise_minutes": Self.round1(totalExercise),
+                    "stand_minutes": Self.round1(totalStand)
                 ]
             ]
             if !hasAnyData {
@@ -570,7 +694,7 @@ final class MuseHealthKit: ObservableObject {
         }
         let window = Self.periodWindow(days: days)
         let sleepStart = window.start.addingTimeInterval(-12 * 3600)
-        querySleepSamples(store: store, start: sleepStart, end: window.end) { samples in
+        queryCategorySamples(store: store, identifier: .sleepAnalysis, start: sleepStart, end: window.end) { samples in
             DispatchQueue.main.async {
                 var stageSeconds: [String: Double] = [:]
                 var asleepTotal = 0.0
@@ -623,6 +747,7 @@ final class MuseHealthKit: ObservableObject {
 
         var hrSamples: [HKQuantitySample] = []
         var restingSamples: [HKQuantitySample] = []
+        var walkingSamples: [HKQuantitySample] = []
         var hrvSamples: [HKQuantitySample] = []
 
         group.enter()
@@ -632,6 +757,10 @@ final class MuseHealthKit: ObservableObject {
         group.enter()
         queryQuantitySamples(store: store, identifier: .restingHeartRate, start: window.start, end: window.end, limit: 100) { s in
             lock.withLock { restingSamples = s }; group.leave()
+        }
+        group.enter()
+        queryQuantitySamples(store: store, identifier: .walkingHeartRateAverage, start: window.start, end: window.end, limit: 100) { s in
+            lock.withLock { walkingSamples = s }; group.leave()
         }
         group.enter()
         queryQuantitySamples(store: store, identifier: .heartRateVariabilitySDNN, start: window.start, end: window.end, limit: 100) { s in
@@ -662,12 +791,274 @@ final class MuseHealthKit: ObservableObject {
                 payload["resting_heart_rate_avg_bpm"] = Self.round1(vals.reduce(0, +) / Double(vals.count))
                 payload["resting_heart_rate_latest_bpm"] = Self.round1(vals[0])
             }
+            if !walkingSamples.isEmpty {
+                let vals = walkingSamples.map { $0.quantity.doubleValue(for: bpmUnit) }
+                payload["walking_heart_rate_avg_bpm"] = Self.round1(vals.reduce(0, +) / Double(vals.count))
+            }
             if !hrvSamples.isEmpty {
                 let vals = hrvSamples.map { $0.quantity.doubleValue(for: msUnit) }
                 payload["hrv_sdnn_avg_ms"] = Self.round1(vals.reduce(0, +) / Double(vals.count))
                 payload["hrv_sdnn_latest_ms"] = Self.round1(vals[0])
             }
-            if hrSamples.isEmpty && restingSamples.isEmpty && hrvSamples.isEmpty {
+            if hrSamples.isEmpty && restingSamples.isEmpty && walkingSamples.isEmpty && hrvSamples.isEmpty {
+                payload["note"] = Self.emptyNote
+            }
+            completion(CommandResult(success: true, value: payload))
+        }
+    }
+
+    private func fetchBody(days: Int, limit: Int, completion: @escaping (CommandResult) -> Void) {
+        guard let store else {
+            completion(CommandResult(success: false, value: ["error": "healthkit_not_connected"]))
+            return
+        }
+        let window = Self.periodWindow(days: days)
+        let kgUnit = HKUnit.gramUnit(with: .kilo)
+        let cmUnit = HKUnit.meterUnit(with: .centi)
+        let pctUnit = HKUnit.percent()
+        let group = DispatchGroup()
+        let lock = NSLock()
+
+        var weightHistory: [HKQuantitySample] = []
+        var latestWeight: [HKQuantitySample] = []
+        var latestHeight: [HKQuantitySample] = []
+        var latestBMI: [HKQuantitySample] = []
+        var latestBodyFat: [HKQuantitySample] = []
+        var latestLeanMass: [HKQuantitySample] = []
+        var latestWaist: [HKQuantitySample] = []
+
+        group.enter()
+        queryQuantitySamples(store: store, identifier: .bodyMass, start: window.start, end: window.end, limit: limit) { s in
+            lock.withLock { weightHistory = s }; group.leave()
+        }
+        group.enter()
+        queryQuantitySamples(store: store, identifier: .bodyMass, start: nil, end: window.end, limit: 1) { s in
+            lock.withLock { latestWeight = s }; group.leave()
+        }
+        group.enter()
+        queryQuantitySamples(store: store, identifier: .height, start: nil, end: window.end, limit: 1) { s in
+            lock.withLock { latestHeight = s }; group.leave()
+        }
+        group.enter()
+        queryQuantitySamples(store: store, identifier: .bodyMassIndex, start: nil, end: window.end, limit: 1) { s in
+            lock.withLock { latestBMI = s }; group.leave()
+        }
+        group.enter()
+        queryQuantitySamples(store: store, identifier: .bodyFatPercentage, start: nil, end: window.end, limit: 1) { s in
+            lock.withLock { latestBodyFat = s }; group.leave()
+        }
+        group.enter()
+        queryQuantitySamples(store: store, identifier: .leanBodyMass, start: nil, end: window.end, limit: 1) { s in
+            lock.withLock { latestLeanMass = s }; group.leave()
+        }
+        group.enter()
+        queryQuantitySamples(store: store, identifier: .waistCircumference, start: nil, end: window.end, limit: 1) { s in
+            lock.withLock { latestWaist = s }; group.leave()
+        }
+
+        group.notify(queue: .main) {
+            var payload: [String: Any] = [
+                "days": days,
+                "period_start": Self.isoString(window.start),
+                "period_end": Self.isoString(window.end)
+            ]
+            var hasAnyData = false
+            if let w = latestWeight.first {
+                hasAnyData = true
+                payload["latest_weight_kg"] = Self.round2(w.quantity.doubleValue(for: kgUnit))
+                payload["latest_weight_at"] = Self.isoString(w.endDate)
+            }
+            if !weightHistory.isEmpty {
+                hasAnyData = true
+                payload["weight_history"] = weightHistory.map { sample in
+                    [
+                        "weight_kg": Self.round2(sample.quantity.doubleValue(for: kgUnit)),
+                        "timestamp": Self.isoString(sample.endDate)
+                    ]
+                }
+            }
+            if let h = latestHeight.first {
+                hasAnyData = true
+                payload["height_cm"] = Self.round1(h.quantity.doubleValue(for: cmUnit))
+                payload["height_at"] = Self.isoString(h.endDate)
+            }
+            if let bmi = latestBMI.first {
+                hasAnyData = true
+                payload["bmi"] = Self.round1(bmi.quantity.doubleValue(for: .count()))
+                payload["bmi_at"] = Self.isoString(bmi.endDate)
+            }
+            if let fat = latestBodyFat.first {
+                hasAnyData = true
+                payload["body_fat_percent"] = Self.round1(fat.quantity.doubleValue(for: pctUnit) * 100.0)
+                payload["body_fat_at"] = Self.isoString(fat.endDate)
+            }
+            if let lean = latestLeanMass.first {
+                hasAnyData = true
+                payload["lean_body_mass_kg"] = Self.round2(lean.quantity.doubleValue(for: kgUnit))
+                payload["lean_body_mass_at"] = Self.isoString(lean.endDate)
+            }
+            if let waist = latestWaist.first {
+                hasAnyData = true
+                payload["waist_cm"] = Self.round1(waist.quantity.doubleValue(for: cmUnit))
+                payload["waist_at"] = Self.isoString(waist.endDate)
+            }
+            if !hasAnyData {
+                payload["note"] = Self.emptyNote
+            }
+            completion(CommandResult(success: true, value: payload))
+        }
+    }
+
+    private func fetchVitals(days: Int, completion: @escaping (CommandResult) -> Void) {
+        guard let store else {
+            completion(CommandResult(success: false, value: ["error": "healthkit_not_connected"]))
+            return
+        }
+        let window = Self.periodWindow(days: days)
+        let mmHg = HKUnit.millimeterOfMercury()
+        let pctUnit = HKUnit.percent()
+        let respUnit = HKUnit.count().unitDivided(by: .minute())
+        let cUnit = HKUnit.degreeCelsius()
+        let mmolL = HKUnit.moleUnit(with: .milli, molarMass: HKUnitMolarMassBloodGlucose).unitDivided(by: .liter())
+        let vo2Unit = HKUnit.literUnit(with: .milli).unitDivided(by: HKUnit.gramUnit(with: .kilo).unitMultiplied(by: .minute()))
+
+        let group = DispatchGroup()
+        let lock = NSLock()
+
+        var bpSamples: [HKCorrelation] = []
+        var spo2Samples: [HKQuantitySample] = []
+        var respSamples: [HKQuantitySample] = []
+        var tempSamples: [HKQuantitySample] = []
+        var glucoseSamples: [HKQuantitySample] = []
+        var vo2Samples: [HKQuantitySample] = []
+        var waterMl: Double?
+        var dietaryKcal: Double?
+        var proteinG: Double?
+        var carbsG: Double?
+        var fatG: Double?
+        var caffeineMg: Double?
+        var mindfulSamples: [HKCategorySample] = []
+
+        group.enter()
+        queryBloodPressure(store: store, start: window.start, end: window.end, limit: 20) { c in
+            lock.withLock { bpSamples = c }; group.leave()
+        }
+        group.enter()
+        queryQuantitySamples(store: store, identifier: .oxygenSaturation, start: window.start, end: window.end, limit: 100) { s in
+            lock.withLock { spo2Samples = s }; group.leave()
+        }
+        group.enter()
+        queryQuantitySamples(store: store, identifier: .respiratoryRate, start: window.start, end: window.end, limit: 100) { s in
+            lock.withLock { respSamples = s }; group.leave()
+        }
+        group.enter()
+        queryQuantitySamples(store: store, identifier: .bodyTemperature, start: window.start, end: window.end, limit: 50) { s in
+            lock.withLock { tempSamples = s }; group.leave()
+        }
+        group.enter()
+        queryQuantitySamples(store: store, identifier: .bloodGlucose, start: window.start, end: window.end, limit: 50) { s in
+            lock.withLock { glucoseSamples = s }; group.leave()
+        }
+        group.enter()
+        queryQuantitySamples(store: store, identifier: .vo2Max, start: nil, end: window.end, limit: 1) { s in
+            lock.withLock { vo2Samples = s }; group.leave()
+        }
+        group.enter()
+        queryCumulativeSum(store: store, identifier: .dietaryWater, unit: .literUnit(with: .milli), start: window.start, end: window.end) { v in
+            lock.withLock { waterMl = v }; group.leave()
+        }
+        group.enter()
+        queryCumulativeSum(store: store, identifier: .dietaryEnergyConsumed, unit: .kilocalorie(), start: window.start, end: window.end) { v in
+            lock.withLock { dietaryKcal = v }; group.leave()
+        }
+        group.enter()
+        queryCumulativeSum(store: store, identifier: .dietaryProtein, unit: .gram(), start: window.start, end: window.end) { v in
+            lock.withLock { proteinG = v }; group.leave()
+        }
+        group.enter()
+        queryCumulativeSum(store: store, identifier: .dietaryCarbohydrates, unit: .gram(), start: window.start, end: window.end) { v in
+            lock.withLock { carbsG = v }; group.leave()
+        }
+        group.enter()
+        queryCumulativeSum(store: store, identifier: .dietaryFatTotal, unit: .gram(), start: window.start, end: window.end) { v in
+            lock.withLock { fatG = v }; group.leave()
+        }
+        group.enter()
+        queryCumulativeSum(store: store, identifier: .dietaryCaffeine, unit: .gramUnit(with: .milli), start: window.start, end: window.end) { v in
+            lock.withLock { caffeineMg = v }; group.leave()
+        }
+        group.enter()
+        queryCategorySamples(store: store, identifier: .mindfulSession, start: window.start, end: window.end) { s in
+            lock.withLock { mindfulSamples = s }; group.leave()
+        }
+
+        group.notify(queue: .main) {
+            var payload: [String: Any] = [
+                "days": days,
+                "period_start": Self.isoString(window.start),
+                "period_end": Self.isoString(window.end)
+            ]
+            var hasAnyData = false
+
+            if let sysType = HKObjectType.quantityType(forIdentifier: .bloodPressureSystolic),
+               let diaType = HKObjectType.quantityType(forIdentifier: .bloodPressureDiastolic) {
+                let readings: [[String: Any]] = bpSamples.compactMap { corr in
+                    guard let sys = (corr.objects(for: sysType).first as? HKQuantitySample)?.quantity.doubleValue(for: mmHg),
+                          let dia = (corr.objects(for: diaType).first as? HKQuantitySample)?.quantity.doubleValue(for: mmHg) else {
+                        return nil
+                    }
+                    return [
+                        "systolic_mmhg": Int(sys.rounded()),
+                        "diastolic_mmhg": Int(dia.rounded()),
+                        "timestamp": Self.isoString(corr.endDate)
+                    ]
+                }
+                if !readings.isEmpty {
+                    hasAnyData = true
+                    payload["blood_pressure_latest"] = readings[0]
+                    payload["blood_pressure_readings"] = readings
+                }
+            }
+            if !spo2Samples.isEmpty {
+                hasAnyData = true
+                let vals = spo2Samples.map { $0.quantity.doubleValue(for: pctUnit) * 100.0 }
+                payload["oxygen_saturation_avg_percent"] = Self.round1(vals.reduce(0, +) / Double(vals.count))
+                payload["oxygen_saturation_latest_percent"] = Self.round1(vals[0])
+                payload["oxygen_saturation_latest_at"] = Self.isoString(spo2Samples[0].endDate)
+            }
+            if !respSamples.isEmpty {
+                hasAnyData = true
+                let vals = respSamples.map { $0.quantity.doubleValue(for: respUnit) }
+                payload["respiratory_rate_avg_bpm"] = Self.round1(vals.reduce(0, +) / Double(vals.count))
+                payload["respiratory_rate_latest_bpm"] = Self.round1(vals[0])
+            }
+            if let temp = tempSamples.first {
+                hasAnyData = true
+                payload["body_temperature_latest_c"] = Self.round2(temp.quantity.doubleValue(for: cUnit))
+                payload["body_temperature_latest_at"] = Self.isoString(temp.endDate)
+            }
+            if let gluc = glucoseSamples.first {
+                hasAnyData = true
+                payload["blood_glucose_latest_mmol_l"] = Self.round2(gluc.quantity.doubleValue(for: mmolL))
+                payload["blood_glucose_latest_at"] = Self.isoString(gluc.endDate)
+            }
+            if let vo2 = vo2Samples.first {
+                hasAnyData = true
+                payload["vo2_max"] = Self.round1(vo2.quantity.doubleValue(for: vo2Unit))
+                payload["vo2_max_at"] = Self.isoString(vo2.endDate)
+            }
+            if let waterMl { payload["water_ml"] = Int(waterMl.rounded()); hasAnyData = true }
+            if let dietaryKcal { payload["dietary_energy_kcal"] = Self.round1(dietaryKcal); hasAnyData = true }
+            if let proteinG { payload["dietary_protein_g"] = Self.round1(proteinG); hasAnyData = true }
+            if let carbsG { payload["dietary_carbs_g"] = Self.round1(carbsG); hasAnyData = true }
+            if let fatG { payload["dietary_fat_g"] = Self.round1(fatG); hasAnyData = true }
+            if let caffeineMg { payload["caffeine_mg"] = Self.round1(caffeineMg); hasAnyData = true }
+            if !mindfulSamples.isEmpty {
+                hasAnyData = true
+                let mins = mindfulSamples.reduce(0.0) { $0 + max(0, $1.endDate.timeIntervalSince($1.startDate)) } / 60.0
+                payload["mindful_minutes"] = Self.round1(mins)
+            }
+            if !hasAnyData {
                 payload["note"] = Self.emptyNote
             }
             completion(CommandResult(success: true, value: payload))
@@ -734,7 +1125,7 @@ final class MuseHealthKit: ObservableObject {
 
         registry.register(CommandDefinition(
             name: "health.summary",
-            summary: "Read-only Apple Health summary (steps, active energy, distance, exercise minutes, heart rate, resting HR, HRV, sleep hours, workout count) for today or the last N days. Requires owner opt-in in Settings.",
+            summary: "Read-only Apple Health summary (steps, active/basal energy, distance, flights, exercise/stand minutes, heart rate, resting HR, HRV, latest weight, water, sleep hours, workout count) for today or the last N days.",
             parameters: [:],
             optional: [
                 "days": ["type": "integer", "description": "Number of calendar days ending today (1 to 30, default 1 = today)."]
@@ -751,7 +1142,7 @@ final class MuseHealthKit: ObservableObject {
 
         registry.register(CommandDefinition(
             name: "health.activity",
-            summary: "Read-only daily Apple Health activity totals (steps, active kcal, walking/running km, exercise minutes) for the last N days.",
+            summary: "Read-only daily Apple Health activity totals (steps, active kcal, walking/running/cycling km, flights climbed, exercise/stand minutes) for the last N days.",
             parameters: [:],
             optional: [
                 "days": ["type": "integer", "description": "Number of calendar days ending today (1 to 30, default 7)."]
@@ -785,7 +1176,7 @@ final class MuseHealthKit: ObservableObject {
 
         registry.register(CommandDefinition(
             name: "health.heart_rate",
-            summary: "Read-only Apple Health heart rate stats (min, avg, max, latest bpm), resting heart rate, and HRV (SDNN ms) for the last N days.",
+            summary: "Read-only Apple Health heart rate stats (min, avg, max, latest bpm), resting HR, walking HR average, and HRV (SDNN ms) for the last N days.",
             parameters: [:],
             optional: [
                 "days": ["type": "integer", "description": "Number of calendar days ending today (1 to 30, default 7)."]
@@ -797,6 +1188,42 @@ final class MuseHealthKit: ObservableObject {
             }
             run(completion) { service, finish in
                 service.fetchHeartRate(days: days, completion: finish)
+            }
+        }
+
+        registry.register(CommandDefinition(
+            name: "health.body",
+            summary: "Read-only Apple Health body measurements: latest weight (kg) and weight history, height (cm), BMI, body fat %, lean body mass, and waist circumference.",
+            parameters: [:],
+            optional: [
+                "days": ["type": "integer", "description": "Weight history lookback in days (1 to 365, default 90)."],
+                "limit": ["type": "integer", "description": "Maximum weight history samples (1 to 100, default 30)."]
+            ]
+        )) { args, completion in
+            guard let days = Self.parseIntParam(args, key: "days", defaultValue: 90, max: 365),
+                  let limit = Self.parseIntParam(args, key: "limit", defaultValue: 30, max: 100) else {
+                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
+                return
+            }
+            run(completion) { service, finish in
+                service.fetchBody(days: days, limit: limit, completion: finish)
+            }
+        }
+
+        registry.register(CommandDefinition(
+            name: "health.vitals",
+            summary: "Read-only Apple Health vitals, hydration, nutrition, and mindfulness: blood pressure, SpO2, respiratory rate, body temperature, blood glucose, VO2 Max, water, dietary calories/macros/caffeine, mindful minutes.",
+            parameters: [:],
+            optional: [
+                "days": ["type": "integer", "description": "Lookback window in days (1 to 90, default 14)."]
+            ]
+        )) { args, completion in
+            guard let days = Self.parseIntParam(args, key: "days", defaultValue: 14, max: 90) else {
+                completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
+                return
+            }
+            run(completion) { service, finish in
+                service.fetchVitals(days: days, completion: finish)
             }
         }
 
