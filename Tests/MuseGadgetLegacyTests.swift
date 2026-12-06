@@ -2795,6 +2795,16 @@ final class MuseGadgetLegacyTests: XCTestCase {
         let timeline = MuseChatTimeline()
         timeline.setActiveSession("main")
 
+        // Real initial subscribe events from Muse server: online/online and pending_init
+        XCTAssertEqual(timeline.feed(chatEvent("agent.status", [
+            "session_id": "main", "activity_code": "online", "activity_text": "online"
+        ])), [.activity(nil)])
+        XCTAssertFalse(timeline.isMuseWorking)
+        XCTAssertEqual(timeline.feed(chatEvent("task.status", [
+            "session_id": "main", "status": "pending_init"
+        ])), [.activity(nil)])
+        XCTAssertFalse(timeline.isMuseWorking)
+
         // Server-reported non-idle agent.status reflects server state directly (even before a local send)
         let thinking = timeline.feed(chatEvent("agent.status", [
             "session_id": "main",

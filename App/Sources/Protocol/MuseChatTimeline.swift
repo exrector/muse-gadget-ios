@@ -45,6 +45,7 @@ final class MuseChatTimeline {
     private static let maxPendingEvents = 64
     private static let maxTrackedMessages = 256
     private static let terminalStatuses: Set<String> = ["completed", "failed", "errored", "cancelled", "canceled"]
+    private static let inactiveTaskStatuses: Set<String> = ["pending_init", "idle", "none"]
 
     private var userIDs: Set<String> = []
     private var acknowledgedUserIDs: Set<String> = []
@@ -408,6 +409,7 @@ final class MuseChatTimeline {
         if parent != nil, !linked { return [] }
         if name == "task.status" {
             let status = (payload["status"] as? String) ?? ""
+            let detail = Self.stripControls((payload["activity_text"] as? String) ?? (payload["status_text"] as? String) ?? "")
             let isTerminal = (payload["is_terminal"] as? Bool == true)
                 || (payload["done"] as? Bool == true)
                 || Self.terminalStatuses.contains(status)
@@ -415,15 +417,17 @@ final class MuseChatTimeline {
                 isMuseWorking = false
                 return [.finished]
             }
-            guard !status.isEmpty else { return [] }
+            if status.isEmpty || Self.inactiveTaskStatuses.contains(status) {
+                isMuseWorking = false
+                return [.activity(nil)]
+            }
             isMuseWorking = true
-            let detail = Self.stripControls((payload["activity_text"] as? String) ?? (payload["status_text"] as? String) ?? "")
             return [.activity(detail)]
         }
         if name == "agent.status", linked || (inActiveSession && parent == nil) {
             let code = (payload["activity_code"] as? String) ?? ""
             let detail = Self.stripControls(payload["activity_text"] as? String ?? "")
-            let isIdle = (code.isEmpty || code == "online" || code == "idle") && detail.isEmpty
+            let isIdle = code.isEmpty || code == "online" || code == "idle"
             isMuseWorking = !isIdle
             return [.activity(isIdle ? nil : detail)]
         }
@@ -433,11 +437,10 @@ final class MuseChatTimeline {
     private static func isBusy(name: String, payload: [String: Any]) -> Bool {
         if name == "task.status" {
             guard let status = payload["status"] as? String, !status.isEmpty else { return false }
-            return !terminalStatuses.contains(status)
+            return !terminalStatuses.contains(status) && !inactiveTaskStatuses.contains(status)
         }
         let code = (payload["activity_code"] as? String) ?? ""
-        let detail = Self.stripControls(payload["activity_text"] as? String ?? "")
-        return !((code.isEmpty || code == "online" || code == "idle") && detail.isEmpty)
+        return !(code.isEmpty || code == "online" || code == "idle")
     }
 
     private func message(name: String, event: [String: Any], payload: [String: Any], inActiveSession: Bool) -> [MuseChatUpdate] {
