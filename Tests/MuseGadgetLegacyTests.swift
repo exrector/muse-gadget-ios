@@ -2763,10 +2763,16 @@ final class MuseGadgetLegacyTests: XCTestCase {
         for expected in [
             "health.summary", "health.activity", "health.sleep", "health.heart_rate",
             "health.body", "health.vitals", "health.workouts", "health.profile",
-            "health.log", "health.log_blood_pressure", "health.log_workout", "health.log_sleep"
+            "health.log", "health.log_blood_pressure", "health.log_workout", "health.log_sleep",
+            "health.delete"
         ] {
             XCTAssertTrue(names.contains(expected), "Missing command \(expected)")
         }
+        XCTAssertNotNil(MuseHealthKit.deletableSampleType(for: "weight_kg"))
+        XCTAssertNotNil(MuseHealthKit.deletableSampleType(for: "blood_pressure"))
+        XCTAssertNotNil(MuseHealthKit.deletableSampleType(for: "workout"))
+        XCTAssertNotNil(MuseHealthKit.deletableSampleType(for: "sleep"))
+        XCTAssertNil(MuseHealthKit.deletableSampleType(for: "unknown_type"))
         XCTAssertNotNil(MuseHealthKit.logMetricSpec(for: "weight_kg"))
         XCTAssertNotNil(MuseHealthKit.logMetricSpec(for: "water_ml"))
         XCTAssertNotNil(MuseHealthKit.logMetricSpec(for: "oxygen_saturation_percent"))

@@ -1387,6 +1387,7 @@ final class MuseHealthKit: ObservableObject {
                 if success {
                     var payload = summaryPayload
                     payload["saved"] = true
+                    payload["id"] = sample.uuid.uuidString
                     completion(CommandResult(success: true, value: payload))
                 } else {
                     completion(CommandResult(success: false, value: [
@@ -1586,6 +1587,116 @@ final class MuseHealthKit: ObservableObject {
             "end": Self.isoString(end),
             "duration_hours": Self.round2(end.timeIntervalSince(start) / 3600.0)
         ], completion: completion)
+    }
+
+    static func deletableSampleType(for rawMetric: String) -> HKSampleType? {
+        let key = rawMetric.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if key == "workout" || key == "workouts" {
+            return HKObjectType.workoutType()
+        }
+        if key == "sleep" || key == "sleep_analysis" {
+            return HKObjectType.categoryType(forIdentifier: .sleepAnalysis)
+        }
+        if key == "mindful_minutes" || key == "mindfulness" {
+            return HKObjectType.categoryType(forIdentifier: .mindfulSession)
+        }
+        if key == "blood_pressure" || key == "bp" {
+            return HKObjectType.correlationType(forIdentifier: .bloodPressure)
+        }
+        if let symptom = symptomIdentifiers.first(where: { $0.name == key }) {
+            return HKObjectType.categoryType(forIdentifier: symptom.id)
+        }
+        if let spec = logMetricSpec(for: key) {
+            return HKObjectType.quantityType(forIdentifier: spec.identifier)
+        }
+        return nil
+    }
+
+    /// Deletes samples previously created by Pal Again (iOS HealthKit only permits apps to delete
+    /// their own samples; manual entries or samples from other apps must be deleted in Apple Health).
+    private func deleteSamples(_ args: [String: Any], completion: @escaping (CommandResult) -> Void) {
+        guard let store else {
+            completion(CommandResult(success: false, value: ["error": "healthkit_not_connected"]))
+            return
+        }
+        guard let rawMetric = args["metric"] as? String,
+              let sampleType = Self.deletableSampleType(for: rawMetric) else {
+            completion(CommandResult(success: false, value: [
+                "error": "invalid_arguments",
+                "detail": "metric is required (e.g. weight_kg, water_ml, blood_pressure, workout, sleep, mindful_minutes, or a symptom name)."
+            ]))
+            return
+        }
+        let targetUUID: UUID?
+        if let rawID = args["id"] as? String, !rawID.isEmpty {
+            guard let parsed = UUID(uuidString: rawID) else {
+                completion(CommandResult(success: false, value: ["error": "invalid_arguments", "detail": "id must be a valid UUID"]))
+                return
+            }
+            targetUUID = parsed
+        } else {
+            targetUUID = nil
+        }
+        guard let count = Self.parseIntParam(args, key: "count", defaultValue: 1, max: 20) else {
+            completion(CommandResult(success: false, value: ["error": "invalid_arguments", "detail": "count must be 1..20"]))
+            return
+        }
+
+        let ownSource = HKQuery.predicateForObjects(from: HKSource.default())
+        let predicate: NSPredicate
+        if let targetUUID {
+            predicate = NSCompoundPredicate(andPredicateWithSubpredicates: [
+                ownSource,
+                HKQuery.predicateForObject(with: targetUUID)
+            ])
+        } else {
+            predicate = ownSource
+        }
+        let sort = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
+        let query = HKSampleQuery(
+            sampleType: sampleType,
+            predicate: predicate,
+            limit: targetUUID != nil ? 1 : count,
+            sortDescriptors: [sort]
+        ) { _, samples, error in
+            if let error {
+                DispatchQueue.main.async {
+                    completion(CommandResult(success: false, value: [
+                        "error": "healthkit_delete_failed",
+                        "detail": error.localizedDescription
+                    ]))
+                }
+                return
+            }
+            let found = samples ?? []
+            guard !found.isEmpty else {
+                DispatchQueue.main.async {
+                    completion(CommandResult(success: false, value: [
+                        "error": "not_found_or_not_owned",
+                        "detail": "No matching Apple Health entries created by Pal Again were found. iOS only allows apps to delete entries they created themselves; entries added manually or by other apps can only be deleted in the Apple Health app."
+                    ]))
+                }
+                return
+            }
+            store.delete(found) { success, deleteError in
+                DispatchQueue.main.async {
+                    if success {
+                        completion(CommandResult(success: true, value: [
+                            "deleted": true,
+                            "deleted_count": found.count,
+                            "deleted_ids": found.map { $0.uuid.uuidString },
+                            "metric": rawMetric.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        ]))
+                    } else {
+                        completion(CommandResult(success: false, value: [
+                            "error": "healthkit_delete_failed",
+                            "detail": deleteError?.localizedDescription ?? "HealthKit refused to delete the entries."
+                        ]))
+                    }
+                }
+            }
+        }
+        store.execute(query)
     }
 
     // MARK: - Registration
@@ -1812,6 +1923,22 @@ final class MuseHealthKit: ObservableObject {
         )) { args, completion in
             run(completion) { service, finish in
                 service.logSleep(args, completion: finish)
+            }
+        }
+
+        registry.register(CommandDefinition(
+            name: "health.delete",
+            summary: "Delete Apple Health entries previously saved by Pal Again (by id, or the latest N entries of a metric such as weight_kg, water_ml, blood_pressure, workout, sleep, mindful_minutes, or a symptom). iOS only allows deleting entries created by this app.",
+            parameters: [
+                "metric": ["type": "string", "description": "Metric or type to delete: weight_kg, water_ml, blood_pressure, workout, sleep, mindful_minutes, or any health.log metric/symptom."]
+            ],
+            optional: [
+                "id": ["type": "string", "description": "Optional UUID returned by health.log* to delete a specific entry."],
+                "count": ["type": "integer", "description": "When id is omitted, how many latest Pal Again entries to delete (1 to 20, default 1)."]
+            ]
+        )) { args, completion in
+            run(completion) { service, finish in
+                service.deleteSamples(args, completion: finish)
             }
         }
     }
