@@ -60,6 +60,7 @@ final class MuseChatTimeline {
     private var holding = false
     private var late: LateRequest?
     private var presented: Set<String> = []
+    private var presentedOrder: [String] = []
     private var replyQuestions: [String: MuseReplyQuestion] = [:]
     private var replyQuestionOrder: [String] = []
     /// Messages of the current turn, which a late reply may answer instead of the request itself.
@@ -203,6 +204,9 @@ final class MuseChatTimeline {
         case "delta.presentation":
             return presentation(event: event, payload: payload, inActiveSession: inActiveSession)
         default:
+            if name != "sessions.updated" && name != "hatch.voice.realtime_event" {
+                onNote?("unknown_event:\(name.prefix(40))")
+            }
             return []
         }
     }
@@ -217,9 +221,7 @@ final class MuseChatTimeline {
         guard let rawText else { return [] }
         let clean = Self.stripControls(rawText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return [] }
-        let text = clean.utf8.count > Self.maxTextBytes
-            ? String(decoding: clean.utf8.prefix(Self.maxTextBytes), as: UTF8.self)
-            : clean
+        let text = Self.safeTruncateUTF8(clean, maxBytes: Self.maxTextBytes)
         if sessionID == nil, let eventSession, !eventSession.isEmpty {
             sessionID = eventSession
         }
@@ -267,7 +269,7 @@ final class MuseChatTimeline {
             (data["fallback_text"] as? String) ?? (payload["fallback_text"] as? String) ?? ""
         ).trimmingCharacters(in: .whitespacesAndNewlines)
         let key = (Self.nonEmpty(payload["id"]) ?? messageID ?? parent ?? "") + "#" + kind
-        let text = String(decoding: fallback.utf8.prefix(4096), as: UTF8.self)
+        let text = Self.safeTruncateUTF8(fallback, maxBytes: 4096)
         let imageLinks = Self.extractImageMarkdown(from: data) + Self.extractImageMarkdown(from: payload)
         var uniqueLinks: [String] = []
         var seenLinks = Set<String>()
@@ -276,7 +278,10 @@ final class MuseChatTimeline {
         // fallback text and no media/file links.
         if kind == "form", uniqueLinks.isEmpty, text.isEmpty { return [] }
         guard presented.insert(key).inserted else { return [] }
-        if presented.count > Self.maxTrackedMessages { presented.removeAll() }
+        presentedOrder.append(key)
+        while presentedOrder.count > Self.maxTrackedMessages {
+            presented.remove(presentedOrder.removeFirst())
+        }
         var bodyParts: [String] = []
         if uniqueLinks.isEmpty {
             bodyParts.append(Self.mediaMarker(kind))
@@ -288,7 +293,7 @@ final class MuseChatTimeline {
     }
 
     private static let imageExtensions: Set<String> = [
-        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "tiff", "tif"
+        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "tiff", "tif", "avif", "svg"
     ]
 
     /// Pulls `/workspace/...` or `sandbox:/workspace/...` paths (images, PDFs, documents, audio,
@@ -320,23 +325,25 @@ final class MuseChatTimeline {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let lower = trimmed.lowercased()
-        let sandboxURL: String
+        let resolvedURL: String
         if lower.hasPrefix("sandbox:") {
-            sandboxURL = trimmed
+            resolvedURL = trimmed
         } else if lower.hasPrefix("/workspace/") || lower.hasPrefix("workspace/") {
             let normalized = trimmed.hasPrefix("/") ? trimmed : "/" + trimmed
-            sandboxURL = "sandbox:\(normalized)"
+            resolvedURL = "sandbox:\(normalized)"
+        } else if lower.hasPrefix("https://") || lower.hasPrefix("http://") {
+            resolvedURL = trimmed
         } else {
             return nil
         }
-        let cleanPath = sandboxURL.components(separatedBy: CharacterSet(charactersIn: "?#")).first ?? sandboxURL
+        let cleanPath = resolvedURL.components(separatedBy: CharacterSet(charactersIn: "?#")).first ?? resolvedURL
         let fileName = (cleanPath as NSString).lastPathComponent
         let ext = (fileName as NSString).pathExtension.lowercased()
         let label = (labelHint?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? (fileName.isEmpty ? "file" : fileName)
         if imageExtensions.contains(ext) {
-            return "![\(label)](\(sandboxURL))"
+            return "![\(label)](\(resolvedURL))"
         }
-        return "[\(label)](\(sandboxURL))"
+        return "[\(label)](\(resolvedURL))"
     }
 
     /// The first line of a presentation's chat bubble; the app localizes it.
@@ -362,10 +369,15 @@ final class MuseChatTimeline {
         guard !userIDs.isEmpty || inActiveSession else { return [] }
         let linked = parent.map { userIDs.contains($0) || replies[$0] != nil } ?? false
         if parent != nil, !linked { return [] }
-        if name == "task.status", let status = payload["status"] as? String,
-           Self.terminalStatuses.contains(status) {
-            isMuseWorking = false
-            return [.finished]
+        if name == "task.status" {
+            let status = (payload["status"] as? String) ?? ""
+            let isTerminal = (payload["is_terminal"] as? Bool == true)
+                || (payload["done"] as? Bool == true)
+                || Self.terminalStatuses.contains(status)
+            if isTerminal {
+                isMuseWorking = false
+                return [.finished]
+            }
         }
         if linked || parent == nil { isMuseWorking = Self.isBusy(name: name, payload: payload) }
         if name == "agent.status", linked || (inActiveSession && parent == nil) {
@@ -402,7 +414,7 @@ final class MuseChatTimeline {
             return []
         }
         var reply = replies[messageID]
-        if let parent, parent != messageID, !userIDs.contains(parent), replies[parent] == nil {
+        if !inActiveSession, let parent, parent != messageID, !userIDs.contains(parent), replies[parent] == nil {
             if reply == nil { ignore(messageID) }
             return name == "message.assistant" ? [.otherMessage] : []
         }
@@ -468,9 +480,25 @@ final class MuseChatTimeline {
             }
         }
         if current.text.utf8.count > Self.maxTextBytes {
-            current.text = String(decoding: current.text.utf8.prefix(Self.maxTextBytes), as: UTF8.self)
+            current.text = Self.safeTruncateUTF8(current.text, maxBytes: Self.maxTextBytes)
         }
         return current
+    }
+
+    /// Truncates a string to at most `maxBytes` UTF-8 bytes without splitting a multi-byte
+    /// scalar (Cyrillic, emoji, etc.) in the middle.
+    private static func safeTruncateUTF8(_ text: String, maxBytes: Int) -> String {
+        guard text.utf8.count > maxBytes else { return text }
+        var bytes = 0
+        var end = text.startIndex
+        for idx in text.indices {
+            let next = text.index(after: idx)
+            let charBytes = text[idx..<next].utf8.count
+            if bytes + charBytes > maxBytes { break }
+            bytes += charBytes
+            end = next
+        }
+        return String(text[..<end])
     }
 
     private func lateMessage(name: String, messageID: String, payload: [String: Any]) -> [MuseChatUpdate] {
