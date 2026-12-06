@@ -405,7 +405,7 @@ final class NativeCommandServices {
     func hangUpCall(completion: @escaping (CommandResult) -> Void) {
         onMain {
             if self.onRemoteHangUp?() == true {
-                Self.deliver(CommandResult(success: true, value: ["ending": true]), to: completion)
+                Self.deliver(CommandResult(success: true, value: ["ended": true]), to: completion)
             } else {
                 Self.deliver(.failure("no_active_call"), to: completion)
             }
