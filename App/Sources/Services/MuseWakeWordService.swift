@@ -381,7 +381,10 @@ final class MuseWakeWordService: ObservableObject {
         inputFormat = nil
         if captureSessionActive {
             captureSessionActive = false
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            // Do not deactivate AVAudioSession when handing straight off to a live call.
+            if !callActive {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
         }
         processingQueue.async { [weak self] in
             guard let self, let runner = self.runner else { return }

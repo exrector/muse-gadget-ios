@@ -57,6 +57,8 @@ final class MuseMediaSession {
     var onVideo: ((MuseVideoPreparedUnit) -> Void)?
     /// Connectivity was lost: no consent answers for 30 s, or the chosen TCP path closed.
     var onLost: (() -> Void)?
+    /// Server sent an RTCP BYE packet indicating the call has ended on its side.
+    var onRemoteBye: (() -> Void)?
     let queue = DispatchQueue(label: "MuseGadgetLegacy.media", qos: .userInteractive)
     private(set) var stats = Stats()
     private(set) var lastMedia = Date()
@@ -98,7 +100,8 @@ final class MuseMediaSession {
 
     /// Races the checks on every path and completes with the winning transport, or nil after `timeout`.
     func connect(timeout: TimeInterval = 10, completion: @escaping (String?) -> Void) {
-        queue.async {
+        queue.async { [weak self] in
+            guard let self else { return }
             self.connected = completion
             var targets: [String] = []
             if !self.answer.ipv4.isEmpty { targets.append(self.answer.ipv4) }
@@ -256,14 +259,28 @@ final class MuseMediaSession {
         }
         guard path === selected, data.count >= 12 else { return }
         if MuseRTPPacket.isRTCP(data) {
-            // The endpoint's reports carry nothing this client acts on.
             stats.rtcp += 1
+            if let plain = try? srtp.unprotectRTCP(data), plain.count >= 4 {
+                // Walk compound RTCP packets to detect server BYE (PT 203).
+                var offset = plain.startIndex
+                while offset + 4 <= plain.endIndex {
+                    let pt = plain[offset + 1]
+                    let words = (Int(plain[offset + 2]) << 8) | Int(plain[offset + 3])
+                    let packetLen = (words + 1) * 4
+                    if pt == 203 {
+                        onRemoteBye?()
+                        break
+                    }
+                    guard packetLen > 0, offset + packetLen <= plain.endIndex else { break }
+                    offset += packetLen
+                }
+            }
             return
         }
-        // Media only from the endpoint's two streams; that also drops our own reflected packets.
+        // Drop only our own reflected packets; accept any server SSRC (do not hardcode 200/201).
         let bytes = [UInt8](data.prefix(12))
         let ssrc = MuseSTUN.read32(bytes, 8)
-        guard ssrc == Self.serverAudioSSRC || ssrc == Self.serverVideoSSRC else { return }
+        guard ssrc != Self.clientAudioSSRC && ssrc != Self.clientVideoSSRC else { return }
         guard let packet = try? MuseRTPPacket.parse(try srtp.unprotectRTP(data)) else {
             stats.srtpErrors += 1
             return
