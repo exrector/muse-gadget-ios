@@ -238,7 +238,7 @@ final class MuseWakeWordService: ObservableObject {
     private func startCapture() {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .palAllowBluetoothHFP])
             try session.setActive(true)
             captureSessionActive = true
             let input = engine.inputNode
@@ -409,6 +409,12 @@ final class MuseWakeWordService: ObservableObject {
             break
         }
     }
+}
+
+extension AVAudioSession.CategoryOptions {
+    /// Stable bitmask (0x4) for Bluetooth HFP (`allowBluetooth` in iOS 15–18 SDK, renamed
+    /// `allowBluetoothHFP` in iOS 26+ SDK) so both Xcode 16 CI and newer Xcode Cloud build cleanly.
+    static let palAllowBluetoothHFP = AVAudioSession.CategoryOptions(rawValue: 1 << 2)
 }
 
 private enum MuseWakeWordAudioError: Error {
