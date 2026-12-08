@@ -5,12 +5,13 @@
 ### **Pal Again turns an old iPhone, iPad, or iPod touch — one that Apple no longer updates to the latest iOS or that lies unused in a drawer — into a Muse AI gadget: the same kind of device as the ESP32 boards and Raspberry Pi computers from [Muse Gadgets](https://gadgets.muse.ai/).**
 
 <p align="center">
+  <a href="Docs/images/ad_pal_again.mp4"><img src="Docs/images/ad_pal_again.gif" height="300" alt="Pal Again demo"></a>
   <img src="Docs/images/iphone-6s-1.jpg" height="300" alt="Pal Again chat with Muse on iPhone 6s">
   <img src="Docs/images/iphone-6s-2.jpg" height="300" alt="Pal Again on iPhone 6s">
   <img src="Docs/images/ipad-6-1.jpg" height="300" alt="Pal Again chat with Muse on iPad (6th generation)">
   <img src="Docs/images/ipad-6-2.jpg" height="300" alt="Pal Again on iPad (6th generation)">
 </p>
-<p align="center"><sub>iPhone 6s with iOS 15 · iPad (6th generation) with iPadOS 17</sub></p>
+<p align="center"><sub>Promo preview (<a href="Docs/images/ad_pal_again.mp4">MP4</a>) · iPhone 6s with iOS 15 · iPad (6th generation) with iPadOS 17</sub></p>
 
 > **Make Old Devices Smart Again.**
 
