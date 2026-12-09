@@ -2,7 +2,7 @@
 
 ## **FOR OLD, OUTDATED iPhone, iPad, AND iPod touch MODELS**
 
-### **Pal Again turns an old iPhone, iPad, or iPod touch — one that Apple no longer updates to the latest iOS or that lies unused in a drawer — into a Muse AI gadget: the same kind of device as the ESP32 boards and Raspberry Pi computers from [Muse Gadgets](https://gadgets.muse.ai/).**
+**Pal Again turns an unused iPhone, iPad, or iPod touch into a Muse AI gadget — just like the ESP32 and Raspberry Pi devices from [Muse Gadgets](https://gadgets.muse.ai/), without extra hardware. It also works on newer compatible Apple devices.**
 
 <p align="center">
   <a href="Docs/images/ad_pal_again.mp4"><img src="Docs/images/ad_pal_again.gif" height="300" alt="Pal Again demo"></a>
@@ -15,73 +15,69 @@
 
 > **Make Old Devices Smart Again.**
 
-**Two ways to get Pal Again:**
+- **Stable: [Pal Again on the App Store](https://apps.apple.com/us/app/pal-again/id6830354776)** — a one-time $1 purchase, with automatic updates.
+- **Beta: [Pal Again 2.1 on TestFlight](https://testflight.apple.com/join/C3nYXZ7W)** — free, with early access to new features and fixes. It replaces the App Store build on that device; you can switch back at any time. New TestFlight installations require iOS/iPadOS 16 or newer. Keep an existing TestFlight installation on iOS 15, or use the App Store version.
+- **Open source:** [Build it yourself](Docs/BUILDING.md) with a Mac, Xcode, your own Apple team and bundle ID.
 
-- **Stable: [Pal Again on the App Store](https://apps.apple.com/us/app/pal-again/id6830354776).** Install it and it just works, and updates arrive on their own. It is a one-time $1, which covers the Apple Developer Program needed to publish it.
-- **Beta: [Pal Again 2.1 on TestFlight](https://testflight.apple.com/join/C3nYXZ7W).** Free and ahead of the App Store, with the newest features and fixes. Installing it replaces the App Store version on that device, and you can switch back to the App Store release at any time. New TestFlight installs need iOS 16 or newer, unfortunately: on iOS 15 keep TestFlight if it is already installed, otherwise use the App Store version.
+## Features — version 2.1
 
-The device becomes a screen, microphone, speaker, camera, health, smart-home, and sensor companion for Muse, with live voice & video calls and a rich chat. Tested on an iPhone 6s from 2015 with iOS 15.8.8 and an iPad (6th generation) from 2018 with iPadOS 17.7.11, and compatible with iPhone, iPad, and iPod touch running iOS / iPadOS 15 or newer.
+Turn your device into a screen, microphone, speaker, camera, health, smart-home and sensor companion for Muse.
 
-> This is an independent open-source community project. Muse and related marks belong to their respective owners. Muse Gadget SDK tokens are governed separately by the [Muse Gadget SDK Token Terms](https://gadgets.muse.ai/sdk-terms).
+- **Live voice & video calls:** hands-free calls with Muse's talking avatar, independently configurable voice and video, CallKit and real-time 48 kHz audio for continuity when switching apps or running Siri Shortcuts, full-duplex voice interruption, voice hang-up, live chat transcripts and swipe-down to chat on iPhone with a green return banner.
+- **Local "Hey Muse" wake word:** start a live call from the main screen. Wake-word recognition stays entirely on-device before any audio is sent.
+- **Rich chat & media:** text, photos, documents, voice notes, PDFs and workspace files; native QuickLook preview, Share, Save and Markup; an animated thinking bubble driven by server status; encrypted offline voice-note queue.
+- **Apple Health (iOS 15+ / iPadOS 17+):** read activity, steps, workouts, sleep stages, heart rate, resting HR, HRV, body measurements, weight, blood pressure, SpO2, temperature, glucose, nutrition, hydration, symptoms and profile; log entries and delete entries created by Pal Again.
+- **Apple Home (iOS/iPadOS 16.2+):** discover and control lights, outlets, switches, climate, scenes and automations by voice or chat. Locks, garage doors and security systems require on-device tap confirmation.
+- **Calendar & Reminders:** read and create Apple Calendar events and Reminders directly via EventKit, plus timers and notifications.
+- **Living avatar & widgets:** Muse's face and name sync automatically after pairing. Home Screen and Lock Screen widgets in supported sizes show its picture, name, current card and running timer.
+- **Native device commands:** screen captions and cards, speech, vibration/haptics, flashlight, brightness, camera with EXIF/GPS removed, location, motion and barometer sensors, clipboard and device health.
+- **Apple Shortcuts & local network:** queued Shortcut runs, network discovery and local HTTP requests, with on-device approval for Shortcut runs and local requests.
+- **Chat history sync:** iCloud across devices on the same Apple ID; optional encrypted peer-to-peer Wi-Fi chat sync across different Apple IDs (off by default).
+- **Guided five-step setup, Reset App, Light/Dark Mode** and five languages: English, Russian, Spanish, Japanese and Simplified Chinese, including localized permission prompts.
 
-## Version 2.1: live calls, Hey Muse, Apple Health & Apple Home
-
-Version 2.1 on `main` brings a full companion experience on top of the Muse Gadget SDK:
-
-- **Live Voice & Video Calls.** Hands-free voice calls and live video calls with Muse's talking avatar (each can be toggled independently). Uses CallKit and real-time 48 kHz audio so calls stay alive when switching apps or running Siri Shortcuts. Supports **Full Duplex** (interrupt Muse anytime by voice), voice hang-up, live chat transcript streaming, and swipe-down to chat on iPhone with a green return banner.
-- **Local "Hey Muse" Wake Word.** Say "Hey Muse" on the main screen to start a live call — processed completely locally on device before any audio is sent.
-- **Apple Health (Read, Write & Delete own entries).** Ask Muse about steps, activity, sleep stages, heart rate, resting HR, HRV, weight & body measurements, blood pressure, SpO2, temperature, glucose, nutrition, hydration, symptoms, and workouts — and ask Muse to log entries directly into Apple Health (or delete entries created by Pal Again). Works on iPhone (iOS 15+) and iPad (iPadOS 17+).
-- **Apple Home (HomeKit, iOS/iPadOS 16.2+).** Discover and control lights, outlets, switches, climate, scenes, and automations by voice or chat, with on-device tap confirmation for locks, garage doors, and security systems.
-- **Direct Calendar & Reminders.** Muse reads and creates Apple Calendar events and Reminders directly via EventKit without leaving the app.
-- **Rich Chat, Media & Thinking Bubble.** Inline photos, camera snapshots (with GPS/EXIF stripped), PDFs, and workspace documents with native QuickLook preview, Share, Save, and Markup; a native animated thinking bubble driven by server status; and an encrypted offline voice note queue.
-
-> **Calls depend on your Muse account.** Meta turns voice and video calls on or off for each account on its side, and can change that at any time. **If the Muse app on your phone has no call button, calls will not work on the gadget either**, and the gadget reports that Muse did not accept the call (HTTP 404). Chat, photos, voice notes and commands keep working. Pal Again cannot change this; calls return by themselves when Meta turns them back on. The same is reported for the SDK's own clients in [muse-gadget-sdk#310](https://github.com/facebookincubator/muse-gadget-sdk/issues/310).
-
-Verified on an iPhone 6s with iOS 15.8.8 and an iPad (6th generation) with iPadOS 17.7.11. See the [user guide](Docs/USER-GUIDE.md) and the [changelog](CHANGELOG.md).
-
-## How it works
-
-[Muse Gadgets](https://gadgets.muse.ai/) is Meta's open-source program for building your own hardware for the Muse assistant. Its [official SDK](https://github.com/facebookincubator/muse-gadget-sdk) runs on ESP32 boards and Linux computers such as a Raspberry Pi. Pal Again is an independent native Swift port of that SDK's gadget protocol for iOS and iPadOS, so an old iPhone or iPad joins Muse the same way those boards do, with no extra hardware.
-
-1. **Token.** You create an SDK token at gadgets.muse.ai and enter it in the app, which keeps it in the iOS Keychain.
-2. **Pairing over Bluetooth.** The device advertises itself as `MuseGadgetXXXXXX`, like an ESP32 or Linux gadget. On a different phone, the Muse app finds it under Settings > Devices with Developer Mode turned on, and the two complete the SDK's encrypted pairing. Muse then gives the gadget its own device credentials.
-3. **Connecting to Muse.** The gadget finds its Muse VM through Muse's API and opens an encrypted Noise session to it over the internet. It registers with `link.register`, sending the list of commands it supports.
-4. **Daily use.** Bluetooth is needed only for pairing. After that the gadget works over Wi-Fi without the phone nearby: Muse calls commands such as showing a card, speaking, taking a photo or reading the sensors, and the device answers. Chat, photos and voice notes go through the same session.
-
-Where it differs from the Linux SDK: iOS has no shell, so instead of `system.run` the gadget offers an explicit list of native commands, and anything new it wants to reach needs a tap on the device. iOS also suspends apps in the background, so the gadget works while the app is on screen.
-
-## What it does
-
-- **Chat with Muse** by text, photo, document, or voice note (with an encrypted offline voice queue), inline QuickLook preview/Save/Share for media & PDFs, and a native animated thinking bubble.
-- **Live voice & video calls** with Muse's talking avatar, CallKit background survival, Full Duplex barge-in, voice hang-up, and live chat turns.
-- **Local "Hey Muse" wake word** on the main screen.
-- **Apple Health (read, write & delete own entries)** for activity, sleep, heart rate, body measurements, vitals, nutrition, symptoms, workouts, and profile.
-- **Apple Home (HomeKit, iOS/iPadOS 16.2+)** for lights, outlets, climate, scenes, and automations.
-- **Direct Calendar & Reminders** via EventKit, plus smart timers and notifications.
-- **A living avatar** with Muse's own face and name, synced automatically after pairing.
-- **Widgets** in every size the device offers, on the home screen and lock screen, with Muse's picture, name, current card, and running timer.
-- **Guided setup** in five steps, plus **Reset App** in Settings.
-- **Device features Muse can use:** screen captions and cards, speech, vibration/haptics, flashlight, brightness, camera (EXIF/GPS stripped), location, motion & barometer sensors, clipboard, and device health.
-- **Apple Shortcuts & local network:** queued Shortcut runs and local-network HTTP requests, each approved by a tap on the device.
-- **History sync** between devices on one Apple ID through iCloud (and optional encrypted peer-to-peer Wi-Fi sync).
-- **5-language interface:** English, Russian, Spanish, Japanese, and Simplified Chinese, including localized system permission prompts.
-- **System appearance** with Light and Dark Mode support on iOS / iPadOS 15 and newer.
-
+> **Calls depend on your Muse account.** Meta controls availability. If the Muse phone app has no call button, gadget calls will fail (HTTP 404) until Meta restores access. Chat, photos, voice notes and commands continue to work. See [muse-gadget-sdk#310](https://github.com/facebookincubator/muse-gadget-sdk/issues/310).
 
 ## A new role for an old device
 
-**A spare iPhone or iPad can do more than sit in a drawer. It can become someone's personal way to reach Muse.** Give it to an older family member, make it a shared household companion, or keep it as a dedicated gadget of your own.
+- **Parents, grandparents and adult family members:** give someone a familiar device for everyday questions, voice notes and tasks, using their own Muse account and SDK token. They can share conversations with you if they want help.
+- **Shared spaces:** put a gadget connected to your own account in the kitchen, study or workshop for shopping ideas, plans and notes.
+- **Personal gadgets:** keep one by your desk, another by your bed and another in your workshop, each with its own Side Chat.
 
-- **For parents and grandparents.** Set up Pal Again with their existing Muse account and their own SDK token. They can ask everyday questions, send voice notes, look things up and work through small tasks on a familiar device. Give their conversations a dedicated **Side Chat** so they are easy to find again. If they want your help, they can share a conversation with you.
-- **For adult children and other family members.** A spare device can offer a straightforward way to talk to Muse without needing a new phone. Each person can use their own Muse account, while a separate Side Chat keeps a particular topic or device organized.
-- **For a shared space.** Pair an old iPad or iPhone with **your own** Muse account and place it in the kitchen, study or workshop. Use a Side Chat for shopping ideas, plans, notes or whatever that device is there to help with.
-- **For your own collection of gadgets.** Keep one device by your desk, another by your bed and another in your workshop. Give each one its own Side Chat so conversations do not all pile up in **Main Chat**.
+### Main Chat & Side Chats
 
-### Give each gadget its own Side Chat
+Organize conversations by person, topic or device. Tap the chat-bubble button beside Muse's name, choose **New Chat**, and send the first message to create a Side Chat; use **Connect Chat** to attach an existing conversation. See the [user guide](Docs/USER-GUIDE.md#main-and-side-chats).
 
-Pal Again lets you choose between **Main Chat** and **Side Chats**, the separate conversation threads used by Muse. To create one, tap the **chat-bubble button** beside Muse's name, choose **New Chat**, and send the first message. That first message creates the Side Chat. You can also choose **Connect Chat** to attach an existing Muse conversation. See the [user guide](Docs/USER-GUIDE.md#main-and-side-chats).
+**Privacy:** Side Chats are conversation threads, not separate accounts or private spaces. Explain that shared-account conversations may be visible to the account holder and obtain consent. Use each account holder's own credentials and SDK token. Muse is for users aged **18 and over**; Pal Again is not a parental-control or covert-monitoring tool.
 
-**A note about shared devices and privacy:** Side Chats organize conversations within a Muse account; they are not separate accounts or private spaces. If someone else uses a device connected to your account, explain that their conversation may be visible to the account holder and get their agreement first. Use each account holder's own credentials and SDK token when setting up a device for them. Muse is for users aged **18 and over**. Pal Again is a companion interface, not a parental-control or covert-monitoring tool.
+## Requirements & quick start
+
+- iPhone, iPad or iPod touch running **iOS/iPadOS 15 or newer**.
+- A separate phone with the Muse app for Bluetooth pairing (a phone cannot discover itself).
+- An [SDK token](https://gadgets.muse.ai/settings/sdk-tokens) from Muse Gadgets. One token can serve multiple gadgets.
+
+1. Install Pal Again using one of the options above.
+2. Follow the in-app setup: enter your token, grant permissions, confirm Wi-Fi and start pairing.
+3. On your main phone, open Muse → Settings → Devices, enable Developer Mode, tap **+** and select the `MuseGadgetXXXXXX` name shown on your gadget.
+
+See the [user guide](Docs/USER-GUIDE.md) for detailed instructions.
+
+## How it works
+
+Pal Again is an independent, native Swift port of Meta's [official Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk) for ESP32 and Linux. Bluetooth is used only for encrypted pairing, when Muse issues device credentials. The gadget then discovers its Muse VM through the API, opens an encrypted Noise session and registers its supported commands with `link.register`. Connected status appears only after server acknowledgment. Daily use works over Wi-Fi without the pairing phone nearby; chat, media and commands use the same session.
+
+Tokens and device credentials are stored in the iOS Keychain. Never commit or publish them. Instead of a shell or `system.run`, Pal Again uses an explicit allowlist of native iOS commands with on-device permissions and approval for new protected access.
+
+**Keep the app on screen:** iOS suspends background apps. Gadget commands generally remain available for about half a minute after leaving the app; it reconnects automatically on return and keeps the screen awake by default. Widgets show the last published content and cannot keep the app awake. Live calls have the separate CallKit continuity described above.
+
+## Compatibility & current status
+
+Tested on **iPhone 6s (2015, iOS 15.8.8)** and **iPad 6th generation (2018, iPadOS 17.7.11)** — the oldest devices available for testing, not a known compatibility limit.
+
+Real-device checks cover pairing, connection, token rotation, reconnection, text and media chat, voice notes and offline queue, chat history, camera, live calls, wake word, Apple Health, Apple Home, Calendar and Reminders, timers and notifications, LAN discovery, Shortcuts, thinking bubble, haptics and Reset App. Long-running stability has not yet been established.
+
+Currently unsupported: spoken replies to text messages, photo sync, SSH, WebSocket, MQTT, UDP and SSDP for local devices.
+
+Please [report device compatibility](https://github.com/exrector/muse-gadget-ios/issues) with your model, OS version and steps tried, even when everything works. Never include your SDK token.
 
 ## Documentation
 
@@ -89,71 +85,31 @@ Pal Again lets you choose between **Main Chat** and **Side Chats**, the separate
 |---|---|
 | [User guide](Docs/USER-GUIDE.md) ([на русском](Docs/USER-GUIDE.ru.md)) | Setting up and using the gadget |
 | [Building and installing](Docs/BUILDING.md) | Getting the app onto your device |
-| [Command reference](Docs/COMMANDS.md) | What Muse can call, with parameters and errors |
-| [Changelog](CHANGELOG.md) | What changed in each version |
+| [Command reference](Docs/COMMANDS.md) | Supported commands, parameters and errors |
+| [Changelog](CHANGELOG.md) | Version changes |
 | [Security](SECURITY.md) | Secrets, command boundaries and pairing limits |
-| [Testing](Docs/TESTING.md) | Join the beta and report device-specific results |
+| [Testing](Docs/TESTING.md) | Beta testing and device-specific reports |
 | [Contributing](CONTRIBUTING.md) | Help improve Pal Again |
-| [Privacy policy](PRIVACY.md) | What stays local and what is sent when you use Muse |
+| [Privacy policy](PRIVACY.md) | Local and transmitted data |
 
-## Requirements
+## Source & license
 
-- iPhone, iPad, or iPod touch as the gadget. **Confirmed so far:** iPhone 6s with iOS 15.8.8 and iPad (6th generation) with iPadOS 17.7.11. These are the oldest devices we have to test on, not a known limit. The app can be installed on iPhone, iPad, and iPod touch running iOS or iPadOS 15 or newer. Whether it works or not on your device, please [open an issue](https://github.com/exrector/muse-gadget-ios/issues) with the device model, system version and what you tried, and we will add the result here. Never include your SDK Token.
-- A different phone with the Muse app. A phone running Muse cannot be its own gadget, because it does not see its own Bluetooth signal.
-- An SDK Token from [gadgets.muse.ai](https://gadgets.muse.ai/settings/sdk-tokens). One token can serve several gadgets.
-- The app itself: [Pal Again on the App Store](https://apps.apple.com/us/app/pal-again/id6830354776) as a one-time $1 purchase that covers the Apple Developer Program, or the free [TestFlight beta](https://testflight.apple.com/join/C3nYXZ7W) for builds before release (TestFlight itself can no longer be installed on iOS or iPadOS older than 16, unfortunately. If it is already on an iOS 15 device such as the iPhone 6s, it keeps working, so do not delete it. Otherwise use the App Store version there). You can also build it from source with a Mac and Xcode by following [BUILDING.md](Docs/BUILDING.md).
-
-## Current status
-
-The core works on the devices below, but much of it is new and long-running stability has not been observed yet.
-
-**Tested on:** iPhone 6s with iOS 15.8.8, and iPad (6th generation) with iPadOS 17.7.11.
-
-| State | Features |
-|---|---|
-| Verified on real devices (iPhone 6s iOS 15.8.8 & iPad 6th gen iPadOS 17.7.11) | Pairing, connecting to Muse, text chat, inline photos & PDFs (QuickLook), voice notes & offline queue, chat history, token rotation, reconnecting, camera capture (EXIF/GPS stripped), live voice & video calls (CallKit, Full Duplex, voice hang-up), local "Hey Muse" wake word, Apple Health (read, write & delete own entries), Apple Home (iPadOS 16.2+), Calendar & Reminders, timers & notifications, local network discovery, Apple Shortcuts, thinking bubble, vibration/haptics, Reset App |
-| Built, off by default | Encrypted chat sync directly between gadgets over Wi-Fi, for devices on different Apple IDs |
-| Not built yet | Spoken replies to text messages, photo sync, an SSH client, WebSocket, MQTT, UDP and SSDP for local devices |
-
-**The app has to stay on screen.** iOS suspends apps in the background, so the gadget answers only while open, and for about half a minute after you leave it. It reconnects by itself when you come back, and it keeps the screen awake by default. The widget shows the last thing the app gave it and does not keep the app awake.
-
-The app reports Muse as connected only after the server acknowledges `link.register`.
-
-## Quick start
-
-1. Install Pal Again on your gadget from the [App Store](https://apps.apple.com/us/app/pal-again/id6830354776) or the free [TestFlight beta](https://testflight.apple.com/join/C3nYXZ7W) (new installs need iOS 16 or newer, unfortunately), or [build it yourself](Docs/BUILDING.md) with your own Apple team and bundle ID.
-2. Follow the steps in the app: add your token, allow permissions, confirm Wi-Fi and start pairing.
-3. On your main phone, open Muse, go to Settings > Devices, turn on Developer Mode, tap **+** and choose the `MuseGadgetXXXXXX` name shown on the gadget.
-
-The [user guide](Docs/USER-GUIDE.md) covers the details.
-
-Never commit an SDK token or paired-device credentials. The app stores them in the iOS Keychain.
-
-## Upstream reference
-
-`Vendor/muse-gadget-sdk` is a pinned git submodule of the official [facebookincubator/muse-gadget-sdk](https://github.com/facebookincubator/muse-gadget-sdk). The iOS code is a native port; the Linux Python package is not embedded in the application.
-
-Clone with:
+`Vendor/muse-gadget-sdk` is a pinned submodule of the official SDK. The Linux Python package is not embedded in the app.
 
 ```sh
 git clone --recurse-submodules https://github.com/exrector/muse-gadget-ios.git
 ```
 
-## License
+Apache License 2.0; see `LICENSE` and `NOTICE`. Upstream source retains its own notices. This is an independent open-source community project; Muse and related marks belong to their respective owners. Muse service and token access are governed separately by the [Muse Gadget SDK Token Terms](https://gadgets.muse.ai/sdk-terms).
 
-Apache License 2.0. See `LICENSE` and `NOTICE`. Upstream source retains its own notices. Muse service and SDK token access are subject to Meta's separate terms.
+## Support development
 
-## App Store price and support
+The App Store purchase provides a ready-to-use signed build and supports independent development, compatibility testing and the Apple Developer Program (about $100/year). It does not purchase access to Muse; users supply their own SDK tokens. Anyone can inspect, contribute to or build the public source.
 
-Pal Again costs **$1** on the App Store. Each user supplies their own Muse Gadget SDK Token; the purchase does not sell access to Muse. The price covers a ready-to-use build, Apple signing and App Store delivery, and helps fund independent development, compatibility testing on older devices and the Apple Developer Program, which costs about $100 per year.
-
-The source remains public so anyone can inspect it, contribute improvements or build it themselves. Buying the App Store version is the simplest way to install Pal Again and directly support continued development.
-
-You can also support the project with a tip on [Buy Me a Coffee](https://buymeacoffee.com/exrector):
+You can also leave a tip on [Buy Me a Coffee](https://buymeacoffee.com/exrector):
 
 <p>
   <a href="https://buymeacoffee.com/exrector" target="_blank">
     <img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy Me A Coffee" height="44">
   </a>
 </p>
-
