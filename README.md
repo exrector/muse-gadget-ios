@@ -67,7 +67,7 @@ Pal Again is an independent, native Swift port of Meta's [official Muse Gadget S
 
 Tokens and device credentials are stored in the iOS Keychain. Never commit or publish them. Instead of a shell or `system.run`, Pal Again uses an explicit allowlist of native iOS commands with on-device permissions and approval for new protected access.
 
-**Keep the app on screen:** iOS suspends background apps. Gadget commands generally remain available for about half a minute after leaving the app; it reconnects automatically on return and keeps the screen awake by default. Widgets show the last published content and cannot keep the app awake. Live calls have the separate CallKit continuity described above.
+Pal Again keeps the screen awake by default and reconnects automatically when needed. Widgets display the latest published content.
 
 ## Compatibility & current status
 
