@@ -5,7 +5,6 @@
 - Never commit a Muse SDK token, device access token, refresh token, Apple signing key or provisioning profile.
 - Runtime credentials belong in the iOS Keychain and are never printed in logs.
 
-
 ## Command boundary
 
 The iOS gadget advertises an explicit command allowlist. It intentionally has no shell, arbitrary filesystem access, accessibility automation or hidden permission escalation. A command that needs protected data must fail until the user grants the corresponding iOS permission.

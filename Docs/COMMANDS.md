@@ -1,6 +1,6 @@
 # Command reference
 
-These are the commands the gadget registers with Muse through `link.register`. Muse calls them with `link.invoke` and gets the answer in `link.result`. For which ones have been confirmed on real devices, see [PROTOCOL-STATUS.md](PROTOCOL-STATUS.md).
+These are the commands the gadget registers with Muse through `link.register`. Muse calls them with `link.invoke` and gets the answer in `link.result`.
 
 The set is an explicit allowlist, defined in [`IOSCommandRegistry.swift`](../App/Sources/Commands/IOSCommandRegistry.swift). There is deliberately no `system.run`, `file.read` or `file.write`: iOS has no shell, and App Store rules forbid running downloaded code.
 
@@ -339,4 +339,4 @@ Rules this command enforces:
 2. Parameter types can be `string`, `integer`, `number`, `boolean`, `object` or `array`.
 3. Call the completion exactly once. The registry's watchdog handles a command that never answers.
 4. Fail closed: check the permission and that the app is visible, and never ask for a permission from a remote call.
-5. Add tests, and update this page and [PROTOCOL-STATUS.md](PROTOCOL-STATUS.md).
+5. Add tests and update this page.

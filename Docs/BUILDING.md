@@ -145,10 +145,10 @@ xcrun devicectl device process launch --device YOUR_DEVICE_ID YOUR_BUNDLE_ID -- 
 | `App/Sources/Services` | Keychain, permissions, chat history, iCloud and Wi-Fi sync |
 | `App/Sources/UI` | SwiftUI screens |
 | `Tests` | Unit tests, including byte vectors from the official SDK |
-| `Docs` | This documentation and the [protocol status](PROTOCOL-STATUS.md) |
+| `Docs` | Project documentation |
 | `Vendor/muse-gadget-sdk` | Official SDK, as a pinned submodule |
 
-Before changing protocol code, read [AGENTS.md](../AGENTS.md) and compare your change with the SDK.
+Before changing protocol code, compare your change with the pinned SDK in `Vendor/muse-gadget-sdk`.
 
 ## Keep secrets out of the repository
 

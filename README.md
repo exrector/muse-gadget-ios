@@ -90,7 +90,6 @@ Pal Again lets you choose between **Main Chat** and **Side Chats**, the separate
 | [User guide](Docs/USER-GUIDE.md) ([на русском](Docs/USER-GUIDE.ru.md)) | Setting up and using the gadget |
 | [Building and installing](Docs/BUILDING.md) | Getting the app onto your device |
 | [Command reference](Docs/COMMANDS.md) | What Muse can call, with parameters and errors |
-| [Protocol status](Docs/PROTOCOL-STATUS.md) | What has been verified, and how |
 | [Changelog](CHANGELOG.md) | What changed in each version |
 | [Security](SECURITY.md) | Secrets, command boundaries and pairing limits |
 | [Testing](Docs/TESTING.md) | Join the beta and report device-specific results |

@@ -110,8 +110,6 @@ Ask Muse in the chat, or from your main phone. If you have several gadgets, say 
 | Find devices on my network | Lists devices that announce themselves on your Wi-Fi |
 | Talk to a device on my network | Sends one web request to a device on your network |
 
-Some of these have not been confirmed on a real device yet. See [what has been tested](PROTOCOL-STATUS.md).
-
 **The gadget has to be open on screen.** iOS suspends apps in the background, so the camera, microphone, sensors and everything else stop answering once you leave the app. **Keep Screen Awake** in Settings is on by default for this reason, and a stand with a charger suits this well. A quick look at another app is fine: the connection lasts about half a minute, and the app reconnects by itself when you come back.
 
 ### Home screen widget

@@ -1,6 +1,6 @@
 # Changelog
 
-What changed in each version of Pal Again. Device checks are listed in [Docs/PROTOCOL-STATUS.md](Docs/PROTOCOL-STATUS.md).
+What changed in each version of Pal Again.
 
 ## 2.1 (Unreleased, branch `feature/gadget-extension-core`)
 
