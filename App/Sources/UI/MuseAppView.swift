@@ -4725,14 +4725,16 @@ private struct MuseVideoSurface: UIViewRepresentable {
         // The space beside the picture shows whatever is behind it, not black bars.
         view.backgroundColor = .clear
         view.clipsToBounds = true
-        view.renderer = renderer
+        // While the layer lives in the Picture in Picture window, a SwiftUI rebuild must not
+        // yank it back into a fresh inline view: the floating window would go black.
+        if !renderer.pictureInPictureActive { view.renderer = renderer }
         context.coordinator.configure(sourceView: view)
         updateUIView(view, context: context)
         return view
     }
 
     func updateUIView(_ view: MuseVideoLayerView, context: Context) {
-        if view.renderer !== renderer { view.renderer = renderer }
+        if view.renderer !== renderer, !renderer.pictureInPictureActive { view.renderer = renderer }
         view.videoSize = videoSize
         view.subject = subject
         context.coordinator.update(enabled: pictureInPicture, videoSize: videoSize, subject: subject)

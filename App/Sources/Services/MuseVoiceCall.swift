@@ -991,7 +991,9 @@ final class MuseVoiceCall: ObservableObject {
                         self.restartEngine(reason: currentSR != self.engineSampleRate ? "sr_drift_\(self.engineSampleRate)_to_\(currentSR)" : "foreground_return")
                     }
                 }
-                if returnedFromBackground, let media = self.media {
+                // A call that kept showing in Picture in Picture never stopped receiving frames,
+                // so its queue is fresh: flushing would throw good frames away for a keyframe wait.
+                if returnedFromBackground, !self.video.pictureInPictureActive, let media = self.media {
                     self.video.flushAfterBackground()
                     media.requestKeyframe()
                 }
