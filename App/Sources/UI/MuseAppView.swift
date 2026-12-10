@@ -4717,7 +4717,13 @@ private struct MuseVideoSurface: UIViewRepresentable {
     var pictureInPicture = false
 
     func makeCoordinator() -> MuseVideoPiPCoordinator {
-        MuseVideoPiPCoordinator(renderer: renderer)
+        // The coordinator outlives this view's identity: a SwiftUI rebuild during the
+        // background transition must not deallocate the PiP controller, or the floating
+        // window dies a second after starting. The call's renderer owns it instead.
+        if let existing = renderer.pipCoordinator as? MuseVideoPiPCoordinator { return existing }
+        let coordinator = MuseVideoPiPCoordinator(renderer: renderer)
+        renderer.pipCoordinator = coordinator
+        return coordinator
     }
 
     func makeUIView(context: Context) -> MuseVideoLayerView {
@@ -4744,7 +4750,8 @@ private struct MuseVideoSurface: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: MuseVideoLayerView, coordinator: MuseVideoPiPCoordinator) {
-        coordinator.stop()
+        // PiP lifecycle belongs to the call's renderer, not to this view's identity: stopping
+        // here killed the floating window whenever SwiftUI rebuilt the surface in background.
     }
 }
 
@@ -4827,7 +4834,10 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
         if let videoSize, videoSize.width > 0, videoSize.height > 0 {
             contentController.preferredContentSize = videoSize
         }
-        if !enabled { stop() }
+        if !enabled {
+            stop()
+            renderer.pipCoordinator = nil
+        }
     }
 
     func stop() {

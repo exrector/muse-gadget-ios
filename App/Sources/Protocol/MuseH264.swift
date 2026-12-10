@@ -285,6 +285,9 @@ enum MuseSubjectFraming {
 final class MuseVideoRenderer {
     private let lock = NSLock()
     private var _pictureInPictureActive = false
+    /// Owns the Picture in Picture coordinator for this call's renderer, so a SwiftUI view
+    /// rebuild can never deallocate the PiP controller and kill the floating window.
+    var pipCoordinator: NSObject?
     var pictureInPictureActive: Bool {
         get {
             lock.lock()
