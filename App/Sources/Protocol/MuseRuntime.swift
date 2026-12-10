@@ -1198,6 +1198,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             }
         case .reset(let id, let reason):
             if id == 1 {
+                log("VM reset the control stream: \(reason)")
                 throw NSError(domain: "MuseLink", code: 1, userInfo: [NSLocalizedDescriptionKey: reason])
             }
             handleHTTPReset(streamID: id)
