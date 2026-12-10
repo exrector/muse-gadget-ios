@@ -10,6 +10,7 @@ What changed in each version of Pal Again.
 - **Apple Home (HomeKit, iOS/iPadOS 16.2+).** Discover and control lights, outlets, switches, climate, scenes, and automations directly from Muse, with on-device confirmation for locks, garage doors, and security systems.
 - **Native Calendar & Reminders.** Muse can read and create Apple Calendar events and Reminders directly via EventKit without switching apps.
 - **Native Live Calls Upgrade.** CallKit integration keeps calls alive when switching apps or running Siri Shortcuts; independent Voice and Video Call toggles; real-time 48 kHz audio ring buffer; Full Duplex barge-in; live call transcripts streamed directly into chat; voice hang-up (`call.hangup`); swipe-down to chat on iPhone with a green return banner.
+- **Picture in Picture for Video Calls.** A PiP button moves Muse's talking avatar into the system floating window, PiP can start automatically when switching apps, and video frames keep flowing while the call stays in Picture in Picture.
 - **Local "Hey Muse" Wake Word.** Hands-free voice wake word processed locally on device while the app is open.
 - **Native Thinking Bubble in Chat.** Smooth animated thinking bubble driven directly by server `agent.status` and `task.status` events.
 - **Inline Chat Media & Documents.** Photos, camera snapshots, PDFs, and workspace files sent by Muse render inline with native QuickLook preview, Share, Save, and Markup.

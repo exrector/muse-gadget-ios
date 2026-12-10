@@ -1318,7 +1318,7 @@ final class MuseVoiceCall: ObservableObject {
     /// without dispatching 24 closures/s to `DispatchQueue.main`. Only the very first frame hops to
     /// main to reveal the video surface and request a confirmation keyframe.
     private func showOnMediaQueue(_ unit: MuseVideoPreparedUnit) {
-        let canShow = withGate { gateMedia != nil && !gateInBackground }
+        let canShow = withGate { gateMedia != nil && (!gateInBackground || video.pictureInPictureActive) }
         guard canShow else { return }
         video.enqueue(unit)
         let shouldReveal: Bool = withGate {

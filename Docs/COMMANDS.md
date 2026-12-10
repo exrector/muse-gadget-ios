@@ -253,7 +253,7 @@ Returns one relative-altitude and pressure reading when the device has a baromet
 
 Runs a shortcut through the documented `shortcuts://x-callback-url` link, then returns to the app. Times out after 55 seconds.
 
-During a live voice or video call, the command may briefly move Pal Again behind Shortcuts. The app declares the audio background mode so its call audio session can continue during that short transition when iOS permits it; the final call state is still reported by the call itself.
+During a live voice or video call, the command may briefly move Pal Again behind Shortcuts. CallKit and the call audio session keep the active conversation registered during that transition; the final call state is reported by the call itself. A video call can remain visible in Picture in Picture.
 
 | Parameter | Type | Notes |
 |---|---|---|

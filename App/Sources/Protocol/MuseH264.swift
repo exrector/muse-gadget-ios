@@ -284,6 +284,19 @@ enum MuseSubjectFraming {
 
 final class MuseVideoRenderer {
     private let lock = NSLock()
+    private var _pictureInPictureActive = false
+    var pictureInPictureActive: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return _pictureInPictureActive
+        }
+        set {
+            lock.lock()
+            _pictureInPictureActive = newValue
+            lock.unlock()
+        }
+    }
     /// The avatar's box in the picture (normalized), grown with each keyframe looked at, so a
     /// gesture or a lean is never cut off. Called on the main queue.
     var onSubject: ((CGRect) -> Void)?

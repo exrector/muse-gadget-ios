@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVKit
 import Combine
 import CryptoKit
 import QuickLook
@@ -4536,7 +4537,8 @@ private struct MuseVoiceCallView: View {
                 // Keep the display layer attached to the window from the start so the hardware
                 // decoder and initial framing finish behind the scenes before fading in.
                 Color.white.overlay(MuseVideoSurface(renderer: call.video, fills: false,
-                                                     subject: call.videoSubject, videoSize: call.videoSize))
+                                                     subject: call.videoSubject, videoSize: call.videoSize,
+                                                     pictureInPicture: call.phase.isActive))
                     .opacity(call.hasVideo ? 1 : 0)
             }
         }
@@ -4622,6 +4624,11 @@ private struct MuseVoiceCallView: View {
                 roundButton(call.isMuted ? "mic.slash.fill" : "mic.fill",
                             label: call.isMuted ? "Включить микрофон" : "Выключить микрофон",
                             color: MuseTheme.elevated) { call.isMuted.toggle() }
+                if call.isVideoCall, AVPictureInPictureController.isPictureInPictureSupported() {
+                    roundButton("pip", label: "Картинка в картинке", color: MuseTheme.elevated) {
+                        NotificationCenter.default.post(name: .museStartPictureInPicture, object: call.video)
+                    }
+                }
                 // Always in place, so the buttons never shift; it works only while Muse speaks.
                 roundButton("hand.raised.fill", label: "Перебить", color: MuseTheme.elevated,
                             enabled: call.phase == .speaking) { call.interrupt() }
@@ -4664,13 +4671,19 @@ private struct MuseVideoSurface: UIViewRepresentable {
     /// framed to the window, whatever the shape of the avatar or of the window.
     var subject: CGRect? = nil
     var videoSize: CGSize? = nil
+    var pictureInPicture = false
+
+    func makeCoordinator() -> MuseVideoPiPCoordinator {
+        MuseVideoPiPCoordinator(renderer: renderer)
+    }
 
     func makeUIView(context: Context) -> MuseVideoLayerView {
-        let view = MuseVideoLayerView()
+        let view = context.coordinator.sourceView
         // The space beside the picture shows whatever is behind it, not black bars.
         view.backgroundColor = .clear
         view.clipsToBounds = true
         view.renderer = renderer
+        context.coordinator.configure(sourceView: view)
         updateUIView(view, context: context)
         return view
     }
@@ -4679,9 +4692,132 @@ private struct MuseVideoSurface: UIViewRepresentable {
         if view.renderer !== renderer { view.renderer = renderer }
         view.videoSize = videoSize
         view.subject = subject
+        context.coordinator.update(enabled: pictureInPicture, videoSize: videoSize, subject: subject)
         if subject == nil || videoSize == nil {
             renderer.layer.videoGravity = fills ? .resizeAspectFill : .resizeAspect
         }
+    }
+
+    static func dismantleUIView(_ view: MuseVideoLayerView, coordinator: MuseVideoPiPCoordinator) {
+        coordinator.stop()
+    }
+}
+
+private extension Notification.Name {
+    static let museStartPictureInPicture = Notification.Name("MuseStartPictureInPicture")
+}
+
+private final class MuseVideoPiPContentController: AVPictureInPictureVideoCallViewController {
+    let videoView = MuseVideoLayerView()
+    weak var sourceView: MuseVideoLayerView?
+    weak var renderer: MuseVideoRenderer?
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .white
+        videoView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(videoView)
+        NSLayoutConstraint.activate([
+            videoView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            videoView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            videoView.topAnchor.constraint(equalTo: view.topAnchor),
+            videoView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        videoView.renderer = renderer
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        sourceView?.renderer = renderer
+    }
+}
+
+private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControllerDelegate {
+    let sourceView = MuseVideoLayerView()
+    private let renderer: MuseVideoRenderer
+    private let contentController = MuseVideoPiPContentController()
+    private var controller: AVPictureInPictureController?
+    private var enabled = false
+    private var startObserver: NSObjectProtocol?
+
+    init(renderer: MuseVideoRenderer) {
+        self.renderer = renderer
+        super.init()
+        startObserver = NotificationCenter.default.addObserver(
+            forName: .museStartPictureInPicture, object: renderer, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.enabled, self.controller?.isPictureInPicturePossible == true else { return }
+            self.controller?.startPictureInPicture()
+        }
+    }
+
+    deinit {
+        if let startObserver { NotificationCenter.default.removeObserver(startObserver) }
+    }
+
+    func configure(sourceView: MuseVideoLayerView) {
+        guard controller == nil, AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        contentController.sourceView = sourceView
+        contentController.renderer = renderer
+        let source = AVPictureInPictureController.ContentSource(
+            activeVideoCallSourceView: sourceView,
+            contentViewController: contentController
+        )
+        let controller = AVPictureInPictureController(contentSource: source)
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        controller.delegate = self
+        self.controller = controller
+    }
+
+    func update(enabled: Bool, videoSize: CGSize?, subject: CGRect?) {
+        self.enabled = enabled
+        sourceView.videoSize = videoSize
+        sourceView.subject = subject
+        contentController.videoView.videoSize = videoSize
+        contentController.videoView.subject = subject
+        if let videoSize, videoSize.width > 0, videoSize.height > 0 {
+            contentController.preferredContentSize = videoSize
+        }
+        if !enabled { stop() }
+    }
+
+    func stop() {
+        enabled = false
+        if controller?.isPictureInPictureActive == true { controller?.stopPictureInPicture() }
+        renderer.pictureInPictureActive = false
+        sourceView.renderer = renderer
+    }
+
+    func pictureInPictureControllerWillStartPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        renderer.pictureInPictureActive = true
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        renderer.pictureInPictureActive = false
+        sourceView.renderer = renderer
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+    ) {
+        completionHandler(true)
+    }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        failedToStartPictureInPictureWithError error: Error
+    ) {
+        renderer.pictureInPictureActive = false
+        sourceView.renderer = renderer
     }
 }
 

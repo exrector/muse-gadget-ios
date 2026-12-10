@@ -23,7 +23,7 @@
 
 Turn your device into a screen, microphone, speaker, camera, health, smart-home and sensor companion for Muse.
 
-- **Live voice & video calls:** hands-free calls with Muse's talking avatar, independently configurable voice and video, CallKit and real-time 48 kHz audio for continuity when switching apps or running Siri Shortcuts, full-duplex voice interruption, voice hang-up, live chat transcripts and swipe-down to chat on iPhone with a green return banner.
+- **Live voice & video calls:** hands-free calls with Muse's talking avatar, independently configurable voice and video, Picture in Picture, CallKit and real-time 48 kHz audio for continuity when switching apps or running Siri Shortcuts, full-duplex voice interruption, voice hang-up, live chat transcripts and swipe-down to chat on iPhone with a green return banner.
 - **Local "Hey Muse" wake word:** start a live call from the main screen. Wake-word recognition stays entirely on-device before any audio is sent.
 - **Rich chat & media:** text, photos, documents, voice notes, PDFs and workspace files; native QuickLook preview, Share, Save and Markup; an animated thinking bubble driven by server status; encrypted offline voice-note queue.
 - **Apple Health (iOS 15+ / iPadOS 17+):** read activity, steps, workouts, sleep stages, heart rate, resting HR, HRV, body measurements, weight, blood pressure, SpO2, temperature, glucose, nutrition, hydration, symptoms and profile; log entries and delete entries created by Pal Again.

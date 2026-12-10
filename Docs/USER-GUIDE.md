@@ -63,7 +63,7 @@ With **Video Calls with Muse's Avatar (Beta)** on, the conversation is a video c
 
 Running an Apple Shortcut from a live call briefly switches to the Shortcuts app. Pal Again registers the call with CallKit, waits for Muse to finish speaking before switching, keeps sending silent 20 ms Opus frames during the transition, and restores the call UI cleanly when returning. On iPhone, the approval prompt for a new Shortcut appears directly over the call screen. If a Shortcut itself plays or captures audio, iOS may still pause call audio briefly. Built-in native commands run without leaving the app.
 
-On an iPad the call takes the avatar's square, with its buttons over the picture; Muse's card, picture and caption stay in view beside it. On an iPhone the call opens full-screen, and you can **swipe down** to view the chat behind it, then tap the green **Muse call in progress — tap to return** banner at the top to jump back. In both voice and video calls, your spoken sentences, Muse's replies, and attachments appear in the chat **in real time** as the conversation unfolds.
+On an iPad the call takes the avatar's square, with its buttons over the picture; Muse's card, picture and caption stay in view beside it. On an iPhone the call opens full-screen, and you can **swipe down** to view the chat, then tap the green **Muse call in progress — tap to return** banner at the top to jump back. During a video call, the Picture in Picture button moves Muse's talking avatar into the system floating window. PiP also starts automatically when you switch to another app if the device supports it. In both voice and video calls, your spoken sentences, Muse's replies, and attachments appear in the chat **in real time** as the conversation unfolds.
 
 A conversation ends by itself after the configured silence timeout (configurable in Settings, 45 seconds by default) or after 15 minutes. **Call Again** starts a new one. The chat refreshes afterwards.
 
@@ -110,7 +110,7 @@ Ask Muse in the chat, or from your main phone. If you have several gadgets, say 
 | Find devices on my network | Lists devices that announce themselves on your Wi-Fi |
 | Talk to a device on my network | Sends one web request to a device on your network |
 
-**Keep Screen Awake** in Settings is enabled by default. A stand with a charger is useful for extended use. Pal Again reconnects automatically when needed. During an active call, CallKit supports audio continuity when switching apps; the video display resumes when you return.
+**Keep Screen Awake** in Settings is enabled by default. A stand with a charger is useful for extended use. Pal Again reconnects automatically when needed. During an active call, CallKit supports audio continuity when switching apps, and a video call continues to show Muse's avatar in Picture in Picture.
 
 ### Home screen widget
 
