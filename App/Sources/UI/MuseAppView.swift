@@ -3565,22 +3565,57 @@ private struct MuseChatView: View {
     }
 }
 
-/// Muse's face: its still picture, with the videos over it as soon as they are ready, or the app's mark.
+/// Muse's face: its still picture, with the videos over it as soon as they are ready, or a
+/// placeholder that fills the whole square and says the avatar is still being synced.
 private struct MuseAvatarFace: View {
     @ObservedObject var model: MuseAppModel
-    let markSize: CGFloat
 
     var body: some View {
         ZStack {
             if let data = model.agentAvatar, let avatar = UIImage(data: data) {
                 Image(uiImage: avatar).resizable().scaledToFit()
             } else if model.avatarFiles.isEmpty {
-                MuseMark(size: markSize)
+                MuseAvatarSyncPlaceholder()
             }
             if !model.avatarFiles.isEmpty && !model.voiceCall.phase.isActive {
                 MuseAvatarPlayer(files: model.avatarFiles, name: model.avatarAnimationName, version: model.avatarVersion)
             }
         }
+    }
+}
+
+/// Stands in for the server's avatar until it arrives. It takes the same footprint the avatar
+/// will take, so the face never looks small while waiting, and it says plainly that a sync is
+/// running, so the wait is never mistaken for a frozen app. In a tiny header there is no room
+/// for words: the mark alone carries the accessibility label.
+private struct MuseAvatarSyncPlaceholder: View {
+    var body: some View {
+        GeometryReader { proxy in
+            let side = min(proxy.size.width, proxy.size.height)
+            ZStack {
+                LinearGradient(colors: [MuseTheme.accent, MuseTheme.blue],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                VStack(spacing: side * 0.07) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: side >= 90 ? side * 0.24 : side * 0.42, weight: .semibold))
+                        .foregroundColor(.white)
+                    if side >= 90 {
+                        Text(PalL10n.text("Ждём синхронизации с сервером…"))
+                            .font(.system(size: max(12, side * 0.075), weight: .semibold))
+                            .foregroundColor(.white)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.6)
+                            .padding(.horizontal, side * 0.1)
+                        ProgressView()
+                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                            .scaleEffect(max(0.7, side / 160))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .accessibilityLabel(PalL10n.text("Ждём синхронизации с сервером…"))
     }
 }
 
@@ -3881,7 +3916,7 @@ private struct MuseAvatarSidePanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             // A call shows in the avatar's square, over the avatar, which keeps running underneath.
-            MuseAvatarFace(model: model, markSize: 120)
+            MuseAvatarFace(model: model)
                 .overlay {
                     if model.callIsInline && (model.isVoiceCallOpen || model.voiceCall.phase.isActive) {
                         MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
@@ -3925,7 +3960,7 @@ private struct MuseAvatarTopBand: View {
         // During a call the square grows to hold the call's buttons over the picture.
         let side: CGFloat = model.isVoiceCallOpen ? 300 : 133
         HStack(alignment: .top, spacing: 16) {
-            MuseAvatarFace(model: model, markSize: 72)
+            MuseAvatarFace(model: model)
                 .overlay {
                     if model.callIsInline && (model.isVoiceCallOpen || model.voiceCall.phase.isActive) {
                         MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
@@ -3958,7 +3993,7 @@ private struct MuseChatHeader: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            MuseAvatarFace(model: model, markSize: 34)
+            MuseAvatarFace(model: model)
                 .frame(width: 44, height: 44)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             // The dot alone says connected, which leaves a small screen's width to the name.
