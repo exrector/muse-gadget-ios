@@ -1172,7 +1172,8 @@ final class MuseAppModel: ObservableObject {
         saveToken()
     }
 
-    func saveToken() {
+    @discardableResult
+    func saveToken() -> Bool {
         let candidate = tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             try environment.pairing.saveSDKToken(candidate)
@@ -1183,8 +1184,10 @@ final class MuseAppModel: ObservableObject {
             tokenDraft = ""
             tokenSaved = true
             isEditingToken = false
+            return true
         } catch {
             alertMessage = PalL10n.text("Этот SDK Token не похож на действующий ключ Muse. Скопируйте его целиком, без пробелов.")
+            return false
         }
     }
 
@@ -2456,7 +2459,6 @@ private struct MuseOnboarding: View {
                     case 0: WelcomeStep(model: model)
                     case 1: TokenStep(model: model)
                     case 2: PermissionsStep(model: model)
-                    case 3: NetworkStep(model: model)
                     default: PairingStep(model: model)
                     }
                 }
@@ -2471,7 +2473,7 @@ private struct MuseOnboarding: View {
     private var onboardingHeader: some View {
         VStack(spacing: 14) {
             HStack {
-                MuseMark(size: 38)
+                PalAppIconMark(size: 38)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Pal Again").font(.headline)
                     Text("Make Old Devices Smart Again")
@@ -2486,7 +2488,7 @@ private struct MuseOnboarding: View {
                         .buttonStyle(.bordered)
                         .tint(MuseTheme.blue)
                 }
-                Text("\(model.setupStep + 1) / 5")
+                Text("\(min(model.setupStep + 1, 4)) / 4")
                     .font(.caption.weight(.semibold))
                     .foregroundColor(MuseTheme.secondary)
                 // Settings on every step, so Reset App and the rest are always reachable.
@@ -2499,7 +2501,7 @@ private struct MuseOnboarding: View {
                     Capsule().fill(MuseTheme.elevated)
                     Capsule()
                         .fill(LinearGradient(colors: [MuseTheme.accent, MuseTheme.blue], startPoint: .leading, endPoint: .trailing))
-                        .frame(width: proxy.size.width * CGFloat(model.setupStep + 1) / 5)
+                        .frame(width: proxy.size.width * CGFloat(min(model.setupStep + 1, 4)) / 4)
                 }
             }
             .frame(height: 5)
@@ -2508,6 +2510,37 @@ private struct MuseOnboarding: View {
         .padding(.top, 12)
         .padding(.bottom, 12)
         .background(MuseTheme.bar)
+    }
+}
+
+private struct PalAppIconMark: View {
+    let size: CGFloat
+
+    private static var bundleIcon: UIImage? {
+        guard let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
+              let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+              let files = primary["CFBundleIconFiles"] as? [String],
+              let name = files.last else {
+            return nil
+        }
+        return UIImage(named: name)
+    }
+
+    var body: some View {
+        if let image = Self.bundleIcon {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: size * 0.225, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
+                        .stroke(MuseTheme.stroke, lineWidth: 0.75)
+                )
+                .accessibilityHidden(true)
+        } else {
+            MuseMark(size: size)
+        }
     }
 }
 
@@ -2657,10 +2690,16 @@ private struct TokenStep: View {
             }
             .museCard()
 
-            Button("Дальше") { withAnimation { model.setupStep = 2 } }
+            Button("Дальше") {
+                // Typing/pasting into the field should have the same path as the
+                // clipboard shortcut. The old UI required a second, separate
+                // "Save token" tap before this button became usable.
+                guard (!model.isEditingToken && model.tokenSaved) || model.saveToken() else { return }
+                withAnimation { model.setupStep = 2 }
+            }
                 .buttonStyle(MusePrimaryButtonStyle())
-                .disabled(!model.tokenSaved || model.isEditingToken)
-                .opacity(model.tokenSaved && !model.isEditingToken ? 1 : 0.45)
+                .disabled((!model.tokenSaved || model.isEditingToken) && model.tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .opacity((model.tokenSaved && !model.isEditingToken) || !model.tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 1 : 0.45)
         }
     }
 }
@@ -2874,67 +2913,13 @@ private struct PermissionRow: View {
     }
 }
 
-private struct NetworkStep: View {
-    @ObservedObject var model: MuseAppModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            StepIntro(
-                eyebrow: "Шаг 4",
-                title: "Проверьте сеть Wi‑Fi",
-                text: isPad
-                    ? "Muse и этот iPad должны видеть одну сеть. Мы подставим её имя автоматически, когда iPadOS это разрешает."
-                    : "Muse и этот iPhone должны видеть одну сеть. Мы подставим её имя автоматически, когда iOS это разрешает."
-            )
-
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Image(systemName: "wifi").font(.title2).foregroundColor(MuseTheme.mint)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(PalL10n.key(model.currentSSIDWasDetected ? "Сеть найдена" : "Имя сети"))
-                            .font(.caption).foregroundColor(MuseTheme.secondary)
-                        TextField("Например, Home Wi‑Fi", text: $model.networkName)
-                            .font(.headline)
-                            .textInputAutocapitalization(.never)
-                            .disableAutocorrection(true)
-                    }
-                    Button { model.refreshNetworkName() } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .accessibilityLabel("Определить сеть ещё раз")
-                }
-                .padding(14)
-                .background(MuseTheme.elevated)
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-
-                Label("Пароль вводить не нужно", systemImage: "checkmark.shield.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(MuseTheme.mint)
-                Text("iOS не разрешает приложениям читать сохранённые пароли Wi‑Fi. Здесь это и не требуется: устройство уже подключено, Muse получает только имя текущей сети.")
-                    .font(.footnote)
-                    .foregroundColor(MuseTheme.secondary)
-            }
-            .museCard()
-
-            Button("Сохранить и перейти к паре") {
-                model.saveNetworkName()
-                withAnimation { model.setupStep = 4 }
-            }
-            .buttonStyle(MusePrimaryButtonStyle())
-            .disabled(model.networkName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .opacity(model.networkName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1)
-        }
-        .onAppear { model.refreshNetworkName() }
-    }
-}
-
 private struct PairingStep: View {
     @ObservedObject var model: MuseAppModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
             StepIntro(
-                eyebrow: "Шаг 5",
+                eyebrow: "Шаг 4",
                 title: "Соедините устройства",
                 text: "Оставьте этот экран открытым и возьмите основной телефон с приложением Muse."
             )
@@ -5676,7 +5661,7 @@ private struct PalAboutView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     VStack(spacing: 10) {
-                        MuseMark(size: 70)
+                        PalAppIconMark(size: 70)
                         Text("Pal Again")
                             .font(.title2.bold())
                         Text("Make Old Devices Smart Again.")

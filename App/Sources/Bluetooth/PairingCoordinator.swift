@@ -152,14 +152,9 @@ final class PairingCoordinator: NSObject {
             log("Muse app confirmed encrypted pairing")
 
         case "wifi_scan":
-            let networks: [[String: Any]]
-            if let ssid = CurrentWiFi.preferredSSID() {
-                networks = [["ssid": ssid, "rssi": -40, "secure": false]]
-                log("Offered the iOS device's current Wi-Fi network")
-            } else {
-                networks = []
-                log("Current Wi-Fi name unavailable; grant Location permission and retry")
-            }
+            let ssid = CurrentWiFi.pairingSSID()
+            let networks: [[String: Any]] = [["ssid": ssid, "rssi": -40, "secure": false]]
+            log("Offered Wi-Fi network for pairing")
             let response: [String: Any] = ["type": "wifi_scan_result", "networks": networks]
             try sendJSON(session.encrypt(response))
 
@@ -219,9 +214,18 @@ final class PairingCoordinator: NSObject {
 
 enum CurrentWiFi {
     private static let fallbackKey = "MuseGadgetLegacy.fallbackSSID"
+    static let defaultPairingSSID = "Current Wi-Fi"
 
     static func preferredSSID() -> String? {
         ssid() ?? savedSSID()
+    }
+
+    /// Always returns a non-empty SSID for the Muse BLE `wifi_scan_result` step.
+    /// iOS devices are already connected to Wi-Fi at the OS level, so when Location
+    /// permission is not granted and the real SSID is unavailable, a clear placeholder
+    /// lets the user complete pairing in the Muse app without a password.
+    static func pairingSSID() -> String {
+        preferredSSID() ?? defaultPairingSSID
     }
 
     static func savedSSID() -> String? {

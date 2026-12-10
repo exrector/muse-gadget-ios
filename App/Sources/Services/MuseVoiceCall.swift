@@ -1709,6 +1709,18 @@ final class MuseCallKitCoordinator: NSObject, CXProviderDelegate {
         onStarted: @escaping () -> Void,
         onFallback: @escaping (Error) -> Void
     ) {
+#if targetEnvironment(simulator)
+        // iOS Simulator's callservicesd immediately terminates outgoing CallKit calls
+        // with CXEndCallAction ~45 ms after start; fall back to direct AVAudioSession.
+        DispatchQueue.main.async {
+            onFallback(NSError(
+                domain: "MuseCallKit",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "CallKit unavailable on simulator"]
+            ))
+        }
+        return
+#else
         let uuid = UUID()
         activeCallID = callID
         activeUUID = uuid
@@ -1728,6 +1740,7 @@ final class MuseCallKitCoordinator: NSObject, CXProviderDelegate {
                 onFallback(error)
             }
         }
+#endif
     }
 
     func reportConnected(callID: String) {
