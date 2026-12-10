@@ -4812,9 +4812,17 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
     }
 
     func configure(sourceView: MuseVideoLayerView) {
-        guard controller == nil, AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
         contentController.sourceView = sourceView
         contentController.renderer = renderer
+        if let controller {
+            // SwiftUI rebuilds swap the inline view instance; keep the controller pointing at
+            // the live one, or the return transition animates against a detached view's frame
+            // (a full-screen flash) and auto-PiP loses its visibility check.
+            controller.contentSource = AVPictureInPictureController.ContentSource(
+                activeVideoCallSourceView: sourceView, contentViewController: contentController)
+            return
+        }
         let source = AVPictureInPictureController.ContentSource(
             activeVideoCallSourceView: sourceView,
             contentViewController: contentController
