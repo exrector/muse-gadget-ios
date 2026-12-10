@@ -110,7 +110,7 @@ Ask Muse in the chat, or from your main phone. If you have several gadgets, say 
 | Find devices on my network | Lists devices that announce themselves on your Wi-Fi |
 | Talk to a device on my network | Sends one web request to a device on your network |
 
-**The gadget has to be open on screen.** iOS suspends apps in the background, so the camera, microphone, sensors and everything else stop answering once you leave the app. **Keep Screen Awake** in Settings is on by default for this reason, and a stand with a charger suits this well. A quick look at another app is fine: the connection lasts about half a minute, and the app reconnects by itself when you come back.
+**Keep Screen Awake** in Settings is enabled by default. A stand with a charger is useful for extended use. Pal Again reconnects automatically when needed. During an active call, CallKit supports audio continuity when switching apps; the video display resumes when you return.
 
 ### Home screen widget
 
