@@ -2134,7 +2134,7 @@ extension MuseRuntime: URLSessionWebSocketDelegate {
                 detail += " hatch=\(resolution)"
             }
             if let error { detail += ": \(self.safeError(error))" }
-            self.connectivity.note(http?.statusCode.map { "ws_http_\($0)" } ?? "ws_error")
+            self.connectivity.note(http.map { "ws_http_\($0.statusCode)" } ?? "ws_error")
             self.recycleSession()
             self.fail(.webSocketFailed, detail, reconnect: true)
             self.checkInternet()
