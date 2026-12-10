@@ -3597,7 +3597,7 @@ private struct MuseAvatarSyncPlaceholder: View {
                                startPoint: .topLeading, endPoint: .bottomTrailing)
                 VStack(spacing: side * 0.07) {
                     Image(systemName: "sparkles")
-                        .font(.system(size: side >= 90 ? side * 0.24 : side * 0.42, weight: .semibold))
+                        .font(.system(size: side >= 90 ? side * 0.24 : side * 0.3, weight: .semibold))
                         .foregroundColor(.white)
                     if side >= 90 {
                         Text(PalL10n.text("Ждём синхронизации с сервером…"))
@@ -3610,6 +3610,14 @@ private struct MuseAvatarSyncPlaceholder: View {
                         ProgressView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
                             .scaleEffect(max(0.7, side / 160))
+                    } else {
+                        // A tiny header square has no room for the sentence, but the wait must
+                        // still be readable, so the shortest honest word stands in for it.
+                        Text(PalL10n.text("Ждём…"))
+                            .font(.system(size: max(10, side * 0.22), weight: .semibold))
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
