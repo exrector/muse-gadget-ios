@@ -514,3 +514,7 @@
 "App Store" = "App Store";
 "Нравится Pal Again? Поделитесь приложением с друзьями, родственниками и коллегами!" = "¿Te gusta Pal Again? ¡Compártelo con amigos, familiares y compañeros!";
 "Поделиться" = "Compartir";
+
+/* Health authorization feedback */
+"health.requesting_access" = "Solicitando acceso a Apple Health…";
+"health.authorization_incomplete" = "La autorización de Apple Health no se ha completado. Vuelve a solicitar acceso.";

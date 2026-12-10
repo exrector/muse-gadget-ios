@@ -2807,7 +2807,7 @@ private struct HomeKitPermissionRow: View {
     }
 }
 
-/// Apple Health is read-only and requires explicit owner opt-in in Settings (App Review 5.1.3).
+/// Apple Health requires explicit owner opt-in for read and write categories.
 private struct HealthKitPermissionRow: View {
     @ObservedObject var service: MuseHealthKit
     let openSettings: () -> Void
@@ -2845,6 +2845,19 @@ private struct HealthKitPermissionRow: View {
                 .disabled(!MuseHealthKit.isAvailable || service.connected || service.requesting)
             }
             .opacity(MuseHealthKit.isAvailable ? 1 : 0.65)
+            if service.requesting {
+                ProgressView(PalL10n.text("health.requesting_access"))
+                    .font(.caption)
+                    .padding(.leading, 42)
+            }
+            if !service.status.isEmpty {
+                Text(service.status)
+                    .font(.caption)
+                    .foregroundColor(MuseTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 42)
+                    .accessibilityIdentifier("health.authorization.status")
+            }
             if MuseHealthKit.isAvailable, service.connected {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(PalL10n.text("Если данные с iPhone или Apple Watch не видны на этом устройстве, проверьте Настройки iOS → Apple Account → iCloud → Здоровье. Категории можно изменить в приложении «Здоровье» → Доступ → Pal Again."))

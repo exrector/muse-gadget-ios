@@ -146,6 +146,8 @@ final class MuseHealthKit: ObservableObject {
         let healthStore = store ?? HKHealthStore()
         self.store = healthStore
         let wasConnected = connected
+        statusClear?.cancel()
+        status = ""
         requesting = true
         healthStore.requestAuthorization(toShare: Self.writeTypes, read: Self.readTypes) { [weak self] success, error in
             DispatchQueue.main.async {
@@ -162,6 +164,8 @@ final class MuseHealthKit: ObservableObject {
                     self.show(PalL10n.text("Apple Health: подключено"))
                 } else if let error {
                     self.show(error.localizedDescription)
+                } else {
+                    self.show(PalL10n.text("health.authorization_incomplete"))
                 }
             }
         }

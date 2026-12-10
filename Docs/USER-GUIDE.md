@@ -242,3 +242,7 @@ Pairing protects your credentials from people passively listening, but it cannot
 | History does not sync | Both devices need the same Apple ID, with **Chat history in iCloud** on. Open the app again to prompt a check |
 | **Home (Apple Home)** is disabled (**Unavailable**) | Requires iOS 16.2 / iPadOS 16.2 or later; Apple discontinued the legacy HomeKit architecture on iOS 15 (e.g. iPhone 6s) |
 | Need developer support | Email [support@exrector.com](mailto:support@exrector.com) or tap **Send a Report** at the bottom of Settings |
+
+### Connecting Apple Health
+
+In Pal Again settings, tap Connect next to Health. On iPhone and iPad running iPadOS 17 or later, the system asks which categories the app may read and write. A progress indicator appears while authorization is pending; any error returned by iOS appears beneath the button. After deleting and reinstalling the app, connect Apple Health again with this button. Empty results do not mean access was denied: iOS does not reveal per-category read authorization to apps.
