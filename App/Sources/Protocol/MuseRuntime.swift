@@ -39,12 +39,14 @@ enum MuseAppVersion {
     static var display: String { isTestFlight ? "\(current) beta" : current }
 }
 
-struct MuseVM: Decodable {
+struct MuseVM {
     let url: String
     let authorizationToken: String
     let name: String
     let identifier: String
     let isDefault: Bool
+    /// The raw fetch_vms entry, kept for diagnostics (vm_state and any fields we do not parse).
+    let wire: [String: Any]
 
     init?(wire: [String: Any]) {
         guard let url = (wire["vm_ws_url"] ?? wire["vm_url"]) as? String,
@@ -54,6 +56,7 @@ struct MuseVM: Decodable {
         self.name = wire["vm_name"] as? String ?? ""
         self.identifier = wire["vm_id"] as? String ?? ""
         self.isDefault = wire["default"] as? Bool ?? false
+        self.wire = wire
     }
 }
 
@@ -937,10 +940,11 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                 switch result {
                 case .success(let vms):
                     self.tokenRejected = false
-                    guard let vm = vms.first(where: { $0.isDefault }) ?? vms.first else {
+                    guard let vm = Self.selectVM(vms, preferred: credentials.preferredVMID) else {
                         self.fail(.noUsableVM, "Muse returned no usable VM", reconnect: true)
                         return
                     }
+                    self.log("VMs listed: \(vms.map { self.describe($0, preferred: credentials.preferredVMID) }.joined(separator: ", ")); chose \(vm.identifier.isEmpty ? vm.name : vm.identifier); fields: \(vms.first?.wire.keys.sorted().joined(separator: ",") ?? "-")")
                     self.connect(vm: vm, credentials: credentials, generation: generation)
                 case .failure(MuseAPIError.unauthorized):
                     self.handleRejectedAccessToken(generation: generation)
@@ -949,6 +953,25 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                 }
             }
         }
+    }
+
+    /// The VM to connect to, as in the SDK since its PR 644: the VM setup named, while
+    /// fetch_vms still lists it, else the account's default, else the first listed.
+    private static func selectVM(_ vms: [MuseVM], preferred: String) -> MuseVM? {
+        if !preferred.isEmpty,
+           let vm = vms.first(where: { ($0.identifier.isEmpty ? $0.name : $0.identifier) == preferred }) {
+            return vm
+        }
+        return vms.first(where: { $0.isDefault }) ?? vms.first
+    }
+
+    private func describe(_ vm: MuseVM, preferred: String) -> String {
+        let id = vm.identifier.isEmpty ? vm.name : vm.identifier
+        var tags = ""
+        if id == preferred { tags += "[preferred]" }
+        if vm.isDefault { tags += "[default]" }
+        if let state = vm.wire["vm_state"] { tags += "[state:\(state)]" }
+        return id + tags
     }
 
     private func handleRejectedAccessToken(generation: Int) {
@@ -2104,11 +2127,14 @@ extension MuseRuntime: URLSessionWebSocketDelegate {
     ) {
         queue.async {
             guard task === self.webSocket, self.credentials != nil else { return }
-            let httpStatus = (task.response as? HTTPURLResponse)?.statusCode
+            let http = task.response as? HTTPURLResponse
             var detail = "Muse VM WebSocket failed"
-            if let httpStatus { detail += " http=\(httpStatus)" }
+            if let httpStatus = http?.statusCode { detail += " http=\(httpStatus)" }
+            if let resolution = http?.value(forHTTPHeaderField: "x-hatch-resolution-status") {
+                detail += " hatch=\(resolution)"
+            }
             if let error { detail += ": \(self.safeError(error))" }
-            self.connectivity.note(httpStatus.map { "ws_http_\($0)" } ?? "ws_error")
+            self.connectivity.note(http?.statusCode.map { "ws_http_\($0)" } ?? "ws_error")
             self.recycleSession()
             self.fail(.webSocketFailed, detail, reconnect: true)
             self.checkInternet()

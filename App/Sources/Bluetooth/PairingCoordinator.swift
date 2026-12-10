@@ -185,7 +185,8 @@ final class PairingCoordinator: NSObject {
             apiURL: command["api_url"] as? String ?? "",
             apiURLV2: command["api_url_v2"] as? String ?? "",
             noiseHost: command["noise_host"] as? String ?? "",
-            savedAt: Date()
+            savedAt: Date(),
+            preferredVMID: Self.preferredVMID(command["preferred_vm_id"])
         )
         try credentials.saveDeviceCredentials(saved)
         onCredentialsStored?(saved)
@@ -196,8 +197,17 @@ final class PairingCoordinator: NSObject {
             }
         }
         state = .paired
-        log("Device credentials stored in Keychain; pairing complete")
+        log("Device credentials stored in Keychain; pairing complete; preferred VM: \(saved.preferredVMID.isEmpty ? "none" : saved.preferredVMID)")
         DispatchQueue.main.async { self.onNewPairing?() }
+    }
+
+    /// provision_v2's preferred_vm_id is the VM the Muse app was connected to during setup.
+    /// It is only a hint: a value that is not a VM id (1-64 printable ASCII, no spaces, as on
+    /// the ESP32) is dropped rather than refusing the setup, as in the SDK's linux client.
+    private static func preferredVMID(_ value: Any?) -> String {
+        guard let text = value as? String, !text.isEmpty, text.count <= 64,
+              text.allSatisfy({ ("!"..."~").contains($0) }) else { return "" }
+        return text
     }
 
     private func sendJSON(_ object: [String: Any], completion: (() -> Void)? = nil) throws {

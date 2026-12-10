@@ -10,6 +10,35 @@ struct DeviceCredentials: Codable, Equatable {
     let apiURLV2: String
     let noiseHost: String
     let savedAt: Date
+    /// The VM the Muse app was connected to during setup (provision_v2's preferred_vm_id).
+    /// Pairings saved before the field existed decode as empty and fall back to the default VM.
+    let preferredVMID: String
+
+    init(
+        accessToken: String, refreshToken: String, username: String, apiURL: String,
+        apiURLV2: String, noiseHost: String, savedAt: Date, preferredVMID: String = ""
+    ) {
+        self.accessToken = accessToken
+        self.refreshToken = refreshToken
+        self.username = username
+        self.apiURL = apiURL
+        self.apiURLV2 = apiURLV2
+        self.noiseHost = noiseHost
+        self.savedAt = savedAt
+        self.preferredVMID = preferredVMID
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        accessToken = try c.decode(String.self, forKey: .accessToken)
+        refreshToken = try c.decode(String.self, forKey: .refreshToken)
+        username = try c.decode(String.self, forKey: .username)
+        apiURL = try c.decode(String.self, forKey: .apiURL)
+        apiURLV2 = try c.decode(String.self, forKey: .apiURLV2)
+        noiseHost = try c.decode(String.self, forKey: .noiseHost)
+        savedAt = try c.decode(Date.self, forKey: .savedAt)
+        preferredVMID = try c.decodeIfPresent(String.self, forKey: .preferredVMID) ?? ""
+    }
 }
 
 enum CredentialStoreError: Error {
