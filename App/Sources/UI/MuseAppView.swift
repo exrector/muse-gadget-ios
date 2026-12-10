@@ -4831,8 +4831,11 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
         sourceView.subject = subject
         contentController.videoView.videoSize = videoSize
         contentController.videoView.subject = subject
-        if let videoSize, videoSize.width > 0, videoSize.height > 0 {
-            contentController.preferredContentSize = videoSize
+        if let videoSize, videoSize.width > 0 {
+            // Muse's stream is portrait, but the face that matters is the avatar's square, and
+            // the system builds the window's aspect from this size: declare a square, as Muse's
+            // own app does, and let the subject framing fill it.
+            contentController.preferredContentSize = CGSize(width: videoSize.width, height: videoSize.width)
         }
         if !enabled {
             stop()
