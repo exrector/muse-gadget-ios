@@ -3200,16 +3200,38 @@ private struct MuseComposerField: View {
     }
 }
 
-/// Collapses a keyboard avoidance inset frozen in place by a resume from suspension:
-/// ignoring and re-respecting the keyboard safe area makes SwiftUI re-read the real
-/// (absent) keyboard frame and drop the hole.
-private struct MuseFlushKeyboardInset: ViewModifier {
-    let active: Bool
-    func body(content: Content) -> some View {
-        if active {
-            content.ignoresSafeArea(.keyboard)
-        } else {
-            content
+/// Publishes the live keyboard height from UIKit's UIKeyboardLayoutGuide (iOS 15+). The guide
+/// tracks the real keyboard window across suspends and resumes, so the chat's manual avoidance
+/// never shows a hole where a keyboard used to be. When no keyboard is up, the guide collapses
+/// to the bottom safe area, which is subtracted so the inset is exactly the keyboard's share.
+private struct MuseKeyboardHeightReader: UIViewRepresentable {
+    @Binding var inset: CGFloat
+
+    func makeUIView(context: Context) -> ReaderView { ReaderView(inset: $inset) }
+    func updateUIView(_ view: ReaderView, context: Context) { view.sync() }
+
+    final class ReaderView: UIView {
+        private let inset: Binding<CGFloat>
+
+        init(inset: Binding<CGFloat>) {
+            self.inset = inset
+            super.init(frame: .zero)
+            backgroundColor = .clear
+            isUserInteractionEnabled = false
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            sync()
+        }
+
+        func sync() {
+            let raw = bounds.maxY - keyboardLayoutGuide.layoutFrame.minY - safeAreaInsets.bottom
+            let value = max(0, raw)
+            guard abs(inset.wrappedValue - value) > 0.5 else { return }
+            DispatchQueue.main.async { self.inset.wrappedValue = value }
         }
     }
 }
@@ -3223,7 +3245,7 @@ private struct MuseChatView: View {
     @ObservedObject var model: MuseAppModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var draft = ""
-    @State private var flushKeyboardInset = false
+    @State private var keyboardInset: CGFloat = 0
     @State private var mediaPicker: MediaPicker?
     @State private var importsDocument = false
     @FocusState private var isComposerFocused: Bool
@@ -3294,12 +3316,12 @@ private struct MuseChatView: View {
             isComposerFocused = false
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            flushKeyboardInset = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { flushKeyboardInset = false }
-        }
-        .modifier(MuseFlushKeyboardInset(active: flushKeyboardInset))
+        // SwiftUI's own keyboard avoidance can freeze its inset across a suspend/resume, leaving
+        // a keyboard-sized hole with no keyboard. The chat ignores that avoidance and drives its
+        // bottom padding from UIKit's live keyboard layout guide, which the system keeps truthful.
+        .background(MuseKeyboardHeightReader(inset: $keyboardInset))
+        .ignoresSafeArea(.keyboard)
+        .padding(.bottom, keyboardInset)
     }
 
     private func updateInlineCall(for size: CGSize) {
