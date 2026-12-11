@@ -6,6 +6,13 @@ import XCTest
 
 final class MuseGadgetLegacyTests: XCTestCase {
 
+    func testMenuAndCallMicrophoneStatesAreExactInverses() {
+        XCTAssertFalse(MuseCallMicrophonePolicy.isMuted(microphoneEnabled: true))
+        XCTAssertTrue(MuseCallMicrophonePolicy.isMuted(microphoneEnabled: false))
+        XCTAssertTrue(MuseCallMicrophonePolicy.isMicrophoneEnabled(isMuted: false))
+        XCTAssertFalse(MuseCallMicrophonePolicy.isMicrophoneEnabled(isMuted: true))
+    }
+
     func testHeyMuseRequiresOptInForegroundReadyRuntimeAndIdleCallState() {
         func listens(
             enabled: Bool = true,

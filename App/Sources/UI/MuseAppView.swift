@@ -473,6 +473,8 @@ final class MuseAppModel: ObservableObject {
     @Published var heyMuseEnabled = UserDefaults.standard.object(forKey: "heyMuseEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(heyMuseEnabled, forKey: "heyMuseEnabled")
+            let muted = MuseCallMicrophonePolicy.isMuted(microphoneEnabled: heyMuseEnabled)
+            if voiceCall.isMuted != muted { voiceCall.isMuted = muted }
             syncHeyMuse()
         }
     }
@@ -680,6 +682,19 @@ final class MuseAppModel: ObservableObject {
         chatAttachments.objectWillChange
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &heyMuseSubscriptions)
+        // The menu/Settings microphone and the in-call mute control are two views of one
+        // persistent state. Seed the call before subscribing so the publisher's initial value
+        // cannot turn a previously disabled microphone back on during launch.
+        voiceCall.isMuted = MuseCallMicrophonePolicy.isMuted(microphoneEnabled: heyMuseEnabled)
+        voiceCall.$isMuted
+            .receive(on: DispatchQueue.main)
+            .removeDuplicates()
+            .sink { [weak self] muted in
+                guard let self else { return }
+                let enabled = MuseCallMicrophonePolicy.isMicrophoneEnabled(isMuted: muted)
+                if self.heyMuseEnabled != enabled { self.heyMuseEnabled = enabled }
+            }
             .store(in: &heyMuseSubscriptions)
         voiceCall.$phase
             .receive(on: DispatchQueue.main)
@@ -2098,6 +2113,9 @@ final class MuseAppModel: ObservableObject {
     /// A chat Muse has not created yet cannot take a call, so until then it goes to the main one.
     func startCallInOpenChat() {
         let thread = openChatExistsInMuse ? activeChatSessionID : nil
+        // Reassert the shared state immediately before transport startup. This also covers a
+        // remote call request arriving in the same run-loop turn as a Settings change.
+        voiceCall.isMuted = MuseCallMicrophonePolicy.isMuted(microphoneEnabled: heyMuseEnabled)
         environment.diagnostics.record("call", detail: thread == nil ? "thread=main" : "thread=side")
         voiceCall.start(threadID: thread)
     }
@@ -4859,6 +4877,11 @@ private extension Notification.Name {
     static let museStartPictureInPicture = Notification.Name("MuseStartPictureInPicture")
 }
 
+enum MuseCallMicrophonePolicy {
+    static func isMuted(microphoneEnabled: Bool) -> Bool { !microphoneEnabled }
+    static func isMicrophoneEnabled(isMuted: Bool) -> Bool { !isMuted }
+}
+
 private final class MuseVideoPiPContentController: AVPictureInPictureVideoCallViewController {
     let videoView = MuseVideoLayerView()
     weak var sourceView: MuseVideoLayerView?
@@ -4888,14 +4911,16 @@ private final class MuseVideoPiPContentController: AVPictureInPictureVideoCallVi
     }
 }
 
-private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControllerDelegate {
+private final class MuseVideoPiPCoordinator: NSObject,
+    AVPictureInPictureControllerDelegate,
+    AVPictureInPictureSampleBufferPlaybackDelegate
+{
     let sourceView = MuseVideoLayerView()
     private let renderer: MuseVideoRenderer
     private let contentController = MuseVideoPiPContentController()
     private var controller: AVPictureInPictureController?
     private var enabled = false
     private var pictureInPictureStartInProgress = false
-    private var lastContentSourceRecoveryTime: TimeInterval = -.infinity
     private var startObserver: NSObjectProtocol?
 
     init(renderer: MuseVideoRenderer) {
@@ -4917,12 +4942,29 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
         guard controller == nil, AVPictureInPictureController.isPictureInPictureSupported() else { return }
         contentController.sourceView = sourceView
         contentController.renderer = renderer
-        let source = AVPictureInPictureController.ContentSource(
-            activeVideoCallSourceView: sourceView,
-            contentViewController: contentController
-        )
+        installController()
+    }
+
+    private func installController() {
+        let source: AVPictureInPictureController.ContentSource
+        if #available(iOS 16.0, *) {
+            source = AVPictureInPictureController.ContentSource(
+                activeVideoCallSourceView: self.sourceView,
+                contentViewController: contentController
+            )
+        } else {
+            // On iOS 15 the video-call source proxy can become permanently `prohibited` after
+            // SwiftUI reattaches a sheet, even while its view is visibly on screen. The sample-
+            // buffer source is the other official iOS 15 PiP API and follows the actual decoded
+            // video layer instead of that stale view-visibility proxy.
+            source = AVPictureInPictureController.ContentSource(
+                sampleBufferDisplayLayer: renderer.layer,
+                playbackDelegate: self
+            )
+        }
         let controller = AVPictureInPictureController(contentSource: source)
         controller.canStartPictureInPictureAutomaticallyFromInline = true
+        controller.requiresLinearPlayback = true
         controller.delegate = self
         self.controller = controller
     }
@@ -4944,30 +4986,6 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
             renderer.pipCoordinator = nil
             return
         }
-        recoverContentSourceIfNeeded()
-    }
-
-    private func recoverContentSourceIfNeeded() {
-        // On iOS 15 a SwiftUI sheet rebuild can leave the video-call source visibly attached
-        // while AVKit keeps its visibility status at prohibited. Reassigning an equivalent
-        // content source makes AVKit evaluate that status again. Never do this during PiP's
-        // lifecycle: replacing its source there tears down a healthy floating window.
-        guard let controller,
-              !controller.isPictureInPictureActive,
-              !pictureInPictureStartInProgress,
-              !controller.isPictureInPicturePossible,
-              sourceView.window != nil else { return }
-
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastContentSourceRecoveryTime >= 3 else { return }
-        lastContentSourceRecoveryTime = now
-
-        contentController.sourceView = sourceView
-        controller.contentSource = AVPictureInPictureController.ContentSource(
-            activeVideoCallSourceView: sourceView,
-            contentViewController: contentController
-        )
-        controller.canStartPictureInPictureAutomaticallyFromInline = true
     }
 
     func stop() {
@@ -5013,6 +5031,36 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
         pictureInPictureStartInProgress = false
         renderer.pictureInPictureActive = false
         sourceView.renderer = renderer
+    }
+
+    // Live video has no seekable timeline. These callbacks only describe that fact to the
+    // sample-buffer PiP UI used on iOS 15; call media remains controlled by MuseVoiceCall.
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        setPlaying playing: Bool
+    ) {}
+
+    func pictureInPictureControllerTimeRangeForPlayback(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) -> CMTimeRange {
+        CMTimeRange(start: .zero, duration: .positiveInfinity)
+    }
+
+    func pictureInPictureControllerIsPlaybackPaused(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) -> Bool { false }
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        didTransitionToRenderSize newRenderSize: CMVideoDimensions
+    ) {}
+
+    func pictureInPictureController(
+        _ pictureInPictureController: AVPictureInPictureController,
+        skipByInterval skipInterval: CMTime,
+        completion completionHandler: @escaping () -> Void
+    ) {
+        completionHandler()
     }
 }
 

@@ -452,6 +452,12 @@ final class MuseVoiceCall: ObservableObject {
             displayName: MuseAgentName.saved ?? "Muse",
             onStarted: { [weak self] in
                 guard let self, self.phase.isActive, self.callID == newCallID else { return }
+                // `isMuted` may have been inherited from the pre-call microphone preference
+                // before CallKit had an active UUID. Keep the system call state in sync now;
+                // the audio gate was already muted before any transport could start.
+                if self.isMuted {
+                    self.callKit.setMuted(true, callID: newCallID)
+                }
                 self.trace("callkit=started")
                 if self.callKitAudioActivated, !self.engineRunning {
                     self.startAudioEngineFromCallKit()
