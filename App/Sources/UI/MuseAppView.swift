@@ -3257,8 +3257,12 @@ private struct MuseKeyboardHeightReader: UIViewRepresentable {
         }
 
         func sync() {
-            let raw = bounds.maxY - keyboardLayoutGuide.layoutFrame.minY - safeAreaInsets.bottom
-            let value = max(0, raw)
+            // Measure against the window, never against our own bounds: the chat applies the
+            // published inset as its bottom padding, so a self-relative measure would feed back
+            // into itself and oscillate instead of settling.
+            guard let window else { return }
+            let topInWindow = convert(keyboardLayoutGuide.layoutFrame.origin, to: window).y
+            let value = max(0, window.bounds.maxY - topInWindow - window.safeAreaInsets.bottom)
             guard abs(inset.wrappedValue - value) > 0.5 else { return }
             DispatchQueue.main.async { self.inset.wrappedValue = value }
         }
