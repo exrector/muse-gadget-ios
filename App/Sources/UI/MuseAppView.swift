@@ -3948,44 +3948,49 @@ private struct MuseAvatarSidePanel: View {
     var body: some View {
         GeometryReader { proxy in
             // One size for the avatar and the call: the largest square that stays wholly above
-            // an open docked keyboard. The panel's height here is already the keyboard-avoided
-            // one; the name beneath may slip under the keyboard, the picture may not. The app's
-            // own tools stand in a column on the left, clear of the keyboard as well.
+            // an open docked keyboard, together with the name on top. The panel's height here is
+            // already the keyboard-avoided one, so nothing above the keyboard gets sliced by it.
+            // The app's own tools stand in a column on the left, clear of the keyboard as well.
             let toolsWidth: CGFloat = 44
-            let side = max(100, min(proxy.size.width - 32 - toolsWidth - 12, proxy.size.height - 32))
-            HStack(alignment: .top, spacing: 12) {
-                VStack(spacing: 12) {
-                    Circle()
-                        .fill(model.runtimeState == .registered ? MuseTheme.mint : Color.orange)
-                        .frame(width: 21, height: 21)
-                        .frame(width: 44, height: 44)
-                        .background(MuseTheme.elevated)
-                        .clipShape(Circle())
-                        .accessibilityLabel(model.chatStatus)
-                    MuseCompactChatTools(model: model, prominent: true, vertical: true)
-                    MuseSettingsButton(model: model, showsTitle: false, prominentCircle: true)
-                }
-                .frame(height: side, alignment: .center)
-                VStack(alignment: .leading, spacing: 12) {
-                    // A call shows in the avatar's square, over the avatar, which keeps running underneath.
-                    MuseAvatarFace(model: model)
-                        .overlay {
-                            if model.callIsInline && (model.isVoiceCallOpen || model.voiceCall.phase.isActive) {
-                                MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
+            let nameRow: CGFloat = 28
+            let side = max(100, min(proxy.size.width - 32 - toolsWidth - 12, proxy.size.height - 32 - nameRow))
+            VStack(alignment: .leading, spacing: 6) {
+                // The name lives on top, small and tight: under the square an open keyboard
+                // used to slice it through the letters.
+                MuseAdaptiveName(
+                    name: model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse",
+                    pointSize: 17,
+                    minimumScale: 0.6,
+                    centered: true
+                )
+                .frame(maxWidth: .infinity, minHeight: 22)
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(spacing: 12) {
+                        Circle()
+                            .fill(model.runtimeState == .registered ? MuseTheme.mint : Color.orange)
+                            .frame(width: 21, height: 21)
+                            .frame(width: 44, height: 44)
+                            .background(MuseTheme.elevated)
+                            .clipShape(Circle())
+                            .accessibilityLabel(model.chatStatus)
+                        MuseCompactChatTools(model: model, prominent: true, vertical: true)
+                        MuseSettingsButton(model: model, showsTitle: false, prominentCircle: true)
+                    }
+                    .frame(height: side, alignment: .center)
+                    VStack(alignment: .leading, spacing: 12) {
+                        // A call shows in the avatar's square, over the avatar, which keeps running underneath.
+                        MuseAvatarFace(model: model)
+                            .overlay {
+                                if model.callIsInline && (model.isVoiceCallOpen || model.voiceCall.phase.isActive) {
+                                    MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
+                                }
                             }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                        .frame(width: side, height: side)
-                    MuseAdaptiveName(
-                        name: model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse",
-                        pointSize: 24,
-                        minimumScale: 0.5,
-                        centered: true
-                    )
-                    .frame(maxWidth: .infinity, minHeight: 34)
-                    MuseScreenItems(model: model)
+                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                            .frame(width: side, height: side)
+                        MuseScreenItems(model: model)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .top)
                 }
-                .frame(maxWidth: .infinity, alignment: .top)
             }
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
