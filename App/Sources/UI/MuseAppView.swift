@@ -3218,21 +3218,34 @@ private struct MuseChatView: View {
     private enum ScreenLayout {
         case phone, iPadUpright, iPadSideways
 
-        /// A narrow iPad window has no more room than a phone.
-        init(size: CGSize) {
+        /// A narrow iPad window has no more room than a phone. The upright/sideways choice
+        /// follows the interface orientation, not the live geometry: a docked keyboard shrinks
+        /// the avoided height, and switching branches on that would rebuild the composer and
+        /// drop its focus the very moment the keyboard appears.
+        init(size: CGSize, interfaceIsWide: Bool) {
             guard UIDevice.current.userInterfaceIdiom == .pad, size.width >= 600 else {
                 self = .phone
                 return
             }
-            self = size.width > size.height ? .iPadSideways : .iPadUpright
+            self = interfaceIsWide ? .iPadSideways : .iPadUpright
+        }
+    }
+
+    /// The scene's orientation, which a showing keyboard never changes.
+    private var interfaceIsWide: Bool {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        switch scene?.interfaceOrientation {
+        case .landscapeLeft, .landscapeRight: return true
+        default: return false
         }
     }
 
     var body: some View {
         GeometryReader { geometry in
-            switch ScreenLayout(size: geometry.size) {
+            switch ScreenLayout(size: geometry.size, interfaceIsWide: interfaceIsWide) {
             case .phone:
-                chat(onPhone: true, phoneLandscape: geometry.size.width > geometry.size.height)
+                chat(onPhone: true, phoneLandscape: interfaceIsWide)
             case .iPadUpright:
                 // A call takes the avatar's square only, so Muse's card, picture and caption
                 // beside it stay in view.
