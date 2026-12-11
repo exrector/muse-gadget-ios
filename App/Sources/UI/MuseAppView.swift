@@ -3212,44 +3212,15 @@ private struct MuseKeyboardHeightReader: UIViewRepresentable {
 
     final class ReaderView: UIView {
         private let inset: Binding<CGFloat>
-        private var linked = false
 
         init(inset: Binding<CGFloat>) {
             self.inset = inset
             super.init(frame: .zero)
             backgroundColor = .clear
             isUserInteractionEnabled = false
-            let center = NotificationCenter.default
-            center.addObserver(self, selector: #selector(keyboardMoved), name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
-            center.addObserver(self, selector: #selector(keyboardMoved), name: UIResponder.keyboardWillHideNotification, object: nil)
-            center.addObserver(self, selector: #selector(keyboardMoved), name: UIApplication.didBecomeActiveNotification, object: nil)
         }
 
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-        deinit { NotificationCenter.default.removeObserver(self) }
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            // Without a constraint into the guide the system never invalidates our layout when
-            // the keyboard moves, so the guide would stay unread. The zero-width link makes every
-            // keyboard movement pass through layoutSubviews.
-            guard !linked, window != nil else { return }
-            linked = true
-            let link = UIView()
-            link.translatesAutoresizingMaskIntoConstraints = false
-            link.isUserInteractionEnabled = false
-            addSubview(link)
-            NSLayoutConstraint.activate([
-                link.topAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
-                link.bottomAnchor.constraint(equalTo: bottomAnchor),
-                link.leadingAnchor.constraint(equalTo: leadingAnchor),
-                link.widthAnchor.constraint(equalToConstant: 1),
-            ])
-            sync()
-        }
-
-        @objc private func keyboardMoved() { sync() }
 
         override func layoutSubviews() {
             super.layoutSubviews()
