@@ -514,6 +514,8 @@
 /* Welcome share banner & TestFlight release banner */
 "Попробуйте Pal Again — клиент для Muse AI на iPhone, iPad и iPod touch:" = "欢迎体验 Pal Again — 适用于 iPhone、iPad 和 iPod touch 的 Muse AI 客户端：";
 "Бета-версия TestFlight. После завершения тестирования перейдите на официальный релиз в App Store." = "当前为 TestFlight 测试版。测试结束后请切换到 App Store 正式版。";
+"Бета-версия TestFlight" = "TestFlight 测试版";
+"После завершения тестирования перейдите на официальный релиз в App Store." = "测试结束后请切换到 App Store 正式版。";
 "App Store" = "App Store";
 "Нравится Pal Again? Поделитесь приложением с друзьями, родственниками и коллегами!" = "喜欢 Pal Again 吗？欢迎分享给朋友、家人和同事！";
 "Поделиться" = "分享";

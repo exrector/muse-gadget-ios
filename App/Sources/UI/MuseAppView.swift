@@ -3346,12 +3346,17 @@ private struct MuseChatView: View {
                 MuseHomeKitStatus(service: model.environment.homeKit)
             }
 
-            if MuseAppVersion.isTestFlight {
-                MuseTestFlightReleaseBanner()
-            }
-
             if screenInChat, !phoneLandscape, let card = model.card {
                 MuseWidgetCard(card: card, compact: true) { model.card = nil }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+                    .background(MuseTheme.bar)
+                    .overlay(alignment: .bottom) { Divider() }
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            if screenInChat, MuseAppVersion.isTestFlight {
+                MuseTestFlightCard()
                     .padding(.horizontal, 16)
                     .padding(.vertical, 4)
                     .background(MuseTheme.bar)
@@ -3918,6 +3923,9 @@ private struct MuseScreenItems: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                if MuseAppVersion.isTestFlight {
+                    MuseTestFlightCard()
+                }
                 if showsCard, let card = model.card {
                     MuseWidgetCard(
                         card: card,
@@ -5020,42 +5028,53 @@ private enum MusePublicLinks {
     static let appStore = URL(string: "https://apps.apple.com/us/app/pal-again/id6830354776")!
 }
 
-/// Shown only in TestFlight builds so testers always have a direct path to the official App Store release.
-private struct MuseTestFlightReleaseBanner: View {
+/// In TestFlight builds the note about the official release lives among Muse's cards, dressed
+/// as one of them, instead of a banner stretched over the chat.
+private struct MuseTestFlightCard: View {
     @State private var hidden = false
 
     var body: some View {
         if !hidden {
-            HStack(spacing: 10) {
-                Image(systemName: "app.badge.checkmark")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(MuseTheme.blue)
-                Text(PalL10n.text("Бета-версия TestFlight. После завершения тестирования перейдите на официальный релиз в App Store."))
-                    .font(.caption)
-                    .foregroundColor(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                Link(PalL10n.text("App Store"), destination: MusePublicLinks.appStore)
-                    .font(.caption.weight(.bold))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(MuseTheme.blue.opacity(0.14))
-                    .foregroundColor(MuseTheme.blue)
-                    .clipShape(Capsule())
-                Button {
-                    withAnimation { hidden = true }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(MuseTheme.secondary)
-                        .padding(4)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: "app.badge.checkmark")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(MuseTheme.accent)
+                    Text(PalL10n.text("Бета-версия TestFlight"))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button {
+                        withAnimation { hidden = true }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.bold))
+                            .frame(width: 28, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(PalL10n.text("Закрыть карточку"))
                 }
-                .buttonStyle(.plain)
+                HStack(alignment: .top, spacing: 8) {
+                    Text(PalL10n.text("После завершения тестирования перейдите на официальный релиз в App Store."))
+                        .font(.footnote)
+                        .foregroundColor(MuseTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Link(PalL10n.text("App Store"), destination: MusePublicLinks.appStore)
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(MuseTheme.blue.opacity(0.14))
+                        .foregroundColor(MuseTheme.blue)
+                        .clipShape(Capsule())
+                }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(MuseTheme.bar)
-            .overlay(alignment: .bottom) { Divider() }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .background(MuseTheme.elevated)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 }
