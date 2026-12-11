@@ -4022,9 +4022,37 @@ private struct MuseAvatarTopBand: View {
                 }
                 .frame(width: side, height: side)
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            MusePortraitIdentityControls(model: model)
-            MuseScreenItems(model: model, usesCompactCard: true, fillsCompactCard: true)
-                .frame(maxWidth: .infinity, minHeight: 133, maxHeight: side, alignment: .topLeading)
+            if model.isVoiceCallOpen {
+                // A call makes the band tall and the square wide: the app's controls keep to a
+                // single icon row, settings among them, and the card drops under that row into
+                // the width the grown square freed, instead of being squeezed beside it.
+                VStack(alignment: .leading, spacing: 8) {
+                    MuseAdaptiveName(
+                        name: model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse",
+                        pointSize: 22,
+                        minimumScale: 0.5,
+                        centered: true
+                    )
+                    .frame(maxWidth: .infinity)
+                    HStack(spacing: 0) {
+                        Circle()
+                            .fill(model.runtimeState == .registered ? MuseTheme.mint : Color.orange)
+                            .frame(width: 18, height: 18)
+                            .frame(width: 40, height: 44)
+                            .accessibilityLabel(model.chatStatus)
+                        MuseCompactChatTools(model: model)
+                        MuseSettingsButton(model: model, showsTitle: false)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    MuseScreenItems(model: model, usesCompactCard: true, fillsCompactCard: true)
+                        .frame(maxWidth: .infinity, minHeight: 133, maxHeight: side, alignment: .topLeading)
+                }
+                .frame(maxWidth: .infinity, alignment: .top)
+            } else {
+                MusePortraitIdentityControls(model: model)
+                MuseScreenItems(model: model, usesCompactCard: true, fillsCompactCard: true)
+                    .frame(maxWidth: .infinity, minHeight: 133, maxHeight: side, alignment: .topLeading)
+            }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
