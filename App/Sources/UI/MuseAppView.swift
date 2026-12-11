@@ -3222,9 +3222,7 @@ private struct MuseChatView: View {
 
     @ObservedObject var model: MuseAppModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
-    @State private var composerWasFocused = false
     @State private var flushKeyboardInset = false
     @State private var mediaPicker: MediaPicker?
     @State private var importsDocument = false
@@ -3286,26 +3284,20 @@ private struct MuseChatView: View {
                 .onChange(of: proxy.size) { updateInlineCall(for: $0) }
                 .onChange(of: horizontalSizeClass) { _ in updateInlineCall(for: proxy.size) }
         })
-        // Leaving the active state with the composer focused suspends the app mid-keyboard:
-        // on return iOS keeps the avoidance inset without the keyboard, an empty band. Letting
-        // go of the focus on the way out dismisses the keyboard before suspension instead, and
-        // the focus comes back on return, so typing resumes where it was.
-        .onChange(of: scenePhase) { phase in
-            if phase == .active {
-                if composerWasFocused {
-                    composerWasFocused = false
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { isComposerFocused = true }
-                } else {
-                    // iOS can restore a suspended scene with the keyboard's avoidance inset
-                    // frozen in place while the keyboard window itself is gone: a hole the
-                    // height of a keyboard. Ignoring and re-respecting the inset collapses it.
-                    flushKeyboardInset = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { flushKeyboardInset = false }
-                }
-            } else {
-                composerWasFocused = composerWasFocused || isComposerFocused
-                isComposerFocused = false
-            }
+        // Going inactive with the keyboard up suspends the app mid-dismiss: on return iOS can
+        // keep the avoidance inset without the keyboard, a hole the height of a keyboard. So the
+        // keyboard is fully closed on the way out, at willResignActive, early enough for the
+        // dismiss to finish before suspension; on return the layout is full screen and a global
+        // resign plus an inset flush clear anything the system still holds. Typing resumes by
+        // tapping the composer, as in any messenger.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            isComposerFocused = false
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            flushKeyboardInset = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { flushKeyboardInset = false }
         }
         .modifier(MuseFlushKeyboardInset(active: flushKeyboardInset))
     }
