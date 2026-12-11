@@ -3210,6 +3210,7 @@ private struct MuseChatView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
+    @State private var composerWasFocused = false
     @State private var mediaPicker: MediaPicker?
     @State private var importsDocument = false
     @FocusState private var isComposerFocused: Bool
@@ -3272,9 +3273,18 @@ private struct MuseChatView: View {
         })
         // Leaving the active state with the composer focused suspends the app mid-keyboard:
         // on return iOS keeps the avoidance inset without the keyboard, an empty band. Letting
-        // go of the focus on the way out dismisses the keyboard before suspension instead.
+        // go of the focus on the way out dismisses the keyboard before suspension instead, and
+        // the focus comes back on return, so typing resumes where it was.
         .onChange(of: scenePhase) { phase in
-            if phase != .active { isComposerFocused = false }
+            if phase == .active {
+                if composerWasFocused {
+                    composerWasFocused = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { isComposerFocused = true }
+                }
+            } else {
+                composerWasFocused = composerWasFocused || isComposerFocused
+                isComposerFocused = false
+            }
         }
     }
 
