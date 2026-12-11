@@ -3986,16 +3986,16 @@ private struct MuseAvatarTopBand: View {
         // keeps one composition in both states: the avatar at the left, the name beside it in
         // one row with the five plain control icons, and the card under them, full width.
         let side: CGFloat = model.isVoiceCallOpen ? 300 : 133
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 16) {
-                MuseAvatarFace(model: model)
-                    .overlay {
-                        if model.callIsInline && (model.isVoiceCallOpen || model.voiceCall.phase.isActive) {
-                            MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
-                        }
+        HStack(alignment: .top, spacing: 16) {
+            MuseAvatarFace(model: model)
+                .overlay {
+                    if model.callIsInline && (model.isVoiceCallOpen || model.voiceCall.phase.isActive) {
+                        MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
                     }
-                    .frame(width: side, height: side)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+                .frame(width: side, height: side)
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 0) {
                     MuseAdaptiveName(
                         name: model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse",
@@ -4012,9 +4012,11 @@ private struct MuseAvatarTopBand: View {
                     MuseCompactChatTools(model: model)
                     MuseSettingsButton(model: model, showsTitle: false)
                 }
+                // The card sits under the name row, beside the avatar, as wide as the column.
+                MuseScreenItems(model: model, usesCompactCard: true, fillsCompactCard: true)
+                    .frame(maxWidth: .infinity, minHeight: 84, maxHeight: side, alignment: .topLeading)
             }
-            MuseScreenItems(model: model, usesCompactCard: true, fillsCompactCard: true)
-                .frame(maxWidth: .infinity, minHeight: 84, maxHeight: 120, alignment: .topLeading)
+            .frame(maxWidth: .infinity, alignment: .top)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
