@@ -3743,34 +3743,6 @@ private struct MuseAdaptiveName: View {
 }
 
 /// Portrait iPad keeps identity and controls centered in their own middle column between avatar and cards.
-private struct MusePortraitIdentityControls: View {
-    @ObservedObject var model: MuseAppModel
-
-    var body: some View {
-        VStack(alignment: .center, spacing: 3) {
-            MuseAdaptiveName(
-                name: model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse",
-                pointSize: 22,
-                minimumScale: 0.5,
-                centered: true
-            )
-            .frame(maxWidth: .infinity)
-            HStack(spacing: 0) {
-                Circle()
-                    .fill(model.runtimeState == .registered ? MuseTheme.mint : Color.orange)
-                    .frame(width: 18, height: 18)
-                    .frame(width: 40, height: 44)
-                    .accessibilityLabel(model.chatStatus)
-                MuseCompactChatTools(model: model)
-            }
-            MuseSettingsButton(model: model, fillsWidth: true)
-                .frame(width: 160)
-        }
-        .frame(width: 176, alignment: .center)
-        .frame(minHeight: 133, alignment: .center)
-    }
-}
-
 /// Compact actions shared by every main-screen layout. Files belong to the composer's + menu.
 private struct MuseCompactChatTools: View {
     @ObservedObject var model: MuseAppModel
@@ -3984,20 +3956,19 @@ private struct MuseAvatarSidePanel: View {
                         MuseSettingsButton(model: model, showsTitle: false, prominentCircle: true)
                     }
                     .frame(height: side, alignment: .center)
-                    VStack(alignment: .leading, spacing: 12) {
-                        // A call shows in the avatar's square, over the avatar, which keeps running underneath.
-                        MuseAvatarFace(model: model)
-                            .overlay {
-                                if model.callIsInline && (model.isVoiceCallOpen || model.voiceCall.phase.isActive) {
-                                    MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
-                                }
+                    // A call shows in the avatar's square, over the avatar, which keeps running underneath.
+                    MuseAvatarFace(model: model)
+                        .overlay {
+                            if model.callIsInline && (model.isVoiceCallOpen || model.voiceCall.phase.isActive) {
+                                MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
                             }
-                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                            .frame(width: side, height: side)
-                        MuseScreenItems(model: model)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .top)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                        .frame(width: side, height: side)
                 }
+                // The card spans the whole left part of the window, under the tools and square.
+                MuseScreenItems(model: model)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -4011,52 +3982,42 @@ private struct MuseAvatarTopBand: View {
     @ObservedObject var model: MuseAppModel
 
     var body: some View {
-        // During a call the square grows to hold the call's buttons over the picture.
+        // During a call the square grows to hold the call's buttons over the picture. The band
+        // keeps one composition in both states: the avatar at the left, the name beside it in
+        // one row with the five plain control icons, and the card under them, full width.
         let side: CGFloat = model.isVoiceCallOpen ? 300 : 133
-        HStack(alignment: .top, spacing: 16) {
-            MuseAvatarFace(model: model)
-                .overlay {
-                    if model.callIsInline && (model.isVoiceCallOpen || model.voiceCall.phase.isActive) {
-                        MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 16) {
+                MuseAvatarFace(model: model)
+                    .overlay {
+                        if model.callIsInline && (model.isVoiceCallOpen || model.voiceCall.phase.isActive) {
+                            MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
+                        }
                     }
-                }
-                .frame(width: side, height: side)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            if model.isVoiceCallOpen {
-                // A call makes the band tall and the square wide: the app's controls keep to a
-                // single icon row, settings among them, and the card drops under that row into
-                // the width the grown square freed, instead of being squeezed beside it.
-                VStack(alignment: .leading, spacing: 8) {
+                    .frame(width: side, height: side)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                HStack(spacing: 0) {
                     MuseAdaptiveName(
                         name: model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse",
                         pointSize: 22,
                         minimumScale: 0.5,
-                        centered: true
+                        centered: false
                     )
-                    .frame(maxWidth: .infinity)
-                    HStack(spacing: 0) {
-                        Circle()
-                            .fill(model.runtimeState == .registered ? MuseTheme.mint : Color.orange)
-                            .frame(width: 18, height: 18)
-                            .frame(width: 40, height: 44)
-                            .accessibilityLabel(model.chatStatus)
-                        MuseCompactChatTools(model: model)
-                        MuseSettingsButton(model: model, showsTitle: false)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    MuseScreenItems(model: model, usesCompactCard: true, fillsCompactCard: true)
-                        .frame(maxWidth: .infinity, minHeight: 133, maxHeight: side, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Circle()
+                        .fill(model.runtimeState == .registered ? MuseTheme.mint : Color.orange)
+                        .frame(width: 18, height: 18)
+                        .frame(width: 40, height: 44)
+                        .accessibilityLabel(model.chatStatus)
+                    MuseCompactChatTools(model: model)
+                    MuseSettingsButton(model: model, showsTitle: false)
                 }
-                .frame(maxWidth: .infinity, alignment: .top)
-            } else {
-                MusePortraitIdentityControls(model: model)
-                MuseScreenItems(model: model, usesCompactCard: true, fillsCompactCard: true)
-                    .frame(maxWidth: .infinity, minHeight: 133, maxHeight: side, alignment: .topLeading)
             }
+            MuseScreenItems(model: model, usesCompactCard: true, fillsCompactCard: true)
+                .frame(maxWidth: .infinity, minHeight: 84, maxHeight: 120, alignment: .topLeading)
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(height: side + 32, alignment: .top)
         .background(MuseTheme.bar)
         .overlay(alignment: .bottom) { Divider() }
     }
