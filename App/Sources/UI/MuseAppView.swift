@@ -3208,6 +3208,7 @@ private struct MuseChatView: View {
 
     @ObservedObject var model: MuseAppModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
     @State private var mediaPicker: MediaPicker?
     @State private var importsDocument = false
@@ -3269,6 +3270,12 @@ private struct MuseChatView: View {
                 .onChange(of: proxy.size) { updateInlineCall(for: $0) }
                 .onChange(of: horizontalSizeClass) { _ in updateInlineCall(for: proxy.size) }
         })
+        // Leaving the active state with the composer focused suspends the app mid-keyboard:
+        // on return iOS keeps the avoidance inset without the keyboard, an empty band. Letting
+        // go of the focus on the way out dismisses the keyboard before suspension instead.
+        .onChange(of: scenePhase) { phase in
+            if phase != .active { isComposerFocused = false }
+        }
     }
 
     private func updateInlineCall(for size: CGSize) {
