@@ -3200,6 +3200,20 @@ private struct MuseComposerField: View {
     }
 }
 
+/// Collapses a keyboard avoidance inset frozen in place by a resume from suspension:
+/// ignoring and re-respecting the keyboard safe area makes SwiftUI re-read the real
+/// (absent) keyboard frame and drop the hole.
+private struct MuseFlushKeyboardInset: ViewModifier {
+    let active: Bool
+    func body(content: Content) -> some View {
+        if active {
+            content.ignoresSafeArea(.keyboard)
+        } else {
+            content
+        }
+    }
+}
+
 private struct MuseChatView: View {
     private enum MediaPicker: String, Identifiable {
         case camera, library
@@ -3211,6 +3225,7 @@ private struct MuseChatView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var draft = ""
     @State private var composerWasFocused = false
+    @State private var flushKeyboardInset = false
     @State private var mediaPicker: MediaPicker?
     @State private var importsDocument = false
     @FocusState private var isComposerFocused: Bool
@@ -3280,12 +3295,19 @@ private struct MuseChatView: View {
                 if composerWasFocused {
                     composerWasFocused = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { isComposerFocused = true }
+                } else {
+                    // iOS can restore a suspended scene with the keyboard's avoidance inset
+                    // frozen in place while the keyboard window itself is gone: a hole the
+                    // height of a keyboard. Ignoring and re-respecting the inset collapses it.
+                    flushKeyboardInset = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { flushKeyboardInset = false }
                 }
             } else {
                 composerWasFocused = composerWasFocused || isComposerFocused
                 isComposerFocused = false
             }
         }
+        .modifier(MuseFlushKeyboardInset(active: flushKeyboardInset))
     }
 
     private func updateInlineCall(for size: CGSize) {
