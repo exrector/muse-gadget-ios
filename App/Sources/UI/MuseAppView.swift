@@ -4894,6 +4894,8 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
     private let contentController = MuseVideoPiPContentController()
     private var controller: AVPictureInPictureController?
     private var enabled = false
+    private var pictureInPictureStartInProgress = false
+    private var lastContentSourceRecoveryTime: TimeInterval = -.infinity
     private var startObserver: NSObjectProtocol?
 
     init(renderer: MuseVideoRenderer) {
@@ -4940,11 +4942,37 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
         if !enabled {
             stop()
             renderer.pipCoordinator = nil
+            return
         }
+        recoverContentSourceIfNeeded()
+    }
+
+    private func recoverContentSourceIfNeeded() {
+        // On iOS 15 a SwiftUI sheet rebuild can leave the video-call source visibly attached
+        // while AVKit keeps its visibility status at prohibited. Reassigning an equivalent
+        // content source makes AVKit evaluate that status again. Never do this during PiP's
+        // lifecycle: replacing its source there tears down a healthy floating window.
+        guard let controller,
+              !controller.isPictureInPictureActive,
+              !pictureInPictureStartInProgress,
+              !controller.isPictureInPicturePossible,
+              sourceView.window != nil else { return }
+
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastContentSourceRecoveryTime >= 3 else { return }
+        lastContentSourceRecoveryTime = now
+
+        contentController.sourceView = sourceView
+        controller.contentSource = AVPictureInPictureController.ContentSource(
+            activeVideoCallSourceView: sourceView,
+            contentViewController: contentController
+        )
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
     }
 
     func stop() {
         enabled = false
+        pictureInPictureStartInProgress = false
         if controller?.isPictureInPictureActive == true { controller?.stopPictureInPicture() }
         renderer.pictureInPictureActive = false
         sourceView.renderer = renderer
@@ -4953,12 +4981,20 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
     func pictureInPictureControllerWillStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
+        pictureInPictureStartInProgress = true
         renderer.pictureInPictureActive = true
+    }
+
+    func pictureInPictureControllerDidStartPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        pictureInPictureStartInProgress = false
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
+        pictureInPictureStartInProgress = false
         renderer.pictureInPictureActive = false
         sourceView.renderer = renderer
     }
@@ -4974,6 +5010,7 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
         _ pictureInPictureController: AVPictureInPictureController,
         failedToStartPictureInPictureWithError error: Error
     ) {
+        pictureInPictureStartInProgress = false
         renderer.pictureInPictureActive = false
         sourceView.renderer = renderer
     }
