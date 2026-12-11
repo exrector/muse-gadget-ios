@@ -3935,17 +3935,22 @@ private struct MuseAvatarSidePanel: View {
     @ObservedObject var model: MuseAppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // A call shows in the avatar's square, over the avatar, which keeps running underneath.
-            MuseAvatarFace(model: model)
-                .overlay {
-                    if model.callIsInline && (model.isVoiceCallOpen || model.voiceCall.phase.isActive) {
-                        MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
+        GeometryReader { proxy in
+            let callSide = proxy.size.width - 32
+            VStack(alignment: .leading, spacing: 12) {
+                // A call shows in the avatar's square, over the avatar, which keeps running underneath.
+                MuseAvatarFace(model: model)
+                    .overlay {
+                        if model.callIsInline && (model.isVoiceCallOpen || model.voiceCall.phase.isActive) {
+                            MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
+                        }
                     }
-                }
-                .aspectRatio(1, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .frame(maxWidth: .infinity)
+                    .aspectRatio(1, contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    // A live call keeps its square at the panel's width: a docked keyboard may
+                    // cover the name and tools beneath it, but must not shrink the call to a
+                    // stamp on a half-covered screen.
+                    .frame(maxWidth: .infinity, minHeight: model.voiceCall.phase.isActive ? callSide : nil)
             MuseAdaptiveName(
                 name: model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse",
                 pointSize: 24,
@@ -3966,10 +3971,11 @@ private struct MuseAvatarSidePanel: View {
             }
             .frame(maxWidth: .infinity, alignment: .center)
             MuseScreenItems(model: model)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(MuseTheme.bar)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(MuseTheme.bar)
     }
 }
 
