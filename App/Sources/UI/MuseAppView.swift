@@ -3985,7 +3985,7 @@ private struct MuseAvatarTopBand: View {
         // During a call the square grows to hold the call's buttons over the picture. The band
         // keeps one composition in both states: the avatar at the left, the name beside it in
         // one row with the five plain control icons, and the card under them, full width.
-        let side: CGFloat = model.isVoiceCallOpen ? 300 : 133
+        let side: CGFloat = model.isVoiceCallOpen ? 300 : 168
         HStack(alignment: .top, spacing: 16) {
             MuseAvatarFace(model: model)
                 .overlay {
@@ -4012,10 +4012,12 @@ private struct MuseAvatarTopBand: View {
                     MuseCompactChatTools(model: model)
                     MuseSettingsButton(model: model, showsTitle: false)
                 }
-                // The card sits under the name row, beside the avatar, as wide as the column.
+                // The card fills whatever the column has left under the name row, so the two
+                // halves of the band end at the same line and no gap stays under the avatar.
                 MuseScreenItems(model: model, usesCompactCard: true, fillsCompactCard: true)
-                    .frame(maxWidth: .infinity, minHeight: 84, maxHeight: side, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
+            .frame(height: side, alignment: .top)
             .frame(maxWidth: .infinity, alignment: .top)
         }
         .padding(16)
