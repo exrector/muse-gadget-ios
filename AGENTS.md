@@ -1,0 +1,76 @@
+# AGENTS.md
+
+# **КРИТИЧЕСКИ ВАЖНО: РЕАЛЬНЫЕ USB-УСТРОЙСТВА И ТЕСТОВЫЕ ВЕТКИ**
+
+## **НИКОГДА НЕ ОБЪЯВЛЯТЬ IPHONE ИЛИ IPAD НЕДОСТУПНЫМ ТОЛЬКО ПО `devicectl`, `xcdevice` ИЛИ `ios-remote`**
+
+Старые устройства и старые версии iOS могут быть полностью доступны через USB, но отображаться
+в CoreDevice неполно: без имени, UDID или состояния `available`. В частности, iPhone 6s с iOS 15
+в этом проекте штатно устанавливается и тестируется через `libimobiledevice`.
+
+Перед любым выводом о недоступности подключённого устройства обязательно выполнить:
+
+```sh
+idevice_id -l
+cfgutil list
+ideviceinfo -u <UDID> -k ProductVersion
+ideviceinfo -u <UDID> -k DeviceName
+```
+
+Для установки на USB-устройство использовать существующий production bundle приложения:
+
+```sh
+ideviceinstaller -u <UDID> upgrade /absolute/path/to/MuseGadgetLegacy.app
+```
+
+`upgrade` заменяет установленную сборку с тем же bundle identifier и сохраняет её данные.
+
+## **ТЕСТОВАЯ GIT-ВЕТКА НЕ ОЗНАЧАЕТ ВТОРОЙ ЭКЗЕМПЛЯР ПРИЛОЖЕНИЯ**
+
+- Изменения разрабатывать в отдельной Git-ветке от зафиксированного рабочего состояния.
+- `main` при этом не менять и не передвигать.
+- На реальном устройстве обновлять обычный `com.exrector.MuseGadgetLegacy`.
+- Не собирать и не устанавливать `DeviceTest` / `com.exrector.MuseGadgetLegacy.DeviceTest`, если
+  пользователь прямо не попросил отдельный параллельный экземпляр приложения.
+- Не удалять production-приложение перед установкой: использовать `upgrade`, чтобы сохранить данные.
+- Не вовлекать другие устройства в регресс-тест без явной необходимости или просьбы пользователя.
+
+Если нужны снимки экрана, запуск, Home или касания на iOS 16 и старше, помнить: `ios-remote` их не
+поддерживает. Использовать USB-инструменты `libimobiledevice` и уже настроенный WDA/pymobiledevice3;
+не требовать от пользователя переподключения или нового pairing, пока `idevice_id` и `cfgutil`
+видят устройство.
+
+## Project location
+
+This is the canonical checkout. Keep the project in `/Users/exrector/Documents/PROJECTS/muse-gadget-ios`; never move active development into a Codex session, history or archive directory.
+
+## Before changing protocol code
+
+1. Read `README.md`, `SECURITY.md` and `Docs/PROTOCOL-STATUS.md`.
+2. Compare behavior with the pinned official SDK in `Vendor/muse-gadget-sdk`.
+3. Never copy credentials or profiles from `/Users/exrector/Documents/PROJECTS/museSDK`.
+
+## Non-negotiable rules
+
+- Never commit SDK tokens, device tokens, Apple signing credentials or user conversations.
+- Do not claim pairing, VM registration, command delivery, chat or voice works without live end-to-end evidence.
+- BLE is a temporary pairing transport. Daily runtime must not depend on proximity to the phone that runs Muse.
+- iOS commands are an explicit allowlist. Do not emulate Linux `system.run`, arbitrary `file.read` or `file.write`.
+- A remote command never gains reach on its own: each new Shortcut name and each new local host and port needs a tap on the device, and `lan.request` stays limited to private IPv4 and `.local` hosts.
+- Protected iOS capabilities require user-granted permissions and must fail closed.
+- Preserve Apache 2.0 headers and notices when adapting upstream code.
+
+## Verification
+
+```sh
+./Tools/run-protocol-smoke.sh
+
+xcodebuild \
+  -project MuseGadgetLegacy.xcodeproj \
+  -scheme MuseGadgetLegacy \
+  -sdk iphonesimulator \
+  -destination 'generic/platform=iOS Simulator' \
+  -derivedDataPath /tmp/muse-gadget-ios-derived \
+  CODE_SIGNING_ALLOWED=NO \
+  build-for-testing
+```
