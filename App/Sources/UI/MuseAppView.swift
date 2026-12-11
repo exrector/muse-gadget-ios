@@ -4971,6 +4971,7 @@ private final class MuseVideoPiPCoordinator: NSObject,
 
     func update(enabled: Bool, videoSize: CGSize?, subject: CGRect?) {
         self.enabled = enabled
+        controller?.canStartPictureInPictureAutomaticallyFromInline = enabled
         sourceView.videoSize = videoSize
         sourceView.subject = subject
         contentController.videoView.videoSize = videoSize
@@ -4983,7 +4984,6 @@ private final class MuseVideoPiPCoordinator: NSObject,
         }
         if !enabled {
             stop()
-            renderer.pipCoordinator = nil
             return
         }
     }
@@ -4991,6 +4991,7 @@ private final class MuseVideoPiPCoordinator: NSObject,
     func stop() {
         enabled = false
         pictureInPictureStartInProgress = false
+        controller?.canStartPictureInPictureAutomaticallyFromInline = false
         if controller?.isPictureInPictureActive == true { controller?.stopPictureInPicture() }
         renderer.pictureInPictureActive = false
         sourceView.renderer = renderer
