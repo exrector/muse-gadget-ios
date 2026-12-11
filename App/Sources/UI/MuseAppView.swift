@@ -3936,7 +3936,10 @@ private struct MuseAvatarSidePanel: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let callSide = proxy.size.width - 32
+            // One size for the avatar and the call: the largest square that stays wholly above
+            // an open docked keyboard. The panel's height here is already the keyboard-avoided
+            // one; the name and tools beneath may slip under the keyboard, the picture may not.
+            let side = max(100, min(proxy.size.width, proxy.size.height) - 32)
             VStack(alignment: .leading, spacing: 12) {
                 // A call shows in the avatar's square, over the avatar, which keeps running underneath.
                 MuseAvatarFace(model: model)
@@ -3945,12 +3948,9 @@ private struct MuseAvatarSidePanel: View {
                             MuseVoiceCallView(model: model, call: model.voiceCall, inline: true, inSquare: true)
                         }
                     }
-                    .aspectRatio(1, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                    // A live call keeps its square at the panel's width: a docked keyboard may
-                    // cover the name and tools beneath it, but must not shrink the call to a
-                    // stamp on a half-covered screen.
-                    .frame(maxWidth: .infinity, minHeight: model.voiceCall.phase.isActive ? callSide : nil)
+                    .frame(width: side, height: side)
+                    .frame(maxWidth: .infinity)
             MuseAdaptiveName(
                 name: model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse",
                 pointSize: 24,
@@ -4534,6 +4534,35 @@ private struct MuseVoiceCallView: View {
                             .frame(maxHeight: .infinity)
                     }
                     .foregroundColor(.white)
+                } else if inSquare {
+                    // In the iPad's square a docked keyboard covers the bottom: the call's
+                    // buttons stand in a column on the left, clear of it, while the status
+                    // keeps its place under the picture.
+                    ZStack {
+                        VStack(spacing: 8) {
+                            Spacer(minLength: 0)
+                            statusText
+                        }
+                        .foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 10)
+                        .frame(maxWidth: .infinity)
+                        .background(
+                            VStack(spacing: 0) {
+                                Spacer(minLength: 0)
+                                LinearGradient(colors: [.clear, Color.black.opacity(0.6)], startPoint: .top, endPoint: .bottom)
+                                    .frame(height: min(geometry.size.height, 220))
+                            }
+                        )
+                        HStack(spacing: 0) {
+                            VStack(spacing: 12) { controlButtons }
+                                .padding(.leading, 12)
+                                .frame(maxHeight: .infinity)
+                            Spacer(minLength: 0)
+                        }
+                        .foregroundColor(.white)
+                    }
                 } else {
                     VStack(spacing: 8) {
                         Spacer(minLength: 0)
