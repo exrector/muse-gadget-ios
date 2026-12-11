@@ -105,6 +105,29 @@ final class MuseAPIClient {
         }.resume()
     }
 
+    /// The Muse web app's wake route, as third-party clients call it while a VM sleeps.
+    /// They authenticate it with web-session cookies; whether the hatch backend also accepts
+    /// a paired device's access token is exactly what the one-shot probe measures. Additive
+    /// diagnostics: never part of the connection algorithm.
+    func wakeVM(credentials: DeviceCredentials, vmID: String, completion: @escaping (Int, String) -> Void) {
+        guard let url = URL(string: "https://muse.ai/api/hatch/vm/wake") else {
+            completion(-1, ""); return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("Bearer \(credentials.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("1.0.0", forHTTPHeaderField: "X-API-Version")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(MuseAppVersion.userAgent, forHTTPHeaderField: "User-Agent")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["vm_id": vmID, "retry_count": 0])
+        session.dataTask(with: request) { data, response, _ in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            let body = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            completion(status, String(body.prefix(200)))
+        }.resume()
+    }
+
     /// Rotates the token pair with the refresh token only; the SDK never presents the access token
     /// here because the server can answer 200 with replacements that every endpoint then rejects.
     func refreshTokens(
@@ -387,6 +410,9 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private var registeredAt: Date?
     private var lastRefreshAttempt: Date?
     private var tokenRejected = false
+    /// One wake probe per process life: the hatch wake route's acceptance of a device
+    /// token is unknown, so the first SUSPENDED lookup measures it exactly once.
+    private var wakeProbeDone = false
     #if DEBUG
     private var didRunV2RouteProbe = false
     private var didRunV2VoiceTTSProbe = false
@@ -945,6 +971,12 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                         return
                     }
                     self.log("VMs listed: \(vms.map { self.describe($0, preferred: credentials.preferredVMID) }.joined(separator: ", ")); chose \(vm.identifier.isEmpty ? vm.name : vm.identifier); fields: \(vms.first?.wire.keys.sorted().joined(separator: ",") ?? "-")")
+                    if vm.wire["vm_state"] as? String == "SUSPENDED", !self.wakeProbeDone {
+                        self.wakeProbeDone = true
+                        self.api.wakeVM(credentials: credentials, vmID: vm.identifier) { status, body in
+                            self.queue.async { self.log("VM wake probe: http=\(status) body=\(body)") }
+                        }
+                    }
                     self.connect(vm: vm, credentials: credentials, generation: generation)
                 case .failure(MuseAPIError.unauthorized):
                     self.handleRejectedAccessToken(generation: generation)
