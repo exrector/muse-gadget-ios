@@ -341,6 +341,75 @@ final class MuseConnectivityLog {
     }
 }
 
+struct MuseInvocation: Equatable {
+    let id: String
+    let sessionEpoch: Int
+    let ownerGeneration: Int
+    let timeoutMS: Int?
+}
+
+enum MuseInvocationAdmission: Equatable {
+    case accepted(MuseInvocation)
+    case duplicate
+    case busy
+}
+
+/// Tracks command ownership independently of the socket. A disconnected command cannot be
+/// stopped safely once a native iOS API is running, so its slot remains occupied until its real
+/// callback arrives, while its result is cancelled with the Link session that admitted it.
+final class MuseInvocationBook {
+    private let maxConcurrent: Int
+    private(set) var sessionEpoch = 0
+    private var active: [MuseInvocationKey: MuseInvocation] = [:]
+
+    private struct MuseInvocationKey: Hashable {
+        let id: String
+        let sessionEpoch: Int
+    }
+
+    init(maxConcurrent: Int) {
+        self.maxConcurrent = max(1, maxConcurrent)
+    }
+
+    var activeCount: Int { active.count }
+
+    static func timeoutMS(_ raw: Any?) -> Int? {
+        guard let number = raw as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let value = number.int64Value
+        guard value > 0, value <= 600_000 else { return nil }
+        return Int(value)
+    }
+
+    func begin(id: String, ownerGeneration: Int, timeoutMS: Int?) -> MuseInvocationAdmission {
+        let key = MuseInvocationKey(id: id, sessionEpoch: sessionEpoch)
+        guard active[key] == nil else { return .duplicate }
+        guard active.count < maxConcurrent else { return .busy }
+        let invocation = MuseInvocation(
+            id: id,
+            sessionEpoch: sessionEpoch,
+            ownerGeneration: ownerGeneration,
+            timeoutMS: timeoutMS
+        )
+        active[key] = invocation
+        return .accepted(invocation)
+    }
+
+    func advanceSession() {
+        sessionEpoch &+= 1
+    }
+
+    /// Removes the exact admitted operation. True means its owner and Link session are still live
+    /// and may receive a result; false is cancellation of result delivery, not a claim that an
+    /// already-running side effect was rolled back.
+    func complete(_ invocation: MuseInvocation, currentOwnerGeneration: Int) -> Bool {
+        let key = MuseInvocationKey(id: invocation.id, sessionEpoch: invocation.sessionEpoch)
+        guard active.removeValue(forKey: key) == invocation else { return false }
+        return invocation.ownerGeneration == currentOwnerGeneration
+            && invocation.sessionEpoch == sessionEpoch
+    }
+}
+
 final class MuseRuntime: NSObject, MuseGadgetTransport {
     let connectivity = MuseConnectivityLog()
     private let pathMonitor = NWPathMonitor()
@@ -373,8 +442,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private var reconnect: DispatchWorkItem?
     private var ping: DispatchWorkItem?
     private var generation = 0
-    private var activeInvokes: Set<String> = []
-    private let maxConcurrentInvokes = 4
+    private let invokes = MuseInvocationBook(maxConcurrent: 4)
     private var nextStreamID: Int64 = 2
     private var pendingRequests: [Int64: PendingHTTPRequest] = [:]
     private var duplexStreams: [Int64: MuseDuplexHandlers] = [:]
@@ -1567,23 +1635,29 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
         guard message["method"] as? String == "link.invoke",
               let invokeID = message["id"] as? String else { return }
-        guard activeInvokes.insert(invokeID).inserted else {
-            sendInvokeFailure(id: invokeID, error: "duplicate invoke")
+        let timeoutMS = MuseInvocationBook.timeoutMS(message["timeout_ms"])
+        let admission = invokes.begin(
+            id: invokeID,
+            ownerGeneration: generation,
+            timeoutMS: timeoutMS
+        )
+        guard case let .accepted(invocation) = admission else {
+            if case .duplicate = admission {
+                sendInvokeFailure(id: invokeID, error: "duplicate invoke")
+            } else {
+                sendInvokeFailure(id: invokeID, error: "device busy")
+            }
             return
         }
-        guard activeInvokes.count <= maxConcurrentInvokes else {
-            activeInvokes.remove(invokeID)
-            sendInvokeFailure(id: invokeID, error: "device busy")
-            return
-        }
-        let invokeGeneration = generation
         let command = message["command"] as? String ?? ""
         let arguments = message["params"] as? [String: Any] ?? [:]
-        commands.invoke(name: command, arguments: arguments) { [weak self] result in
+        commands.invoke(name: command, arguments: arguments, timeoutMS: timeoutMS) { [weak self] result in
             self?.queue.async {
                 guard let self else { return }
-                self.activeInvokes.remove(invokeID)
-                guard invokeGeneration == self.generation else { return }
+                guard self.invokes.complete(invocation, currentOwnerGeneration: self.generation) else {
+                    self.log("Command \(command): result discarded after session ended")
+                    return
+                }
                 let outcome = result.success ? "ok" : result.value["error"] as? String ?? "failed"
                 self.log("Command \(command): \(outcome)")
                 DispatchQueue.main.async { self.onCommandFinished?(command, result.success) }
@@ -2040,7 +2114,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         transport = nil
         registerID = ""
         controlDecoder = MuseControlMessageDecoder()
-        activeInvokes.removeAll()
+        invokes.advanceSession()
         outboundMessages.removeAll()
         isSendingMessage = false
         nextStreamID = 2

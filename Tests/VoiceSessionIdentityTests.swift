@@ -151,3 +151,69 @@ final class VoiceReplyIdentityGateTests: XCTestCase {
         XCTAssertEqual(gate.audioVerdict(for: ["type": "response.audio.delta"]), .drop)
     }
 }
+
+final class InvocationLifecycleTests: XCTestCase {
+    func testDisconnectedInvocationKeepsSlotUntilWorkerFinishes() throws {
+        let book = MuseInvocationBook(maxConcurrent: 1)
+        let old = try accepted(book.begin(id: "old", ownerGeneration: 7, timeoutMS: 5_000))
+
+        book.advanceSession()
+        XCTAssertEqual(book.begin(id: "new", ownerGeneration: 7, timeoutMS: nil), .busy)
+        XCTAssertFalse(book.complete(old, currentOwnerGeneration: 7))
+        XCTAssertEqual(book.activeCount, 0)
+        XCTAssertNotNil(try? accepted(book.begin(id: "new", ownerGeneration: 7, timeoutMS: nil)))
+    }
+
+    func testOldSessionCannotCompleteSameIDInNewSession() throws {
+        let book = MuseInvocationBook(maxConcurrent: 2)
+        let old = try accepted(book.begin(id: "same", ownerGeneration: 3, timeoutMS: nil))
+        book.advanceSession()
+        let current = try accepted(book.begin(id: "same", ownerGeneration: 3, timeoutMS: nil))
+
+        XCTAssertFalse(book.complete(old, currentOwnerGeneration: 3))
+        XCTAssertTrue(book.complete(current, currentOwnerGeneration: 3))
+    }
+
+    func testDifferentOwnerCannotReceiveCompletion() throws {
+        let book = MuseInvocationBook(maxConcurrent: 1)
+        let invocation = try accepted(book.begin(id: "owned", ownerGeneration: 4, timeoutMS: nil))
+        XCTAssertFalse(book.complete(invocation, currentOwnerGeneration: 5))
+    }
+
+    func testServerTimeoutValidation() {
+        XCTAssertEqual(MuseInvocationBook.timeoutMS(NSNumber(value: 12_345)), 12_345)
+        XCTAssertNil(MuseInvocationBook.timeoutMS(NSNumber(value: true)))
+        XCTAssertNil(MuseInvocationBook.timeoutMS(NSNumber(value: 0)))
+        XCTAssertNil(MuseInvocationBook.timeoutMS(NSNumber(value: 600_001)))
+        XCTAssertNil(MuseInvocationBook.timeoutMS("5000"))
+    }
+
+    func testRegistryUsesServerTimeout() {
+        let registry = IOSCommandRegistry()
+        registry.register(CommandDefinition(
+            name: "test.wait",
+            summary: "Wait",
+            parameters: [:],
+            timeoutMS: 5_000
+        )) { _, _ in }
+        let finished = expectation(description: "server timeout")
+        registry.invoke(name: "test.wait", arguments: [:], timeoutMS: 20) { result in
+            XCTAssertFalse(result.success)
+            XCTAssertEqual(result.value["error"] as? String, "command_timeout")
+            finished.fulfill()
+        }
+        wait(for: [finished], timeout: 1)
+    }
+
+    private func accepted(
+        _ admission: MuseInvocationAdmission,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws -> MuseInvocation {
+        guard case let .accepted(invocation) = admission else {
+            XCTFail("Expected accepted invocation, got \(admission)", file: file, line: line)
+            throw NSError(domain: "InvocationLifecycleTests", code: 1)
+        }
+        return invocation
+    }
+}

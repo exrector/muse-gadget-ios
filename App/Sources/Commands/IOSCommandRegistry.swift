@@ -203,7 +203,12 @@ final class IOSCommandRegistry {
         handlers[definition.name] = handler
     }
 
-    func invoke(name: String, arguments: [String: Any], completion: @escaping (CommandResult) -> Void) {
+    func invoke(
+        name: String,
+        arguments: [String: Any],
+        timeoutMS requestedTimeoutMS: Int? = nil,
+        completion: @escaping (CommandResult) -> Void
+    ) {
         guard let handler = handlers[name], let definition = definitions[name] else {
             completion(CommandResult(success: false, value: ["error": "unsupported_command"]))
             return
@@ -222,8 +227,9 @@ final class IOSCommandRegistry {
         timeout = DispatchWorkItem {
             finish(CommandResult(success: false, value: ["error": "command_timeout"]))
         }
+        let timeoutMS = requestedTimeoutMS.map { min(max($0, 1), 600_000) } ?? definition.timeoutMS
         DispatchQueue.global(qos: .utility).asyncAfter(
-            deadline: .now() + .milliseconds(definition.timeoutMS),
+            deadline: .now() + .milliseconds(timeoutMS),
             execute: timeout!
         )
         handler(arguments, finish)
