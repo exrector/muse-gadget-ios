@@ -217,3 +217,31 @@ final class InvocationLifecycleTests: XCTestCase {
         return invocation
     }
 }
+
+final class ChatOwnershipTests: XCTestCase {
+    func testQueuedRecordIsInvalidAfterChatSwitch() {
+        let fence = MuseChatDeliveryFence()
+        let oldChat = fence.capture()
+        XCTAssertTrue(fence.isCurrent(oldChat))
+
+        fence.advance()
+
+        XCTAssertFalse(fence.isCurrent(oldChat))
+        XCTAssertTrue(fence.isCurrent(fence.capture()))
+    }
+
+    func testUncreatedSideChatNeverFallsBackToMain() {
+        XCTAssertEqual(
+            MuseChatCallRoute.resolve(activeSessionID: "side-chat", existsInMuse: false),
+            .unavailable
+        )
+        XCTAssertEqual(
+            MuseChatCallRoute.resolve(activeSessionID: "side-chat", existsInMuse: true),
+            .thread("side-chat")
+        )
+        XCTAssertEqual(
+            MuseChatCallRoute.resolve(activeSessionID: nil, existsInMuse: true),
+            .main
+        )
+    }
+}

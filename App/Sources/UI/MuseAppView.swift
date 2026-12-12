@@ -67,6 +67,17 @@ struct MuseChatSession: Codable, Equatable, Identifiable {
     }
 }
 
+enum MuseChatCallRoute: Equatable {
+    case main
+    case thread(String)
+    case unavailable
+
+    static func resolve(activeSessionID: String?, existsInMuse: Bool) -> MuseChatCallRoute {
+        guard let activeSessionID else { return .main }
+        return existsInMuse ? .thread(activeSessionID) : .unavailable
+    }
+}
+
 enum MuseChatSessionReference {
     static func id(from raw: String) -> String? {
         let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2095,7 +2106,7 @@ final class MuseAppModel: ObservableObject {
         callAutoDismissWork = nil
         isVoiceCallOpen = true
         UIApplication.shared.isIdleTimerDisabled = true
-        startCallInOpenChat()
+        _ = startCallInOpenChat()
     }
 
     /// Starts a call for the remote `call.start` command using exactly the same
@@ -2106,18 +2117,36 @@ final class MuseAppModel: ObservableObject {
         callAutoDismissWork = nil
         isVoiceCallOpen = true
         UIApplication.shared.isIdleTimerDisabled = true
-        startCallInOpenChat()
-        return true
+        return startCallInOpenChat()
     }
 
-    /// A chat Muse has not created yet cannot take a call, so until then it goes to the main one.
-    func startCallInOpenChat() {
-        let thread = openChatExistsInMuse ? activeChatSessionID : nil
+    /// A side chat Muse has not created yet has no server thread to call. Never silently move that
+    /// call to MAIN: the owner must create the selected thread with its first message.
+    @discardableResult
+    func startCallInOpenChat() -> Bool {
+        let route = MuseChatCallRoute.resolve(
+            activeSessionID: activeChatSessionID,
+            existsInMuse: openChatExistsInMuse
+        )
+        guard route != .unavailable else {
+            alertMessage = PalL10n.text("Сначала отправьте сообщение в выбранный чат, затем начните звонок.")
+            isVoiceCallOpen = false
+            UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
+            environment.diagnostics.record("call", detail: "rejected:side_chat_not_created")
+            return false
+        }
+        let thread: String?
+        switch route {
+        case .main: thread = nil
+        case .thread(let id): thread = id
+        case .unavailable: return false
+        }
         // Reassert the shared state immediately before transport startup. This also covers a
         // remote call request arriving in the same run-loop turn as a Settings change.
         voiceCall.isMuted = MuseCallMicrophonePolicy.isMuted(microphoneEnabled: heyMuseEnabled)
         environment.diagnostics.record("call", detail: thread == nil ? "thread=main" : "thread=side")
         voiceCall.start(threadID: thread)
+        return true
     }
 
     static let callSpeakingAnimation = "call_speaking"

@@ -410,6 +410,32 @@ final class MuseInvocationBook {
     }
 }
 
+/// A record decoded from `/chat/subscribe` may already be queued for the main thread when the
+/// owner switches chats. Advancing this fence makes that queued record harmless without relying
+/// on every server event carrying a usable `session_id`.
+final class MuseChatDeliveryFence {
+    private let lock = NSLock()
+    private var generation = 0
+
+    func advance() {
+        lock.lock()
+        generation &+= 1
+        lock.unlock()
+    }
+
+    func capture() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
+    func isCurrent(_ candidate: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation == candidate
+    }
+}
+
 final class MuseRuntime: NSObject, MuseGadgetTransport {
     let connectivity = MuseConnectivityLog()
     private let pathMonitor = NWPathMonitor()
@@ -449,6 +475,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private var chatSubscriptionID: Int64?
     private var chatSessionID: String?
     private var chatDecoder = MuseNDJSONDecoder()
+    private let chatDeliveryFence = MuseChatDeliveryFence()
     private var outboundMessages: [MuseOutboundMessage] = []
     private var isSendingMessage = false
     private var reconnectFailures = 0
@@ -736,6 +763,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     func setChatSession(_ sessionID: String?) {
         let clean = sessionID?.trimmingCharacters(in: .whitespacesAndNewlines)
         openChatSessionID = clean?.isEmpty == false ? clean : nil
+        chatDeliveryFence.advance()
         queue.async {
             guard self.chatSessionID != clean else { return }
             self.chatSessionID = clean
@@ -1549,11 +1577,15 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
 
     private func handleChatData(_ data: Data, end: Bool, streamID: Int64) {
         do {
+            let deliveryGeneration = chatDeliveryFence.capture()
             for record in try chatDecoder.feed(data, end: end) where record["type"] as? String == "event" {
                 #if DEBUG
                 captureV2VoiceProbeRecord(record)
                 #endif
-                DispatchQueue.main.async { self.onChatRecord?(record) }
+                DispatchQueue.main.async {
+                    guard self.chatDeliveryFence.isCurrent(deliveryGeneration) else { return }
+                    self.onChatRecord?(record)
+                }
             }
         } catch {
             // An oversized chat event must not take the control stream down with it.
@@ -1569,6 +1601,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         connectivity.note("chat_closed")
         chatSubscriptionID = nil
         chatDecoder = MuseNDJSONDecoder()
+        chatDeliveryFence.advance()
         if reconnect { scheduleChatSubscriptionReconnect() }
     }
 
