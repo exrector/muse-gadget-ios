@@ -96,3 +96,58 @@ final class EndCallAcknowledgementTests: XCTestCase {
         XCTAssertFalse(MuseEndCallAcknowledgement.isAcknowledged(status: 200, body: body))
     }
 }
+
+final class VoiceReplyIdentityGateTests: XCTestCase {
+    private func audio(_ responseID: String) -> [String: Any] {
+        ["type": "continuous_audio_video.delta", "response_id": responseID]
+    }
+
+    func testKnownProviderBecomesStaleAfterInterruption() {
+        let gate = MuseVoiceReplyIdentityGate()
+        XCTAssertEqual(gate.audioVerdict(for: audio("response-old")), .play)
+
+        gate.observe(["type": "input_audio_buffer.speech_started", "item_id": "item-new"])
+
+        XCTAssertEqual(gate.audioVerdict(for: audio("response-old")), .drop)
+    }
+
+    func testNewProviderWaitsUntilMatchingTurnConfirmsLineage() {
+        let gate = MuseVoiceReplyIdentityGate()
+        gate.observe(["type": "input_audio_buffer.speech_started", "item_id": "item-new"])
+
+        XCTAssertEqual(gate.audioVerdict(for: audio("response-new")), .hold)
+        XCTAssertTrue(gate.holding)
+
+        gate.observe([
+            "type": "hatch.voice.turn_started",
+            "item_id": "item-new",
+            "submission_message_id": "submission-new"
+        ])
+
+        XCTAssertTrue(gate.confirmed)
+        XCTAssertFalse(gate.holding)
+        XCTAssertEqual(gate.audioVerdict(for: audio("response-new")), .play)
+    }
+
+    func testMismatchedTurnDropsWaitingAndFutureProviderAudio() {
+        let gate = MuseVoiceReplyIdentityGate()
+        gate.observe(["type": "input_audio_buffer.speech_started", "item_id": "item-new"])
+        XCTAssertEqual(gate.audioVerdict(for: audio("response-waiting")), .hold)
+
+        gate.observe([
+            "type": "hatch.voice.turn_started",
+            "item_id": "foreign-item",
+            "submission_message_id": "foreign-submission"
+        ])
+
+        XCTAssertFalse(gate.confirmed)
+        XCTAssertEqual(gate.audioVerdict(for: audio("response-waiting")), .drop)
+        XCTAssertEqual(gate.audioVerdict(for: audio("response-foreign")), .drop)
+    }
+
+    func testUnidentifiedAudioIsDroppedWhileFenced() {
+        let gate = MuseVoiceReplyIdentityGate()
+        gate.interrupt()
+        XCTAssertEqual(gate.audioVerdict(for: ["type": "response.audio.delta"]), .drop)
+    }
+}

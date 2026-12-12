@@ -89,6 +89,152 @@ enum MuseEndCallAcknowledgement {
     }
 }
 
+enum MuseVoiceReplyVerdict: Equatable {
+    case drop
+    case hold
+    case play
+}
+
+/// Fences provider audio by the same lineage the SDK uses: CAVD `response_id` identifies PCM,
+/// while `item_id` and `submission_message_id` prove that a new turn belongs to this caller.
+final class MuseVoiceReplyIdentityGate {
+    private enum State {
+        case stale
+        case waiting
+        case playing
+        case continuing
+    }
+
+    private static let maxIDs = 128
+    private var states: [String: State] = [:]
+    private var seenItems: Set<String> = []
+    private(set) var fenced = false
+    private(set) var confirmed = false
+    private var blocked = false
+    private var pendingItemID: String?
+    private var turnFresh = false
+    private var flushRequested = false
+
+    var holding: Bool {
+        fenced && pendingItemID != nil && !blocked && !confirmed
+    }
+
+    static func identifier(_ value: Any?) -> String? {
+        guard let value = value as? String,
+              !value.isEmpty,
+              !value.contains("\0"),
+              value.lengthOfBytes(using: .utf8) <= 128 else {
+            return nil
+        }
+        return value
+    }
+
+    func reset() {
+        states.removeAll()
+        seenItems.removeAll()
+        fenced = false
+        confirmed = false
+        blocked = false
+        pendingItemID = nil
+        turnFresh = false
+        flushRequested = false
+    }
+
+    func interrupt(itemID: String? = nil) {
+        fenced = true
+        confirmed = false
+        blocked = false
+        turnFresh = false
+        pendingItemID = itemID
+        for id in states.keys { states[id] = .stale }
+        flushRequested = true
+    }
+
+    func observe(_ event: [String: Any]) {
+        switch event["type"] as? String {
+        case "input_audio_buffer.speech_started":
+            let itemID = Self.identifier(event["item_id"])
+            if let itemID {
+                guard !seenItems.contains(itemID), seenItems.count < Self.maxIDs else { return }
+                seenItems.insert(itemID)
+            }
+            interrupt(itemID: itemID)
+        case "hatch.voice.turn_started":
+            guard let pendingItemID,
+                  let itemID = Self.identifier(event["item_id"]),
+                  Self.identifier(event["submission_message_id"]) != nil else {
+                return
+            }
+            guard itemID == pendingItemID else {
+                replace([.waiting, .continuing], with: .stale)
+                blocked = true
+                confirmed = false
+                flushRequested = true
+                return
+            }
+            let hadReply = states.values.contains { $0 == .waiting || $0 == .playing || $0 == .continuing }
+            replace([.waiting, .continuing], with: .playing)
+            confirmed = true
+            blocked = false
+            turnFresh = !hadReply
+        case "hatch.voice.input_suppressed":
+            if let pendingItemID,
+               Self.identifier(event["item_id"]) == pendingItemID {
+                interrupt()
+            }
+        default:
+            break
+        }
+    }
+
+    func audioVerdict(for event: [String: Any]) -> MuseVoiceReplyVerdict {
+        guard event["type"] as? String == "continuous_audio_video.delta",
+              let responseID = Self.identifier(event["response_id"]) else {
+            return fenced ? .drop : .play
+        }
+        if let state = states[responseID] { return verdict(for: state) }
+        guard states.count < Self.maxIDs else { return .drop }
+
+        let state: State
+        if !fenced {
+            state = .playing
+        } else if pendingItemID == nil || blocked {
+            state = .stale
+        } else if confirmed {
+            if states.values.contains(where: { $0 == .playing || $0 == .continuing }) {
+                flushRequested = true
+            }
+            replace([.playing, .continuing], with: .stale)
+            state = turnFresh ? .playing : .continuing
+            turnFresh = false
+        } else {
+            replace([.waiting], with: .stale)
+            state = .waiting
+        }
+        states[responseID] = state
+        return verdict(for: state)
+    }
+
+    func takeFlushRequest() -> Bool {
+        let result = flushRequested
+        flushRequested = false
+        return result
+    }
+
+    private func verdict(for state: State) -> MuseVoiceReplyVerdict {
+        switch state {
+        case .stale: return .drop
+        case .waiting: return .hold
+        case .playing, .continuing: return .play
+        }
+    }
+
+    private func replace(_ source: Set<State>, with target: State) {
+        let matching = states.compactMap { source.contains($0.value) ? $0.key : nil }
+        for id in matching { states[id] = target }
+    }
+}
+
 enum MuseCallIdleTimeout: Int, CaseIterable, Identifiable {
     case seconds30 = 30
     case seconds45 = 45
@@ -161,6 +307,10 @@ final class MuseVoiceCall: ObservableObject {
     /// and the milliseconds since the call started. Set by the app to its diagnostics log.
     var onTrace: ((String) -> Void)?
     private var firstAudioOfTurn = true
+    private let replyIdentityGate = MuseVoiceReplyIdentityGate()
+    private var heldReplyAudio: [Data] = []
+    private var heldReplyAudioBytes = 0
+    private static let maxHeldReplyAudioBytes = 2 * 1024 * 1024
 
     @Published var isMuted = false {
         didSet {
@@ -470,6 +620,9 @@ final class MuseVoiceCall: ObservableObject {
     /// Stops Muse mid-sentence. The rest of that answer is dropped until the person speaks again.
     func interrupt() {
         guard phase == .speaking else { return }
+        replyIdentityGate.interrupt()
+        heldReplyAudio.removeAll()
+        heldReplyAudioBytes = 0
         withGate {
             gateFenced = true
             gateFenceQuietSince = nil
@@ -497,6 +650,9 @@ final class MuseVoiceCall: ObservableObject {
             gateFirstFrameQueued = false
         }
         lines = MuseNDJSONLines()
+        replyIdentityGate.reset()
+        heldReplyAudio.removeAll()
+        heldReplyAudioBytes = 0
         isVideoCall = Self.usesMedia
         callKitAudioActivated = false
         MuseCallProfiler.shared.start(callID: newCallID, isVideo: isVideoCall, fullDuplex: Self.fullDuplex)
@@ -801,6 +957,8 @@ final class MuseVoiceCall: ObservableObject {
             callKitAudioActivated = false
         }
         ringBuffer.flush()
+        heldReplyAudio.removeAll()
+        heldReplyAudioBytes = 0
         isVoiceAudible = false
         replyAudioOpen = false
         replyHeard = false
@@ -920,6 +1078,21 @@ final class MuseVoiceCall: ObservableObject {
             // dropped by the server without any event this log knew about.
             trace("event=\(String(type.prefix(64)))")
         }
+        let wasHoldingReply = replyIdentityGate.holding
+        replyIdentityGate.observe(event)
+        if replyIdentityGate.takeFlushRequest() { flushPlayback() }
+        if wasHoldingReply && !replyIdentityGate.holding {
+            if replyIdentityGate.confirmed {
+                withGate { gateFenced = false; gateFenceQuietSince = nil }
+                let held = heldReplyAudio
+                heldReplyAudio.removeAll()
+                heldReplyAudioBytes = 0
+                held.forEach(play)
+            } else {
+                heldReplyAudio.removeAll()
+                heldReplyAudioBytes = 0
+            }
+        }
         switch type {
         case "hatch.voice.session":
             guard let identity = MuseVoiceSessionIdentity.validate(
@@ -970,7 +1143,7 @@ final class MuseVoiceCall: ObservableObject {
             }
         case "input_audio_buffer.speech_started":
             isUserSpeaking = true
-            withGate { gateFenced = false; gateFenceQuietSince = nil }
+            withGate { gateFenced = true; gateFenceQuietSince = nil }
             lastActivity = Date()
             if phase != .speaking { phase = .listening }
         case "input_audio_buffer.speech_stopped", "input_audio_buffer.committed":
@@ -986,7 +1159,9 @@ final class MuseVoiceCall: ObservableObject {
         case "hatch.voice.turn_started":
             isMuseReady = true
             missedSentence = false
-            withGate { gateFenced = false; gateFenceQuietSince = nil }
+            if replyIdentityGate.confirmed {
+                withGate { gateFenced = false; gateFenceQuietSince = nil }
+            }
             reply = ""
             lastActivity = Date()
             if phase == .listening { phase = .thinking }
@@ -1007,7 +1182,24 @@ final class MuseVoiceCall: ObservableObject {
                 if phase != .speaking { end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd) }
             }
         default:
-            if let pcm = MuseVoiceEvents.audio(from: event) { play(pcm) }
+            if let pcm = MuseVoiceEvents.audio(from: event) {
+                switch replyIdentityGate.audioVerdict(for: event) {
+                case .drop:
+                    break
+                case .hold:
+                    guard heldReplyAudioBytes + pcm.count <= Self.maxHeldReplyAudioBytes else {
+                        heldReplyAudio.removeAll()
+                        heldReplyAudioBytes = 0
+                        trace("reply_audio=hold_overflow")
+                        return
+                    }
+                    heldReplyAudio.append(pcm)
+                    heldReplyAudioBytes += pcm.count
+                case .play:
+                    if replyIdentityGate.takeFlushRequest() { flushPlayback() }
+                    play(pcm)
+                }
+            }
         }
     }
 
