@@ -1,0 +1,51 @@
+import XCTest
+@testable import MuseGadgetLegacy
+
+final class VoiceSessionIdentityTests: XCTestCase {
+    func testAcceptsMatchingFreshCallAndThread() {
+        let identity = MuseVoiceSessionIdentity.validate(
+            event: ["call_id": "call-1", "session_id": "session-1", "thread_id": "thread-1"],
+            callID: "call-1",
+            requestedThreadID: "thread-1",
+            existingSessionID: nil
+        )
+
+        XCTAssertEqual(identity, MuseVoiceSessionIdentity(sessionID: "session-1", threadID: "thread-1"))
+    }
+
+    func testRejectsMismatchedCallIdentity() {
+        XCTAssertNil(MuseVoiceSessionIdentity.validate(
+            event: ["call_id": "old-call", "session_id": "session-1"],
+            callID: "new-call",
+            requestedThreadID: nil,
+            existingSessionID: nil
+        ))
+    }
+
+    func testRejectsMissingSessionIdentity() {
+        XCTAssertNil(MuseVoiceSessionIdentity.validate(
+            event: ["call_id": "call-1"],
+            callID: "call-1",
+            requestedThreadID: nil,
+            existingSessionID: nil
+        ))
+    }
+
+    func testRejectsMismatchedRequestedThread() {
+        XCTAssertNil(MuseVoiceSessionIdentity.validate(
+            event: ["call_id": "call-1", "session_id": "session-1", "thread_id": "other-thread"],
+            callID: "call-1",
+            requestedThreadID: "requested-thread",
+            existingSessionID: nil
+        ))
+    }
+
+    func testRejectsDuplicateReadinessForEstablishedSession() {
+        XCTAssertNil(MuseVoiceSessionIdentity.validate(
+            event: ["call_id": "call-1", "session_id": "session-1"],
+            callID: "call-1",
+            requestedThreadID: nil,
+            existingSessionID: "session-1"
+        ))
+    }
+}

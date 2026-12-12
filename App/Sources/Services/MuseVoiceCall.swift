@@ -30,6 +30,39 @@ enum MuseCallEndCause: String {
     case audioFailed = "audio_failed"
 }
 
+struct MuseVoiceSessionIdentity: Equatable {
+    let sessionID: String
+    let threadID: String?
+
+    static func validate(
+        event: [String: Any],
+        callID: String,
+        requestedThreadID: String?,
+        existingSessionID: String?
+    ) -> MuseVoiceSessionIdentity? {
+        guard existingSessionID == nil,
+              let eventCallID = event["call_id"] as? String,
+              eventCallID == callID,
+              let sessionID = event["session_id"] as? String,
+              !sessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+
+        let threadID: String?
+        if let rawThreadID = event["thread_id"], !(rawThreadID is NSNull) {
+            guard let value = rawThreadID as? String,
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return nil
+            }
+            threadID = value
+        } else {
+            threadID = nil
+        }
+        if let requestedThreadID, threadID != requestedThreadID { return nil }
+        return MuseVoiceSessionIdentity(sessionID: sessionID, threadID: threadID)
+    }
+}
+
 enum MuseCallIdleTimeout: Int, CaseIterable, Identifiable {
     case seconds30 = 30
     case seconds45 = 45
@@ -188,6 +221,7 @@ final class MuseVoiceCall: ObservableObject {
     private let resampler48 = MuseVoiceResampler(sampleRate: Double(MuseAudioRingBuffer.sampleRate))
     private var lines = MuseNDJSONLines()
     private var callID = ""
+    private var sessionID: String?
     private var threadID: String?
     /// The chat the call should join, as the SDK's `--thread-id`; nil is the primary thread.
     private var requestedThread: String?
@@ -421,6 +455,7 @@ final class MuseVoiceCall: ObservableObject {
     private func connect() {
         let newCallID = UUID().uuidString.lowercased()
         callID = newCallID
+        sessionID = nil
         threadID = requestedThread
         startedAt = Date()
         lastActivity = Date()
@@ -462,7 +497,7 @@ final class MuseVoiceCall: ObservableObject {
                 if self.callKitAudioActivated, !self.engineRunning {
                     self.startAudioEngineFromCallKit()
                 }
-                self.startTransport()
+                self.startTransport(expectedCallID: newCallID)
             },
             onFallback: { [weak self] error in
                 guard let self, self.phase.isActive, self.callID == newCallID else { return }
@@ -470,7 +505,7 @@ final class MuseVoiceCall: ObservableObject {
                 self.trace("callkit_fallback=\(MuseDiagnostics.label(error))")
                 do {
                     try self.startAudio()
-                    self.startTransport()
+                    self.startTransport(expectedCallID: newCallID)
                 } catch {
                     self.stopAudio()
                     self.phase = .ended(PalL10n.text("Не удалось включить микрофон и динамик"))
@@ -479,10 +514,11 @@ final class MuseVoiceCall: ObservableObject {
         )
     }
 
-    private func startTransport() {
+    private func startTransport(expectedCallID: String) {
+        guard phase.isActive, callID == expectedCallID else { return }
         if isVideoCall {
             connectAttemptsUntil = Date().addingTimeInterval(Self.connectWait)
-            connectMedia()
+            connectMedia(expectedCallID: expectedCallID)
             return
         }
         // No `device: "mcu-wearable"`, which the SDK sends: with it Muse filtered speech as on a
@@ -504,17 +540,21 @@ final class MuseVoiceCall: ObservableObject {
         handlers.onStatus = { [weak self] status in
             guard !(200..<300).contains(status) else { return }
             DispatchQueue.main.async {
-                self?.end(PalL10n.format("voice.call_refused_format", status), cause: .connectFailed, notify: false)
+                guard let self, self.callID == expectedCallID else { return }
+                self.end(PalL10n.format("voice.call_refused_format", status), cause: .connectFailed, notify: false)
             }
         }
         handlers.onData = { [weak self] data in
-            guard let self else { return }
+            guard let self, self.callID == expectedCallID else { return }
             let records = self.lines.feed(data)
-            DispatchQueue.main.async { records.forEach(self.handle) }
+            DispatchQueue.main.async {
+                guard self.callID == expectedCallID else { return }
+                records.forEach { self.handle($0, expectedCallID: expectedCallID) }
+            }
         }
         handlers.onClose = { [weak self] error in
             DispatchQueue.main.async {
-                guard let self, self.phase.isActive else { return }
+                guard let self, self.phase.isActive, self.callID == expectedCallID else { return }
                 self.end(
                     error == nil ? PalL10n.text("Muse завершил разговор") : PalL10n.text("Связь с Muse прервалась"),
                     cause: error == nil ? .serverEnd : .transportLost
@@ -522,17 +562,20 @@ final class MuseVoiceCall: ObservableObject {
             }
         }
         connectAttemptsUntil = Date().addingTimeInterval(Self.connectWait)
-        openCallStream(admission: admission, handlers: handlers)
+        openCallStream(admission: admission, handlers: handlers, expectedCallID: expectedCallID)
     }
 
     /// Media endpoint, JOIN, then SRTP straight to the endpoint, as the SDK's VideoCall._start.
-    private func connectMedia() {
+    private func connectMedia(expectedCallID: String) {
+        guard phase == .connecting, callID == expectedCallID else { return }
         trace("media_endpoint")
         runtime.requestJSON(method: "GET", path: "/voice/calls/media-endpoint") { [weak self] response in
-            guard let self, self.phase == .connecting else { return }
+            guard let self, self.phase == .connecting, self.callID == expectedCallID else { return }
             guard case .success(let reply) = response else {
                 if Date() < self.connectAttemptsUntil {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.connectMedia() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        self.connectMedia(expectedCallID: expectedCallID)
+                    }
                 } else {
                     self.end(PalL10n.text("Muse сейчас не подключён"), cause: .connectFailed, notify: false)
                 }
@@ -545,11 +588,18 @@ final class MuseVoiceCall: ObservableObject {
                 self.end(PalL10n.format("voice.call_refused_format", reply.status), cause: .connectFailed, notify: false)
                 return
             }
-            self.join(host: host, port: port, vipCode: code, cosmos: (endpoint?["enable_media_to_cosmos"] as? Bool) ?? false)
+            self.join(
+                host: host,
+                port: port,
+                vipCode: code,
+                cosmos: (endpoint?["enable_media_to_cosmos"] as? Bool) ?? false,
+                expectedCallID: expectedCallID
+            )
         }
     }
 
-    private func join(host: String, port: Int, vipCode: Int32, cosmos: Bool) {
+    private func join(host: String, port: Int, vipCode: Int32, cosmos: Bool, expectedCallID: String) {
+        guard phase == .connecting, callID == expectedCallID else { return }
         trace("join")
         let offer = MuseCallJoinOffer.make(threadID: threadID, edgeHost: host, edgePort: port, vipType: vipCode, video: true)
         var body: [String: Any] = [
@@ -566,7 +616,7 @@ final class MuseVoiceCall: ObservableObject {
         // in the request body too. With only the first, the call stayed in the main chat.
         if let threadID { body["thread_id"] = threadID }
         runtime.postJSON(path: "/voice/calls/join", fields: body) { [weak self] response in
-            guard let self, self.phase == .connecting else { return }
+            guard let self, self.phase == .connecting, self.callID == expectedCallID else { return }
             guard case .success(let reply) = response,
                   let joined = ((try? JSONSerialization.jsonObject(with: reply.body)) as? [String: Any])?["result"] as? [String: Any],
                   let encoded = joined["payload_b64"] as? String, let payload = Data(base64Encoded: encoded),
@@ -591,9 +641,11 @@ final class MuseVoiceCall: ObservableObject {
             media.onAudio = { [weak self] pcm48 in
                 // Feed the real-time 48 kHz ring buffer directly on `media.queue` — zero
                 // downsampling, zero DispatchQueue.main hop, uninterrupted in background.
+                guard self?.callID == expectedCallID else { return }
                 self?.playMediaAudio48k(pcm48)
             }
             media.onVideo = { [weak self] unit in
+                guard self?.callID == expectedCallID else { return }
                 self?.showOnMediaQueue(unit)
             }
             self.video.onNeedsKeyframe = { [weak media] in media?.requestKeyframe() }
@@ -604,17 +656,20 @@ final class MuseVoiceCall: ObservableObject {
                 self?.trace("video_size=\(Int(size.width))x\(Int(size.height))")
             }
             media.onLost = { [weak self] in
-                DispatchQueue.main.async { self?.end(PalL10n.text("Связь с Muse прервалась"), cause: .transportLost) }
+                DispatchQueue.main.async {
+                    guard let self, self.callID == expectedCallID else { return }
+                    self.end(PalL10n.text("Связь с Muse прервалась"), cause: .transportLost)
+                }
             }
             media.onRemoteBye = { [weak self] in
                 DispatchQueue.main.async {
-                    guard let self, self.phase.isActive else { return }
+                    guard let self, self.phase.isActive, self.callID == expectedCallID else { return }
                     self.end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
                 }
             }
             self.trace("ice")
             media.connect(timeout: 10) { [weak self] transport in
-                guard let self, self.phase == .connecting else { return }
+                guard let self, self.phase == .connecting, self.callID == expectedCallID else { return }
                 guard let transport else {
                     self.end(PalL10n.text("Связь с Muse прервалась"), cause: .connectFailed)
                     return
@@ -637,7 +692,12 @@ final class MuseVoiceCall: ObservableObject {
         }
     }
 
-    private func openCallStream(admission: Data, handlers: MuseDuplexHandlers) {
+    private func openCallStream(
+        admission: Data,
+        handlers: MuseDuplexHandlers,
+        expectedCallID: String
+    ) {
+        guard phase == .connecting, callID == expectedCallID else { return }
         runtime.openDuplexStream(
             path: "/voice/realtime?call_id=\(callID)",
             contentType: "application/x-ndjson; charset=utf-8",
@@ -645,11 +705,17 @@ final class MuseVoiceCall: ObservableObject {
             firstBody: admission,
             handlers: handlers
         ) { [weak self] stream in
-            guard let self else { return }
+            guard let self, self.callID == expectedCallID else { return }
             guard let stream else {
                 // Turning live calls on reconnects; wait for Muse instead of failing a tap.
                 if Date() < self.connectAttemptsUntil, self.phase == .connecting {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.openCallStream(admission: admission, handlers: handlers) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        self.openCallStream(
+                            admission: admission,
+                            handlers: handlers,
+                            expectedCallID: expectedCallID
+                        )
+                    }
                 } else {
                     self.end(PalL10n.text("Muse сейчас не подключён"), cause: .connectFailed, notify: false)
                 }
@@ -787,8 +853,8 @@ final class MuseVoiceCall: ObservableObject {
         onTrace?("\(name)@\(Int(Date().timeIntervalSince(startedAt) * 1000))")
     }
 
-    private func handle(_ event: [String: Any]) {
-        guard phase.isActive else { return }
+    private func handle(_ event: [String: Any], expectedCallID: String) {
+        guard phase.isActive, callID == expectedCallID else { return }
         let type = event["type"] as? String ?? ""
         switch type {
         case "hatch.voice.session", "input_audio_buffer.speech_started", "input_audio_buffer.speech_stopped",
@@ -812,7 +878,18 @@ final class MuseVoiceCall: ObservableObject {
         }
         switch type {
         case "hatch.voice.session":
-            threadID = event["thread_id"] as? String
+            guard let identity = MuseVoiceSessionIdentity.validate(
+                event: event,
+                callID: expectedCallID,
+                requestedThreadID: requestedThread,
+                existingSessionID: sessionID
+            ) else {
+                trace("identity_rejected")
+                end(PalL10n.text("Muse не смог начать разговор"), cause: .connectFailed)
+                return
+            }
+            sessionID = identity.sessionID
+            threadID = identity.threadID
             // Whether Muse put the call in the chat it was asked for, never the IDs themselves.
             trace("thread=" + (threadID == nil ? "none" : (threadID == requestedThread ? "match" : "other")))
             withGate { gateReady = true }
