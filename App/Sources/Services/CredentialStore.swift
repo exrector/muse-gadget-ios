@@ -39,6 +39,25 @@ struct DeviceCredentials: Codable, Equatable {
         savedAt = try c.decode(Date.self, forKey: .savedAt)
         preferredVMID = try c.decodeIfPresent(String.self, forKey: .preferredVMID) ?? ""
     }
+
+    /// Replaces only the server-rotated token pair. Pairing metadata must survive rotation because
+    /// it identifies the VM and endpoints selected during provisioning.
+    func rotatingTokens(
+        accessToken: String,
+        refreshToken: String,
+        savedAt: Date = Date()
+    ) -> DeviceCredentials {
+        DeviceCredentials(
+            accessToken: accessToken,
+            refreshToken: refreshToken,
+            username: username,
+            apiURL: apiURL,
+            apiURLV2: apiURLV2,
+            noiseHost: noiseHost,
+            savedAt: savedAt,
+            preferredVMID: preferredVMID
+        )
+    }
 }
 
 enum CredentialStoreError: Error {

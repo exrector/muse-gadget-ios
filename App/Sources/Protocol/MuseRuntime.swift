@@ -1004,13 +1004,9 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                 guard let self, generation == self.generation, self.credentials == current else { return }
                 switch result {
                 case .success(let tokens):
-                    let rotated = DeviceCredentials(
+                    let rotated = current.rotatingTokens(
                         accessToken: tokens.accessToken,
                         refreshToken: tokens.refreshToken,
-                        username: current.username,
-                        apiURL: current.apiURL,
-                        apiURLV2: current.apiURLV2,
-                        noiseHost: current.noiseHost,
                         savedAt: Date()
                     )
                     self.credentials = rotated
