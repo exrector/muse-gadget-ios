@@ -40,6 +40,24 @@ ideviceinstaller -u <UDID> upgrade /absolute/path/to/MuseGadgetLegacy.app
 не требовать от пользователя переподключения или нового pairing, пока `idevice_id` и `cfgutil`
 видят устройство.
 
+## **PIP: НЕ ВЫДУМЫВАТЬ ПОРОГ ВЕРСИИ И НЕ ПОВТОРЯТЬ СТАРЫЕ ЭКСПЕРИМЕНТЫ**
+
+- Нативный video-call PiP через `AVPictureInPictureVideoCallViewController` и
+  `ContentSource(activeVideoCallSourceView:contentViewController:)` официально доступен с
+  **iOS/iPadOS 15.0**. Нельзя без нового физического доказательства вводить порог 16, 17 или 18.
+- iOS 16 изменила правила фонового доступа к локальной камере. Это не минимальная версия для
+  показа удалённого `AVSampleBufferDisplayLayer` в video-call PiP.
+- Рабочий результат на iPad нельзя автоматически переносить на iPhone той же или другой версии:
+  форм-фактор и версия ОС являются разными переменными.
+- Каждое новое физическое устройство сначала проверять на чистом нативном video-call пути — без
+  sample-buffer playback-обхода, ручного поворота, квадратного/16:9 кропа и подмены clean aperture.
+- Перед новым экспериментом обязательно открыть и дополнить, а не переписать,
+  [`Docs/PIP-PHYSICAL-TEST-MATRIX.md`](Docs/PIP-PHYSICAL-TEST-MATRIX.md). Уже проваленные варианты
+  не повторять без новой гипотезы и заранее записанного отличия теста.
+- Сборка, установка и `isPictureInPictureSupported == true` не считаются подтверждением PiP.
+  Подтверждение требует реального звонка, выхода Home, видимого плавающего видео и возврата в
+  приложение; ориентация проверяется отдельно.
+
 ## Project location
 
 This is the canonical checkout. Keep the project in `/Users/exrector/Documents/PROJECTS/muse-gadget-ios`; never move active development into a Codex session, history or archive directory.

@@ -28,6 +28,12 @@ In version 2.0, also:
 
 Report results in [GitHub Issues](https://github.com/exrector/muse-gadget-ios/issues). Include the device model, OS version and exact steps. Never attach an SDK Token, pairing record or private chat content.
 
+For Picture in Picture specifically, first read and extend the Russian physical-device evidence
+matrix in [PIP-PHYSICAL-TEST-MATRIX.md](PIP-PHYSICAL-TEST-MATRIX.md). It records the native iOS 15
+API boundary, the different observed results on iPhone 6s/iOS 15.8.8 and iPad/iPadOS 17.7.11, and
+the mandatory baseline procedure for any new physical iOS or iPadOS version. Do not infer an OS
+threshold from a test that also changes the device class.
+
 ## Side-by-side device build
 
 The shared `MuseGadgetLegacyDeviceTest` scheme installs `Pal Again Test` as `com.exrector.MuseGadgetLegacy.DeviceTest`, beside the App Store or TestFlight app rather than replacing it. It has its own data container, SDK Token, device identity, pairing and `musegadget-devicetest` Shortcuts callback. Build number 9001 distinguishes it in Device Hub.
