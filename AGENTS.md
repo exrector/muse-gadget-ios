@@ -67,6 +67,9 @@ This is the canonical checkout. Keep the project in `/Users/exrector/Documents/P
 1. Read `README.md`, `SECURITY.md` and `Docs/PROTOCOL-STATUS.md`.
 2. Compare behavior with the pinned official SDK in `Vendor/muse-gadget-sdk`.
 3. Never copy credentials or profiles from `/Users/exrector/Documents/PROJECTS/museSDK`.
+4. For Muse parity modernization, read
+   [`Docs/MUSE-PARITY-DELIVERY-PLAN.md`](Docs/MUSE-PARITY-DELIVERY-PLAN.md) and its linked private
+   evidence set before selecting a patch. Update its status only after verified implementation.
 
 ## Non-negotiable rules
 
