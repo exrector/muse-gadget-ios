@@ -73,3 +73,26 @@ final class VoiceInputGateTests: XCTestCase {
         ))
     }
 }
+
+final class EndCallAcknowledgementTests: XCTestCase {
+    func testAcceptsNestedServerAcknowledgement() throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "ok": true,
+            "result": ["ok": true]
+        ])
+        XCTAssertTrue(MuseEndCallAcknowledgement.isAcknowledged(status: 200, body: body))
+    }
+
+    func testRejectsHTTPFailureEvenWithPositiveBody() throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "ok": true,
+            "result": ["ok": true]
+        ])
+        XCTAssertFalse(MuseEndCallAcknowledgement.isAcknowledged(status: 500, body: body))
+    }
+
+    func testRejectsMissingNestedAcknowledgement() throws {
+        let body = try JSONSerialization.data(withJSONObject: ["ok": true])
+        XCTAssertFalse(MuseEndCallAcknowledgement.isAcknowledged(status: 200, body: body))
+    }
+}

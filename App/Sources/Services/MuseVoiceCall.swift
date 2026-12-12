@@ -76,6 +76,19 @@ enum MuseVoiceInputGate {
     }
 }
 
+enum MuseEndCallAcknowledgement {
+    static func isAcknowledged(status: Int, body: Data) -> Bool {
+        guard (200..<300).contains(status),
+              let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              root["ok"] as? Bool == true,
+              let result = root["result"] as? [String: Any],
+              result["ok"] as? Bool == true else {
+            return false
+        }
+        return true
+    }
+}
+
 enum MuseCallIdleTimeout: Int, CaseIterable, Identifiable {
     case seconds30 = 30
     case seconds45 = 45
@@ -806,7 +819,22 @@ final class MuseVoiceCall: ObservableObject {
             "call_ended_at": MuseVoiceTime.rfc3339(max(Date(), startedAt.addingTimeInterval(0.001)))
         ]
         if let threadID { body["thread_id"] = threadID }
-        runtime.postJSON(path: "/voice/end-call", fields: body) { _ in stream?.cancel() }
+        let endedCallID = callID
+        runtime.postJSON(path: "/voice/end-call", fields: body) { [weak self] result in
+            let acknowledged: Bool
+            if case .success(let response) = result {
+                acknowledged = MuseEndCallAcknowledgement.isAcknowledged(
+                    status: response.status,
+                    body: response.body
+                )
+            } else {
+                acknowledged = false
+            }
+            if let self, self.callID == endedCallID {
+                self.trace(acknowledged ? "end_call=ack" : "end_call=unacknowledged")
+            }
+            stream?.cancel()
+        }
     }
 
     private func tick() {
