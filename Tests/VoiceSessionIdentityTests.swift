@@ -49,3 +49,27 @@ final class VoiceSessionIdentityTests: XCTestCase {
         ))
     }
 }
+
+final class VoiceInputGateTests: XCTestCase {
+    func testServerHoldClosesInputEvenWhenEverythingElseIsOpen() {
+        XCTAssertFalse(MuseVoiceInputGate.isOpen(
+            ready: true,
+            muted: false,
+            shortcutMuted: false,
+            serverHeld: true,
+            fullDuplex: true,
+            museSpeaking: false
+        ))
+    }
+
+    func testRemovingServerHoldReopensOtherwiseReadyInput() {
+        XCTAssertTrue(MuseVoiceInputGate.isOpen(
+            ready: true,
+            muted: false,
+            shortcutMuted: false,
+            serverHeld: false,
+            fullDuplex: true,
+            museSpeaking: false
+        ))
+    }
+}

@@ -63,6 +63,19 @@ struct MuseVoiceSessionIdentity: Equatable {
     }
 }
 
+enum MuseVoiceInputGate {
+    static func isOpen(
+        ready: Bool,
+        muted: Bool,
+        shortcutMuted: Bool,
+        serverHeld: Bool,
+        fullDuplex: Bool,
+        museSpeaking: Bool
+    ) -> Bool {
+        ready && !muted && !shortcutMuted && !serverHeld && (fullDuplex || !museSpeaking)
+    }
+}
+
 enum MuseCallIdleTimeout: Int, CaseIterable, Identifiable {
     case seconds30 = 30
     case seconds45 = 45
@@ -275,6 +288,7 @@ final class MuseVoiceCall: ObservableObject {
     private var gateReady = false
     private var gateMuted = false
     private var gateShortcutMuted = false
+    private var gateServerHeld = false
     private var gateFullDuplex = false
     private var gateInBackground = false
     private var gateEngineRunning = false
@@ -465,6 +479,7 @@ final class MuseVoiceCall: ObservableObject {
             gateFenced = false
             gateFenceQuietSince = nil
             gateInBackground = false
+            gateServerHeld = false
             gatePhaseSpeaking = false
             gateFirstFrameQueued = false
         }
@@ -744,6 +759,7 @@ final class MuseVoiceCall: ObservableObject {
             gateReady = false
             gateEngineRunning = false
             gateInBackground = false
+            gateServerHeld = false
             gatePhaseSpeaking = false
             gateFirstFrameQueued = false
             mediaOutQueue.removeAll()
@@ -896,6 +912,22 @@ final class MuseVoiceCall: ObservableObject {
             lastActivity = Date()
             phase = .listening
             if !Self.greets { isMuseReady = true }
+        case "hatch.voice.switch_input_hold":
+            guard let held = event["held"] as? Bool else {
+                trace("input_hold_invalid")
+                end(PalL10n.text("Muse не смог продолжить разговор"), cause: .transportLost)
+                return
+            }
+            withGate {
+                gateServerHeld = held
+                if held {
+                    micBuffer.removeAll()
+                    pendingLines.removeAll()
+                    pendingFrames = 0
+                    bargeInFrames = 0
+                }
+            }
+            trace(held ? "input_hold=on" : "input_hold=off")
         case "hatch.voice.input_suppressed":
             isUserSpeaking = false
             missedSentence = true
@@ -1254,7 +1286,14 @@ final class MuseVoiceCall: ObservableObject {
         let stream: MuseDuplexStream? = withGate {
             let now = uptime()
             let museSpeaking = now < gatePlayingUntil
-            guard let stream = gateStream, gateReady, !gateMuted, !gateShortcutMuted, (gateFullDuplex || !museSpeaking) else {
+            guard let stream = gateStream, MuseVoiceInputGate.isOpen(
+                ready: gateReady,
+                muted: gateMuted,
+                shortcutMuted: gateShortcutMuted,
+                serverHeld: gateServerHeld,
+                fullDuplex: gateFullDuplex,
+                museSpeaking: museSpeaking
+            ) else {
                 // Audio captured while closed is dropped, never sent late.
                 micBuffer.removeAll()
                 pendingLines.removeAll()
@@ -1327,7 +1366,14 @@ final class MuseVoiceCall: ObservableObject {
             }
             let now = uptime()
             let museSpeaking = now < gatePlayingUntil
-            let open = !gateMuted && !gateShortcutMuted && (gateFullDuplex || !museSpeaking)
+            let open = MuseVoiceInputGate.isOpen(
+                ready: gateReady,
+                muted: gateMuted,
+                shortcutMuted: gateShortcutMuted,
+                serverHeld: gateServerHeld,
+                fullDuplex: gateFullDuplex,
+                museSpeaking: museSpeaking
+            )
             if !open { micClosed += 1; bargeInFrames = 0 }
             mediaMicBuffer48k.append(open ? pcm48 : Data(count: pcm48.count))
             while mediaMicBuffer48k.count >= Self.mediaPacketBytes48k {
