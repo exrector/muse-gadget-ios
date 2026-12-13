@@ -3906,16 +3906,6 @@ private struct MuseCompactChatTools: View {
             }
             .disabled(model.isSendingChat || model.isAwaitingReply)
             .accessibilityLabel(model.activeChatTitle)
-
-            Button { model.fullScreenReply = model.latestMuseReply } label: {
-                toolIcon(
-                    "arrow.up.left.and.arrow.down.right",
-                    color: MuseTheme.accent,
-                    dimmed: model.latestMuseReply == nil
-                )
-            }
-            .disabled(model.latestMuseReply == nil)
-            .accessibilityLabel(PalL10n.text("Ответ на весь экран"))
     }
 
     @ViewBuilder
@@ -4844,14 +4834,10 @@ private struct MuseVoiceCallView: View {
                 roundButton(call.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                             label: call.isSpeakerMuted ? "Включить динамик" : "Выключить динамик",
                             color: MuseTheme.elevated) { call.isSpeakerMuted.toggle() }
-                if call.isVideoCall && call.hasVideo {
-                    roundButton(call.isVideoHidden ? "video.slash.fill" : "video.fill",
-                                label: call.isVideoHidden ? "Показать видео" : "Скрыть видео",
-                                color: MuseTheme.elevated) { call.isVideoHidden.toggle() }
+                if !MuseVoiceCall.fullDuplex {
+                    roundButton("hand.raised.fill", label: "Перебить", color: MuseTheme.elevated,
+                                enabled: call.phase == .speaking) { call.interrupt() }
                 }
-                // Always in place, so the buttons never shift; it works only while Muse speaks.
-                roundButton("hand.raised.fill", label: "Перебить", color: MuseTheme.elevated,
-                            enabled: call.phase == .speaking) { call.interrupt() }
                 roundButton("phone.down.fill", label: "Завершить разговор", color: .red) { model.endCall() }
             } else {
                 roundButton("phone.fill", label: "Позвонить снова", color: MuseTheme.accent) { model.startCallInOpenChat() }
@@ -4871,8 +4857,8 @@ private struct MuseVoiceCallView: View {
             Image(systemName: icon)
                 .font(.title2)
                 .foregroundColor(foreground)
-                .frame(width: inSquare ? 46 : (inline || phoneSideways ? 56 : 68),
-                       height: inSquare ? 46 : (inline || phoneSideways ? 56 : 68))
+                .frame(width: inSquare ? 46 : (inline || phoneSideways || !isPad ? 56 : 64),
+                       height: inSquare ? 46 : (inline || phoneSideways || !isPad ? 56 : 64))
                 .background(background)
                 .clipShape(Circle())
                 .shadow(color: Color.black.opacity(0.35), radius: 3, y: 1)
@@ -5703,12 +5689,6 @@ private struct MuseSettingsView: View {
                                 .foregroundColor(MuseTheme.secondary)
                         }
                     }
-                    SettingsToggleRow(
-                        title: "Короткие ответы на голос",
-                        detail: PalL10n.text("Muse отвечает на голосовые заметки коротко и простыми фразами, как на гаджетах с микрофоном. Выключите, чтобы получать полные ответы, как раньше"),
-                        isOn: $model.shortVoiceReplies
-                    )
-                    Divider().overlay(MuseTheme.stroke)
                     SettingsToggleRow(
                         title: "Сообщать Muse об окончании таймера",
                         detail: PalL10n.text("Когда таймер на карточке заканчивается, гаджет подаёт звуковой сигнал и отправляет Muse сообщение в чат, чтобы ассистент отреагировал"),
