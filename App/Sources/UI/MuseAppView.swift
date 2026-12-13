@@ -800,6 +800,9 @@ final class MuseAppModel: ObservableObject {
             item.museMessageID.map { ($0, item.id) }
         })
         environment.runtime.setChatSession(sessionID)
+        if runtimeState == .registered && openChatExistsInMuse {
+            syncServerHistory()
+        }
     }
 
     func refreshDocuments() { documentFiles = environment.documents.files() }
