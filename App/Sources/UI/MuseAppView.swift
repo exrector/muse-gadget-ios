@@ -514,7 +514,8 @@ final class MuseAppModel: ObservableObject {
     @Published var callIdleTimeout = MuseVoiceCall.idleTimeoutOption {
         didSet { UserDefaults.standard.set(callIdleTimeout.rawValue, forKey: MuseVoiceCall.idleTimeoutKey) }
     }
-    @Published var isVoiceCallOpen = false {
+    @Published var isVoiceCallOpen = false
+    @Published var isUserEndingCall = false {
         didSet { syncHeyMuse() }
     }
     /// True when the chat has room to show a call beside it (an iPad), so no card is presented.
@@ -2146,6 +2147,7 @@ final class MuseAppModel: ObservableObject {
     /// call to MAIN: the owner must create the selected thread with its first message.
     @discardableResult
     func startCallInOpenChat() -> Bool {
+        isUserEndingCall = false
         let route = MuseChatCallRoute.resolve(
             activeSessionID: activeChatSessionID,
             existsInMuse: openChatExistsInMuse
@@ -2196,6 +2198,7 @@ final class MuseAppModel: ObservableObject {
 
     /// Explicitly ends the active call from a direct user hang-up action, then hides the UI.
     func endCall() {
+        isUserEndingCall = true
         if voiceCall.phase.isActive {
             environment.diagnostics.record("call", detail: "user_hangup")
             voiceCall.hangUp()
@@ -2206,6 +2209,7 @@ final class MuseAppModel: ObservableObject {
     /// Runs when the modal sheet finishes dismissing (including layout switches or swipe-down).
     /// Must never call `hangUp()`: UI dismissal is decoupled from the call lifecycle.
     func voiceCallDismissed() {
+        isUserEndingCall = false
         applyIdleTimerPolicy()
         if !voiceCall.phase.isActive {
             syncServerHistory()
@@ -4839,9 +4843,11 @@ private struct MuseVoiceCallView: View {
                                 enabled: call.phase == .speaking) { call.interrupt() }
                 }
                 roundButton("phone.down.fill", label: "Завершить разговор", color: .red) { model.endCall() }
-            } else {
+            } else if !model.isUserEndingCall {
                 roundButton("phone.fill", label: "Позвонить снова", color: MuseTheme.accent) { model.startCallInOpenChat() }
                 roundButton("xmark", label: "Закрыть", color: MuseTheme.elevated) { model.dismissCallUI() }
+            } else {
+                Color.clear.frame(height: inSquare ? 46 : (inline || phoneSideways || !isPad ? 56 : 64))
             }
         }
     }
@@ -5620,75 +5626,6 @@ private struct MuseSettingsView: View {
                         )
                     }
                     Divider().overlay(MuseTheme.stroke)
-                    SettingsChoiceRow(
-                        title: "Запись голоса",
-                        detail: PalL10n.text(model.voiceRecordMode == .hold
-                            ? "Удерживайте кнопку микрофона и говорите. Отпустите, чтобы отправить."
-                            : "Нажмите на микрофон, чтобы начать запись. Нажмите ещё раз, чтобы отправить."),
-                        selection: $model.voiceRecordMode,
-                        isDisabled: model.isRecordingVoice
-                    )
-                    SettingsToggleRow(
-                        title: "Подтверждать отправку",
-                        detail: PalL10n.text("Записанная заметка уйдёт только после кнопки «Отправить». Её можно и удалить"),
-                        isOn: $model.confirmsVoiceNotes
-                    )
-                    SettingsToggleRow(
-                        title: "Очередь голосовых заметок офлайн (бета)",
-                        detail: model.voiceOutboxStatus + ". " + PalL10n.text("Сохраняет записи в зашифрованном виде на устройстве и отправляет при восстановлении соединения. Неопределённые отправки автоматически не повторяются."),
-                        isOn: $model.offlineVoiceQueueEnabled
-                    )
-                    if model.voiceOutboxPendingCount + model.voiceOutboxSendingCount + model.voiceOutboxUncertainCount > 0 {
-                        Button("Удалить сохранённые голосовые заметки", role: .destructive) {
-                            showClearVoiceOutboxConfirmation = true
-                        }
-                        .font(.subheadline.weight(.semibold))
-                    }
-                    SettingsToggleRow(
-                        title: "Живые голосовые звонки с Muse (бета)",
-                        detail: PalL10n.text("Аудиозвонок с Muse без видео. Независимо от видеозвонков: если выключить, видеозвонки с аватаром продолжат работать, если включены ниже"),
-                        isOn: $model.liveVoiceCalls
-                    )
-                    SettingsToggleRow(
-                        title: "Видеозвонки с аватаром Muse (бета)",
-                        detail: PalL10n.text("Видеозвонок через медиасервер Meta (~1 Мбит/с): Muse показывает своё лицо и говорит губами в такт. Работает независимо от голосовых звонков"),
-                        isOn: $model.videoCallsWithAvatar
-                    )
-                    SettingsToggleRow(
-                        title: "Автоматический запуск по фразе Hey Muse",
-                        detail: model.heyMuseStatus + ". " + PalL10n.text("Слушает только на главном экране. Индикатор под аватаром показывает реальную активность и выключает режим; аудио до обнаружения фразы не отправляется."),
-                        isOn: $model.heyMuseEnabled
-                    )
-                    .disabled(!model.anyLiveCallEnabled)
-                    if model.anyLiveCallEnabled {
-                        SettingsToggleRow(
-                            title: "Muse здоровается первым",
-                            detail: PalL10n.text("В начале разговора Muse сам здоровается, и слышно, что связь установлена. Работает и с видео, и без него"),
-                            isOn: $model.museGreetsFirst
-                        )
-                        SettingsToggleRow(
-                            title: "Полный дуплекс — перебивать голосом (бета)",
-                            detail: PalL10n.text("Микрофон остаётся открытым, пока Muse говорит: можно перебивать голосом без кнопки. Лучше всего работает в наушниках; на динамике включает системное эхоподавление"),
-                            isOn: $model.fullDuplexCalls
-                        )
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(PalL10n.text("Тайм-аут тишины в звонке"))
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                                Picker(PalL10n.text("Тайм-аут тишины в звонке"), selection: $model.callIdleTimeout) {
-                                    ForEach(MuseCallIdleTimeout.allCases) { option in
-                                        Text(option.localizedTitle).tag(option)
-                                    }
-                                }
-                                .pickerStyle(.menu)
-                                .tint(MuseTheme.accent)
-                            }
-                            Text(PalL10n.text("Через сколько времени тишины звонок завершится автоматически"))
-                                .font(.caption)
-                                .foregroundColor(MuseTheme.secondary)
-                        }
-                    }
                     SettingsToggleRow(
                         title: "Сообщать Muse об окончании таймера",
                         detail: PalL10n.text("Когда таймер на карточке заканчивается, гаджет подаёт звуковой сигнал и отправляет Muse сообщение в чат, чтобы ассистент отреагировал"),
@@ -5713,6 +5650,101 @@ private struct MuseSettingsView: View {
                         isOn: $model.keepScreenAwake
                     )
                 }
+                .museCard()
+
+                VStack(alignment: .leading, spacing: 14) {
+                    SettingsSectionLabel(title: "ГОЛОСОВЫЕ ЗАМЕТКИ")
+                    SettingsChoiceRow(
+                        title: "Запись голоса",
+                        detail: PalL10n.text(model.voiceRecordMode == .hold
+                            ? "Удерживайте кнопку микрофона и говорите. Отпустите, чтобы отправить."
+                            : "Нажмите на микрофон, чтобы начать запись. Нажмите ещё раз, чтобы отправить."),
+                        selection: $model.voiceRecordMode,
+                        isDisabled: model.isRecordingVoice
+                    )
+                    Divider().overlay(MuseTheme.stroke)
+                    SettingsToggleRow(
+                        title: "Короткие ответы на голос",
+                        detail: PalL10n.text("Muse отвечает на голосовые заметки коротко и простыми фразами, как на гаджетах с микрофоном. Выключите, чтобы получать полные ответы, как раньше"),
+                        isOn: $model.shortVoiceReplies
+                    )
+                    Divider().overlay(MuseTheme.stroke)
+                    SettingsToggleRow(
+                        title: "Подтверждать отправку",
+                        detail: PalL10n.text("Записанная заметка уйдёт только после кнопки «Отправить». Её можно и удалить"),
+                        isOn: $model.confirmsVoiceNotes
+                    )
+                    Divider().overlay(MuseTheme.stroke)
+                    SettingsToggleRow(
+                        title: "Очередь голосовых заметок офлайн (бета)",
+                        detail: model.voiceOutboxStatus + ". " + PalL10n.text("Сохраняет записи в зашифрованном виде на устройстве и отправляет при восстановлении соединения. Неопределённые отправки автоматически не повторяются."),
+                        isOn: $model.offlineVoiceQueueEnabled
+                    )
+                    if model.voiceOutboxPendingCount + model.voiceOutboxSendingCount + model.voiceOutboxUncertainCount > 0 {
+                        SettingsSubgroup {
+                            Button("Удалить сохранённые голосовые заметки", role: .destructive) {
+                                showClearVoiceOutboxConfirmation = true
+                            }
+                            .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                }
+                .museCard()
+
+                VStack(alignment: .leading, spacing: 14) {
+                    SettingsSectionLabel(title: "ЖИВЫЕ ЗВОНКИ")
+                    SettingsToggleRow(
+                        title: "Живые голосовые звонки с Muse (бета)",
+                        detail: PalL10n.text("Аудиозвонок с Muse без видео. Независимо от видеозвонков: если выключить, видеозвонки с аватаром продолжат работать, если включены ниже"),
+                        isOn: $model.liveVoiceCalls
+                    )
+                    Divider().overlay(MuseTheme.stroke)
+                    SettingsToggleRow(
+                        title: "Видеозвонки с аватаром Muse (бета)",
+                        detail: PalL10n.text("Видеозвонок через медиасервер Meta (~1 Мбит/с): Muse показывает своё лицо и говорит губами в такт. Работает независимо от голосовых звонков"),
+                        isOn: $model.videoCallsWithAvatar
+                    )
+                    if model.anyLiveCallEnabled {
+                        SettingsSubgroup {
+                            SettingsToggleRow(
+                                title: "Автоматический запуск по фразе Hey Muse",
+                                detail: model.heyMuseStatus + ". " + PalL10n.text("Слушает только на главном экране. Индикатор под аватаром показывает реальную активность и выключает режим; аудио до обнаружения фразы не отправляется."),
+                                isOn: $model.heyMuseEnabled
+                            )
+                            Divider().overlay(MuseTheme.stroke)
+                            SettingsToggleRow(
+                                title: "Muse здоровается первым",
+                                detail: PalL10n.text("В начале разговора Muse сам здоровается, и слышно, что связь установлена. Работает и с видео, и без него"),
+                                isOn: $model.museGreetsFirst
+                            )
+                            Divider().overlay(MuseTheme.stroke)
+                            SettingsToggleRow(
+                                title: "Полный дуплекс — перебивать голосом (бета)",
+                                detail: PalL10n.text("Микрофон остаётся открытым, пока Muse говорит: можно перебивать голосом без кнопки. Лучше всего работает в наушниках; на динамике включает системное эхоподавление"),
+                                isOn: $model.fullDuplexCalls
+                            )
+                            Divider().overlay(MuseTheme.stroke)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(PalL10n.text("Тайм-аут тишины в звонке"))
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Picker(PalL10n.text("Тайм-аут тишины в звонке"), selection: $model.callIdleTimeout) {
+                                        ForEach(MuseCallIdleTimeout.allCases) { option in
+                                            Text(option.localizedTitle).tag(option)
+                                        }
+                                    }
+                                    .pickerStyle(.menu)
+                                    .tint(MuseTheme.accent)
+                                }
+                                Text(PalL10n.text("Через сколько времени тишины звонок завершится автоматически"))
+                                    .font(.caption)
+                                    .foregroundColor(MuseTheme.secondary)
+                            }
+                        }
+                    }
+                }
+                .animation(.easeInOut(duration: 0.2), value: model.anyLiveCallEnabled)
                 .museCard()
 
                 Button { showHelp = true } label: {
@@ -6276,6 +6308,24 @@ private struct SettingsSliderRow: View {
                 .foregroundColor(MuseTheme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+private struct SettingsSubgroup<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(MuseTheme.accent.opacity(0.35))
+                .frame(width: 3)
+            VStack(alignment: .leading, spacing: 12) {
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.leading, 4)
+        .padding(.top, 2)
     }
 }
 
