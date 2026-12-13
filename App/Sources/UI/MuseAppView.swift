@@ -4980,6 +4980,7 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
     private var enabled = false
     private var pictureInPictureStartInProgress = false
     private var startObserver: NSObjectProtocol?
+    private var activeObserver: NSObjectProtocol?
 
     init(renderer: MuseVideoRenderer) {
         self.renderer = renderer
@@ -4990,10 +4991,17 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
             guard let self, self.enabled, self.controller?.isPictureInPicturePossible == true else { return }
             self.controller?.startPictureInPicture()
         }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.controller?.isPictureInPictureActive == true else { return }
+            self.controller?.stopPictureInPicture()
+        }
     }
 
     deinit {
         if let startObserver { NotificationCenter.default.removeObserver(startObserver) }
+        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
     }
 
     func configure(sourceView: MuseVideoLayerView) {
