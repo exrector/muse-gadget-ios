@@ -19,16 +19,16 @@
 > **Make Old Devices Smart Again.**
 
 - **Stable: [Pal Again on the App Store](https://apps.apple.com/us/app/pal-again/id6830354776)** — a one-time $1 purchase, with automatic updates.
-- **Beta: [Pal Again 2.1 on TestFlight](https://testflight.apple.com/join/C3nYXZ7W)** — free, with early access to new features and fixes. It replaces the App Store build on that device; you can switch back at any time. New TestFlight installations require iOS/iPadOS 16 or newer. Keep an existing TestFlight installation on iOS 15, or use the App Store version.
+- **Beta: [Pal Again on TestFlight](https://testflight.apple.com/join/C3nYXZ7W)** — free, with early access to new features and fixes. It replaces the App Store build on that device; you can switch back at any time. New TestFlight installations require iOS/iPadOS 16 or newer. Keep an existing TestFlight installation on iOS 15, or use the App Store version.
 - **Open source:** [Build it yourself](Docs/BUILDING.md) with a Mac, Xcode, your own Apple team and bundle ID.
 
-## Features — version 2.1
+## Features — version 2.2
 
 Turn your device into a screen, microphone, speaker, camera, health, smart-home and sensor companion for Muse.
 
-- **Live voice & video calls:** hands-free calls with Muse's talking avatar, independently configurable voice and video, Picture in Picture, CallKit and real-time 48 kHz audio for continuity when switching apps or running Siri Shortcuts, full-duplex voice interruption, voice hang-up, live chat transcripts and swipe-down to chat on iPhone with a green return banner.
+- **Live voice & video calls:** hands-free calls with Muse's talking avatar, independently configurable voice and video, independent speaker mute and video hide controls, automatic Picture in Picture (with automatic exit when returning to the app), CallKit and real-time 48 kHz audio for continuity when switching apps or running Siri Shortcuts, full-duplex voice interruption, voice hang-up, live chat transcripts, swipe-down to chat on iPhone with a green return banner, and App Intents support on iOS 16+.
 - **Local "Hey Muse" wake word:** start a live call from the main screen. Wake-word recognition stays entirely on-device before any audio is sent.
-- **Rich chat & media:** text, photos, documents, voice notes, PDFs and workspace files; native QuickLook preview, Share, Save and Markup; an animated thinking bubble driven by server status; encrypted offline voice-note queue.
+- **Rich chat & media:** text, photos, documents, voice notes, PDFs and workspace files; native QuickLook preview, Share, Save and Markup; deduplicated media attachments; an animated thinking bubble driven by server status; encrypted offline voice-note queue; and a color-highlighted chat switcher with server history sync on switch, a red indicator when Main Chat is active, and local removal of unused side chats.
 - **Apple Health (iOS 15+ / iPadOS 17+):** read activity, steps, workouts, sleep stages, heart rate, resting HR, HRV, body measurements, weight, blood pressure, SpO2, temperature, glucose, nutrition, hydration, symptoms and profile; log entries and delete entries created by Pal Again.
 - **Apple Home (iOS/iPadOS 16.2+):** discover and control lights, outlets, switches, climate, scenes and automations by voice or chat. Locks, garage doors and security systems require on-device tap confirmation.
 - **Calendar & Reminders:** read and create Apple Calendar events and Reminders directly via EventKit, plus timers and notifications.
@@ -48,7 +48,7 @@ Turn your device into a screen, microphone, speaker, camera, health, smart-home 
 
 ### Main Chat & Side Chats
 
-Organize conversations by person, topic or device. Tap the chat-bubble button beside Muse's name, choose **New Chat**, and send the first message to create a Side Chat; use **Connect Chat** to attach an existing conversation. See the [user guide](Docs/USER-GUIDE.md#main-and-side-chats).
+Organize conversations by person, topic or device. Tap the chat-bubble button beside Muse's name (a red badge marks when **Main Chat** is active) to open the chat switcher—the chat bound to this device is highlighted, unused local chats can be removed directly, and switching chats syncs recent server history. Choose **New Chat** and send the first message to create a Side Chat, or use **Connect Chat** to attach an existing conversation. See the [user guide](Docs/USER-GUIDE.md#main-and-side-chats).
 
 **Privacy:** Side Chats are conversation threads, not separate accounts or private spaces. Explain that shared-account conversations may be visible to the account holder and obtain consent. Use each account holder's own credentials and SDK token. Muse is for users aged **18 and over**; Pal Again is not a parental-control or covert-monitoring tool.
 
@@ -68,9 +68,9 @@ See the [user guide](Docs/USER-GUIDE.md) for detailed instructions.
 
 Pal Again is an independent, native Swift port of Meta's [official Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk) for ESP32 and Linux. Bluetooth is used only for encrypted pairing, when Muse issues device credentials. The gadget then discovers its Muse VM through the API, opens an encrypted Noise session and registers its supported commands with `link.register`. Connected status appears only after server acknowledgment. Daily use works over Wi-Fi without the pairing phone nearby; chat, media and commands use the same session.
 
-Tokens and device credentials are stored in the iOS Keychain. Never commit or publish them. Instead of a shell or `system.run`, Pal Again uses an explicit allowlist of native iOS commands with on-device permissions and approval for new protected access.
+Tokens and device credentials are stored in the iOS Keychain, and the device's stable identity is backed up across `UserDefaults`, Keychain and Application Support. Never commit or publish them. Instead of a shell or `system.run`, Pal Again uses an explicit allowlist of native iOS commands with on-device permissions and approval for new protected access.
 
-Pal Again keeps the screen awake by default and reconnects automatically when needed. Widgets display the latest published content.
+Pal Again keeps the screen awake by default and reconnects automatically when the network changes or drops. Widgets display the latest published content.
 
 ## Compatibility & current status
 
