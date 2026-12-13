@@ -3224,11 +3224,13 @@ private struct MuseSettingsCover: View {
         NavigationView { MuseSettingsView(model: model, diagnostics: model.environment.diagnostics) }
             .navigationViewStyle(.stack)
             .background(Color(UIColor.systemBackground))
-            .overlay(alignment: .topTrailing) {
+            .overlay(alignment: .topLeading) {
                 Button { model.isSettingsOpen = false } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.title)
-                        .foregroundColor(MuseTheme.secondary)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, MuseTheme.accent)
+                        .shadow(color: Color.black.opacity(0.18), radius: 4, y: 2)
                         .padding(16)
                 }
                 .accessibilityLabel(PalL10n.text("Закрыть"))
