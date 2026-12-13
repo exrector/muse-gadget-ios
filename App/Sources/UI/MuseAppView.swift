@@ -739,6 +739,13 @@ final class MuseAppModel: ObservableObject {
     func isGadgetChat(_ sessionID: String) -> Bool {
         UserDefaults.standard.string(forKey: Self.gadgetChatKey) == sessionID
     }
+    func chatExistsOnServer(_ sessionID: String) -> Bool {
+        chatItems.contains { $0.sessionID == sessionID && $0.museMessageID != nil }
+    }
+    func deleteSideChat(_ sessionID: String) {
+        guard !isGadgetChat(sessionID) else { return }
+        removeChatLocally(sessionID)
+    }
     func ensureGadgetChat() {
         guard UserDefaults.standard.string(forKey: Self.gadgetChatKey) == nil else { return }
         let session = MuseChatSession(id: UUID().uuidString.lowercased(), title: environment.identity.displayName)
@@ -3862,6 +3869,7 @@ private struct MuseCompactChatTools: View {
     @ObservedObject var call: MuseVoiceCall
     var prominent = false
     var vertical = false
+    @State private var isChatSwitcherOpen = false
 
     init(model: MuseAppModel, prominent: Bool = false, vertical: Bool = false) {
         self.model = model
@@ -3887,38 +3895,8 @@ private struct MuseCompactChatTools: View {
             }
             .accessibilityLabel(micToolLabel)
 
-            Menu {
-                Button { model.selectChat(nil) } label: {
-                    Label(PalL10n.text("Основной чат"), systemImage: model.activeChatSessionID == nil ? "checkmark" : "bubble.left")
-                }
-                ForEach(model.chatSessions) { session in
-                    let isBoundGadget = model.isGadgetChat(session.id)
-                    let isActive = model.activeChatSessionID == session.id
-                    Button { model.selectChat(session.id) } label: {
-                        if isBoundGadget {
-                            Label {
-                                Text("\(session.title) • \(PalL10n.text("это устройство"))")
-                                    .foregroundColor(MuseTheme.accent)
-                            } icon: {
-                                Image(systemName: isActive ? "checkmark.circle.fill" : (isPad ? "ipad" : "iphone"))
-                            }
-                        } else {
-                            Label(session.title, systemImage: isActive ? "checkmark" : "bubble.left.and.bubble.right")
-                        }
-                    }
-                    .tint(isBoundGadget ? MuseTheme.accent : nil)
-                }
-                Divider()
-                Button(action: model.beginConnectingChat) {
-                    Label(PalL10n.text("Подключить чат"), systemImage: "link")
-                }
-                Button(action: model.refreshChatSessions) {
-                    Label(PalL10n.text("Обновить чаты"), systemImage: "arrow.clockwise")
-                }
-                .disabled(model.isRefreshingChats)
-                Button(action: model.createSideChat) {
-                    Label(PalL10n.text("Новый чат"), systemImage: "plus.bubble")
-                }
+            Button {
+                isChatSwitcherOpen = true
             } label: {
                 toolIcon(
                     model.activeChatSessionID == nil ? "bubble.left" : "bubble.left.and.bubble.right",
@@ -3940,6 +3918,9 @@ private struct MuseCompactChatTools: View {
             }
             .disabled(model.isSendingChat || model.isAwaitingReply)
             .accessibilityLabel(model.activeChatTitle)
+            .popover(isPresented: $isChatSwitcherOpen, arrowEdge: .top) {
+                MuseChatSwitcherPopover(model: model, isPresented: $isChatSwitcherOpen)
+            }
     }
 
     @ViewBuilder
@@ -4011,6 +3992,198 @@ private struct MuseCompactChatTools: View {
 }
 
 /// What Muse puts on the screen beside the chat: its card, its picture and its caption.
+private struct MuseChatSwitcherPopover: View {
+    @ObservedObject var model: MuseAppModel
+    @Binding var isPresented: Bool
+    @State private var pendingServerDelete: MuseChatSession?
+
+    private var boundSessions: [MuseChatSession] {
+        model.chatSessions.filter { model.isGadgetChat($0.id) }
+    }
+
+    private var otherSessions: [MuseChatSession] {
+        model.chatSessions.filter { !model.isGadgetChat($0.id) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(PalL10n.text("Чаты"))
+                    .font(.headline)
+                Spacer()
+                if !isPad {
+                    Button(PalL10n.text("Готово")) {
+                        isPresented = false
+                    }
+                    .font(.subheadline.weight(.medium))
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    chatRow(
+                        title: PalL10n.text("Основной чат"),
+                        icon: "bubble.left",
+                        isActive: model.activeChatSessionID == nil,
+                        isGadget: false
+                    ) {
+                        model.selectChat(nil)
+                        isPresented = false
+                    }
+
+                    ForEach(boundSessions) { session in
+                        chatRow(
+                            title: session.title,
+                            icon: isPad ? "ipad" : "iphone",
+                            isActive: model.activeChatSessionID == session.id,
+                            isGadget: true
+                        ) {
+                            model.selectChat(session.id)
+                            isPresented = false
+                        }
+                    }
+
+                    ForEach(otherSessions) { session in
+                        HStack(spacing: 6) {
+                            chatRow(
+                                title: session.title,
+                                icon: "bubble.left.and.bubble.right",
+                                isActive: model.activeChatSessionID == session.id,
+                                isGadget: false
+                            ) {
+                                model.selectChat(session.id)
+                                isPresented = false
+                            }
+
+                            Button {
+                                if model.chatExistsOnServer(session.id) {
+                                    pendingServerDelete = session
+                                } else {
+                                    model.deleteSideChat(session.id)
+                                }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 14))
+                                    .foregroundColor(.red.opacity(0.85))
+                                    .frame(width: 34, height: 34)
+                                    .background(Color.red.opacity(0.08))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(PalL10n.text("Удалить чат"))
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+            .frame(maxHeight: isPad ? 320 : .infinity)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 2) {
+                actionRow(title: PalL10n.text("Подключить чат"), systemImage: "link") {
+                    isPresented = false
+                    model.beginConnectingChat()
+                }
+                actionRow(title: PalL10n.text("Обновить чаты"), systemImage: "arrow.clockwise") {
+                    model.refreshChatSessions()
+                }
+                .disabled(model.isRefreshingChats)
+                actionRow(title: PalL10n.text("Новый чат"), systemImage: "plus.bubble") {
+                    isPresented = false
+                    model.createSideChat()
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 12)
+        }
+        .frame(minWidth: isPad ? 320 : nil, maxWidth: isPad ? 360 : .infinity)
+        .alert(item: $pendingServerDelete) { session in
+            Alert(
+                title: Text(PalL10n.text("Удалить чат на этом устройстве?")),
+                message: Text(PalL10n.text("Протокол Muse не позволяет удалять чаты на сервере из гаджета. Чат скроется здесь, а полностью удалить его можно в приложении Muse.")),
+                primaryButton: .destructive(Text(PalL10n.text("Удалить"))) {
+                    model.deleteSideChat(session.id)
+                },
+                secondaryButton: .cancel(Text(PalL10n.text("Отмена")))
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func chatRow(
+        title: String,
+        icon: String,
+        isActive: Bool,
+        isGadget: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: isGadget ? .semibold : .regular))
+                    .foregroundColor(isGadget ? MuseTheme.accent : (isActive ? MuseTheme.blue : MuseTheme.secondary))
+                    .frame(width: 22)
+
+                Text(title)
+                    .font(isGadget ? .subheadline.weight(.semibold) : .subheadline)
+                    .foregroundColor(isGadget ? MuseTheme.accent : .primary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if isGadget {
+                    Text(PalL10n.text("Это устройство"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(MuseTheme.accent)
+                        .clipShape(Capsule())
+                }
+
+                if isActive {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(isGadget ? MuseTheme.accent : MuseTheme.blue)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, isGadget ? 10 : 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(isGadget ? MuseTheme.accent.opacity(0.16) : (isActive ? MuseTheme.blue.opacity(0.10) : Color.clear))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(isGadget ? MuseTheme.accent.opacity(0.55) : Color.clear, lineWidth: 1.2)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func actionRow(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 15))
+                    .foregroundColor(MuseTheme.accent)
+                    .frame(width: 22)
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundColor(.primary)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 private struct MuseScreenItems: View {
     @ObservedObject var model: MuseAppModel
     var usesCompactCard = false
