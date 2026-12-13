@@ -80,6 +80,7 @@ final class MuseWakeWordService: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             self?.foreground = true
+            self?.audioInterrupted = false
             self?.refresh()
         })
         observers.append(center.addObserver(
@@ -135,11 +136,15 @@ final class MuseWakeWordService: ObservableObject {
     }
 
     func configure(enabled: Bool, runtimeReady: Bool, voiceCallsEnabled: Bool, callActive: Bool, mainScreenVisible: Bool) {
+        let wasCallActive = self.callActive
         self.enabled = enabled
         self.runtimeReady = runtimeReady
         self.voiceCallsEnabled = voiceCallsEnabled
         self.callActive = callActive
         self.mainScreenVisible = mainScreenVisible
+        if wasCallActive && !callActive {
+            audioInterrupted = false
+        }
         refresh()
     }
 
@@ -400,6 +405,7 @@ final class MuseWakeWordService: ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
+            guard !callActive else { return }
             audioInterrupted = true
             stopCapture()
             status = PalL10n.text("Hey Muse приостановлен аудиопрерыванием")
