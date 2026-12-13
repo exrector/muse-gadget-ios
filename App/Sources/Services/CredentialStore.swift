@@ -70,6 +70,15 @@ final class CredentialStore {
     private let sdkTokenAccount = "sdk-token"
     private let deviceCredentialsAccount = "device-credentials"
     private let voiceOutboxKeyAccount = "voice-outbox-key"
+    private let deviceIdentityAccount = "device-identity"
+
+    func saveDeviceIdentityData(_ data: Data) throws {
+        try save(data, account: deviceIdentityAccount)
+    }
+
+    func loadDeviceIdentityData() -> Data? {
+        load(account: deviceIdentityAccount)
+    }
 
     func saveSDKToken(_ token: String) throws {
         try save(Data(token.utf8), account: sdkTokenAccount)

@@ -96,7 +96,10 @@ final class AppEnvironment {
         let diagnostics = MuseDiagnostics()
         let credentialStore = CredentialStore()
         FreshInstallReset.runIfNeeded { credentialStore.clearAll() }
-        let identity = DeviceIdentityStore().loadOrCreate()
+        let identity = DeviceIdentityStore(
+            defaults: .standard,
+            credentialStore: credentialStore
+        ).loadOrCreate()
         let voiceOutbox = MuseVoiceOutboxStore(pairingID: identity.nodeID, credentialStore: credentialStore)
         let permissions = PermissionCenter()
         let nativeServices = NativeCommandServices(permissions: permissions)

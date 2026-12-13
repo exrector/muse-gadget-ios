@@ -31,22 +31,64 @@ struct DeviceIdentity: Codable, Equatable {
 final class DeviceIdentityStore {
     private let defaults: UserDefaults
     private let key = "MuseGadgetLegacy.deviceIdentity.v1"
+    private let backupFileURL: URL?
+    private let loadKeychainData: () -> Data?
+    private let saveKeychainData: (Data) throws -> Void
 
-    init(defaults: UserDefaults = .standard) {
+    static func defaultBackupURL() -> URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?
+            .appendingPathComponent("MuseDeviceIdentity", isDirectory: true)
+            .appendingPathComponent("identity.json", isDirectory: false)
+    }
+
+    init(
+        defaults: UserDefaults = .standard,
+        backupFileURL: URL? = nil,
+        loadKeychainData: (() -> Data?)? = nil,
+        saveKeychainData: ((Data) throws -> Void)? = nil
+    ) {
         self.defaults = defaults
+        self.backupFileURL = backupFileURL
+        self.loadKeychainData = loadKeychainData ?? { nil }
+        self.saveKeychainData = saveKeychainData ?? { _ in }
+    }
+
+    convenience init(
+        defaults: UserDefaults = .standard,
+        credentialStore: CredentialStore,
+        backupFileURL: URL? = DeviceIdentityStore.defaultBackupURL()
+    ) {
+        self.init(
+            defaults: defaults,
+            backupFileURL: backupFileURL,
+            loadKeychainData: { credentialStore.loadDeviceIdentityData() },
+            saveKeychainData: { try credentialStore.saveDeviceIdentityData($0) }
+        )
     }
 
     func loadOrCreate() -> DeviceIdentity {
-        if let data = defaults.data(forKey: key),
-           let identity = try? JSONDecoder().decode(DeviceIdentity.self, from: data),
-           Self.isValid(identity: identity) {
-            // Freeze the implicit legacy prefix before any future pairing can change it.
-            if identity.storedNodeID == nil {
-                let migrated = DeviceIdentity(mac: identity.mac, nodeID: identity.nodeID)
-                defaults.set(try? JSONEncoder().encode(migrated), forKey: key)
-                return migrated
+        if let identity = decodeValid(defaults.data(forKey: key)) {
+            let normalized = normalizeLegacyIfNeeded(identity)
+            if normalized != identity, let encoded = try? JSONEncoder().encode(normalized) {
+                defaults.set(encoded, forKey: key)
             }
-            return identity
+            syncBackups(normalized)
+            return normalized
+        }
+
+        if let identity = decodeValid(loadKeychainData()) {
+            let normalized = normalizeLegacyIfNeeded(identity)
+            persistAll(normalized)
+            return normalized
+        }
+
+        if let backupFileURL,
+           let fileData = try? Data(contentsOf: backupFileURL),
+           let identity = decodeValid(fileData) {
+            let normalized = normalizeLegacyIfNeeded(identity)
+            persistAll(normalized)
+            return normalized
         }
 
         var bytes = [UInt8](repeating: 0, count: 6)
@@ -55,8 +97,50 @@ final class DeviceIdentityStore {
         let mac = bytes.map { String(format: "%02x", $0) }.joined(separator: ":")
         let suffix = String(mac.replacingOccurrences(of: ":", with: "").suffix(6))
         let identity = DeviceIdentity(mac: mac, nodeID: "gadget-\(suffix)")
-        defaults.set(try? JSONEncoder().encode(identity), forKey: key)
+        persistAll(identity)
         return identity
+    }
+
+    private func decodeValid(_ data: Data?) -> DeviceIdentity? {
+        guard let data,
+              let identity = try? JSONDecoder().decode(DeviceIdentity.self, from: data),
+              Self.isValid(identity: identity) else {
+            return nil
+        }
+        return identity
+    }
+
+    private func normalizeLegacyIfNeeded(_ identity: DeviceIdentity) -> DeviceIdentity {
+        // Freeze the implicit legacy prefix before any future pairing can change it.
+        guard identity.storedNodeID == nil else { return identity }
+        return DeviceIdentity(mac: identity.mac, nodeID: identity.nodeID)
+    }
+
+    private func persistAll(_ identity: DeviceIdentity) {
+        guard let data = try? JSONEncoder().encode(identity) else { return }
+        defaults.set(data, forKey: key)
+        try? saveKeychainData(data)
+        writeBackupFile(data)
+    }
+
+    private func syncBackups(_ identity: DeviceIdentity) {
+        guard let data = try? JSONEncoder().encode(identity) else { return }
+        if decodeValid(loadKeychainData()) != identity {
+            try? saveKeychainData(data)
+        }
+        if let backupFileURL {
+            let existing = (try? Data(contentsOf: backupFileURL)).flatMap(decodeValid)
+            if existing != identity {
+                writeBackupFile(data)
+            }
+        }
+    }
+
+    private func writeBackupFile(_ data: Data) {
+        guard let backupFileURL else { return }
+        let directory = backupFileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? data.write(to: backupFileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
     private static func isValid(identity: DeviceIdentity) -> Bool {

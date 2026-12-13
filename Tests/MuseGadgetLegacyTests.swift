@@ -141,6 +141,40 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(store.loadOrCreate().nodeID, "homelink-aabbcc")
     }
 
+    func testIdentityRecoversFromKeychainAndFileBackupWhenDefaultsCorrupted() throws {
+        let suite = "DeviceIdentityBackupTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let backupURL = tempDir.appendingPathComponent("identity.json")
+        var keychainStorage: Data?
+
+        let store = DeviceIdentityStore(
+            defaults: defaults,
+            backupFileURL: backupURL,
+            loadKeychainData: { keychainStorage },
+            saveKeychainData: { keychainStorage = $0 }
+        )
+
+        let original = store.loadOrCreate()
+        XCTAssertNotNil(keychainStorage)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: backupURL.path))
+
+        // Corrupt defaults -> recovers from Keychain and restores defaults.
+        defaults.set(Data("corrupted".utf8), forKey: "MuseGadgetLegacy.deviceIdentity.v1")
+        XCTAssertEqual(store.loadOrCreate(), original)
+        XCTAssertNotNil(defaults.data(forKey: "MuseGadgetLegacy.deviceIdentity.v1"))
+
+        // Clear both defaults and Keychain -> recovers from file backup.
+        defaults.removeObject(forKey: "MuseGadgetLegacy.deviceIdentity.v1")
+        keychainStorage = nil
+        XCTAssertEqual(store.loadOrCreate(), original)
+        XCTAssertNotNil(keychainStorage)
+        XCTAssertNotNil(defaults.data(forKey: "MuseGadgetLegacy.deviceIdentity.v1"))
+    }
+
     func testVoiceOutboxRecoversInFlightEntriesWithoutRetryingThem() throws {
         var outbox = MuseVoiceOutbox(pairingID: "gadget-owner")
         let id = try outbox.enqueue(chatID: "side-chat", wav: validWAV(), durationSeconds: 4)

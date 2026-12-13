@@ -646,8 +646,23 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             else if path.usesInterfaceType(.wiredEthernet) { kind = "net_wired" }
             else { kind = "net_other" }
             guard kind != self.lastPath else { return }
+            let previous = self.lastPath
             self.lastPath = kind
             self.connectivity.note(kind)
+            guard previous != nil, kind != "net_none", self.credentials != nil else { return }
+            switch self.state {
+            case .failed:
+                guard self.reconnect != nil, !self.tokenRejected else { return }
+                self.reconnect?.cancel()
+                self.reconnect = nil
+                self.reconnectFailures = 0
+                self.fetchVM(generation: self.generation)
+            case .registered:
+                self.ping?.cancel()
+                self.sendPing()
+            default:
+                break
+            }
         }
         pathMonitor.start(queue: queue)
     }
