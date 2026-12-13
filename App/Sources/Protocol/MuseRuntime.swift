@@ -359,8 +359,12 @@ enum MuseInvocationAdmission: Equatable {
 /// callback arrives, while its result is cancelled with the Link session that admitted it.
 final class MuseInvocationBook {
     private let maxConcurrent: Int
+    private static let maxCompletedHistory = 256
     private(set) var sessionEpoch = 0
     private var active: [MuseInvocationKey: MuseInvocation] = [:]
+    private var delivered: Set<MuseInvocationKey> = []
+    private var completedOrder: [String] = []
+    private var completedSet: Set<String> = []
 
     private struct MuseInvocationKey: Hashable {
         let id: String
@@ -376,6 +380,8 @@ final class MuseInvocationBook {
     static func timeoutMS(_ raw: Any?) -> Int? {
         guard let number = raw as? NSNumber,
               CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let doubleValue = number.doubleValue
+        guard doubleValue.isFinite, doubleValue.rounded(.towardZero) == doubleValue else { return nil }
         let value = number.int64Value
         guard value > 0, value <= 600_000 else { return nil }
         return Int(value)
@@ -383,7 +389,7 @@ final class MuseInvocationBook {
 
     func begin(id: String, ownerGeneration: Int, timeoutMS: Int?) -> MuseInvocationAdmission {
         let key = MuseInvocationKey(id: id, sessionEpoch: sessionEpoch)
-        guard active[key] == nil else { return .duplicate }
+        guard active[key] == nil, !completedSet.contains(id) else { return .duplicate }
         guard active.count < maxConcurrent else { return .busy }
         let invocation = MuseInvocation(
             id: id,
@@ -397,16 +403,38 @@ final class MuseInvocationBook {
 
     func advanceSession() {
         sessionEpoch &+= 1
+        completedSet.removeAll()
+        completedOrder.removeAll()
     }
 
-    /// Removes the exact admitted operation. True means its owner and Link session are still live
-    /// and may receive a result; false is cancellation of result delivery, not a claim that an
-    /// already-running side effect was rolled back.
-    func complete(_ invocation: MuseInvocation, currentOwnerGeneration: Int) -> Bool {
+    /// Delivers the invocation's result at most once, without freeing the worker slot until
+    /// `finishWorker` runs. Returns true if the admitting owner and Link session are still live.
+    func deliverResult(_ invocation: MuseInvocation, currentOwnerGeneration: Int) -> Bool {
         let key = MuseInvocationKey(id: invocation.id, sessionEpoch: invocation.sessionEpoch)
-        guard active.removeValue(forKey: key) == invocation else { return false }
+        guard active[key] == invocation, delivered.insert(key).inserted else { return false }
         return invocation.ownerGeneration == currentOwnerGeneration
             && invocation.sessionEpoch == sessionEpoch
+    }
+
+    /// Releases the worker slot once the underlying native operation has actually finished.
+    func finishWorker(_ invocation: MuseInvocation) {
+        let key = MuseInvocationKey(id: invocation.id, sessionEpoch: invocation.sessionEpoch)
+        guard active.removeValue(forKey: key) == invocation else { return }
+        delivered.remove(key)
+        if invocation.sessionEpoch == sessionEpoch, completedSet.insert(invocation.id).inserted {
+            completedOrder.append(invocation.id)
+            if completedOrder.count > Self.maxCompletedHistory {
+                let evicted = completedOrder.removeFirst()
+                completedSet.remove(evicted)
+            }
+        }
+    }
+
+    /// Convenience helper for single-step callers/tests that deliver result and release worker together.
+    func complete(_ invocation: MuseInvocation, currentOwnerGeneration: Int) -> Bool {
+        let canDeliver = deliverResult(invocation, currentOwnerGeneration: currentOwnerGeneration)
+        finishWorker(invocation)
+        return canDeliver
     }
 }
 
@@ -1661,9 +1689,13 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
         if let event = message["event"] as? String,
            event == "link.unpaired" || event == "node.unpaired" {
+            let expectedGeneration = generation
             log("Muse removed this device")
-            DispatchQueue.main.async { self.onUnpaired?() }
             stop()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == expectedGeneration + 1 else { return }
+                self.onUnpaired?()
+            }
             return
         }
         guard message["method"] as? String == "link.invoke",
@@ -1684,10 +1716,19 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
         let command = message["command"] as? String ?? ""
         let arguments = message["params"] as? [String: Any] ?? [:]
-        commands.invoke(name: command, arguments: arguments, timeoutMS: timeoutMS) { [weak self] result in
+        commands.invoke(
+            name: command,
+            arguments: arguments,
+            timeoutMS: timeoutMS,
+            onWorkerFinished: { [weak self] in
+                self?.queue.async {
+                    self?.invokes.finishWorker(invocation)
+                }
+            }
+        ) { [weak self] result in
             self?.queue.async {
                 guard let self else { return }
-                guard self.invokes.complete(invocation, currentOwnerGeneration: self.generation) else {
+                guard self.invokes.deliverResult(invocation, currentOwnerGeneration: self.generation) else {
                     self.log("Command \(command): result discarded after session ended")
                     return
                 }

@@ -754,7 +754,11 @@ final class MuseAppModel: ObservableObject {
               let chat = UserDefaults.standard.string(forKey: Self.gadgetChatKey),
               activeChatSessionID == chat else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self, self.canSendToMuse, !self.isAwaitingReply,
+            guard let self,
+                  self.canSendToMuse,
+                  !self.isAwaitingReply,
+                  self.activeChatSessionID == chat,
+                  UserDefaults.standard.string(forKey: Self.gadgetChatKey) == chat,
                   UserDefaults.standard.bool(forKey: Self.gadgetGreetingKey) else { return }
             UserDefaults.standard.set(false, forKey: Self.gadgetGreetingKey)
             self.environment.diagnostics.record("gadget_chat", detail: "greeting")
@@ -2244,6 +2248,8 @@ final class MuseAppModel: ObservableObject {
 
     private func didRemovePairing() {
         isSettingsOpen = false
+        UserDefaults.standard.removeObject(forKey: Self.gadgetChatKey)
+        UserDefaults.standard.removeObject(forKey: Self.gadgetGreetingKey)
         refreshVoiceOutbox()
         chatAttachments.clear()
         isPaired = false

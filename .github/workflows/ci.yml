@@ -13,13 +13,25 @@ jobs:
           submodules: recursive
       - name: Protocol smoke
         run: ./Tools/run-protocol-smoke.sh
-      - name: Build application
+      - name: Run unit tests
         run: |
-          xcodebuild \
-            -project MuseGadgetLegacy.xcodeproj \
-            -scheme MuseGadgetLegacy \
-            -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            CODE_SIGNING_ALLOWED=NO \
-            build-for-testing
+          SIM_ID=$(xcrun simctl list devices available iPad -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next((dev["udid"] for r in sorted(d, reverse=True) if "iOS" in r for dev in d[r] if dev.get("isAvailable")), ""))')
+          if [ -n "$SIM_ID" ]; then
+            xcodebuild \
+              -project MuseGadgetLegacy.xcodeproj \
+              -scheme MuseGadgetLegacy \
+              -sdk iphonesimulator \
+              -destination "id=$SIM_ID" \
+              -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              CODE_SIGNING_ALLOWED=NO \
+              test
+          else
+            xcodebuild \
+              -project MuseGadgetLegacy.xcodeproj \
+              -scheme MuseGadgetLegacy \
+              -sdk iphonesimulator \
+              -destination 'generic/platform=iOS Simulator' \
+              -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              CODE_SIGNING_ALLOWED=NO \
+              build-for-testing
+          fi

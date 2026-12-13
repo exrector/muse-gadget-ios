@@ -183,9 +183,52 @@ final class InvocationLifecycleTests: XCTestCase {
     func testServerTimeoutValidation() {
         XCTAssertEqual(MuseInvocationBook.timeoutMS(NSNumber(value: 12_345)), 12_345)
         XCTAssertNil(MuseInvocationBook.timeoutMS(NSNumber(value: true)))
+        XCTAssertNil(MuseInvocationBook.timeoutMS(NSNumber(value: 12.5)))
         XCTAssertNil(MuseInvocationBook.timeoutMS(NSNumber(value: 0)))
         XCTAssertNil(MuseInvocationBook.timeoutMS(NSNumber(value: 600_001)))
         XCTAssertNil(MuseInvocationBook.timeoutMS("5000"))
+    }
+
+    func testTimeoutDeliveryKeepsSlotOccupiedUntilWorkerFinishes() throws {
+        let book = MuseInvocationBook(maxConcurrent: 1)
+        let invocation = try accepted(book.begin(id: "slow", ownerGeneration: 1, timeoutMS: 10))
+        XCTAssertTrue(book.deliverResult(invocation, currentOwnerGeneration: 1))
+        XCTAssertFalse(book.deliverResult(invocation, currentOwnerGeneration: 1))
+        XCTAssertEqual(book.activeCount, 1)
+        XCTAssertEqual(book.begin(id: "next", ownerGeneration: 1, timeoutMS: nil), .busy)
+
+        book.finishWorker(invocation)
+        XCTAssertEqual(book.activeCount, 0)
+        XCTAssertEqual(book.begin(id: "slow", ownerGeneration: 1, timeoutMS: nil), .duplicate)
+        _ = try accepted(book.begin(id: "next", ownerGeneration: 1, timeoutMS: nil))
+    }
+
+    func testRegistrySeparatesTimeoutDeliveryFromWorkerCompletion() {
+        let registry = IOSCommandRegistry()
+        var finishHandler: ((CommandResult) -> Void)?
+        registry.register(CommandDefinition(
+            name: "test.slow",
+            summary: "Slow",
+            parameters: [:],
+            timeoutMS: 5_000
+        )) { _, completion in
+            finishHandler = completion
+        }
+        let timedOut = expectation(description: "timeout delivered")
+        let workerDone = expectation(description: "worker finished")
+        registry.invoke(
+            name: "test.slow",
+            arguments: [:],
+            timeoutMS: 20,
+            onWorkerFinished: { workerDone.fulfill() }
+        ) { result in
+            XCTAssertFalse(result.success)
+            XCTAssertEqual(result.value["error"] as? String, "command_timeout")
+            timedOut.fulfill()
+        }
+        wait(for: [timedOut], timeout: 1)
+        finishHandler?(CommandResult(success: true, value: [:]))
+        wait(for: [workerDone], timeout: 1)
     }
 
     func testRegistryUsesServerTimeout() {
@@ -243,5 +286,54 @@ final class ChatOwnershipTests: XCTestCase {
             MuseChatCallRoute.resolve(activeSessionID: nil, existsInMuse: true),
             .main
         )
+    }
+
+    func testSideChatTimelineRejectsMismatchedSessionAck() {
+        let timeline = MuseChatTimeline()
+        timeline.setActiveSession("side-1")
+        timeline.expectRequest()
+
+        let updates = timeline.acknowledge([
+            "result": [
+                "message_id": "m1",
+                "session_id": "other-chat"
+            ]
+        ])
+        XCTAssertTrue(updates.isEmpty)
+        XCTAssertFalse(timeline.hasBoundRequest)
+    }
+
+    func testCallResultParserValidatesServerOKFlag() {
+        let okBody = Data(#"{"ok":true,"result":{"host":"edge.example","port":443}}"#.utf8)
+        XCTAssertNotNil(MuseCallResultParser.resultDictionary(status: 200, body: okBody))
+
+        let rootFalse = Data(#"{"ok":false,"result":{"host":"edge.example"}}"#.utf8)
+        XCTAssertNil(MuseCallResultParser.resultDictionary(status: 200, body: rootFalse))
+
+        let resultFalse = Data(#"{"ok":true,"result":{"ok":false}}"#.utf8)
+        XCTAssertNil(MuseCallResultParser.resultDictionary(status: 200, body: resultFalse))
+
+        XCTAssertNil(MuseCallResultParser.resultDictionary(status: 500, body: okBody))
+    }
+
+    func testReplyIdentityGateChecksTurnSettlementMessageID() {
+        let gate = MuseVoiceReplyIdentityGate()
+        gate.observe(["type": "input_audio_buffer.speech_started", "item_id": "item-1"])
+        XCTAssertFalse(gate.allowsTurnSettlement(for: ["type": "hatch.voice.turn_settled"]))
+
+        gate.observe([
+            "type": "hatch.voice.turn_started",
+            "item_id": "item-1",
+            "submission_message_id": "sub-1",
+            "response_message_id": "resp-msg-1"
+        ])
+        XCTAssertTrue(gate.allowsTurnSettlement(for: [
+            "type": "hatch.voice.turn_settled",
+            "response_message_id": "resp-msg-1"
+        ]))
+        XCTAssertFalse(gate.allowsTurnSettlement(for: [
+            "type": "hatch.voice.turn_settled",
+            "response_message_id": "resp-msg-other"
+        ]))
     }
 }

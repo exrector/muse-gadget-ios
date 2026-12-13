@@ -89,6 +89,25 @@ enum MuseEndCallAcknowledgement {
     }
 }
 
+enum MuseCallResultParser {
+    /// Parses SDK `_result` responses (`media-endpoint`, `join`), requiring 2xx status,
+    /// `root["ok"] != false` (and `true` when present), and a `result` object.
+    static func resultDictionary(status: Int, body: Data) -> [String: Any]? {
+        guard (200..<300).contains(status),
+              let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+            return nil
+        }
+        if let rootOK = root["ok"] as? Bool, !rootOK {
+            return nil
+        }
+        guard let result = root["result"] as? [String: Any] else { return nil }
+        if let resultOK = result["ok"] as? Bool, !resultOK {
+            return nil
+        }
+        return result
+    }
+}
+
 enum MuseVoiceReplyVerdict: Equatable {
     case drop
     case hold
@@ -112,6 +131,7 @@ final class MuseVoiceReplyIdentityGate {
     private(set) var confirmed = false
     private var blocked = false
     private var pendingItemID: String?
+    private var activeResponseMessageID: String?
     private var turnFresh = false
     private var flushRequested = false
 
@@ -136,6 +156,7 @@ final class MuseVoiceReplyIdentityGate {
         confirmed = false
         blocked = false
         pendingItemID = nil
+        activeResponseMessageID = nil
         turnFresh = false
         flushRequested = false
     }
@@ -146,6 +167,7 @@ final class MuseVoiceReplyIdentityGate {
         blocked = false
         turnFresh = false
         pendingItemID = itemID
+        activeResponseMessageID = nil
         for id in states.keys { states[id] = .stale }
         flushRequested = true
     }
@@ -174,6 +196,7 @@ final class MuseVoiceReplyIdentityGate {
             }
             let hadReply = states.values.contains { $0 == .waiting || $0 == .playing || $0 == .continuing }
             replace([.waiting, .continuing], with: .playing)
+            activeResponseMessageID = Self.identifier(event["response_message_id"]) ?? Self.identifier(event["submission_message_id"])
             confirmed = true
             blocked = false
             turnFresh = !hadReply
@@ -187,9 +210,26 @@ final class MuseVoiceReplyIdentityGate {
         }
     }
 
+    func allowsTurnSettlement(for event: [String: Any]) -> Bool {
+        if blocked || (fenced && !confirmed) { return false }
+        if let activeResponseMessageID,
+           let eventMessageID = Self.identifier(event["response_message_id"]),
+           eventMessageID != activeResponseMessageID {
+            return false
+        }
+        return true
+    }
+
     func audioVerdict(for event: [String: Any]) -> MuseVoiceReplyVerdict {
         guard event["type"] as? String == "continuous_audio_video.delta",
               let responseID = Self.identifier(event["response_id"]) else {
+            return fenced ? .drop : .play
+        }
+        return audioVerdict(forResponseID: responseID)
+    }
+
+    func audioVerdict(forResponseID responseID: String?) -> MuseVoiceReplyVerdict {
+        guard let responseID = Self.identifier(responseID) else {
             return fenced ? .drop : .play
         }
         if let state = states[responseID] { return verdict(for: state) }
@@ -308,13 +348,22 @@ final class MuseVoiceCall: ObservableObject {
     var onTrace: ((String) -> Void)?
     private var firstAudioOfTurn = true
     private let replyIdentityGate = MuseVoiceReplyIdentityGate()
-    private var heldReplyAudio: [Data] = []
+    private var heldReplyAudio: [(responseID: String?, data: Data)] = []
     private var heldReplyAudioBytes = 0
     private static let maxHeldReplyAudioBytes = 2 * 1024 * 1024
 
     @Published var isMuted = false {
         didSet {
-            withGate { gateMuted = isMuted }
+            withGate {
+                gateMuted = isMuted
+                if isMuted {
+                    gateMicEpoch &+= 1
+                    micBuffer.removeAll()
+                    pendingLines.removeAll()
+                    pendingFrames = 0
+                    bargeInFrames = 0
+                }
+            }
             if !syncingMuteFromCallKit {
                 callKit.setMuted(isMuted, callID: callID)
             }
@@ -452,6 +501,9 @@ final class MuseVoiceCall: ObservableObject {
     private var gateMuted = false
     private var gateShortcutMuted = false
     private var gateServerHeld = false
+    private var gateMicEpoch: UInt64 = 0
+    private let voiceSendQueue = DispatchQueue(label: "MuseGadgetLegacy.voiceSend", qos: .userInteractive)
+    private var pendingVideoJoinCallID: String?
     private var gateFullDuplex = false
     private var gateInBackground = false
     private var gateEngineRunning = false
@@ -765,10 +817,10 @@ final class MuseVoiceCall: ObservableObject {
                 }
                 return
             }
-            let endpoint = ((try? JSONSerialization.jsonObject(with: reply.body)) as? [String: Any])?["result"] as? [String: Any]
-            guard let host = endpoint?["host"] as? String, !host.isEmpty,
-                  let port = endpoint?["port"] as? Int, (1...65_535).contains(port),
-                  let vip = endpoint?["vip_type"] as? String, let code = MuseCallJoinOffer.endpointTypes[vip] else {
+            guard let endpoint = MuseCallResultParser.resultDictionary(status: reply.status, body: reply.body),
+                  let host = endpoint["host"] as? String, !host.isEmpty,
+                  let port = endpoint["port"] as? Int, (1...65_535).contains(port),
+                  let vip = endpoint["vip_type"] as? String, let code = MuseCallJoinOffer.endpointTypes[vip] else {
                 self.end(PalL10n.format("voice.call_refused_format", reply.status), cause: .connectFailed, notify: false)
                 return
             }
@@ -776,7 +828,7 @@ final class MuseVoiceCall: ObservableObject {
                 host: host,
                 port: port,
                 vipCode: code,
-                cosmos: (endpoint?["enable_media_to_cosmos"] as? Bool) ?? false,
+                cosmos: (endpoint["enable_media_to_cosmos"] as? Bool) ?? false,
                 expectedCallID: expectedCallID
             )
         }
@@ -799,10 +851,15 @@ final class MuseVoiceCall: ObservableObject {
         // As video_call.py on Meta's branch: the thread goes in the JOIN's session parameters and
         // in the request body too. With only the first, the call stayed in the main chat.
         if let threadID { body["thread_id"] = threadID }
+        pendingVideoJoinCallID = expectedCallID
         runtime.postJSON(path: "/voice/calls/join", fields: body) { [weak self] response in
-            guard let self, self.phase == .connecting, self.callID == expectedCallID else { return }
+            guard let self else { return }
+            if self.pendingVideoJoinCallID == expectedCallID {
+                self.pendingVideoJoinCallID = nil
+            }
+            guard self.phase == .connecting, self.callID == expectedCallID else { return }
             guard case .success(let reply) = response,
-                  let joined = ((try? JSONSerialization.jsonObject(with: reply.body)) as? [String: Any])?["result"] as? [String: Any],
+                  let joined = MuseCallResultParser.resultDictionary(status: reply.status, body: reply.body),
                   let encoded = joined["payload_b64"] as? String, let payload = Data(base64Encoded: encoded),
                   let answer = try? MuseCallJoinAnswer.parse(payload) else {
                 let status = (try? response.get().status) ?? 0
@@ -929,12 +986,17 @@ final class MuseVoiceCall: ObservableObject {
             gateEngineRunning = false
             gateInBackground = false
             gateServerHeld = false
+            gateMicEpoch &+= 1
+            pendingLines.removeAll()
+            pendingFrames = 0
+            micBuffer.removeAll()
             gatePhaseSpeaking = false
             gateFirstFrameQueued = false
             mediaOutQueue.removeAll()
             mediaMicBuffer48k.removeAll()
             return stream
         }
+        pendingVideoJoinCallID = nil
         if let media {
             let stats = media.stats
             trace("media_total[transport=\(stats.transport),in=\(stats.bytesIn),audio=\(stats.rtpAudio),video=\(stats.rtpVideo),rtcp=\(stats.rtcp),srtp_errors=\(stats.srtpErrors),decode_errors=\(stats.decodeErrors),late=\(stats.lateAudio),sent=\(stats.audioSent),units=\(stats.videoUnits)]")
@@ -1087,7 +1149,9 @@ final class MuseVoiceCall: ObservableObject {
                 let held = heldReplyAudio
                 heldReplyAudio.removeAll()
                 heldReplyAudioBytes = 0
-                held.forEach(play)
+                for item in held where replyIdentityGate.audioVerdict(forResponseID: item.responseID) == .play {
+                    play(item.data)
+                }
             } else {
                 heldReplyAudio.removeAll()
                 heldReplyAudioBytes = 0
@@ -1122,6 +1186,7 @@ final class MuseVoiceCall: ObservableObject {
             withGate {
                 gateServerHeld = held
                 if held {
+                    gateMicEpoch &+= 1
                     micBuffer.removeAll()
                     pendingLines.removeAll()
                     pendingFrames = 0
@@ -1171,9 +1236,13 @@ final class MuseVoiceCall: ObservableObject {
             replyAudioOpen = true
         case "response.output_audio.done", "response.done":
             replyAudioOpen = false
-            if type == "response.done", stopRequested { notifyServerTurnSettled() }
+            if type == "response.done", stopRequested, replyIdentityGate.allowsTurnSettlement(for: event) {
+                notifyServerTurnSettled()
+            }
         case "hatch.voice.turn_settled":
-            if stopRequested { notifyServerTurnSettled() }
+            if stopRequested, replyIdentityGate.allowsTurnSettlement(for: event) {
+                notifyServerTurnSettled()
+            }
         case "conversation.item.added":
             let item = event["item"] as? [String: Any]
             if item?["type"] as? String == "session_control",
@@ -1193,7 +1262,8 @@ final class MuseVoiceCall: ObservableObject {
                         trace("reply_audio=hold_overflow")
                         return
                     }
-                    heldReplyAudio.append(pcm)
+                    let responseID = MuseVoiceReplyIdentityGate.identifier(event["response_id"])
+                    heldReplyAudio.append((responseID: responseID, data: pcm))
                     heldReplyAudioBytes += pcm.count
                 case .play:
                     if replyIdentityGate.takeFlushRequest() { flushPlayback() }
@@ -1503,7 +1573,7 @@ final class MuseVoiceCall: ObservableObject {
         let pcm = resampler.convert(buffer)
         var frames: [Data] = []
         var shouldBargeIn = false
-        let stream: MuseDuplexStream? = withGate {
+        let capture: (stream: MuseDuplexStream, epoch: UInt64)? = withGate {
             let now = uptime()
             let museSpeaking = now < gatePlayingUntil
             guard let stream = gateStream, MuseVoiceInputGate.isOpen(
@@ -1555,13 +1625,27 @@ final class MuseVoiceCall: ObservableObject {
                 frames.append(frame)
             }
             micSent += frames.count
-            return stream
+            return (stream, gateMicEpoch)
         }
         if shouldBargeIn {
             DispatchQueue.main.async { [weak self] in self?.interrupt() }
         }
-        guard let stream, !frames.isEmpty else { return }
+        guard let capture, !frames.isEmpty else { return }
         let batch: Data? = withGate {
+            guard gateMicEpoch == capture.epoch,
+                  gateStream === capture.stream,
+                  MuseVoiceInputGate.isOpen(
+                      ready: gateReady,
+                      muted: gateMuted,
+                      shortcutMuted: gateShortcutMuted,
+                      serverHeld: gateServerHeld,
+                      fullDuplex: gateFullDuplex,
+                      museSpeaking: uptime() < gatePlayingUntil
+                  ) else {
+                pendingLines.removeAll()
+                pendingFrames = 0
+                return nil
+            }
             for frame in frames { pendingLines.append(MuseVoiceEvents.appendLine(frame)) }
             pendingFrames += frames.count
             guard pendingFrames >= Self.framesPerMessage else { return nil }
@@ -1570,7 +1654,25 @@ final class MuseVoiceCall: ObservableObject {
             pendingFrames = 0
             return batch
         }
-        if let batch { stream.send(batch) }
+        if let batch {
+            voiceSendQueue.async { [weak self] in
+                guard let self else { return }
+                let allowed = self.withGate {
+                    self.gateMicEpoch == capture.epoch
+                        && self.gateStream === capture.stream
+                        && MuseVoiceInputGate.isOpen(
+                            ready: self.gateReady,
+                            muted: self.gateMuted,
+                            shortcutMuted: self.gateShortcutMuted,
+                            serverHeld: self.gateServerHeld,
+                            fullDuplex: self.gateFullDuplex,
+                            museSpeaking: self.uptime() < self.gatePlayingUntil
+                        )
+                }
+                guard allowed else { return }
+                capture.stream.send(batch)
+            }
+        }
     }
 
     /// The video-call capture path: slices native 48 kHz PCM16 straight into 20 ms (1,920-byte)
