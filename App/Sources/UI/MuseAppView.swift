@@ -736,6 +736,9 @@ final class MuseAppModel: ObservableObject {
     /// A newly paired gadget gets a chat of its own, named after it, so its messages, calls and
     /// Muse's replies stay out of the main chat. Muse creates the chat with its first message.
     private static let gadgetChatKey = "gadgetChatSession"
+    func isGadgetChat(_ sessionID: String) -> Bool {
+        UserDefaults.standard.string(forKey: Self.gadgetChatKey) == sessionID
+    }
     func ensureGadgetChat() {
         guard UserDefaults.standard.string(forKey: Self.gadgetChatKey) == nil else { return }
         let session = MuseChatSession(id: UUID().uuidString.lowercased(), title: environment.identity.displayName)
@@ -3889,9 +3892,21 @@ private struct MuseCompactChatTools: View {
                     Label(PalL10n.text("Основной чат"), systemImage: model.activeChatSessionID == nil ? "checkmark" : "bubble.left")
                 }
                 ForEach(model.chatSessions) { session in
+                    let isBoundGadget = model.isGadgetChat(session.id)
+                    let isActive = model.activeChatSessionID == session.id
                     Button { model.selectChat(session.id) } label: {
-                        Label(session.title, systemImage: model.activeChatSessionID == session.id ? "checkmark" : "bubble.left.and.bubble.right")
+                        if isBoundGadget {
+                            Label {
+                                Text("\(session.title) • \(PalL10n.text("это устройство"))")
+                                    .foregroundColor(MuseTheme.accent)
+                            } icon: {
+                                Image(systemName: isActive ? "checkmark.circle.fill" : (isPad ? "ipad" : "iphone"))
+                            }
+                        } else {
+                            Label(session.title, systemImage: isActive ? "checkmark" : "bubble.left.and.bubble.right")
+                        }
                     }
+                    .tint(isBoundGadget ? MuseTheme.accent : nil)
                 }
                 Divider()
                 Button(action: model.beginConnectingChat) {
@@ -3910,6 +3925,18 @@ private struct MuseCompactChatTools: View {
                     color: MuseTheme.accent,
                     dimmed: model.isSendingChat || model.isAwaitingReply
                 )
+                .overlay(alignment: .topTrailing) {
+                    if model.activeChatSessionID == nil {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 9, height: 9)
+                            .overlay(
+                                Circle()
+                                    .stroke(Color(UIColor.systemBackground), lineWidth: 1.5)
+                            )
+                            .offset(x: 2, y: -2)
+                    }
+                }
             }
             .disabled(model.isSendingChat || model.isAwaitingReply)
             .accessibilityLabel(model.activeChatTitle)
