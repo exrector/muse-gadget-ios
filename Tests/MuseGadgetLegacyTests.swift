@@ -6,6 +6,14 @@ import XCTest
 
 final class MuseGadgetLegacyTests: XCTestCase {
 
+    func testPictureInPictureRequiresIOS15AndSystemSupport() {
+        XCTAssertFalse(MusePictureInPicturePolicy.isEnabled(osMajorVersion: 14, systemSupported: true))
+        XCTAssertFalse(MusePictureInPicturePolicy.isEnabled(osMajorVersion: 15, systemSupported: false))
+        XCTAssertTrue(MusePictureInPicturePolicy.isEnabled(osMajorVersion: 15, systemSupported: true))
+        XCTAssertTrue(MusePictureInPicturePolicy.isEnabled(osMajorVersion: 17, systemSupported: true))
+        XCTAssertTrue(MusePictureInPicturePolicy.isEnabled(osMajorVersion: 18, systemSupported: true))
+    }
+
     func testMenuAndCallMicrophoneStatesAreExactInverses() {
         XCTAssertFalse(MuseCallMicrophonePolicy.isMuted(microphoneEnabled: true))
         XCTAssertTrue(MuseCallMicrophonePolicy.isMuted(microphoneEnabled: false))

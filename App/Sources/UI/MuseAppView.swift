@@ -4735,7 +4735,7 @@ private struct MuseVoiceCallView: View {
                 // decoder and initial framing finish behind the scenes before fading in.
                 Color.white.overlay(MuseVideoSurface(renderer: call.video, fills: false,
                                                      subject: call.videoSubject, videoSize: call.videoSize,
-                                                     pictureInPicture: call.phase.isActive))
+                                                     pictureInPicture: call.phase.isActive && MusePictureInPicturePolicy.isEnabled))
                     .opacity(call.hasVideo ? 1 : 0)
             }
         }
@@ -4821,7 +4821,7 @@ private struct MuseVoiceCallView: View {
                 roundButton(call.isMuted ? "mic.slash.fill" : "mic.fill",
                             label: call.isMuted ? "Включить микрофон" : "Выключить микрофон",
                             color: MuseTheme.elevated) { call.isMuted.toggle() }
-                if call.isVideoCall, AVPictureInPictureController.isPictureInPictureSupported() {
+                if call.isVideoCall, MusePictureInPicturePolicy.isEnabled {
                     roundButton("pip", label: "Картинка в картинке", color: MuseTheme.elevated) {
                         NotificationCenter.default.post(name: .museStartPictureInPicture, object: call.video)
                     }
@@ -4918,6 +4918,16 @@ enum MuseCallMicrophonePolicy {
     static func isMicrophoneEnabled(isMuted: Bool) -> Bool { !isMuted }
 }
 
+enum MusePictureInPicturePolicy {
+    static var isEnabled: Bool {
+        AVPictureInPictureController.isPictureInPictureSupported()
+    }
+
+    static func isEnabled(osMajorVersion: Int, systemSupported: Bool) -> Bool {
+        osMajorVersion >= 15 && systemSupported
+    }
+}
+
 private final class MuseVideoPiPContentController: AVPictureInPictureVideoCallViewController {
     let videoView = MuseVideoLayerView()
     weak var sourceView: MuseVideoLayerView?
@@ -4947,10 +4957,7 @@ private final class MuseVideoPiPContentController: AVPictureInPictureVideoCallVi
     }
 }
 
-private final class MuseVideoPiPCoordinator: NSObject,
-    AVPictureInPictureControllerDelegate,
-    AVPictureInPictureSampleBufferPlaybackDelegate
-{
+private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControllerDelegate {
     let sourceView = MuseVideoLayerView()
     private let renderer: MuseVideoRenderer
     private let contentController = MuseVideoPiPContentController()
@@ -4975,32 +4982,19 @@ private final class MuseVideoPiPCoordinator: NSObject,
     }
 
     func configure(sourceView: MuseVideoLayerView) {
-        guard controller == nil, AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        guard controller == nil, MusePictureInPicturePolicy.isEnabled else { return }
         contentController.sourceView = sourceView
         contentController.renderer = renderer
         installController()
     }
 
     private func installController() {
-        let source: AVPictureInPictureController.ContentSource
-        if #available(iOS 16.0, *) {
-            source = AVPictureInPictureController.ContentSource(
-                activeVideoCallSourceView: self.sourceView,
-                contentViewController: contentController
-            )
-        } else {
-            // On iOS 15 the video-call source proxy can become permanently `prohibited` after
-            // SwiftUI reattaches a sheet, even while its view is visibly on screen. The sample-
-            // buffer source is the other official iOS 15 PiP API and follows the actual decoded
-            // video layer instead of that stale view-visibility proxy.
-            source = AVPictureInPictureController.ContentSource(
-                sampleBufferDisplayLayer: renderer.layer,
-                playbackDelegate: self
-            )
-        }
+        let source = AVPictureInPictureController.ContentSource(
+            activeVideoCallSourceView: sourceView,
+            contentViewController: contentController
+        )
         let controller = AVPictureInPictureController(contentSource: source)
         controller.canStartPictureInPictureAutomaticallyFromInline = true
-        controller.requiresLinearPlayback = true
         controller.delegate = self
         self.controller = controller
     }
@@ -5070,35 +5064,6 @@ private final class MuseVideoPiPCoordinator: NSObject,
         sourceView.renderer = renderer
     }
 
-    // Live video has no seekable timeline. These callbacks only describe that fact to the
-    // sample-buffer PiP UI used on iOS 15; call media remains controlled by MuseVoiceCall.
-    func pictureInPictureController(
-        _ pictureInPictureController: AVPictureInPictureController,
-        setPlaying playing: Bool
-    ) {}
-
-    func pictureInPictureControllerTimeRangeForPlayback(
-        _ pictureInPictureController: AVPictureInPictureController
-    ) -> CMTimeRange {
-        CMTimeRange(start: .zero, duration: .positiveInfinity)
-    }
-
-    func pictureInPictureControllerIsPlaybackPaused(
-        _ pictureInPictureController: AVPictureInPictureController
-    ) -> Bool { false }
-
-    func pictureInPictureController(
-        _ pictureInPictureController: AVPictureInPictureController,
-        didTransitionToRenderSize newRenderSize: CMVideoDimensions
-    ) {}
-
-    func pictureInPictureController(
-        _ pictureInPictureController: AVPictureInPictureController,
-        skipByInterval skipInterval: CMTime,
-        completion completionHandler: @escaping () -> Void
-    ) {
-        completionHandler()
-    }
 }
 
 private struct VoiceRecordButton: View {
