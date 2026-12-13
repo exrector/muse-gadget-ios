@@ -105,8 +105,11 @@ final class CredentialStore {
         return key
     }
 
-    func clearPairing() {
-        SecItemDelete(baseQuery(account: deviceCredentialsAccount) as CFDictionary)
+    func clearPairing() throws {
+        let status = SecItemDelete(baseQuery(account: deviceCredentialsAccount) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw CredentialStoreError.keychain(status)
+        }
     }
 
     /// Removes the SDK token and the pairing. Used when the app has been installed again.

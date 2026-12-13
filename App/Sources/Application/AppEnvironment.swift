@@ -47,7 +47,22 @@ final class MuseBackgroundGrace {
     }
 }
 
+struct PairingLifecycleCoordinator {
+    let stopRuntime: () -> Void
+    let clearOutbox: () throws -> Void
+    let removeCredentials: () throws -> Void
+
+    func forget() throws {
+        stopRuntime()
+        try clearOutbox()
+        try removeCredentials()
+    }
+}
+
 final class AppEnvironment {
+    let pairingLifecycle: PairingLifecycleCoordinator
+    var onPairingRemoved: (() -> Void)?
+    var onPairingRemovalFailure: (() -> Void)?
     let diagnostics: MuseDiagnostics
     let identity: DeviceIdentity
     let credentialStore: CredentialStore
@@ -125,6 +140,9 @@ final class AppEnvironment {
         self.healthKit = healthKit
         self.pairing = pairing
         self.runtime = runtime
+        pairingLifecycle = PairingLifecycleCoordinator(
+            stopRuntime: runtime.stop, clearOutbox: voiceOutbox.clear, removeCredentials: pairing.forgetPairing
+        )
 
         importStagedSDKTokenIfPresent()
         vmImages.buildAvatarVideos()
@@ -152,13 +170,19 @@ final class AppEnvironment {
         }
 
         pairing.onCredentialsStored = { credentials in runtime.start(credentials: credentials) }
-        runtime.onUnpaired = {
-            do { try voiceOutbox.clear() }
-            catch { diagnostics.record("voice_outbox", detail: "failure:clear_on_unpair") }
-            pairing.forgetPairing()
-        }
+        runtime.onUnpaired = { [weak self] in self?.forgetPairing() }
         if let credentials = credentialStore.loadDeviceCredentials() {
             runtime.start(credentials: credentials)
+        }
+    }
+
+    func forgetPairing() {
+        do {
+            try pairingLifecycle.forget()
+            onPairingRemoved?()
+        } catch {
+            diagnostics.record("voice_outbox", detail: "pairing_removal_failed")
+            onPairingRemovalFailure?()
         }
     }
 

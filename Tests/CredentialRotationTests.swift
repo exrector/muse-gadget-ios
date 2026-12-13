@@ -2,6 +2,28 @@ import XCTest
 @testable import MuseGadgetLegacy
 
 final class CredentialRotationTests: XCTestCase {
+    func testForgetStopsRuntimeAndClearsOutboxBeforeCredentials() throws {
+        var events: [String] = []
+        let lifecycle = PairingLifecycleCoordinator(
+            stopRuntime: { events.append("stop") },
+            clearOutbox: { events.append("outbox") },
+            removeCredentials: { events.append("credentials") }
+        )
+        try lifecycle.forget()
+        XCTAssertEqual(events, ["stop", "outbox", "credentials"])
+    }
+
+    func testOutboxFailurePreservesCredentialsForRetry() {
+        var removed = false
+        let lifecycle = PairingLifecycleCoordinator(
+            stopRuntime: {},
+            clearOutbox: { throw NSError(domain: "Test", code: 1) },
+            removeCredentials: { removed = true }
+        )
+        XCTAssertThrowsError(try lifecycle.forget())
+        XCTAssertFalse(removed)
+    }
+
     func testTokenRotationPreservesProvisioningMetadata() {
         let originalSavedAt = Date(timeIntervalSince1970: 1_700_000_000)
         let rotatedSavedAt = Date(timeIntervalSince1970: 1_800_000_000)

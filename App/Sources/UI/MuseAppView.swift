@@ -918,6 +918,10 @@ final class MuseAppModel: ObservableObject {
     }
 
     func bindServices() {
+        environment.onPairingRemoved = { [weak self] in self?.didRemovePairing() }
+        environment.onPairingRemovalFailure = { [weak self] in
+            self?.alertMessage = PalL10n.text("Не удалось удалить пару. Повторите попытку.")
+        }
         environment.isCallActive = { [weak self] in
             self?.voiceCall.phase.isActive == true
         }
@@ -2235,9 +2239,12 @@ final class MuseAppModel: ObservableObject {
     }
 
     func forgetPairing() {
+        environment.forgetPairing()
+    }
+
+    private func didRemovePairing() {
         isSettingsOpen = false
-        environment.runtime.stop()
-        environment.pairing.forgetPairing()
+        refreshVoiceOutbox()
         chatAttachments.clear()
         isPaired = false
         setupStep = 3
