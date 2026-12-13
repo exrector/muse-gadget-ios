@@ -105,6 +105,44 @@ final class MuseAPIClient {
         }.resume()
     }
 
+    /// Ask the API to start a suspended VM (`POST /vm/wake`), as PR #715 in `muse-gadget-sdk`.
+    /// A refusal (401/403) does not imply the device token was revoked — only `/fetch_vms` decides that.
+    func wakeVM(
+        vmID: String,
+        credentials: DeviceCredentials,
+        completion: @escaping (Result<Int, Error>) -> Void
+    ) {
+        let cleanID = vmID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty, !credentials.accessToken.isEmpty else {
+            completion(.failure(MuseAPIError.invalidResponse))
+            return
+        }
+        let root = credentials.apiURLV2.isEmpty ? "https://api.muse.ai" : credentials.apiURLV2
+        guard let url = URL(string: root.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/vm/wake") else {
+            completion(.failure(MuseAPIError.invalidURL))
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["vm_id": cleanID])
+        request.setValue("Bearer \(credentials.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("1.0.0", forHTTPHeaderField: "X-API-Version")
+        request.setValue(MuseAppVersion.userAgent, forHTTPHeaderField: "User-Agent")
+
+        session.dataTask(with: request) { _, response, error in
+            if let error { completion(.failure(error)); return }
+            guard let http = response as? HTTPURLResponse else {
+                completion(.failure(MuseAPIError.invalidResponse)); return
+            }
+            if http.statusCode == 401 || http.statusCode == 403 {
+                completion(.failure(MuseAPIError.unauthorized)); return
+            }
+            completion(.success(http.statusCode))
+        }.resume()
+    }
+
     /// Rotates the token pair with the refresh token only; the SDK never presents the access token
     /// here because the server can answer 200 with replacements that every endpoint then rejects.
     func refreshTokens(
@@ -341,6 +379,152 @@ final class MuseConnectivityLog {
     }
 }
 
+struct MuseInvocation: Equatable {
+    let id: String
+    let sessionEpoch: Int
+    let ownerGeneration: Int
+    let timeoutMS: Int?
+}
+
+enum MuseInvocationAdmission: Equatable {
+    case accepted(MuseInvocation)
+    case duplicate
+    case busy
+}
+
+/// Tracks command ownership independently of the socket. A disconnected command cannot be
+/// stopped safely once a native iOS API is running, so its slot remains occupied until its real
+/// callback arrives, while its result is cancelled with the Link session that admitted it.
+final class MuseInvocationBook {
+    private let maxConcurrent: Int
+    private static let maxCompletedHistory = 256
+    private(set) var sessionEpoch = 0
+    private var active: [MuseInvocationKey: MuseInvocation] = [:]
+    private var delivered: Set<MuseInvocationKey> = []
+    private var completedOrder: [String] = []
+    private var completedSet: Set<String> = []
+
+    private struct MuseInvocationKey: Hashable {
+        let id: String
+        let sessionEpoch: Int
+    }
+
+    init(maxConcurrent: Int) {
+        self.maxConcurrent = max(1, maxConcurrent)
+    }
+
+    var activeCount: Int { active.count }
+
+    static func timeoutMS(_ raw: Any?) -> Int? {
+        guard let number = raw as? NSNumber,
+              CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+        let doubleValue = number.doubleValue
+        guard doubleValue.isFinite, doubleValue.rounded(.towardZero) == doubleValue else { return nil }
+        let value = number.int64Value
+        guard value > 0, value <= 600_000 else { return nil }
+        return Int(value)
+    }
+
+    func begin(id: String, ownerGeneration: Int, timeoutMS: Int?) -> MuseInvocationAdmission {
+        let key = MuseInvocationKey(id: id, sessionEpoch: sessionEpoch)
+        guard active[key] == nil, !completedSet.contains(id) else { return .duplicate }
+        guard active.count < maxConcurrent else { return .busy }
+        let invocation = MuseInvocation(
+            id: id,
+            sessionEpoch: sessionEpoch,
+            ownerGeneration: ownerGeneration,
+            timeoutMS: timeoutMS
+        )
+        active[key] = invocation
+        return .accepted(invocation)
+    }
+
+    func advanceSession() {
+        sessionEpoch &+= 1
+        completedSet.removeAll()
+        completedOrder.removeAll()
+    }
+
+    /// Delivers the invocation's result at most once, without freeing the worker slot until
+    /// `finishWorker` runs. Returns true if the admitting owner and Link session are still live.
+    func deliverResult(_ invocation: MuseInvocation, currentOwnerGeneration: Int) -> Bool {
+        let key = MuseInvocationKey(id: invocation.id, sessionEpoch: invocation.sessionEpoch)
+        guard active[key] == invocation, delivered.insert(key).inserted else { return false }
+        return invocation.ownerGeneration == currentOwnerGeneration
+            && invocation.sessionEpoch == sessionEpoch
+    }
+
+    /// Releases the worker slot once the underlying native operation has actually finished.
+    func finishWorker(_ invocation: MuseInvocation) {
+        let key = MuseInvocationKey(id: invocation.id, sessionEpoch: invocation.sessionEpoch)
+        guard active.removeValue(forKey: key) == invocation else { return }
+        delivered.remove(key)
+        if invocation.sessionEpoch == sessionEpoch, completedSet.insert(invocation.id).inserted {
+            completedOrder.append(invocation.id)
+            if completedOrder.count > Self.maxCompletedHistory {
+                let evicted = completedOrder.removeFirst()
+                completedSet.remove(evicted)
+            }
+        }
+    }
+
+    /// Convenience helper for single-step callers/tests that deliver result and release worker together.
+    func complete(_ invocation: MuseInvocation, currentOwnerGeneration: Int) -> Bool {
+        let canDeliver = deliverResult(invocation, currentOwnerGeneration: currentOwnerGeneration)
+        finishWorker(invocation)
+        return canDeliver
+    }
+}
+
+/// A record decoded from `/chat/subscribe` may already be queued for the main thread when the
+/// owner switches chats. Advancing this fence makes that queued record harmless without relying
+/// on every server event carrying a usable `session_id`.
+final class MuseChatDeliveryFence {
+    private let lock = NSLock()
+    private var generation = 0
+
+    func advance() {
+        lock.lock()
+        generation &+= 1
+        lock.unlock()
+    }
+
+    func capture() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
+    func isCurrent(_ candidate: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation == candidate
+    }
+}
+
+enum MuseVMWakePolicy {
+    static let minimumInterval: TimeInterval = 30
+
+    static func isVMUnreachable(httpStatus: Int?, resolutionHeader: String?) -> Bool {
+        if let httpStatus, (500...599).contains(httpStatus) { return true }
+        if resolutionHeader == "fail_ip_registry_not_found" { return true }
+        return false
+    }
+
+    static func shouldWake(
+        vmID: String?,
+        httpStatus: Int?,
+        resolutionHeader: String?,
+        inFlight: Bool,
+        nowUptime: TimeInterval,
+        lastWakeUptime: TimeInterval
+    ) -> Bool {
+        guard let vmID, !vmID.isEmpty, !inFlight else { return false }
+        guard isVMUnreachable(httpStatus: httpStatus, resolutionHeader: resolutionHeader) else { return false }
+        return lastWakeUptime < 0 || (nowUptime - lastWakeUptime) >= minimumInterval
+    }
+}
+
 final class MuseRuntime: NSObject, MuseGadgetTransport {
     let connectivity = MuseConnectivityLog()
     private let pathMonitor = NWPathMonitor()
@@ -373,14 +557,14 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private var reconnect: DispatchWorkItem?
     private var ping: DispatchWorkItem?
     private var generation = 0
-    private var activeInvokes: Set<String> = []
-    private let maxConcurrentInvokes = 4
+    private let invokes = MuseInvocationBook(maxConcurrent: 4)
     private var nextStreamID: Int64 = 2
     private var pendingRequests: [Int64: PendingHTTPRequest] = [:]
     private var duplexStreams: [Int64: MuseDuplexHandlers] = [:]
     private var chatSubscriptionID: Int64?
     private var chatSessionID: String?
     private var chatDecoder = MuseNDJSONDecoder()
+    private let chatDeliveryFence = MuseChatDeliveryFence()
     private var outboundMessages: [MuseOutboundMessage] = []
     private var isSendingMessage = false
     private var reconnectFailures = 0
@@ -433,6 +617,11 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     /// The node ID Muse knows this gadget by, which voice calls carry as `device_id`.
     var deviceNodeID: String { identity.nodeID }
 
+    private var currentVMID: String?
+    private var vmWakeInFlight = false
+    private var lastVMWakeUptime: TimeInterval = -1
+    private var vmWakeRefusalLogged = false
+
     private(set) var state: MuseRuntimeState = .idle {
         didSet { DispatchQueue.main.async { self.onStateChange?(self.state) } }
     }
@@ -457,8 +646,23 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             else if path.usesInterfaceType(.wiredEthernet) { kind = "net_wired" }
             else { kind = "net_other" }
             guard kind != self.lastPath else { return }
+            let previous = self.lastPath
             self.lastPath = kind
             self.connectivity.note(kind)
+            guard previous != nil, kind != "net_none", self.credentials != nil else { return }
+            switch self.state {
+            case .failed:
+                guard self.reconnect != nil, !self.tokenRejected else { return }
+                self.reconnect?.cancel()
+                self.reconnect = nil
+                self.reconnectFailures = 0
+                self.fetchVM(generation: self.generation)
+            case .registered:
+                self.ping?.cancel()
+                self.sendPing()
+            default:
+                break
+            }
         }
         pathMonitor.start(queue: queue)
     }
@@ -668,6 +872,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     func setChatSession(_ sessionID: String?) {
         let clean = sessionID?.trimmingCharacters(in: .whitespacesAndNewlines)
         openChatSessionID = clean?.isEmpty == false ? clean : nil
+        chatDeliveryFence.advance()
         queue.async {
             guard self.chatSessionID != clean else { return }
             self.chatSessionID = clean
@@ -1004,13 +1209,9 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                 guard let self, generation == self.generation, self.credentials == current else { return }
                 switch result {
                 case .success(let tokens):
-                    let rotated = DeviceCredentials(
+                    let rotated = current.rotatingTokens(
                         accessToken: tokens.accessToken,
                         refreshToken: tokens.refreshToken,
-                        username: current.username,
-                        apiURL: current.apiURL,
-                        apiURLV2: current.apiURLV2,
-                        noiseHost: current.noiseHost,
                         savedAt: Date()
                     )
                     self.credentials = rotated
@@ -1038,6 +1239,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             .replacingOccurrences(of: "https://", with: "")
             .split(separator: "/").first.map(String.init) ?? rawHost
         let vmID = vm.identifier.isEmpty ? vm.name : vm.identifier
+        currentVMID = vmID
         var components = URLComponents()
         components.scheme = "wss"
         components.host = host
@@ -1485,11 +1687,15 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
 
     private func handleChatData(_ data: Data, end: Bool, streamID: Int64) {
         do {
+            let deliveryGeneration = chatDeliveryFence.capture()
             for record in try chatDecoder.feed(data, end: end) where record["type"] as? String == "event" {
                 #if DEBUG
                 captureV2VoiceProbeRecord(record)
                 #endif
-                DispatchQueue.main.async { self.onChatRecord?(record) }
+                DispatchQueue.main.async {
+                    guard self.chatDeliveryFence.isCurrent(deliveryGeneration) else { return }
+                    self.onChatRecord?(record)
+                }
             }
         } catch {
             // An oversized chat event must not take the control stream down with it.
@@ -1505,6 +1711,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         connectivity.note("chat_closed")
         chatSubscriptionID = nil
         chatDecoder = MuseNDJSONDecoder()
+        chatDeliveryFence.advance()
         if reconnect { scheduleChatSubscriptionReconnect() }
     }
 
@@ -1564,30 +1771,49 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
         if let event = message["event"] as? String,
            event == "link.unpaired" || event == "node.unpaired" {
+            let expectedGeneration = generation
             log("Muse removed this device")
-            DispatchQueue.main.async { self.onUnpaired?() }
             stop()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == expectedGeneration + 1 else { return }
+                self.onUnpaired?()
+            }
             return
         }
         guard message["method"] as? String == "link.invoke",
               let invokeID = message["id"] as? String else { return }
-        guard activeInvokes.insert(invokeID).inserted else {
-            sendInvokeFailure(id: invokeID, error: "duplicate invoke")
+        let timeoutMS = MuseInvocationBook.timeoutMS(message["timeout_ms"])
+        let admission = invokes.begin(
+            id: invokeID,
+            ownerGeneration: generation,
+            timeoutMS: timeoutMS
+        )
+        guard case let .accepted(invocation) = admission else {
+            if case .duplicate = admission {
+                sendInvokeFailure(id: invokeID, error: "duplicate invoke")
+            } else {
+                sendInvokeFailure(id: invokeID, error: "device busy")
+            }
             return
         }
-        guard activeInvokes.count <= maxConcurrentInvokes else {
-            activeInvokes.remove(invokeID)
-            sendInvokeFailure(id: invokeID, error: "device busy")
-            return
-        }
-        let invokeGeneration = generation
         let command = message["command"] as? String ?? ""
         let arguments = message["params"] as? [String: Any] ?? [:]
-        commands.invoke(name: command, arguments: arguments) { [weak self] result in
+        commands.invoke(
+            name: command,
+            arguments: arguments,
+            timeoutMS: timeoutMS,
+            onWorkerFinished: { [weak self] in
+                self?.queue.async {
+                    self?.invokes.finishWorker(invocation)
+                }
+            }
+        ) { [weak self] result in
             self?.queue.async {
                 guard let self else { return }
-                self.activeInvokes.remove(invokeID)
-                guard invokeGeneration == self.generation else { return }
+                guard self.invokes.deliverResult(invocation, currentOwnerGeneration: self.generation) else {
+                    self.log("Command \(command): result discarded after session ended")
+                    return
+                }
                 let outcome = result.success ? "ok" : result.value["error"] as? String ?? "failed"
                 self.log("Command \(command): \(outcome)")
                 DispatchQueue.main.async { self.onCommandFinished?(command, result.success) }
@@ -2044,7 +2270,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         transport = nil
         registerID = ""
         controlDecoder = MuseControlMessageDecoder()
-        activeInvokes.removeAll()
+        invokes.advanceSession()
         outboundMessages.removeAll()
         isSendingMessage = false
         nextStreamID = 2
@@ -2129,16 +2355,57 @@ extension MuseRuntime: URLSessionWebSocketDelegate {
         queue.async {
             guard task === self.webSocket, self.credentials != nil else { return }
             let http = task.response as? HTTPURLResponse
+            let resolution = http?.value(forHTTPHeaderField: "x-hatch-resolution-status")
             var detail = "Muse VM WebSocket failed"
             if let httpStatus = http?.statusCode { detail += " http=\(httpStatus)" }
-            if let resolution = http?.value(forHTTPHeaderField: "x-hatch-resolution-status") {
+            if let resolution {
                 detail += " hatch=\(resolution)"
             }
             if let error { detail += ": \(self.safeError(error))" }
             self.connectivity.note(http.map { "ws_http_\($0.statusCode)" } ?? "ws_error")
+            self.triggerVMWakeIfNeeded(httpStatus: http?.statusCode, resolutionHeader: resolution)
             self.recycleSession()
             self.fail(.webSocketFailed, detail, reconnect: true)
             self.checkInternet()
+        }
+    }
+
+    private func triggerVMWakeIfNeeded(httpStatus: Int?, resolutionHeader: String?) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let credentials,
+              let vmID = currentVMID,
+              MuseVMWakePolicy.shouldWake(
+                  vmID: vmID,
+                  httpStatus: httpStatus,
+                  resolutionHeader: resolutionHeader,
+                  inFlight: vmWakeInFlight,
+                  nowUptime: now,
+                  lastWakeUptime: lastVMWakeUptime
+              ) else {
+            return
+        }
+        vmWakeInFlight = true
+        lastVMWakeUptime = now
+        let expectedGeneration = generation
+        log("VM \(vmID) unreachable; asking API to wake it")
+        connectivity.note("vm_wake")
+        api.wakeVM(vmID: vmID, credentials: credentials) { [weak self] result in
+            self?.queue.async {
+                guard let self else { return }
+                self.vmWakeInFlight = false
+                guard self.generation == expectedGeneration else { return }
+                switch result {
+                case .success(let status):
+                    self.log("VM wake: HTTP \(status)")
+                case .failure(MuseAPIError.unauthorized):
+                    if !self.vmWakeRefusalLogged {
+                        self.vmWakeRefusalLogged = true
+                        self.log("API refused to wake VM; opening the Muse app wakes it")
+                    }
+                case .failure(let error):
+                    self.log("VM wake failed: \(self.safeError(error))")
+                }
+            }
         }
     }
 }

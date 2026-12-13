@@ -39,6 +39,25 @@ struct DeviceCredentials: Codable, Equatable {
         savedAt = try c.decode(Date.self, forKey: .savedAt)
         preferredVMID = try c.decodeIfPresent(String.self, forKey: .preferredVMID) ?? ""
     }
+
+    /// Replaces only the server-rotated token pair. Pairing metadata must survive rotation because
+    /// it identifies the VM and endpoints selected during provisioning.
+    func rotatingTokens(
+        accessToken: String,
+        refreshToken: String,
+        savedAt: Date = Date()
+    ) -> DeviceCredentials {
+        DeviceCredentials(
+            accessToken: accessToken,
+            refreshToken: refreshToken,
+            username: username,
+            apiURL: apiURL,
+            apiURLV2: apiURLV2,
+            noiseHost: noiseHost,
+            savedAt: savedAt,
+            preferredVMID: preferredVMID
+        )
+    }
 }
 
 enum CredentialStoreError: Error {
@@ -51,6 +70,15 @@ final class CredentialStore {
     private let sdkTokenAccount = "sdk-token"
     private let deviceCredentialsAccount = "device-credentials"
     private let voiceOutboxKeyAccount = "voice-outbox-key"
+    private let deviceIdentityAccount = "device-identity"
+
+    func saveDeviceIdentityData(_ data: Data) throws {
+        try save(data, account: deviceIdentityAccount)
+    }
+
+    func loadDeviceIdentityData() -> Data? {
+        load(account: deviceIdentityAccount)
+    }
 
     func saveSDKToken(_ token: String) throws {
         try save(Data(token.utf8), account: sdkTokenAccount)
@@ -86,8 +114,11 @@ final class CredentialStore {
         return key
     }
 
-    func clearPairing() {
-        SecItemDelete(baseQuery(account: deviceCredentialsAccount) as CFDictionary)
+    func clearPairing() throws {
+        let status = SecItemDelete(baseQuery(account: deviceCredentialsAccount) as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw CredentialStoreError.keychain(status)
+        }
     }
 
     /// Removes the SDK token and the pairing. Used when the app has been installed again.

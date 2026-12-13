@@ -30,6 +30,251 @@ enum MuseCallEndCause: String {
     case audioFailed = "audio_failed"
 }
 
+struct MuseVoiceSessionIdentity: Equatable {
+    let sessionID: String
+    let threadID: String?
+
+    static func validate(
+        event: [String: Any],
+        callID: String,
+        requestedThreadID: String?,
+        existingSessionID: String?
+    ) -> MuseVoiceSessionIdentity? {
+        guard existingSessionID == nil,
+              let eventCallID = event["call_id"] as? String,
+              eventCallID == callID,
+              let sessionID = event["session_id"] as? String,
+              !sessionID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+
+        let threadID: String?
+        if let rawThreadID = event["thread_id"], !(rawThreadID is NSNull) {
+            guard let value = rawThreadID as? String,
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return nil
+            }
+            threadID = value
+        } else {
+            threadID = nil
+        }
+        if let requestedThreadID, threadID != requestedThreadID { return nil }
+        return MuseVoiceSessionIdentity(sessionID: sessionID, threadID: threadID)
+    }
+}
+
+enum MuseVoiceInputGate {
+    static func isOpen(
+        ready: Bool,
+        muted: Bool,
+        shortcutMuted: Bool,
+        serverHeld: Bool,
+        fullDuplex: Bool,
+        museSpeaking: Bool
+    ) -> Bool {
+        ready && !muted && !shortcutMuted && !serverHeld && (fullDuplex || !museSpeaking)
+    }
+}
+
+enum MuseEndCallAcknowledgement {
+    static func isAcknowledged(status: Int, body: Data) -> Bool {
+        guard (200..<300).contains(status),
+              let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              root["ok"] as? Bool == true,
+              let result = root["result"] as? [String: Any],
+              result["ok"] as? Bool == true else {
+            return false
+        }
+        return true
+    }
+}
+
+enum MuseCallResultParser {
+    /// Parses SDK `_result` responses (`media-endpoint`, `join`), requiring 2xx status,
+    /// `root["ok"] != false` (and `true` when present), and a `result` object.
+    static func resultDictionary(status: Int, body: Data) -> [String: Any]? {
+        guard (200..<300).contains(status),
+              let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+            return nil
+        }
+        if let rootOK = root["ok"] as? Bool, !rootOK {
+            return nil
+        }
+        guard let result = root["result"] as? [String: Any] else { return nil }
+        if let resultOK = result["ok"] as? Bool, !resultOK {
+            return nil
+        }
+        return result
+    }
+}
+
+enum MuseVoiceReplyVerdict: Equatable {
+    case drop
+    case hold
+    case play
+}
+
+/// Fences provider audio by the same lineage the SDK uses: CAVD `response_id` identifies PCM,
+/// while `item_id` and `submission_message_id` prove that a new turn belongs to this caller.
+final class MuseVoiceReplyIdentityGate {
+    private enum State {
+        case stale
+        case waiting
+        case playing
+        case continuing
+    }
+
+    private static let maxIDs = 128
+    private var states: [String: State] = [:]
+    private var seenItems: Set<String> = []
+    private(set) var fenced = false
+    private(set) var confirmed = false
+    private var blocked = false
+    private var pendingItemID: String?
+    private var activeResponseMessageID: String?
+    private var turnFresh = false
+    private var flushRequested = false
+
+    var holding: Bool {
+        fenced && pendingItemID != nil && !blocked && !confirmed
+    }
+
+    static func identifier(_ value: Any?) -> String? {
+        guard let value = value as? String,
+              !value.isEmpty,
+              !value.contains("\0"),
+              value.lengthOfBytes(using: .utf8) <= 128 else {
+            return nil
+        }
+        return value
+    }
+
+    func reset() {
+        states.removeAll()
+        seenItems.removeAll()
+        fenced = false
+        confirmed = false
+        blocked = false
+        pendingItemID = nil
+        activeResponseMessageID = nil
+        turnFresh = false
+        flushRequested = false
+    }
+
+    func interrupt(itemID: String? = nil) {
+        fenced = true
+        confirmed = false
+        blocked = false
+        turnFresh = false
+        pendingItemID = itemID
+        activeResponseMessageID = nil
+        for id in states.keys { states[id] = .stale }
+        flushRequested = true
+    }
+
+    func observe(_ event: [String: Any]) {
+        switch event["type"] as? String {
+        case "input_audio_buffer.speech_started":
+            let itemID = Self.identifier(event["item_id"])
+            if let itemID {
+                guard !seenItems.contains(itemID), seenItems.count < Self.maxIDs else { return }
+                seenItems.insert(itemID)
+            }
+            interrupt(itemID: itemID)
+        case "hatch.voice.turn_started":
+            guard let pendingItemID,
+                  let itemID = Self.identifier(event["item_id"]),
+                  Self.identifier(event["submission_message_id"]) != nil else {
+                return
+            }
+            guard itemID == pendingItemID else {
+                replace([.waiting, .continuing], with: .stale)
+                blocked = true
+                confirmed = false
+                flushRequested = true
+                return
+            }
+            let hadReply = states.values.contains { $0 == .waiting || $0 == .playing || $0 == .continuing }
+            replace([.waiting, .continuing], with: .playing)
+            activeResponseMessageID = Self.identifier(event["response_message_id"]) ?? Self.identifier(event["submission_message_id"])
+            confirmed = true
+            blocked = false
+            turnFresh = !hadReply
+        case "hatch.voice.input_suppressed":
+            if let pendingItemID,
+               Self.identifier(event["item_id"]) == pendingItemID {
+                interrupt()
+            }
+        default:
+            break
+        }
+    }
+
+    func allowsTurnSettlement(for event: [String: Any]) -> Bool {
+        if blocked || (fenced && !confirmed) { return false }
+        if let activeResponseMessageID,
+           let eventMessageID = Self.identifier(event["response_message_id"]),
+           eventMessageID != activeResponseMessageID {
+            return false
+        }
+        return true
+    }
+
+    func audioVerdict(for event: [String: Any]) -> MuseVoiceReplyVerdict {
+        guard event["type"] as? String == "continuous_audio_video.delta",
+              let responseID = Self.identifier(event["response_id"]) else {
+            return fenced ? .drop : .play
+        }
+        return audioVerdict(forResponseID: responseID)
+    }
+
+    func audioVerdict(forResponseID responseID: String?) -> MuseVoiceReplyVerdict {
+        guard let responseID = Self.identifier(responseID) else {
+            return fenced ? .drop : .play
+        }
+        if let state = states[responseID] { return verdict(for: state) }
+        guard states.count < Self.maxIDs else { return .drop }
+
+        let state: State
+        if !fenced {
+            state = .playing
+        } else if pendingItemID == nil || blocked {
+            state = .stale
+        } else if confirmed {
+            if states.values.contains(where: { $0 == .playing || $0 == .continuing }) {
+                flushRequested = true
+            }
+            replace([.playing, .continuing], with: .stale)
+            state = turnFresh ? .playing : .continuing
+            turnFresh = false
+        } else {
+            replace([.waiting], with: .stale)
+            state = .waiting
+        }
+        states[responseID] = state
+        return verdict(for: state)
+    }
+
+    func takeFlushRequest() -> Bool {
+        let result = flushRequested
+        flushRequested = false
+        return result
+    }
+
+    private func verdict(for state: State) -> MuseVoiceReplyVerdict {
+        switch state {
+        case .stale: return .drop
+        case .waiting: return .hold
+        case .playing, .continuing: return .play
+        }
+    }
+
+    private func replace(_ source: Set<State>, with target: State) {
+        let matching = states.compactMap { source.contains($0.value) ? $0.key : nil }
+        for id in matching { states[id] = target }
+    }
+}
+
 enum MuseCallIdleTimeout: Int, CaseIterable, Identifiable {
     case seconds30 = 30
     case seconds45 = 45
@@ -102,13 +347,39 @@ final class MuseVoiceCall: ObservableObject {
     /// and the milliseconds since the call started. Set by the app to its diagnostics log.
     var onTrace: ((String) -> Void)?
     private var firstAudioOfTurn = true
+    private let replyIdentityGate = MuseVoiceReplyIdentityGate()
+    private var heldReplyAudio: [(responseID: String?, data: Data)] = []
+    private var heldReplyAudioBytes = 0
+    private static let maxHeldReplyAudioBytes = 2 * 1024 * 1024
 
     @Published var isMuted = false {
         didSet {
-            withGate { gateMuted = isMuted }
+            withGate {
+                gateMuted = isMuted
+                if isMuted {
+                    gateMicEpoch &+= 1
+                    micBuffer.removeAll()
+                    pendingLines.removeAll()
+                    pendingFrames = 0
+                    bargeInFrames = 0
+                }
+            }
             if !syncingMuteFromCallKit {
                 callKit.setMuted(isMuted, callID: callID)
             }
+        }
+    }
+
+    @Published var isSpeakerMuted = false {
+        didSet {
+            ringBuffer.setSpeakerMuted(isSpeakerMuted)
+            trace(isSpeakerMuted ? "speaker_muted=1" : "speaker_muted=0")
+        }
+    }
+
+    @Published var isVideoHidden = false {
+        didSet {
+            trace(isVideoHidden ? "video_hidden=1" : "video_hidden=0")
         }
     }
 
@@ -188,6 +459,7 @@ final class MuseVoiceCall: ObservableObject {
     private let resampler48 = MuseVoiceResampler(sampleRate: Double(MuseAudioRingBuffer.sampleRate))
     private var lines = MuseNDJSONLines()
     private var callID = ""
+    private var sessionID: String?
     private var threadID: String?
     /// The chat the call should join, as the SDK's `--thread-id`; nil is the primary thread.
     private var requestedThread: String?
@@ -233,6 +505,8 @@ final class MuseVoiceCall: ObservableObject {
 
     // Shared with the audio thread, under `lock`.
     private let lock = NSLock()
+    private let audioLeaseID = UUID()
+    private var mediaServicesResetObserver: NSObjectProtocol?
     private var gateStream: MuseDuplexStream?
     /// Video-call media (Docs/VIDEO-CALLS-PLAN.md step 3): SRTP straight to Muse's media
     /// endpoint instead of the realtime stream. Audio only for now.
@@ -241,6 +515,10 @@ final class MuseVoiceCall: ObservableObject {
     private var gateReady = false
     private var gateMuted = false
     private var gateShortcutMuted = false
+    private var gateServerHeld = false
+    private var gateMicEpoch: UInt64 = 0
+    private let voiceSendQueue = DispatchQueue(label: "MuseGadgetLegacy.voiceSend", qos: .userInteractive)
+    private var pendingVideoJoinCallID: String?
     private var gateFullDuplex = false
     private var gateInBackground = false
     private var gateEngineRunning = false
@@ -409,6 +687,9 @@ final class MuseVoiceCall: ObservableObject {
     /// Stops Muse mid-sentence. The rest of that answer is dropped until the person speaks again.
     func interrupt() {
         guard phase == .speaking else { return }
+        replyIdentityGate.interrupt()
+        heldReplyAudio.removeAll()
+        heldReplyAudioBytes = 0
         withGate {
             gateFenced = true
             gateFenceQuietSince = nil
@@ -421,6 +702,7 @@ final class MuseVoiceCall: ObservableObject {
     private func connect() {
         let newCallID = UUID().uuidString.lowercased()
         callID = newCallID
+        sessionID = nil
         threadID = requestedThread
         startedAt = Date()
         lastActivity = Date()
@@ -430,10 +712,14 @@ final class MuseVoiceCall: ObservableObject {
             gateFenced = false
             gateFenceQuietSince = nil
             gateInBackground = false
+            gateServerHeld = false
             gatePhaseSpeaking = false
             gateFirstFrameQueued = false
         }
         lines = MuseNDJSONLines()
+        replyIdentityGate.reset()
+        heldReplyAudio.removeAll()
+        heldReplyAudioBytes = 0
         isVideoCall = Self.usesMedia
         callKitAudioActivated = false
         MuseCallProfiler.shared.start(callID: newCallID, isVideo: isVideoCall, fullDuplex: Self.fullDuplex)
@@ -452,11 +738,17 @@ final class MuseVoiceCall: ObservableObject {
             displayName: MuseAgentName.saved ?? "Muse",
             onStarted: { [weak self] in
                 guard let self, self.phase.isActive, self.callID == newCallID else { return }
+                // `isMuted` may have been inherited from the pre-call microphone preference
+                // before CallKit had an active UUID. Keep the system call state in sync now;
+                // the audio gate was already muted before any transport could start.
+                if self.isMuted {
+                    self.callKit.setMuted(true, callID: newCallID)
+                }
                 self.trace("callkit=started")
                 if self.callKitAudioActivated, !self.engineRunning {
                     self.startAudioEngineFromCallKit()
                 }
-                self.startTransport()
+                self.startTransport(expectedCallID: newCallID)
             },
             onFallback: { [weak self] error in
                 guard let self, self.phase.isActive, self.callID == newCallID else { return }
@@ -464,7 +756,7 @@ final class MuseVoiceCall: ObservableObject {
                 self.trace("callkit_fallback=\(MuseDiagnostics.label(error))")
                 do {
                     try self.startAudio()
-                    self.startTransport()
+                    self.startTransport(expectedCallID: newCallID)
                 } catch {
                     self.stopAudio()
                     self.phase = .ended(PalL10n.text("Не удалось включить микрофон и динамик"))
@@ -473,10 +765,11 @@ final class MuseVoiceCall: ObservableObject {
         )
     }
 
-    private func startTransport() {
+    private func startTransport(expectedCallID: String) {
+        guard phase.isActive, callID == expectedCallID else { return }
         if isVideoCall {
             connectAttemptsUntil = Date().addingTimeInterval(Self.connectWait)
-            connectMedia()
+            connectMedia(expectedCallID: expectedCallID)
             return
         }
         // No `device: "mcu-wearable"`, which the SDK sends: with it Muse filtered speech as on a
@@ -498,17 +791,21 @@ final class MuseVoiceCall: ObservableObject {
         handlers.onStatus = { [weak self] status in
             guard !(200..<300).contains(status) else { return }
             DispatchQueue.main.async {
-                self?.end(PalL10n.format("voice.call_refused_format", status), cause: .connectFailed, notify: false)
+                guard let self, self.callID == expectedCallID else { return }
+                self.end(PalL10n.format("voice.call_refused_format", status), cause: .connectFailed, notify: false)
             }
         }
         handlers.onData = { [weak self] data in
-            guard let self else { return }
+            guard let self, self.callID == expectedCallID else { return }
             let records = self.lines.feed(data)
-            DispatchQueue.main.async { records.forEach(self.handle) }
+            DispatchQueue.main.async {
+                guard self.callID == expectedCallID else { return }
+                records.forEach { self.handle($0, expectedCallID: expectedCallID) }
+            }
         }
         handlers.onClose = { [weak self] error in
             DispatchQueue.main.async {
-                guard let self, self.phase.isActive else { return }
+                guard let self, self.phase.isActive, self.callID == expectedCallID else { return }
                 self.end(
                     error == nil ? PalL10n.text("Muse завершил разговор") : PalL10n.text("Связь с Muse прервалась"),
                     cause: error == nil ? .serverEnd : .transportLost
@@ -516,34 +813,44 @@ final class MuseVoiceCall: ObservableObject {
             }
         }
         connectAttemptsUntil = Date().addingTimeInterval(Self.connectWait)
-        openCallStream(admission: admission, handlers: handlers)
+        openCallStream(admission: admission, handlers: handlers, expectedCallID: expectedCallID)
     }
 
     /// Media endpoint, JOIN, then SRTP straight to the endpoint, as the SDK's VideoCall._start.
-    private func connectMedia() {
+    private func connectMedia(expectedCallID: String) {
+        guard phase == .connecting, callID == expectedCallID else { return }
         trace("media_endpoint")
         runtime.requestJSON(method: "GET", path: "/voice/calls/media-endpoint") { [weak self] response in
-            guard let self, self.phase == .connecting else { return }
+            guard let self, self.phase == .connecting, self.callID == expectedCallID else { return }
             guard case .success(let reply) = response else {
                 if Date() < self.connectAttemptsUntil {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.connectMedia() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        self.connectMedia(expectedCallID: expectedCallID)
+                    }
                 } else {
                     self.end(PalL10n.text("Muse сейчас не подключён"), cause: .connectFailed, notify: false)
                 }
                 return
             }
-            let endpoint = ((try? JSONSerialization.jsonObject(with: reply.body)) as? [String: Any])?["result"] as? [String: Any]
-            guard let host = endpoint?["host"] as? String, !host.isEmpty,
-                  let port = endpoint?["port"] as? Int, (1...65_535).contains(port),
-                  let vip = endpoint?["vip_type"] as? String, let code = MuseCallJoinOffer.endpointTypes[vip] else {
+            guard let endpoint = MuseCallResultParser.resultDictionary(status: reply.status, body: reply.body),
+                  let host = endpoint["host"] as? String, !host.isEmpty,
+                  let port = endpoint["port"] as? Int, (1...65_535).contains(port),
+                  let vip = endpoint["vip_type"] as? String, let code = MuseCallJoinOffer.endpointTypes[vip] else {
                 self.end(PalL10n.format("voice.call_refused_format", reply.status), cause: .connectFailed, notify: false)
                 return
             }
-            self.join(host: host, port: port, vipCode: code, cosmos: (endpoint?["enable_media_to_cosmos"] as? Bool) ?? false)
+            self.join(
+                host: host,
+                port: port,
+                vipCode: code,
+                cosmos: (endpoint["enable_media_to_cosmos"] as? Bool) ?? false,
+                expectedCallID: expectedCallID
+            )
         }
     }
 
-    private func join(host: String, port: Int, vipCode: Int32, cosmos: Bool) {
+    private func join(host: String, port: Int, vipCode: Int32, cosmos: Bool, expectedCallID: String) {
+        guard phase == .connecting, callID == expectedCallID else { return }
         trace("join")
         let offer = MuseCallJoinOffer.make(threadID: threadID, edgeHost: host, edgePort: port, vipType: vipCode, video: true)
         var body: [String: Any] = [
@@ -559,10 +866,15 @@ final class MuseVoiceCall: ObservableObject {
         // As video_call.py on Meta's branch: the thread goes in the JOIN's session parameters and
         // in the request body too. With only the first, the call stayed in the main chat.
         if let threadID { body["thread_id"] = threadID }
+        pendingVideoJoinCallID = expectedCallID
         runtime.postJSON(path: "/voice/calls/join", fields: body) { [weak self] response in
-            guard let self, self.phase == .connecting else { return }
+            guard let self else { return }
+            if self.pendingVideoJoinCallID == expectedCallID {
+                self.pendingVideoJoinCallID = nil
+            }
+            guard self.phase == .connecting, self.callID == expectedCallID else { return }
             guard case .success(let reply) = response,
-                  let joined = ((try? JSONSerialization.jsonObject(with: reply.body)) as? [String: Any])?["result"] as? [String: Any],
+                  let joined = MuseCallResultParser.resultDictionary(status: reply.status, body: reply.body),
                   let encoded = joined["payload_b64"] as? String, let payload = Data(base64Encoded: encoded),
                   let answer = try? MuseCallJoinAnswer.parse(payload) else {
                 let status = (try? response.get().status) ?? 0
@@ -585,9 +897,11 @@ final class MuseVoiceCall: ObservableObject {
             media.onAudio = { [weak self] pcm48 in
                 // Feed the real-time 48 kHz ring buffer directly on `media.queue` — zero
                 // downsampling, zero DispatchQueue.main hop, uninterrupted in background.
+                guard self?.callID == expectedCallID else { return }
                 self?.playMediaAudio48k(pcm48)
             }
             media.onVideo = { [weak self] unit in
+                guard self?.callID == expectedCallID else { return }
                 self?.showOnMediaQueue(unit)
             }
             self.video.onNeedsKeyframe = { [weak media] in media?.requestKeyframe() }
@@ -598,17 +912,20 @@ final class MuseVoiceCall: ObservableObject {
                 self?.trace("video_size=\(Int(size.width))x\(Int(size.height))")
             }
             media.onLost = { [weak self] in
-                DispatchQueue.main.async { self?.end(PalL10n.text("Связь с Muse прервалась"), cause: .transportLost) }
+                DispatchQueue.main.async {
+                    guard let self, self.callID == expectedCallID else { return }
+                    self.end(PalL10n.text("Связь с Muse прервалась"), cause: .transportLost)
+                }
             }
             media.onRemoteBye = { [weak self] in
                 DispatchQueue.main.async {
-                    guard let self, self.phase.isActive else { return }
+                    guard let self, self.phase.isActive, self.callID == expectedCallID else { return }
                     self.end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
                 }
             }
             self.trace("ice")
             media.connect(timeout: 10) { [weak self] transport in
-                guard let self, self.phase == .connecting else { return }
+                guard let self, self.phase == .connecting, self.callID == expectedCallID else { return }
                 guard let transport else {
                     self.end(PalL10n.text("Связь с Muse прервалась"), cause: .connectFailed)
                     return
@@ -631,7 +948,12 @@ final class MuseVoiceCall: ObservableObject {
         }
     }
 
-    private func openCallStream(admission: Data, handlers: MuseDuplexHandlers) {
+    private func openCallStream(
+        admission: Data,
+        handlers: MuseDuplexHandlers,
+        expectedCallID: String
+    ) {
+        guard phase == .connecting, callID == expectedCallID else { return }
         runtime.openDuplexStream(
             path: "/voice/realtime?call_id=\(callID)",
             contentType: "application/x-ndjson; charset=utf-8",
@@ -639,11 +961,17 @@ final class MuseVoiceCall: ObservableObject {
             firstBody: admission,
             handlers: handlers
         ) { [weak self] stream in
-            guard let self else { return }
+            guard let self, self.callID == expectedCallID else { return }
             guard let stream else {
                 // Turning live calls on reconnects; wait for Muse instead of failing a tap.
                 if Date() < self.connectAttemptsUntil, self.phase == .connecting {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.openCallStream(admission: admission, handlers: handlers) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        self.openCallStream(
+                            admission: admission,
+                            handlers: handlers,
+                            expectedCallID: expectedCallID
+                        )
+                    }
                 } else {
                     self.end(PalL10n.text("Muse сейчас не подключён"), cause: .connectFailed, notify: false)
                 }
@@ -672,12 +1000,18 @@ final class MuseVoiceCall: ObservableObject {
             gateReady = false
             gateEngineRunning = false
             gateInBackground = false
+            gateServerHeld = false
+            gateMicEpoch &+= 1
+            pendingLines.removeAll()
+            pendingFrames = 0
+            micBuffer.removeAll()
             gatePhaseSpeaking = false
             gateFirstFrameQueued = false
             mediaOutQueue.removeAll()
             mediaMicBuffer48k.removeAll()
             return stream
         }
+        pendingVideoJoinCallID = nil
         if let media {
             let stats = media.stats
             trace("media_total[transport=\(stats.transport),in=\(stats.bytesIn),audio=\(stats.rtpAudio),video=\(stats.rtpVideo),rtcp=\(stats.rtcp),srtp_errors=\(stats.srtpErrors),decode_errors=\(stats.decodeErrors),late=\(stats.lateAudio),sent=\(stats.audioSent),units=\(stats.videoUnits)]")
@@ -690,6 +1024,8 @@ final class MuseVoiceCall: ObservableObject {
         firstFrameQueued = false
         video.reset()
         hasVideo = false
+        isVideoHidden = false
+        isSpeakerMuted = false
         videoSize = nil
         videoSubject = nil
         stopAudio()
@@ -700,6 +1036,8 @@ final class MuseVoiceCall: ObservableObject {
             callKitAudioActivated = false
         }
         ringBuffer.flush()
+        heldReplyAudio.removeAll()
+        heldReplyAudioBytes = 0
         isVoiceAudible = false
         replyAudioOpen = false
         replyHeard = false
@@ -718,7 +1056,22 @@ final class MuseVoiceCall: ObservableObject {
             "call_ended_at": MuseVoiceTime.rfc3339(max(Date(), startedAt.addingTimeInterval(0.001)))
         ]
         if let threadID { body["thread_id"] = threadID }
-        runtime.postJSON(path: "/voice/end-call", fields: body) { _ in stream?.cancel() }
+        let endedCallID = callID
+        runtime.postJSON(path: "/voice/end-call", fields: body) { [weak self] result in
+            let acknowledged: Bool
+            if case .success(let response) = result {
+                acknowledged = MuseEndCallAcknowledgement.isAcknowledged(
+                    status: response.status,
+                    body: response.body
+                )
+            } else {
+                acknowledged = false
+            }
+            if let self, self.callID == endedCallID {
+                self.trace(acknowledged ? "end_call=ack" : "end_call=unacknowledged")
+            }
+            stream?.cancel()
+        }
     }
 
     private func tick() {
@@ -781,8 +1134,8 @@ final class MuseVoiceCall: ObservableObject {
         onTrace?("\(name)@\(Int(Date().timeIntervalSince(startedAt) * 1000))")
     }
 
-    private func handle(_ event: [String: Any]) {
-        guard phase.isActive else { return }
+    private func handle(_ event: [String: Any], expectedCallID: String) {
+        guard phase.isActive, callID == expectedCallID else { return }
         let type = event["type"] as? String ?? ""
         switch type {
         case "hatch.voice.session", "input_audio_buffer.speech_started", "input_audio_buffer.speech_stopped",
@@ -804,15 +1157,60 @@ final class MuseVoiceCall: ObservableObject {
             // dropped by the server without any event this log knew about.
             trace("event=\(String(type.prefix(64)))")
         }
+        let wasHoldingReply = replyIdentityGate.holding
+        replyIdentityGate.observe(event)
+        if replyIdentityGate.takeFlushRequest() { flushPlayback() }
+        if wasHoldingReply && !replyIdentityGate.holding {
+            if replyIdentityGate.confirmed {
+                withGate { gateFenced = false; gateFenceQuietSince = nil }
+                let held = heldReplyAudio
+                heldReplyAudio.removeAll()
+                heldReplyAudioBytes = 0
+                for item in held where replyIdentityGate.audioVerdict(forResponseID: item.responseID) == .play {
+                    play(item.data)
+                }
+            } else {
+                heldReplyAudio.removeAll()
+                heldReplyAudioBytes = 0
+            }
+        }
         switch type {
         case "hatch.voice.session":
-            threadID = event["thread_id"] as? String
+            guard let identity = MuseVoiceSessionIdentity.validate(
+                event: event,
+                callID: expectedCallID,
+                requestedThreadID: requestedThread,
+                existingSessionID: sessionID
+            ) else {
+                trace("identity_rejected")
+                end(PalL10n.text("Muse не смог начать разговор"), cause: .connectFailed)
+                return
+            }
+            sessionID = identity.sessionID
+            threadID = identity.threadID
             // Whether Muse put the call in the chat it was asked for, never the IDs themselves.
             trace("thread=" + (threadID == nil ? "none" : (threadID == requestedThread ? "match" : "other")))
             withGate { gateReady = true }
             lastActivity = Date()
             phase = .listening
             if !Self.greets { isMuseReady = true }
+        case "hatch.voice.switch_input_hold":
+            guard let held = event["held"] as? Bool else {
+                trace("input_hold_invalid")
+                end(PalL10n.text("Muse не смог продолжить разговор"), cause: .transportLost)
+                return
+            }
+            withGate {
+                gateServerHeld = held
+                if held {
+                    gateMicEpoch &+= 1
+                    micBuffer.removeAll()
+                    pendingLines.removeAll()
+                    pendingFrames = 0
+                    bargeInFrames = 0
+                }
+            }
+            trace(held ? "input_hold=on" : "input_hold=off")
         case "hatch.voice.input_suppressed":
             isUserSpeaking = false
             missedSentence = true
@@ -827,7 +1225,7 @@ final class MuseVoiceCall: ObservableObject {
             }
         case "input_audio_buffer.speech_started":
             isUserSpeaking = true
-            withGate { gateFenced = false; gateFenceQuietSince = nil }
+            withGate { gateFenced = true; gateFenceQuietSince = nil }
             lastActivity = Date()
             if phase != .speaking { phase = .listening }
         case "input_audio_buffer.speech_stopped", "input_audio_buffer.committed":
@@ -843,7 +1241,9 @@ final class MuseVoiceCall: ObservableObject {
         case "hatch.voice.turn_started":
             isMuseReady = true
             missedSentence = false
-            withGate { gateFenced = false; gateFenceQuietSince = nil }
+            if replyIdentityGate.confirmed {
+                withGate { gateFenced = false; gateFenceQuietSince = nil }
+            }
             reply = ""
             lastActivity = Date()
             if phase == .listening { phase = .thinking }
@@ -853,9 +1253,13 @@ final class MuseVoiceCall: ObservableObject {
             replyAudioOpen = true
         case "response.output_audio.done", "response.done":
             replyAudioOpen = false
-            if type == "response.done", stopRequested { notifyServerTurnSettled() }
+            if type == "response.done", stopRequested, replyIdentityGate.allowsTurnSettlement(for: event) {
+                notifyServerTurnSettled()
+            }
         case "hatch.voice.turn_settled":
-            if stopRequested { notifyServerTurnSettled() }
+            if stopRequested, replyIdentityGate.allowsTurnSettlement(for: event) {
+                notifyServerTurnSettled()
+            }
         case "conversation.item.added":
             let item = event["item"] as? [String: Any]
             if item?["type"] as? String == "session_control",
@@ -864,7 +1268,25 @@ final class MuseVoiceCall: ObservableObject {
                 if phase != .speaking { end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd) }
             }
         default:
-            if let pcm = MuseVoiceEvents.audio(from: event) { play(pcm) }
+            if let pcm = MuseVoiceEvents.audio(from: event) {
+                switch replyIdentityGate.audioVerdict(for: event) {
+                case .drop:
+                    break
+                case .hold:
+                    guard heldReplyAudioBytes + pcm.count <= Self.maxHeldReplyAudioBytes else {
+                        heldReplyAudio.removeAll()
+                        heldReplyAudioBytes = 0
+                        trace("reply_audio=hold_overflow")
+                        return
+                    }
+                    let responseID = MuseVoiceReplyIdentityGate.identifier(event["response_id"])
+                    heldReplyAudio.append((responseID: responseID, data: pcm))
+                    heldReplyAudioBytes += pcm.count
+                case .play:
+                    if replyIdentityGate.takeFlushRequest() { flushPlayback() }
+                    play(pcm)
+                }
+            }
         }
     }
 
@@ -922,10 +1344,18 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     private func startAudio(activateSession: Bool = true) throws {
-        let session = AVAudioSession.sharedInstance()
-        try configureAudioSession()
-        if activateSession {
-            try session.setActive(true)
+        try MuseAudioSessionCoordinator.shared.acquire(
+            id: audioLeaseID,
+            kind: .call,
+            activate: activateSession,
+            configure: { try self.configureAudioSession() }
+        )
+        if mediaServicesResetObserver == nil {
+            mediaServicesResetObserver = NotificationCenter.default.addObserver(
+                forName: .museAudioSessionMediaServicesReset, object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.handleMediaServicesReset()
+            }
         }
         isAudioInterrupted = false
         routeToSpeakerIfBuiltIn()
@@ -1004,6 +1434,7 @@ final class MuseVoiceCall: ObservableObject {
         // of treating the interruption as a completed call. When CallKit owns the session, only
         // `provider(_:didActivate:)` activates and resumes the audio engine.
         if interruptionObserver == nil {
+            let session = AVAudioSession.sharedInstance()
             interruptionObserver = NotificationCenter.default.addObserver(
                 forName: AVAudioSession.interruptionNotification, object: session, queue: .main
             ) { [weak self] notification in
@@ -1027,7 +1458,7 @@ final class MuseVoiceCall: ObservableObject {
                     guard self.phase.isActive else { return }
                     guard !self.usingCallKit else { return }
                     do {
-                        try session.setActive(true)
+                        try AVAudioSession.sharedInstance().setActive(true)
                         if self.engineRunning {
                             self.restartEngine(reason: "interruption")
                         } else {
@@ -1132,6 +1563,10 @@ final class MuseVoiceCall: ObservableObject {
             NotificationCenter.default.removeObserver(backgroundObserver)
             self.backgroundObserver = nil
         }
+        if let mediaServicesResetObserver {
+            NotificationCenter.default.removeObserver(mediaServicesResetObserver)
+            self.mediaServicesResetObserver = nil
+        }
         wentBackgroundDuringCall = false
         withGate {
             gateInBackground = false
@@ -1144,8 +1579,40 @@ final class MuseVoiceCall: ObservableObject {
             engine.stop()
             engineRunning = false
         }
-        if !usingCallKit {
-            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        MuseAudioSessionCoordinator.shared.release(id: audioLeaseID, deactivateIfLast: !usingCallKit)
+    }
+
+    private func handleMediaServicesReset() {
+        guard phase.isActive else { return }
+        trace("media_services_reset")
+        withGate {
+            micBuffer.removeAll()
+            mediaMicBuffer48k.removeAll()
+            mediaOutQueue.removeAll()
+            gateEngineRunning = false
+        }
+        if engineRunning {
+            engine.inputNode.removeTap(onBus: 0)
+            ringBuffer.flush()
+            engine.stop()
+            engineRunning = false
+        }
+        do {
+            try MuseAudioSessionCoordinator.shared.acquire(
+                id: audioLeaseID,
+                kind: .call,
+                activate: !usingCallKit,
+                configure: { try self.configureAudioSession() }
+            )
+            routeToSpeakerIfBuiltIn()
+            if !engine.attachedNodes.contains(sourceNode) {
+                engine.attach(sourceNode)
+                engine.connect(sourceNode, to: engine.mainMixerNode, format: playbackFormat48k)
+            }
+            try startEngine()
+            trace("media_services_recovered")
+        } catch {
+            trace("media_services_recovery_failed=\(MuseDiagnostics.label(error))")
         }
     }
 
@@ -1168,10 +1635,17 @@ final class MuseVoiceCall: ObservableObject {
         let pcm = resampler.convert(buffer)
         var frames: [Data] = []
         var shouldBargeIn = false
-        let stream: MuseDuplexStream? = withGate {
+        let capture: (stream: MuseDuplexStream, epoch: UInt64)? = withGate {
             let now = uptime()
             let museSpeaking = now < gatePlayingUntil
-            guard let stream = gateStream, gateReady, !gateMuted, !gateShortcutMuted, (gateFullDuplex || !museSpeaking) else {
+            guard let stream = gateStream, MuseVoiceInputGate.isOpen(
+                ready: gateReady,
+                muted: gateMuted,
+                shortcutMuted: gateShortcutMuted,
+                serverHeld: gateServerHeld,
+                fullDuplex: gateFullDuplex,
+                museSpeaking: museSpeaking
+            ) else {
                 // Audio captured while closed is dropped, never sent late.
                 micBuffer.removeAll()
                 pendingLines.removeAll()
@@ -1213,13 +1687,27 @@ final class MuseVoiceCall: ObservableObject {
                 frames.append(frame)
             }
             micSent += frames.count
-            return stream
+            return (stream, gateMicEpoch)
         }
         if shouldBargeIn {
             DispatchQueue.main.async { [weak self] in self?.interrupt() }
         }
-        guard let stream, !frames.isEmpty else { return }
+        guard let capture, !frames.isEmpty else { return }
         let batch: Data? = withGate {
+            guard gateMicEpoch == capture.epoch,
+                  gateStream === capture.stream,
+                  MuseVoiceInputGate.isOpen(
+                      ready: gateReady,
+                      muted: gateMuted,
+                      shortcutMuted: gateShortcutMuted,
+                      serverHeld: gateServerHeld,
+                      fullDuplex: gateFullDuplex,
+                      museSpeaking: uptime() < gatePlayingUntil
+                  ) else {
+                pendingLines.removeAll()
+                pendingFrames = 0
+                return nil
+            }
             for frame in frames { pendingLines.append(MuseVoiceEvents.appendLine(frame)) }
             pendingFrames += frames.count
             guard pendingFrames >= Self.framesPerMessage else { return nil }
@@ -1228,7 +1716,25 @@ final class MuseVoiceCall: ObservableObject {
             pendingFrames = 0
             return batch
         }
-        if let batch { stream.send(batch) }
+        if let batch {
+            voiceSendQueue.async { [weak self] in
+                guard let self else { return }
+                let allowed = self.withGate {
+                    self.gateMicEpoch == capture.epoch
+                        && self.gateStream === capture.stream
+                        && MuseVoiceInputGate.isOpen(
+                            ready: self.gateReady,
+                            muted: self.gateMuted,
+                            shortcutMuted: self.gateShortcutMuted,
+                            serverHeld: self.gateServerHeld,
+                            fullDuplex: self.gateFullDuplex,
+                            museSpeaking: self.uptime() < self.gatePlayingUntil
+                        )
+                }
+                guard allowed else { return }
+                capture.stream.send(batch)
+            }
+        }
     }
 
     /// The video-call capture path: slices native 48 kHz PCM16 straight into 20 ms (1,920-byte)
@@ -1244,7 +1750,14 @@ final class MuseVoiceCall: ObservableObject {
             }
             let now = uptime()
             let museSpeaking = now < gatePlayingUntil
-            let open = !gateMuted && !gateShortcutMuted && (gateFullDuplex || !museSpeaking)
+            let open = MuseVoiceInputGate.isOpen(
+                ready: gateReady,
+                muted: gateMuted,
+                shortcutMuted: gateShortcutMuted,
+                serverHeld: gateServerHeld,
+                fullDuplex: gateFullDuplex,
+                museSpeaking: museSpeaking
+            )
             if !open { micClosed += 1; bargeInFrames = 0 }
             mediaMicBuffer48k.append(open ? pcm48 : Data(count: pcm48.count))
             while mediaMicBuffer48k.count >= Self.mediaPacketBytes48k {
@@ -1595,7 +2108,7 @@ final class MuseVoiceCall: ObservableObject {
         let vidShownD = vidShown - profPrevFramesShown
         profPrevFramesShown = vidShown
 
-        let mediaAgeMS = media.map { Int(max(0, Date().timeIntervalSince($0.lastMedia)) * 1_000) } ?? -1
+        let mediaAgeMS = media.map { Int(max(0, ProcessInfo.processInfo.systemUptime - $0.lastMediaUptime) * 1_000) } ?? -1
         let bufferedMS = Int((Double(audioSnap.bufferedSamples) / Double(MuseAudioRingBuffer.sampleRate)) * 1_000)
         let cpuNowMS = Self.processCPUMS()
         let cpuDeltaMS = max(0, cpuNowMS - profPrevCPUMS)
@@ -1828,15 +2341,113 @@ final class MuseCallKitCoordinator: NSObject, CXProviderDelegate {
     }
 }
 
-/// High-resolution per-call NDJSON trace writer (`PalAgainDiagnostics/call-trace.ndjson`).
-/// Captures 250 ms telemetry ticks plus every call, media, diagnostics, runtime, and HTTP event
-/// on a private background queue so audio/main threads never block on disk I/O.
+extension Notification.Name {
+    static let museAudioSessionMediaServicesReset = Notification.Name("MuseAudioSessionCoordinator.mediaServicesReset")
+    static let museAudioSessionMediaServicesLost = Notification.Name("MuseAudioSessionCoordinator.mediaServicesLost")
+}
+
+/// Centralized AVAudioSession lease coordinator for calls, wake-word listening, and native speech,
+/// plus system `mediaServicesWereLost` / `mediaServicesWereReset` recovery signaling.
+final class MuseAudioSessionCoordinator {
+    enum LeaseKind: Int, Comparable {
+        case speech = 1
+        case wakeWord = 2
+        case call = 3
+
+        static func < (lhs: LeaseKind, rhs: LeaseKind) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
+    }
+
+    static let shared = MuseAudioSessionCoordinator()
+
+    private let lock = NSLock()
+    private var leases: [UUID: LeaseKind] = [:]
+    private(set) var mediaServicesLostCount = 0
+    private(set) var mediaServicesResetCount = 0
+    private var observers: [NSObjectProtocol] = []
+
+    init(notificationCenter: NotificationCenter = .default) {
+        observers.append(notificationCenter.addObserver(
+            forName: AVAudioSession.mediaServicesWereLostNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.lock.lock()
+            self?.mediaServicesLostCount += 1
+            self?.lock.unlock()
+            notificationCenter.post(name: .museAudioSessionMediaServicesLost, object: nil)
+        })
+        observers.append(notificationCenter.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.lock.lock()
+            self?.mediaServicesResetCount += 1
+            self?.lock.unlock()
+            notificationCenter.post(name: .museAudioSessionMediaServicesReset, object: nil)
+        })
+    }
+
+    deinit {
+        observers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    var activeHighestLease: LeaseKind? {
+        lock.lock()
+        defer { lock.unlock() }
+        return leases.values.max()
+    }
+
+    func canActivate(kind: LeaseKind) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let highest = leases.values.max() else { return true }
+        return kind >= highest
+    }
+
+    func acquire(
+        id: UUID,
+        kind: LeaseKind,
+        activate: Bool = true,
+        configure: () throws -> Void
+    ) throws {
+        lock.lock()
+        let highest = leases.values.max()
+        if let highest, kind < highest {
+            lock.unlock()
+            return
+        }
+        leases[id] = kind
+        lock.unlock()
+        try configure()
+        if activate {
+            try AVAudioSession.sharedInstance().setActive(true)
+        }
+    }
+
+    func release(id: UUID, deactivateIfLast: Bool = true) {
+        lock.lock()
+        leases.removeValue(forKey: id)
+        let isEmpty = leases.isEmpty
+        lock.unlock()
+        if isEmpty, deactivateIfLast {
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        }
+    }
+}
+
+/// High-resolution per-call NDJSON trace writer (`PalAgainDiagnostics/call-trace.ndjson`)
+/// and bounded in-memory RTAI-style timeline inspector with redacted details and opaque correlation IDs.
 final class MuseCallProfiler {
     static let shared = MuseCallProfiler()
+    static let maxTimelineEvents = 500
 
     private let lock = NSLock()
     private var active = false
     private var startUptime: TimeInterval = 0
+    private var timelineBuffer: [Data] = []
     private let queue = DispatchQueue(label: "MuseGadgetLegacy.callProfilerIO", qos: .utility)
     private var fileHandle: FileHandle?
 
@@ -1848,15 +2459,54 @@ final class MuseCallProfiler {
             .appendingPathComponent("call-trace.ndjson")
     }
 
+    /// Produces a deterministic, non-reversible correlation tag (FNV-1a 32-bit) so logs
+    /// correlate turns/sessions without exposing raw server identifiers.
+    static func opaqueCorrelationID(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        var hash: UInt32 = 0x811C9DC5
+        for byte in raw.utf8 {
+            hash ^= UInt32(byte)
+            hash = hash &* 0x01000193
+        }
+        return String(format: "id#%08x", hash)
+    }
+
+    static func redact(_ text: String) -> String {
+        var sanitized = text
+        let patterns = [
+            #"mgst_[A-Za-z0-9_-]+"#,
+            #"Bearer\s+[A-Za-z0-9._:-]+"#,
+            #"(access_token|refresh_token|token)=[^&\s]+"#
+        ]
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let range = NSRange(sanitized.startIndex..., in: sanitized)
+                sanitized = regex.stringByReplacingMatches(in: sanitized, range: range, withTemplate: "[REDACTED]")
+            }
+        }
+        return sanitized
+    }
+
     func start(callID: String, isVideo: Bool, fullDuplex: Bool) {
-        #if DEBUG
         let now = ProcessInfo.processInfo.systemUptime
+        let opaqueCall = Self.opaqueCorrelationID(callID) ?? "id#none"
+        let iso = ISO8601DateFormatter().string(from: Date())
+        let startRecord: [String: Any] = [
+            "type": "start",
+            "t_ms": 0,
+            "ts": iso,
+            "corr": opaqueCall,
+            "video": isVideo,
+            "full_duplex": fullDuplex
+        ]
         lock.lock()
         active = true
         startUptime = now
+        timelineBuffer.removeAll(keepingCapacity: true)
+        appendTimelineLocked(startRecord)
         lock.unlock()
 
-        let iso = ISO8601DateFormatter().string(from: Date())
+        #if DEBUG
         queue.async { [weak self] in
             guard let self else { return }
             try? self.fileHandle?.close()
@@ -1868,20 +2518,12 @@ final class MuseCallProfiler {
             )
             FileManager.default.createFile(atPath: url.path, contents: nil)
             self.fileHandle = try? FileHandle(forWritingTo: url)
-            self.writeLineLocked([
-                "type": "start",
-                "t_ms": 0,
-                "ts": iso,
-                "call_id": callID,
-                "video": isVideo,
-                "full_duplex": fullDuplex
-            ])
+            self.writeLineLocked(startRecord)
         }
         #endif
     }
 
-    func event(cat: String, name: String, detail: String? = nil) {
-        #if DEBUG
+    func event(cat: String, name: String, detail: String? = nil, correlationID: String? = nil) {
         guard let tMS = elapsedMSIfActive() else { return }
         var record: [String: Any] = [
             "type": "event",
@@ -1889,9 +2531,16 @@ final class MuseCallProfiler {
             "cat": cat,
             "name": name
         ]
-        if let detail, !detail.isEmpty {
-            record["detail"] = detail
+        if let corr = Self.opaqueCorrelationID(correlationID) {
+            record["corr"] = corr
         }
+        if let detail, !detail.isEmpty {
+            record["detail"] = Self.redact(detail)
+        }
+        lock.lock()
+        appendTimelineLocked(record)
+        lock.unlock()
+        #if DEBUG
         queue.async { [weak self] in
             self?.writeLineLocked(record)
         }
@@ -1899,11 +2548,14 @@ final class MuseCallProfiler {
     }
 
     func tick(_ fields: [String: Any]) {
-        #if DEBUG
         guard let tMS = elapsedMSIfActive() else { return }
         var record = fields
         record["type"] = "tick"
         record["t_ms"] = tMS
+        lock.lock()
+        appendTimelineLocked(record)
+        lock.unlock()
+        #if DEBUG
         queue.async { [weak self] in
             self?.writeLineLocked(record)
         }
@@ -1911,24 +2563,48 @@ final class MuseCallProfiler {
     }
 
     func stop(reason: String) {
-        #if DEBUG
         let tMS = elapsedMSIfActive() ?? 0
+        let endRecord: [String: Any] = [
+            "type": "end",
+            "t_ms": tMS,
+            "reason": Self.redact(reason)
+        ]
         lock.lock()
         active = false
+        appendTimelineLocked(endRecord)
         lock.unlock()
 
+        #if DEBUG
         queue.async { [weak self] in
             guard let self else { return }
-            self.writeLineLocked([
-                "type": "end",
-                "t_ms": tMS,
-                "reason": reason
-            ])
+            self.writeLineLocked(endRecord)
             try? self.fileHandle?.synchronize()
             try? self.fileHandle?.close()
             self.fileHandle = nil
         }
         #endif
+    }
+
+    func exportTimelineNDJSON() -> Data {
+        lock.lock()
+        let lines = timelineBuffer
+        lock.unlock()
+        var out = Data()
+        for line in lines {
+            out.append(line)
+            out.append(0x0A)
+        }
+        return out
+    }
+
+    private func appendTimelineLocked(_ object: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else {
+            return
+        }
+        if timelineBuffer.count >= Self.maxTimelineEvents {
+            timelineBuffer.removeFirst()
+        }
+        timelineBuffer.append(data)
     }
 
     private func elapsedMSIfActive() -> Int? {
@@ -1976,6 +2652,7 @@ final class MuseAudioRingBuffer {
     private var count = 0
     private var audibleSamples = 0
     private var isPlaying = false
+    private var speakerMuted = false
     private var underruns = 0
     private var firstBufferedUptime: TimeInterval = 0
     private var lastAudibleReadUptime: TimeInterval = 0
@@ -1989,6 +2666,12 @@ final class MuseAudioRingBuffer {
     deinit {
         storage.deinitialize(count: Self.capacity)
         storage.deallocate()
+    }
+
+    func setSpeakerMuted(_ muted: Bool) {
+        os_unfair_lock_lock(&lock)
+        speakerMuted = muted
+        os_unfair_lock_unlock(&lock)
     }
 
     func reset() {
@@ -2130,6 +2813,7 @@ final class MuseAudioRingBuffer {
         }
 
         let toRead = min(frameCount, count)
+        let shouldSilence = speakerMuted
         let firstChunk = min(toRead, Self.capacity - readIndex)
         memcpy(output, storage.advanced(by: readIndex), firstChunk * MemoryLayout<Float>.stride)
         let secondChunk = toRead - firstChunk
@@ -2148,6 +2832,9 @@ final class MuseAudioRingBuffer {
             if lastAudibleReadUptime > 0 && now - lastAudibleReadUptime < 1.0 {
                 underruns += 1
             }
+        }
+        if shouldSilence {
+            memset(output, 0, frameCount * MemoryLayout<Float>.stride)
         }
         os_unfair_lock_unlock(&lock)
     }

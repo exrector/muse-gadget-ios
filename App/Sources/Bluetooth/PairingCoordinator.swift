@@ -42,7 +42,6 @@ final class PairingCoordinator: NSObject {
     private let identity: DeviceIdentity
     private let credentials: CredentialStore
     private let logger = Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "pairing")
-    private let queue = DispatchQueue(label: "MuseGadgetLegacy.pairing")
     private let assembler = BLEChunkAssembler()
     private var peripheral: MusePeripheral?
     private var session: PairingSession?
@@ -94,9 +93,9 @@ final class PairingCoordinator: NSObject {
         state = credentials.loadDeviceCredentials() == nil ? .idle : .paired
     }
 
-    func forgetPairing() {
+    func forgetPairing() throws {
         stop(clearSessionOnly: false)
-        credentials.clearPairing()
+        try credentials.clearPairing()
         state = .idle
         log("Device credentials removed; stable device identity retained")
     }
@@ -190,9 +189,11 @@ final class PairingCoordinator: NSObject {
         )
         try credentials.saveDeviceCredentials(saved)
         onCredentialsStored?(saved)
-        try sendJSON(session.encryptStatus("auth_ok")) { [weak self] in
+        let provisioningPeripheral = peripheral
+        try sendJSON(session.encryptStatus("auth_ok")) { [weak self, weak provisioningPeripheral] in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                self?.peripheral?.stop()
+                guard let provisioningPeripheral, self?.peripheral === provisioningPeripheral else { return }
+                provisioningPeripheral.stop()
                 self?.log("BLE stopped; the next stage is Wi-Fi-only Muse VM registration")
             }
         }
@@ -213,7 +214,11 @@ final class PairingCoordinator: NSObject {
     private func sendJSON(_ object: [String: Any], completion: (() -> Void)? = nil) throws {
         let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         let packets = try BLEFraming.encode(data, mtu: peripheral?.transportMTU ?? 23)
-        DispatchQueue.main.async { self.peripheral?.send(packets, completion: completion) }
+        let destination = peripheral
+        DispatchQueue.main.async { [weak destination] in
+            guard let destination, self.peripheral === destination else { return }
+            destination.send(packets, completion: completion)
+        }
     }
 
     private func log(_ message: String) {
@@ -267,6 +272,7 @@ enum CurrentWiFi {
 
 extension PairingCoordinator: MusePeripheralDelegate {
     func musePeripheral(_ peripheral: MusePeripheral, didChange event: MusePeripheral.Event) {
+        guard self.peripheral === peripheral else { return }
         switch event {
         case .bluetoothState(let value):
             switch value {
@@ -293,10 +299,9 @@ extension PairingCoordinator: MusePeripheralDelegate {
     }
 
     func musePeripheral(_ peripheral: MusePeripheral, didReceive packet: Data) {
-        queue.async { [weak self] in
-            guard let self, let message = self.assembler.feed(packet) else { return }
-            self.handle(message)
-        }
+        // CoreBluetooth delivers on main, the same queue that opens and closes pairing windows.
+        guard self.peripheral === peripheral, let message = assembler.feed(packet) else { return }
+        handle(message)
     }
 }
 

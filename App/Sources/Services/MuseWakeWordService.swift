@@ -32,6 +32,7 @@ final class MuseWakeWordService: ObservableObject {
     private static let logger = Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "hey-muse")
 
     private var engine = AVAudioEngine()
+    private let audioLeaseID = UUID()
     private let processingQueue = DispatchQueue(label: "MuseWakeWordService.processing", qos: .userInitiated)
     private let processingQueueKey = DispatchSpecificKey<UInt8>()
     private var runner: OpaquePointer?
@@ -79,6 +80,7 @@ final class MuseWakeWordService: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             self?.foreground = true
+            self?.audioInterrupted = false
             self?.refresh()
         })
         observers.append(center.addObserver(
@@ -134,11 +136,15 @@ final class MuseWakeWordService: ObservableObject {
     }
 
     func configure(enabled: Bool, runtimeReady: Bool, voiceCallsEnabled: Bool, callActive: Bool, mainScreenVisible: Bool) {
+        let wasCallActive = self.callActive
         self.enabled = enabled
         self.runtimeReady = runtimeReady
         self.voiceCallsEnabled = voiceCallsEnabled
         self.callActive = callActive
         self.mainScreenVisible = mainScreenVisible
+        if wasCallActive && !callActive {
+            audioInterrupted = false
+        }
         refresh()
     }
 
@@ -237,9 +243,11 @@ final class MuseWakeWordService: ObservableObject {
 
     private func startCapture() {
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .palAllowBluetoothHFP])
-            try session.setActive(true)
+            guard MuseAudioSessionCoordinator.shared.canActivate(kind: .wakeWord) else { return }
+            try MuseAudioSessionCoordinator.shared.acquire(id: audioLeaseID, kind: .wakeWord, activate: true) {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .palAllowBluetoothHFP])
+            }
             captureSessionActive = true
             let input = engine.inputNode
             let hardwareFormat = input.inputFormat(forBus: 0)
@@ -382,9 +390,7 @@ final class MuseWakeWordService: ObservableObject {
         if captureSessionActive {
             captureSessionActive = false
             // Do not deactivate AVAudioSession when handing straight off to a live call.
-            if !callActive {
-                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            }
+            MuseAudioSessionCoordinator.shared.release(id: audioLeaseID, deactivateIfLast: !callActive)
         }
         processingQueue.async { [weak self] in
             guard let self, let runner = self.runner else { return }
@@ -399,6 +405,7 @@ final class MuseWakeWordService: ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
+            guard !callActive else { return }
             audioInterrupted = true
             stopCapture()
             status = PalL10n.text("Hey Muse приостановлен аудиопрерыванием")

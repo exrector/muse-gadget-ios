@@ -67,6 +67,17 @@ struct MuseChatSession: Codable, Equatable, Identifiable {
     }
 }
 
+enum MuseChatCallRoute: Equatable {
+    case main
+    case thread(String)
+    case unavailable
+
+    static func resolve(activeSessionID: String?, existsInMuse: Bool) -> MuseChatCallRoute {
+        guard let activeSessionID else { return .main }
+        return existsInMuse ? .thread(activeSessionID) : .unavailable
+    }
+}
+
 enum MuseChatSessionReference {
     static func id(from raw: String) -> String? {
         let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -473,6 +484,8 @@ final class MuseAppModel: ObservableObject {
     @Published var heyMuseEnabled = UserDefaults.standard.object(forKey: "heyMuseEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(heyMuseEnabled, forKey: "heyMuseEnabled")
+            let muted = MuseCallMicrophonePolicy.isMuted(microphoneEnabled: heyMuseEnabled)
+            if voiceCall.isMuted != muted { voiceCall.isMuted = muted }
             syncHeyMuse()
         }
     }
@@ -501,7 +514,8 @@ final class MuseAppModel: ObservableObject {
     @Published var callIdleTimeout = MuseVoiceCall.idleTimeoutOption {
         didSet { UserDefaults.standard.set(callIdleTimeout.rawValue, forKey: MuseVoiceCall.idleTimeoutKey) }
     }
-    @Published var isVoiceCallOpen = false {
+    @Published var isVoiceCallOpen = false
+    @Published var isUserEndingCall = false {
         didSet { syncHeyMuse() }
     }
     /// True when the chat has room to show a call beside it (an iPad), so no card is presented.
@@ -681,6 +695,19 @@ final class MuseAppModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &heyMuseSubscriptions)
+        // The menu/Settings microphone and the in-call mute control are two views of one
+        // persistent state. Seed the call before subscribing so the publisher's initial value
+        // cannot turn a previously disabled microphone back on during launch.
+        voiceCall.isMuted = MuseCallMicrophonePolicy.isMuted(microphoneEnabled: heyMuseEnabled)
+        voiceCall.$isMuted
+            .receive(on: DispatchQueue.main)
+            .removeDuplicates()
+            .sink { [weak self] muted in
+                guard let self else { return }
+                let enabled = MuseCallMicrophonePolicy.isMicrophoneEnabled(isMuted: muted)
+                if self.heyMuseEnabled != enabled { self.heyMuseEnabled = enabled }
+            }
+            .store(in: &heyMuseSubscriptions)
         voiceCall.$phase
             .receive(on: DispatchQueue.main)
             .sink { [weak self] phase in self?.handleVoiceCallPhaseChange(phase) }
@@ -709,6 +736,16 @@ final class MuseAppModel: ObservableObject {
     /// A newly paired gadget gets a chat of its own, named after it, so its messages, calls and
     /// Muse's replies stay out of the main chat. Muse creates the chat with its first message.
     private static let gadgetChatKey = "gadgetChatSession"
+    func isGadgetChat(_ sessionID: String) -> Bool {
+        UserDefaults.standard.string(forKey: Self.gadgetChatKey) == sessionID
+    }
+    func chatExistsOnServer(_ sessionID: String) -> Bool {
+        chatItems.contains { $0.sessionID == sessionID && $0.museMessageID != nil }
+    }
+    func deleteSideChat(_ sessionID: String) {
+        guard !isGadgetChat(sessionID) else { return }
+        removeChatLocally(sessionID)
+    }
     func ensureGadgetChat() {
         guard UserDefaults.standard.string(forKey: Self.gadgetChatKey) == nil else { return }
         let session = MuseChatSession(id: UUID().uuidString.lowercased(), title: environment.identity.displayName)
@@ -728,7 +765,11 @@ final class MuseAppModel: ObservableObject {
               let chat = UserDefaults.standard.string(forKey: Self.gadgetChatKey),
               activeChatSessionID == chat else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            guard let self, self.canSendToMuse, !self.isAwaitingReply,
+            guard let self,
+                  self.canSendToMuse,
+                  !self.isAwaitingReply,
+                  self.activeChatSessionID == chat,
+                  UserDefaults.standard.string(forKey: Self.gadgetChatKey) == chat,
                   UserDefaults.standard.bool(forKey: Self.gadgetGreetingKey) else { return }
             UserDefaults.standard.set(false, forKey: Self.gadgetGreetingKey)
             self.environment.diagnostics.record("gadget_chat", detail: "greeting")
@@ -769,6 +810,9 @@ final class MuseAppModel: ObservableObject {
             item.museMessageID.map { ($0, item.id) }
         })
         environment.runtime.setChatSession(sessionID)
+        if runtimeState == .registered && openChatExistsInMuse {
+            syncServerHistory()
+        }
     }
 
     func refreshDocuments() { documentFiles = environment.documents.files() }
@@ -892,6 +936,24 @@ final class MuseAppModel: ObservableObject {
     }
 
     func bindServices() {
+        MuseSystemCommandBridge.shared.onStartCall = { [weak self] in
+            self?.startCallInOpenChat()
+        }
+        MuseSystemCommandBridge.shared.onEndCall = { [weak self] in
+            self?.endCall()
+        }
+        MuseSystemCommandBridge.shared.onToggleMute = { [weak self] in
+            guard let self, self.voiceCall.phase.isActive else { return nil }
+            self.voiceCall.isMuted.toggle()
+            return self.voiceCall.isMuted
+        }
+        MuseSystemCommandBridge.shared.onNewSideChat = { [weak self] in
+            self?.createSideChat()
+        }
+        environment.onPairingRemoved = { [weak self] in self?.didRemovePairing() }
+        environment.onPairingRemovalFailure = { [weak self] in
+            self?.alertMessage = PalL10n.text("Не удалось удалить пару. Повторите попытку.")
+        }
         environment.isCallActive = { [weak self] in
             self?.voiceCall.phase.isActive == true
         }
@@ -1739,6 +1801,10 @@ final class MuseAppModel: ObservableObject {
                         museMessageID: messageID,
                         sessionID: activeChatSessionID
                     )
+                    let keys = Self.resourceKeys(in: text)
+                    if !keys.isEmpty {
+                        pruneDuplicatePresentationItems(matching: keys, in: activeChatSessionID)
+                    }
                     replyItemIDs[messageID] = item.id
                     chatItems.append(item)
                 }
@@ -1756,6 +1822,10 @@ final class MuseAppModel: ObservableObject {
                     chatItems[index].text = text
                 } else if !text.isEmpty {
                     let item = MuseChatItem(author: .muse, text: text, museMessageID: messageID, sessionID: activeChatSessionID)
+                    let keys = Self.resourceKeys(in: text)
+                    if !keys.isEmpty {
+                        pruneDuplicatePresentationItems(matching: keys, in: activeChatSessionID)
+                    }
                     replyItemIDs[messageID] = item.id
                     chatItems.append(item)
                     environment.diagnostics.record("late_reply")
@@ -1766,7 +1836,12 @@ final class MuseAppModel: ObservableObject {
                 let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
                 let marker = PalL10n.text(String(lines.first ?? ""))
                 let body = lines.count > 1 ? "\n" + lines[1] : ""
-                let item = MuseChatItem(author: .muse, text: marker + body, museMessageID: id, sessionID: activeChatSessionID)
+                let fullText = marker + body
+                let keys = Self.resourceKeys(in: fullText)
+                if !keys.isEmpty && hasRecentMuseResource(keys, in: activeChatSessionID) {
+                    break
+                }
+                let item = MuseChatItem(author: .muse, text: fullText, museMessageID: id, sessionID: activeChatSessionID)
                 replyItemIDs[id] = item.id
                 chatItems.append(item)
                 environment.diagnostics.record("presentation", detail: late ? "late" : "current")
@@ -1809,6 +1884,51 @@ final class MuseAppModel: ObservableObject {
         finishWaitingForReply()
     }
 
+    static func resourceKeys(in text: String) -> Set<String> {
+        let attachments = MuseSandboxMarkup.parse(text).attachments
+        return Set(attachments.map { MuseChatTimeline.canonicalResourceKey($0.vmPath) })
+    }
+
+    private func hasRecentMuseResource(_ keys: Set<String>, in sessionID: String?) -> Bool {
+        let recent = chatItems.suffix(8).filter { $0.author == .muse && $0.sessionID == sessionID }
+        return recent.contains { !Self.resourceKeys(in: $0.text).isDisjoint(with: keys) }
+    }
+
+    private func pruneDuplicatePresentationItems(matching keys: Set<String>, in sessionID: String?) {
+        let removed = chatItems.filter { item in
+            guard item.author == .muse, item.sessionID == sessionID,
+                  let mid = item.museMessageID, mid.contains("#") else { return false }
+            let itemKeys = Self.resourceKeys(in: item.text)
+            return !itemKeys.isEmpty && itemKeys.isSubset(of: keys)
+        }
+        guard !removed.isEmpty else { return }
+        let removedIDs = Set(removed.map(\.id))
+        chatItems.removeAll { removedIDs.contains($0.id) }
+        for item in removed {
+            if let mid = item.museMessageID { replyItemIDs.removeValue(forKey: mid) }
+        }
+    }
+
+    static func deduplicatingPresentationMedia(in items: [MuseChatItem]) -> [MuseChatItem] {
+        var canonicalBySession: [String?: Set<String>] = [:]
+        for item in items where item.author == .muse {
+            if let mid = item.museMessageID, mid.contains("#") { continue }
+            let keys = resourceKeys(in: item.text)
+            if !keys.isEmpty {
+                canonicalBySession[item.sessionID, default: []].formUnion(keys)
+            }
+        }
+        return items.filter { item in
+            guard item.author == .muse,
+                  let mid = item.museMessageID, mid.contains("#"),
+                  let nonPresentationKeys = canonicalBySession[item.sessionID] else {
+                return true
+            }
+            let itemKeys = resourceKeys(in: item.text)
+            return itemKeys.isEmpty || !itemKeys.isSubset(of: nonPresentationKeys)
+        }
+    }
+
     private func syncServerHistory() {
         if serverHistorySyncInFlight {
             pendingServerHistorySync = true
@@ -1842,11 +1962,12 @@ final class MuseAppModel: ObservableObject {
                 if self.liveCallItemIDs.isEmpty { self.liveCallStartedAt = nil }
             }
             guard !server.isEmpty else { return }
-            let merged = MuseChatMerge.mergeServer(
+            let mergedRaw = MuseChatMerge.mergeServer(
                 local: self.chatItems,
                 server: server,
                 clearedBefore: self.environment.chatCloud.clearedBefore
             )
+            let merged = Self.deduplicatingPresentationMedia(in: mergedRaw)
             let fingerprint = { (items: [MuseChatItem]) in
                 items.map { "\($0.id)|\($0.museMessageID ?? "")|\($0.text)|\($0.updatedAt.timeIntervalSince1970)" }
             }
@@ -2080,7 +2201,7 @@ final class MuseAppModel: ObservableObject {
         callAutoDismissWork = nil
         isVoiceCallOpen = true
         UIApplication.shared.isIdleTimerDisabled = true
-        startCallInOpenChat()
+        _ = startCallInOpenChat()
     }
 
     /// Starts a call for the remote `call.start` command using exactly the same
@@ -2091,15 +2212,37 @@ final class MuseAppModel: ObservableObject {
         callAutoDismissWork = nil
         isVoiceCallOpen = true
         UIApplication.shared.isIdleTimerDisabled = true
-        startCallInOpenChat()
-        return true
+        return startCallInOpenChat()
     }
 
-    /// A chat Muse has not created yet cannot take a call, so until then it goes to the main one.
-    func startCallInOpenChat() {
-        let thread = openChatExistsInMuse ? activeChatSessionID : nil
+    /// A side chat Muse has not created yet has no server thread to call. Never silently move that
+    /// call to MAIN: the owner must create the selected thread with its first message.
+    @discardableResult
+    func startCallInOpenChat() -> Bool {
+        isUserEndingCall = false
+        let route = MuseChatCallRoute.resolve(
+            activeSessionID: activeChatSessionID,
+            existsInMuse: openChatExistsInMuse
+        )
+        guard route != .unavailable else {
+            alertMessage = PalL10n.text("Сначала отправьте сообщение в выбранный чат, затем начните звонок.")
+            isVoiceCallOpen = false
+            UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
+            environment.diagnostics.record("call", detail: "rejected:side_chat_not_created")
+            return false
+        }
+        let thread: String?
+        switch route {
+        case .main: thread = nil
+        case .thread(let id): thread = id
+        case .unavailable: return false
+        }
+        // Reassert the shared state immediately before transport startup. This also covers a
+        // remote call request arriving in the same run-loop turn as a Settings change.
+        voiceCall.isMuted = MuseCallMicrophonePolicy.isMuted(microphoneEnabled: heyMuseEnabled)
         environment.diagnostics.record("call", detail: thread == nil ? "thread=main" : "thread=side")
         voiceCall.start(threadID: thread)
+        return true
     }
 
     static let callSpeakingAnimation = "call_speaking"
@@ -2127,6 +2270,7 @@ final class MuseAppModel: ObservableObject {
 
     /// Explicitly ends the active call from a direct user hang-up action, then hides the UI.
     func endCall() {
+        isUserEndingCall = true
         if voiceCall.phase.isActive {
             environment.diagnostics.record("call", detail: "user_hangup")
             voiceCall.hangUp()
@@ -2137,6 +2281,7 @@ final class MuseAppModel: ObservableObject {
     /// Runs when the modal sheet finishes dismissing (including layout switches or swipe-down).
     /// Must never call `hangUp()`: UI dismissal is decoupled from the call lifecycle.
     func voiceCallDismissed() {
+        isUserEndingCall = false
         applyIdleTimerPolicy()
         if !voiceCall.phase.isActive {
             syncServerHistory()
@@ -2188,9 +2333,14 @@ final class MuseAppModel: ObservableObject {
     }
 
     func forgetPairing() {
+        environment.forgetPairing()
+    }
+
+    private func didRemovePairing() {
         isSettingsOpen = false
-        environment.runtime.stop()
-        environment.pairing.forgetPairing()
+        UserDefaults.standard.removeObject(forKey: Self.gadgetChatKey)
+        UserDefaults.standard.removeObject(forKey: Self.gadgetGreetingKey)
+        refreshVoiceOutbox()
         chatAttachments.clear()
         isPaired = false
         setupStep = 3
@@ -3074,11 +3224,13 @@ private struct MuseSettingsCover: View {
         NavigationView { MuseSettingsView(model: model, diagnostics: model.environment.diagnostics) }
             .navigationViewStyle(.stack)
             .background(Color(UIColor.systemBackground))
-            .overlay(alignment: .topTrailing) {
+            .overlay(alignment: .topLeading) {
                 Button { model.isSettingsOpen = false } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.title)
-                        .foregroundColor(MuseTheme.secondary)
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(.white, MuseTheme.accent)
+                        .shadow(color: Color.black.opacity(0.18), radius: 4, y: 2)
                         .padding(16)
                 }
                 .accessibilityLabel(PalL10n.text("Закрыть"))
@@ -3778,6 +3930,7 @@ private struct MuseCompactChatTools: View {
     @ObservedObject var call: MuseVoiceCall
     var prominent = false
     var vertical = false
+    @State private var isChatSwitcherOpen = false
 
     init(model: MuseAppModel, prominent: Bool = false, vertical: Bool = false) {
         self.model = model
@@ -3803,45 +3956,32 @@ private struct MuseCompactChatTools: View {
             }
             .accessibilityLabel(micToolLabel)
 
-            Menu {
-                Button { model.selectChat(nil) } label: {
-                    Label(PalL10n.text("Основной чат"), systemImage: model.activeChatSessionID == nil ? "checkmark" : "bubble.left")
-                }
-                ForEach(model.chatSessions) { session in
-                    Button { model.selectChat(session.id) } label: {
-                        Label(session.title, systemImage: model.activeChatSessionID == session.id ? "checkmark" : "bubble.left.and.bubble.right")
-                    }
-                }
-                Divider()
-                Button(action: model.beginConnectingChat) {
-                    Label(PalL10n.text("Подключить чат"), systemImage: "link")
-                }
-                Button(action: model.refreshChatSessions) {
-                    Label(PalL10n.text("Обновить чаты"), systemImage: "arrow.clockwise")
-                }
-                .disabled(model.isRefreshingChats)
-                Button(action: model.createSideChat) {
-                    Label(PalL10n.text("Новый чат"), systemImage: "plus.bubble")
-                }
+            Button {
+                isChatSwitcherOpen = true
             } label: {
                 toolIcon(
                     model.activeChatSessionID == nil ? "bubble.left" : "bubble.left.and.bubble.right",
                     color: MuseTheme.accent,
                     dimmed: model.isSendingChat || model.isAwaitingReply
                 )
+                .overlay(alignment: .topTrailing) {
+                    if model.activeChatSessionID == nil {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 9, height: 9)
+                            .overlay(
+                                Circle()
+                                    .stroke(Color(UIColor.systemBackground), lineWidth: 1.5)
+                            )
+                            .offset(x: 2, y: -2)
+                    }
+                }
             }
             .disabled(model.isSendingChat || model.isAwaitingReply)
             .accessibilityLabel(model.activeChatTitle)
-
-            Button { model.fullScreenReply = model.latestMuseReply } label: {
-                toolIcon(
-                    "arrow.up.left.and.arrow.down.right",
-                    color: MuseTheme.accent,
-                    dimmed: model.latestMuseReply == nil
-                )
+            .popover(isPresented: $isChatSwitcherOpen, arrowEdge: .top) {
+                MuseChatSwitcherPopover(model: model, isPresented: $isChatSwitcherOpen)
             }
-            .disabled(model.latestMuseReply == nil)
-            .accessibilityLabel(PalL10n.text("Ответ на весь экран"))
     }
 
     @ViewBuilder
@@ -3913,6 +4053,198 @@ private struct MuseCompactChatTools: View {
 }
 
 /// What Muse puts on the screen beside the chat: its card, its picture and its caption.
+private struct MuseChatSwitcherPopover: View {
+    @ObservedObject var model: MuseAppModel
+    @Binding var isPresented: Bool
+    @State private var pendingServerDelete: MuseChatSession?
+
+    private var boundSessions: [MuseChatSession] {
+        model.chatSessions.filter { model.isGadgetChat($0.id) }
+    }
+
+    private var otherSessions: [MuseChatSession] {
+        model.chatSessions.filter { !model.isGadgetChat($0.id) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(PalL10n.text("Чаты"))
+                    .font(.headline)
+                Spacer()
+                if !isPad {
+                    Button(PalL10n.text("Готово")) {
+                        isPresented = false
+                    }
+                    .font(.subheadline.weight(.medium))
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 14)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 6) {
+                    chatRow(
+                        title: PalL10n.text("Основной чат"),
+                        icon: "bubble.left",
+                        isActive: model.activeChatSessionID == nil,
+                        isGadget: false
+                    ) {
+                        model.selectChat(nil)
+                        isPresented = false
+                    }
+
+                    ForEach(boundSessions) { session in
+                        chatRow(
+                            title: session.title,
+                            icon: isPad ? "ipad" : "iphone",
+                            isActive: model.activeChatSessionID == session.id,
+                            isGadget: true
+                        ) {
+                            model.selectChat(session.id)
+                            isPresented = false
+                        }
+                    }
+
+                    ForEach(otherSessions) { session in
+                        HStack(spacing: 6) {
+                            chatRow(
+                                title: session.title,
+                                icon: "bubble.left.and.bubble.right",
+                                isActive: model.activeChatSessionID == session.id,
+                                isGadget: false
+                            ) {
+                                model.selectChat(session.id)
+                                isPresented = false
+                            }
+
+                            Button {
+                                if model.chatExistsOnServer(session.id) {
+                                    pendingServerDelete = session
+                                } else {
+                                    model.deleteSideChat(session.id)
+                                }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 14))
+                                    .foregroundColor(.red.opacity(0.85))
+                                    .frame(width: 34, height: 34)
+                                    .background(Color.red.opacity(0.08))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(PalL10n.text("Удалить чат"))
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+            .frame(maxHeight: isPad ? 320 : .infinity)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 2) {
+                actionRow(title: PalL10n.text("Подключить чат"), systemImage: "link") {
+                    isPresented = false
+                    model.beginConnectingChat()
+                }
+                actionRow(title: PalL10n.text("Обновить чаты"), systemImage: "arrow.clockwise") {
+                    model.refreshChatSessions()
+                }
+                .disabled(model.isRefreshingChats)
+                actionRow(title: PalL10n.text("Новый чат"), systemImage: "plus.bubble") {
+                    isPresented = false
+                    model.createSideChat()
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 12)
+        }
+        .frame(minWidth: isPad ? 320 : nil, maxWidth: isPad ? 360 : .infinity)
+        .alert(item: $pendingServerDelete) { session in
+            Alert(
+                title: Text(PalL10n.text("Удалить чат на этом устройстве?")),
+                message: Text(PalL10n.text("Протокол Muse не позволяет удалять чаты на сервере из гаджета. Чат скроется здесь, а полностью удалить его можно в приложении Muse.")),
+                primaryButton: .destructive(Text(PalL10n.text("Удалить"))) {
+                    model.deleteSideChat(session.id)
+                },
+                secondaryButton: .cancel(Text(PalL10n.text("Отмена")))
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func chatRow(
+        title: String,
+        icon: String,
+        isActive: Bool,
+        isGadget: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: isGadget ? .semibold : .regular))
+                    .foregroundColor(isGadget ? MuseTheme.accent : (isActive ? MuseTheme.blue : MuseTheme.secondary))
+                    .frame(width: 22)
+
+                Text(title)
+                    .font(isGadget ? .subheadline.weight(.semibold) : .subheadline)
+                    .foregroundColor(isGadget ? MuseTheme.accent : .primary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if isGadget {
+                    Text(PalL10n.text("Это устройство"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(MuseTheme.accent)
+                        .clipShape(Capsule())
+                }
+
+                if isActive {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundColor(isGadget ? MuseTheme.accent : MuseTheme.blue)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, isGadget ? 10 : 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(isGadget ? MuseTheme.accent.opacity(0.16) : (isActive ? MuseTheme.blue.opacity(0.10) : Color.clear))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(isGadget ? MuseTheme.accent.opacity(0.55) : Color.clear, lineWidth: 1.2)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func actionRow(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 15))
+                    .foregroundColor(MuseTheme.accent)
+                    .frame(width: 22)
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundColor(.primary)
+                Spacer()
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 private struct MuseScreenItems: View {
     @ObservedObject var model: MuseAppModel
     var usesCompactCard = false
@@ -4639,7 +4971,7 @@ private struct MuseVoiceCallView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Group {
-            if call.hasVideo { Color.white } else if inline { MuseTheme.bar } else { MuseTheme.background }
+            if call.hasVideo && !call.isVideoHidden { Color.white } else if inline { MuseTheme.bar } else { MuseTheme.background }
         }.ignoresSafeArea())
         // Text and buttons stay readable on the white of Muse's video in dark mode too.
         .environment(\.colorScheme, call.hasVideo ? .light : colorScheme)
@@ -4664,7 +4996,7 @@ private struct MuseVoiceCallView: View {
     /// The whole square: Muse's video filling it, or the avatar moving with the call's voice.
     @ViewBuilder private var squareFace: some View {
         ZStack {
-            if !call.hasVideo {
+            if !call.hasVideo || call.isVideoHidden {
                 ZStack {
                     MuseTheme.elevated
                     // Whole and centred in a window of any shape, like the avatar's moving video over it.
@@ -4681,15 +5013,15 @@ private struct MuseVoiceCallView: View {
                 // decoder and initial framing finish behind the scenes before fading in.
                 Color.white.overlay(MuseVideoSurface(renderer: call.video, fills: false,
                                                      subject: call.videoSubject, videoSize: call.videoSize,
-                                                     pictureInPicture: call.phase.isActive))
-                    .opacity(call.hasVideo ? 1 : 0)
+                                                     pictureInPicture: call.phase.isActive && MusePictureInPicturePolicy.isEnabled))
+                    .opacity(call.hasVideo && !call.isVideoHidden ? 1 : 0)
             }
         }
         .animation(.easeOut(duration: 0.2), value: call.hasVideo)
     }
 
     @ViewBuilder private var face: some View {
-        if call.hasVideo {
+        if call.hasVideo && !call.isVideoHidden {
             // Muse's own video in a media call: its avatar, talking in sync with its voice.
             // No frame or corners: on the call's white background Muse's video, which comes
             // on white, blends in instead of sitting in it as a white card.
@@ -4758,7 +5090,7 @@ private struct MuseVoiceCallView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: inline ? 16 : 28) { controlButtons }
+        HStack(spacing: inline ? 12 : 16) { controlButtons }
     }
 
     @ViewBuilder private var controlButtons: some View {
@@ -4767,18 +5099,19 @@ private struct MuseVoiceCallView: View {
                 roundButton(call.isMuted ? "mic.slash.fill" : "mic.fill",
                             label: call.isMuted ? "Включить микрофон" : "Выключить микрофон",
                             color: MuseTheme.elevated) { call.isMuted.toggle() }
-                if call.isVideoCall, AVPictureInPictureController.isPictureInPictureSupported() {
-                    roundButton("pip", label: "Картинка в картинке", color: MuseTheme.elevated) {
-                        NotificationCenter.default.post(name: .museStartPictureInPicture, object: call.video)
-                    }
+                roundButton(call.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                            label: call.isSpeakerMuted ? "Включить динамик" : "Выключить динамик",
+                            color: MuseTheme.elevated) { call.isSpeakerMuted.toggle() }
+                if !MuseVoiceCall.fullDuplex {
+                    roundButton("hand.raised.fill", label: "Перебить", color: MuseTheme.elevated,
+                                enabled: call.phase == .speaking) { call.interrupt() }
                 }
-                // Always in place, so the buttons never shift; it works only while Muse speaks.
-                roundButton("hand.raised.fill", label: "Перебить", color: MuseTheme.elevated,
-                            enabled: call.phase == .speaking) { call.interrupt() }
                 roundButton("phone.down.fill", label: "Завершить разговор", color: .red) { model.endCall() }
-            } else {
+            } else if !model.isUserEndingCall {
                 roundButton("phone.fill", label: "Позвонить снова", color: MuseTheme.accent) { model.startCallInOpenChat() }
                 roundButton("xmark", label: "Закрыть", color: MuseTheme.elevated) { model.dismissCallUI() }
+            } else {
+                Color.clear.frame(height: inSquare ? 46 : (inline || phoneSideways || !isPad ? 56 : 64))
             }
         }
     }
@@ -4794,8 +5127,8 @@ private struct MuseVoiceCallView: View {
             Image(systemName: icon)
                 .font(.title2)
                 .foregroundColor(foreground)
-                .frame(width: inSquare ? 46 : (inline || phoneSideways ? 56 : 68),
-                       height: inSquare ? 46 : (inline || phoneSideways ? 56 : 68))
+                .frame(width: inSquare ? 46 : (inline || phoneSideways || !isPad ? 56 : 64),
+                       height: inSquare ? 46 : (inline || phoneSideways || !isPad ? 56 : 64))
                 .background(background)
                 .clipShape(Circle())
                 .shadow(color: Color.black.opacity(0.35), radius: 3, y: 1)
@@ -4859,6 +5192,21 @@ private extension Notification.Name {
     static let museStartPictureInPicture = Notification.Name("MuseStartPictureInPicture")
 }
 
+enum MuseCallMicrophonePolicy {
+    static func isMuted(microphoneEnabled: Bool) -> Bool { !microphoneEnabled }
+    static func isMicrophoneEnabled(isMuted: Bool) -> Bool { !isMuted }
+}
+
+enum MusePictureInPicturePolicy {
+    static var isEnabled: Bool {
+        AVPictureInPictureController.isPictureInPictureSupported()
+    }
+
+    static func isEnabled(osMajorVersion: Int, systemSupported: Bool) -> Bool {
+        osMajorVersion >= 15 && systemSupported
+    }
+}
+
 private final class MuseVideoPiPContentController: AVPictureInPictureVideoCallViewController {
     let videoView = MuseVideoLayerView()
     weak var sourceView: MuseVideoLayerView?
@@ -4894,7 +5242,9 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
     private let contentController = MuseVideoPiPContentController()
     private var controller: AVPictureInPictureController?
     private var enabled = false
+    private var pictureInPictureStartInProgress = false
     private var startObserver: NSObjectProtocol?
+    private var activeObserver: NSObjectProtocol?
 
     init(renderer: MuseVideoRenderer) {
         self.renderer = renderer
@@ -4905,16 +5255,27 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
             guard let self, self.enabled, self.controller?.isPictureInPicturePossible == true else { return }
             self.controller?.startPictureInPicture()
         }
+        activeObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, self.controller?.isPictureInPictureActive == true else { return }
+            self.controller?.stopPictureInPicture()
+        }
     }
 
     deinit {
         if let startObserver { NotificationCenter.default.removeObserver(startObserver) }
+        if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
     }
 
     func configure(sourceView: MuseVideoLayerView) {
-        guard controller == nil, AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        guard controller == nil, MusePictureInPicturePolicy.isEnabled else { return }
         contentController.sourceView = sourceView
         contentController.renderer = renderer
+        installController()
+    }
+
+    private func installController() {
         let source = AVPictureInPictureController.ContentSource(
             activeVideoCallSourceView: sourceView,
             contentViewController: contentController
@@ -4927,6 +5288,7 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
 
     func update(enabled: Bool, videoSize: CGSize?, subject: CGRect?) {
         self.enabled = enabled
+        controller?.canStartPictureInPictureAutomaticallyFromInline = enabled
         sourceView.videoSize = videoSize
         sourceView.subject = subject
         contentController.videoView.videoSize = videoSize
@@ -4939,12 +5301,14 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
         }
         if !enabled {
             stop()
-            renderer.pipCoordinator = nil
+            return
         }
     }
 
     func stop() {
         enabled = false
+        pictureInPictureStartInProgress = false
+        controller?.canStartPictureInPictureAutomaticallyFromInline = false
         if controller?.isPictureInPictureActive == true { controller?.stopPictureInPicture() }
         renderer.pictureInPictureActive = false
         sourceView.renderer = renderer
@@ -4953,12 +5317,20 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
     func pictureInPictureControllerWillStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
+        pictureInPictureStartInProgress = true
         renderer.pictureInPictureActive = true
+    }
+
+    func pictureInPictureControllerDidStartPictureInPicture(
+        _ pictureInPictureController: AVPictureInPictureController
+    ) {
+        pictureInPictureStartInProgress = false
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
+        pictureInPictureStartInProgress = false
         renderer.pictureInPictureActive = false
         sourceView.renderer = renderer
     }
@@ -4974,9 +5346,11 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
         _ pictureInPictureController: AVPictureInPictureController,
         failedToStartPictureInPictureWithError error: Error
     ) {
+        pictureInPictureStartInProgress = false
         renderer.pictureInPictureActive = false
         sourceView.renderer = renderer
     }
+
 }
 
 private struct VoiceRecordButton: View {
@@ -5524,81 +5898,6 @@ private struct MuseSettingsView: View {
                         )
                     }
                     Divider().overlay(MuseTheme.stroke)
-                    SettingsChoiceRow(
-                        title: "Запись голоса",
-                        detail: PalL10n.text(model.voiceRecordMode == .hold
-                            ? "Удерживайте кнопку микрофона и говорите. Отпустите, чтобы отправить."
-                            : "Нажмите на микрофон, чтобы начать запись. Нажмите ещё раз, чтобы отправить."),
-                        selection: $model.voiceRecordMode,
-                        isDisabled: model.isRecordingVoice
-                    )
-                    SettingsToggleRow(
-                        title: "Подтверждать отправку",
-                        detail: PalL10n.text("Записанная заметка уйдёт только после кнопки «Отправить». Её можно и удалить"),
-                        isOn: $model.confirmsVoiceNotes
-                    )
-                    SettingsToggleRow(
-                        title: "Очередь голосовых заметок офлайн (бета)",
-                        detail: model.voiceOutboxStatus + ". " + PalL10n.text("Сохраняет записи в зашифрованном виде на устройстве и отправляет при восстановлении соединения. Неопределённые отправки автоматически не повторяются."),
-                        isOn: $model.offlineVoiceQueueEnabled
-                    )
-                    if model.voiceOutboxPendingCount + model.voiceOutboxSendingCount + model.voiceOutboxUncertainCount > 0 {
-                        Button("Удалить сохранённые голосовые заметки", role: .destructive) {
-                            showClearVoiceOutboxConfirmation = true
-                        }
-                        .font(.subheadline.weight(.semibold))
-                    }
-                    SettingsToggleRow(
-                        title: "Живые голосовые звонки с Muse (бета)",
-                        detail: PalL10n.text("Аудиозвонок с Muse без видео. Независимо от видеозвонков: если выключить, видеозвонки с аватаром продолжат работать, если включены ниже"),
-                        isOn: $model.liveVoiceCalls
-                    )
-                    SettingsToggleRow(
-                        title: "Видеозвонки с аватаром Muse (бета)",
-                        detail: PalL10n.text("Видеозвонок через медиасервер Meta (~1 Мбит/с): Muse показывает своё лицо и говорит губами в такт. Работает независимо от голосовых звонков"),
-                        isOn: $model.videoCallsWithAvatar
-                    )
-                    SettingsToggleRow(
-                        title: "Автоматический запуск по фразе Hey Muse",
-                        detail: model.heyMuseStatus + ". " + PalL10n.text("Слушает только на главном экране. Индикатор под аватаром показывает реальную активность и выключает режим; аудио до обнаружения фразы не отправляется."),
-                        isOn: $model.heyMuseEnabled
-                    )
-                    .disabled(!model.anyLiveCallEnabled)
-                    if model.anyLiveCallEnabled {
-                        SettingsToggleRow(
-                            title: "Muse здоровается первым",
-                            detail: PalL10n.text("В начале разговора Muse сам здоровается, и слышно, что связь установлена. Работает и с видео, и без него"),
-                            isOn: $model.museGreetsFirst
-                        )
-                        SettingsToggleRow(
-                            title: "Полный дуплекс — перебивать голосом (бета)",
-                            detail: PalL10n.text("Микрофон остаётся открытым, пока Muse говорит: можно перебивать голосом без кнопки. Лучше всего работает в наушниках; на динамике включает системное эхоподавление"),
-                            isOn: $model.fullDuplexCalls
-                        )
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(PalL10n.text("Тайм-аут тишины в звонке"))
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                                Picker(PalL10n.text("Тайм-аут тишины в звонке"), selection: $model.callIdleTimeout) {
-                                    ForEach(MuseCallIdleTimeout.allCases) { option in
-                                        Text(option.localizedTitle).tag(option)
-                                    }
-                                }
-                                .pickerStyle(.menu)
-                                .tint(MuseTheme.accent)
-                            }
-                            Text(PalL10n.text("Через сколько времени тишины звонок завершится автоматически"))
-                                .font(.caption)
-                                .foregroundColor(MuseTheme.secondary)
-                        }
-                    }
-                    SettingsToggleRow(
-                        title: "Короткие ответы на голос",
-                        detail: PalL10n.text("Muse отвечает на голосовые заметки коротко и простыми фразами, как на гаджетах с микрофоном. Выключите, чтобы получать полные ответы, как раньше"),
-                        isOn: $model.shortVoiceReplies
-                    )
-                    Divider().overlay(MuseTheme.stroke)
                     SettingsToggleRow(
                         title: "Сообщать Muse об окончании таймера",
                         detail: PalL10n.text("Когда таймер на карточке заканчивается, гаджет подаёт звуковой сигнал и отправляет Muse сообщение в чат, чтобы ассистент отреагировал"),
@@ -5623,6 +5922,101 @@ private struct MuseSettingsView: View {
                         isOn: $model.keepScreenAwake
                     )
                 }
+                .museCard()
+
+                VStack(alignment: .leading, spacing: 14) {
+                    SettingsSectionLabel(title: "ГОЛОСОВЫЕ ЗАМЕТКИ")
+                    SettingsChoiceRow(
+                        title: "Запись голоса",
+                        detail: PalL10n.text(model.voiceRecordMode == .hold
+                            ? "Удерживайте кнопку микрофона и говорите. Отпустите, чтобы отправить."
+                            : "Нажмите на микрофон, чтобы начать запись. Нажмите ещё раз, чтобы отправить."),
+                        selection: $model.voiceRecordMode,
+                        isDisabled: model.isRecordingVoice
+                    )
+                    Divider().overlay(MuseTheme.stroke)
+                    SettingsToggleRow(
+                        title: "Короткие ответы на голос",
+                        detail: PalL10n.text("Muse отвечает на голосовые заметки коротко и простыми фразами, как на гаджетах с микрофоном. Выключите, чтобы получать полные ответы, как раньше"),
+                        isOn: $model.shortVoiceReplies
+                    )
+                    Divider().overlay(MuseTheme.stroke)
+                    SettingsToggleRow(
+                        title: "Подтверждать отправку",
+                        detail: PalL10n.text("Записанная заметка уйдёт только после кнопки «Отправить». Её можно и удалить"),
+                        isOn: $model.confirmsVoiceNotes
+                    )
+                    Divider().overlay(MuseTheme.stroke)
+                    SettingsToggleRow(
+                        title: "Очередь голосовых заметок офлайн (бета)",
+                        detail: model.voiceOutboxStatus + ". " + PalL10n.text("Сохраняет записи в зашифрованном виде на устройстве и отправляет при восстановлении соединения. Неопределённые отправки автоматически не повторяются."),
+                        isOn: $model.offlineVoiceQueueEnabled
+                    )
+                    if model.voiceOutboxPendingCount + model.voiceOutboxSendingCount + model.voiceOutboxUncertainCount > 0 {
+                        SettingsSubgroup {
+                            Button("Удалить сохранённые голосовые заметки", role: .destructive) {
+                                showClearVoiceOutboxConfirmation = true
+                            }
+                            .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                }
+                .museCard()
+
+                VStack(alignment: .leading, spacing: 14) {
+                    SettingsSectionLabel(title: "ЖИВЫЕ ЗВОНКИ")
+                    SettingsToggleRow(
+                        title: "Живые голосовые звонки с Muse (бета)",
+                        detail: PalL10n.text("Аудиозвонок с Muse без видео. Независимо от видеозвонков: если выключить, видеозвонки с аватаром продолжат работать, если включены ниже"),
+                        isOn: $model.liveVoiceCalls
+                    )
+                    Divider().overlay(MuseTheme.stroke)
+                    SettingsToggleRow(
+                        title: "Видеозвонки с аватаром Muse (бета)",
+                        detail: PalL10n.text("Видеозвонок через медиасервер Meta (~1 Мбит/с): Muse показывает своё лицо и говорит губами в такт. Работает независимо от голосовых звонков"),
+                        isOn: $model.videoCallsWithAvatar
+                    )
+                    if model.anyLiveCallEnabled {
+                        SettingsSubgroup {
+                            SettingsToggleRow(
+                                title: "Автоматический запуск по фразе Hey Muse",
+                                detail: model.heyMuseStatus + ". " + PalL10n.text("Слушает только на главном экране. Индикатор под аватаром показывает реальную активность и выключает режим; аудио до обнаружения фразы не отправляется."),
+                                isOn: $model.heyMuseEnabled
+                            )
+                            Divider().overlay(MuseTheme.stroke)
+                            SettingsToggleRow(
+                                title: "Muse здоровается первым",
+                                detail: PalL10n.text("В начале разговора Muse сам здоровается, и слышно, что связь установлена. Работает и с видео, и без него"),
+                                isOn: $model.museGreetsFirst
+                            )
+                            Divider().overlay(MuseTheme.stroke)
+                            SettingsToggleRow(
+                                title: "Полный дуплекс — перебивать голосом (бета)",
+                                detail: PalL10n.text("Микрофон остаётся открытым, пока Muse говорит: можно перебивать голосом без кнопки. Лучше всего работает в наушниках; на динамике включает системное эхоподавление"),
+                                isOn: $model.fullDuplexCalls
+                            )
+                            Divider().overlay(MuseTheme.stroke)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(PalL10n.text("Тайм-аут тишины в звонке"))
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Picker(PalL10n.text("Тайм-аут тишины в звонке"), selection: $model.callIdleTimeout) {
+                                        ForEach(MuseCallIdleTimeout.allCases) { option in
+                                            Text(option.localizedTitle).tag(option)
+                                        }
+                                    }
+                                    .pickerStyle(.menu)
+                                    .tint(MuseTheme.accent)
+                                }
+                                Text(PalL10n.text("Через сколько времени тишины звонок завершится автоматически"))
+                                    .font(.caption)
+                                    .foregroundColor(MuseTheme.secondary)
+                            }
+                        }
+                    }
+                }
+                .animation(.easeInOut(duration: 0.2), value: model.anyLiveCallEnabled)
                 .museCard()
 
                 Button { showHelp = true } label: {
@@ -6189,6 +6583,24 @@ private struct SettingsSliderRow: View {
     }
 }
 
+private struct SettingsSubgroup<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(MuseTheme.accent.opacity(0.35))
+                .frame(width: 3)
+            VStack(alignment: .leading, spacing: 12) {
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.leading, 4)
+        .padding(.top, 2)
+    }
+}
+
 private struct SettingsToggleRow: View {
     let title: String
     let detail: String
@@ -6216,17 +6628,24 @@ private struct SettingsLine: View {
     @Environment(\.sizeCategory) private var sizeCategory
 
     var body: some View {
-        HStack(alignment: sizeCategory.isAccessibilityCategory ? .top : .center, spacing: 12) {
+        HStack(alignment: sizeCategory.isAccessibilityCategory ? .top : .firstTextBaseline, spacing: 12) {
             Image(systemName: icon).foregroundColor(tint).frame(width: 24)
             if sizeCategory.isAccessibilityCategory {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(PalL10n.key(title)).font(.subheadline)
-                    Text(value).font(.subheadline.weight(.semibold))
+                    Text(value)
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                Text(PalL10n.key(title)).font(.subheadline)
-                Spacer()
-                Text(value).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(PalL10n.key(title))
+                    .font(.subheadline)
+                    .layoutPriority(1)
+                Spacer(minLength: 8)
+                Text(value)
+                    .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }

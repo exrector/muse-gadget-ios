@@ -523,3 +523,16 @@
 /* Health authorization feedback */
 "health.requesting_access" = "Solicitando acceso a Apple Health…";
 "health.authorization_incomplete" = "La autorización de Apple Health no se ha completado. Vuelve a solicitar acceso.";
+
+/* Voice/pairing reliability & chat switcher */
+"Muse не смог продолжить разговор" = "Muse no pudo continuar la conversación";
+"Не удалось удалить пару. Повторите попытку." = "No se pudo desvincular. Inténtalo de nuevo.";
+"Сначала отправьте сообщение в выбранный чат, затем начните звонок." = "Envía primero un mensaje en el chat seleccionado y luego inicia la llamada.";
+"Включить динамик" = "Activar altavoz";
+"Выключить динамик" = "Silenciar altavoz";
+"ГОЛОСОВЫЕ ЗАМЕТКИ" = "NOTAS DE VOZ";
+"ЖИВЫЕ ЗВОНКИ" = "LLAMADAS EN VIVO";
+"Чаты" = "Chats";
+"Удалить чат" = "Eliminar chat";
+"Удалить чат на этом устройстве?" = "¿Eliminar el chat de este dispositivo?";
+"Протокол Muse не позволяет удалять чаты на сервере из гаджета. Чат скроется здесь, а полностью удалить его можно в приложении Muse." = "El protocolo de Muse no permite eliminar chats del servidor desde un dispositivo. El chat se ocultará aquí; puedes eliminarlo por completo en la app de Muse.";

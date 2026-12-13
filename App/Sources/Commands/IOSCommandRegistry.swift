@@ -203,30 +203,44 @@ final class IOSCommandRegistry {
         handlers[definition.name] = handler
     }
 
-    func invoke(name: String, arguments: [String: Any], completion: @escaping (CommandResult) -> Void) {
+    func invoke(
+        name: String,
+        arguments: [String: Any],
+        timeoutMS requestedTimeoutMS: Int? = nil,
+        onWorkerFinished: (() -> Void)? = nil,
+        completion: @escaping (CommandResult) -> Void
+    ) {
         guard let handler = handlers[name], let definition = definitions[name] else {
+            onWorkerFinished?()
             completion(CommandResult(success: false, value: ["error": "unsupported_command"]))
             return
         }
         let lock = NSLock()
         var completed = false
+        var workerFinished = false
         var timeout: DispatchWorkItem?
-        let finish: (CommandResult) -> Void = { result in
+        let finish: (CommandResult, Bool) -> Void = { result, isTimeout in
             lock.lock()
-            guard !completed else { lock.unlock(); return }
-            completed = true
+            let shouldDeliver = !completed
+            if shouldDeliver { completed = true }
+            let shouldFinishWorker = !isTimeout && !workerFinished
+            if shouldFinishWorker { workerFinished = true }
             lock.unlock()
-            timeout?.cancel()
-            completion(result)
+            if !isTimeout { timeout?.cancel() }
+            if shouldDeliver { completion(result) }
+            if shouldFinishWorker { onWorkerFinished?() }
         }
         timeout = DispatchWorkItem {
-            finish(CommandResult(success: false, value: ["error": "command_timeout"]))
+            finish(CommandResult(success: false, value: ["error": "command_timeout"]), true)
         }
+        let timeoutMS = requestedTimeoutMS.map { min(max($0, 1), 600_000) } ?? definition.timeoutMS
         DispatchQueue.global(qos: .utility).asyncAfter(
-            deadline: .now() + .milliseconds(definition.timeoutMS),
+            deadline: .now() + .milliseconds(timeoutMS),
             execute: timeout!
         )
-        handler(arguments, finish)
+        handler(arguments) { result in
+            finish(result, false)
+        }
     }
 
     static func defaultRegistry(

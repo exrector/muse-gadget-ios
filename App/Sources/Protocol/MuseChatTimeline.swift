@@ -150,6 +150,15 @@ final class MuseChatTimeline {
 
     func acknowledge(_ response: [String: Any]) -> [MuseChatUpdate] {
         let result = response["result"] as? [String: Any] ?? response
+        if let activeSessionID,
+           let returnedSession = result["session_id"] as? String,
+           !returnedSession.isEmpty,
+           returnedSession != activeSessionID {
+            onNote?("ack_session_mismatch")
+            holding = false
+            pending.removeAll()
+            return []
+        }
         userIDs.removeAll()
         turnMessages.removeAll()
         for key in ["message_id", "reply_to_message_id"] {
