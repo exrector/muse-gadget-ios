@@ -5,11 +5,14 @@
 **Pal Again turns an unused iPhone, iPad, or iPod touch into a Muse AI gadget — just like the ESP32 and Raspberry Pi devices from [Muse Gadgets](https://gadgets.muse.ai/), without extra hardware. It also works on newer compatible Apple devices.**
 
 <p align="center">
-  <a href="Docs/images/ad_pal_again.mp4"><img src="Docs/images/ad_pal_again.gif" height="300" alt="Pal Again demo"></a>
-  <img src="Docs/images/iphone-6s-1.jpg" height="300" alt="Pal Again chat with Muse on iPhone 6s">
-  <img src="Docs/images/iphone-6s-2.jpg" height="300" alt="Pal Again on iPhone 6s">
-  <img src="Docs/images/ipad-6-1.jpg" height="300" alt="Pal Again chat with Muse on iPad (6th generation)">
-  <img src="Docs/images/ipad-6-2.jpg" height="300" alt="Pal Again on iPad (6th generation)">
+  <a href="Docs/images/ad_pal_again.mp4"><img src="Docs/images/ad_pal_again.gif" height="280" alt="Pal Again demo"></a>
+  <img src="Docs/images/iphone-6s-1.jpg" height="280" alt="Pal Again chat and timer on iPhone 6s (portrait)">
+  <img src="Docs/images/iphone-6s-2.jpg" height="280" alt="Pal Again chat and timer on iPhone 6s (landscape)">
+  <img src="Docs/images/iphone-6s-3.jpg" height="280" alt="Pal Again live call on iPhone 6s (landscape)">
+  <img src="Docs/images/iphone-6s-4.jpg" height="280" alt="Pal Again on iPhone 6s">
+  <img src="Docs/images/ipad-6-1.jpg" height="280" alt="Pal Again live call and chat on iPad 6th gen (landscape)">
+  <img src="Docs/images/ipad-6-2.jpg" height="280" alt="Pal Again live call and timer on iPad 6th gen (portrait)">
+  <img src="Docs/images/ipad-6-3.jpg" height="280" alt="Pal Again live call with timer on iPad 6th gen (landscape)">
 </p>
 <p align="center"><sub>Promo preview (<a href="Docs/images/ad_pal_again.mp4">MP4</a>) · iPhone 6s with iOS 15 · iPad (6th generation) with iPadOS 17</sub></p>
 
