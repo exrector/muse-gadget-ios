@@ -105,6 +105,44 @@ final class MuseAPIClient {
         }.resume()
     }
 
+    /// Ask the API to start a suspended VM (`POST /vm/wake`), as PR #715 in `muse-gadget-sdk`.
+    /// A refusal (401/403) does not imply the device token was revoked — only `/fetch_vms` decides that.
+    func wakeVM(
+        vmID: String,
+        credentials: DeviceCredentials,
+        completion: @escaping (Result<Int, Error>) -> Void
+    ) {
+        let cleanID = vmID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanID.isEmpty, !credentials.accessToken.isEmpty else {
+            completion(.failure(MuseAPIError.invalidResponse))
+            return
+        }
+        let root = credentials.apiURLV2.isEmpty ? "https://api.muse.ai" : credentials.apiURLV2
+        guard let url = URL(string: root.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/vm/wake") else {
+            completion(.failure(MuseAPIError.invalidURL))
+            return
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["vm_id": cleanID])
+        request.setValue("Bearer \(credentials.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("1.0.0", forHTTPHeaderField: "X-API-Version")
+        request.setValue(MuseAppVersion.userAgent, forHTTPHeaderField: "User-Agent")
+
+        session.dataTask(with: request) { _, response, error in
+            if let error { completion(.failure(error)); return }
+            guard let http = response as? HTTPURLResponse else {
+                completion(.failure(MuseAPIError.invalidResponse)); return
+            }
+            if http.statusCode == 401 || http.statusCode == 403 {
+                completion(.failure(MuseAPIError.unauthorized)); return
+            }
+            completion(.success(http.statusCode))
+        }.resume()
+    }
+
     /// Rotates the token pair with the refresh token only; the SDK never presents the access token
     /// here because the server can answer 200 with replacements that every endpoint then rejects.
     func refreshTokens(
@@ -464,6 +502,29 @@ final class MuseChatDeliveryFence {
     }
 }
 
+enum MuseVMWakePolicy {
+    static let minimumInterval: TimeInterval = 30
+
+    static func isVMUnreachable(httpStatus: Int?, resolutionHeader: String?) -> Bool {
+        if let httpStatus, (500...599).contains(httpStatus) { return true }
+        if resolutionHeader == "fail_ip_registry_not_found" { return true }
+        return false
+    }
+
+    static func shouldWake(
+        vmID: String?,
+        httpStatus: Int?,
+        resolutionHeader: String?,
+        inFlight: Bool,
+        nowUptime: TimeInterval,
+        lastWakeUptime: TimeInterval
+    ) -> Bool {
+        guard let vmID, !vmID.isEmpty, !inFlight else { return false }
+        guard isVMUnreachable(httpStatus: httpStatus, resolutionHeader: resolutionHeader) else { return false }
+        return lastWakeUptime < 0 || (nowUptime - lastWakeUptime) >= minimumInterval
+    }
+}
+
 final class MuseRuntime: NSObject, MuseGadgetTransport {
     let connectivity = MuseConnectivityLog()
     private let pathMonitor = NWPathMonitor()
@@ -555,6 +616,11 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
 
     /// The node ID Muse knows this gadget by, which voice calls carry as `device_id`.
     var deviceNodeID: String { identity.nodeID }
+
+    private var currentVMID: String?
+    private var vmWakeInFlight = false
+    private var lastVMWakeUptime: TimeInterval = -1
+    private var vmWakeRefusalLogged = false
 
     private(set) var state: MuseRuntimeState = .idle {
         didSet { DispatchQueue.main.async { self.onStateChange?(self.state) } }
@@ -1158,6 +1224,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             .replacingOccurrences(of: "https://", with: "")
             .split(separator: "/").first.map(String.init) ?? rawHost
         let vmID = vm.identifier.isEmpty ? vm.name : vm.identifier
+        currentVMID = vmID
         var components = URLComponents()
         components.scheme = "wss"
         components.host = host
@@ -2273,16 +2340,57 @@ extension MuseRuntime: URLSessionWebSocketDelegate {
         queue.async {
             guard task === self.webSocket, self.credentials != nil else { return }
             let http = task.response as? HTTPURLResponse
+            let resolution = http?.value(forHTTPHeaderField: "x-hatch-resolution-status")
             var detail = "Muse VM WebSocket failed"
             if let httpStatus = http?.statusCode { detail += " http=\(httpStatus)" }
-            if let resolution = http?.value(forHTTPHeaderField: "x-hatch-resolution-status") {
+            if let resolution {
                 detail += " hatch=\(resolution)"
             }
             if let error { detail += ": \(self.safeError(error))" }
             self.connectivity.note(http.map { "ws_http_\($0.statusCode)" } ?? "ws_error")
+            self.triggerVMWakeIfNeeded(httpStatus: http?.statusCode, resolutionHeader: resolution)
             self.recycleSession()
             self.fail(.webSocketFailed, detail, reconnect: true)
             self.checkInternet()
+        }
+    }
+
+    private func triggerVMWakeIfNeeded(httpStatus: Int?, resolutionHeader: String?) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let credentials,
+              let vmID = currentVMID,
+              MuseVMWakePolicy.shouldWake(
+                  vmID: vmID,
+                  httpStatus: httpStatus,
+                  resolutionHeader: resolutionHeader,
+                  inFlight: vmWakeInFlight,
+                  nowUptime: now,
+                  lastWakeUptime: lastVMWakeUptime
+              ) else {
+            return
+        }
+        vmWakeInFlight = true
+        lastVMWakeUptime = now
+        let expectedGeneration = generation
+        log("VM \(vmID) unreachable; asking API to wake it")
+        connectivity.note("vm_wake")
+        api.wakeVM(vmID: vmID, credentials: credentials) { [weak self] result in
+            self?.queue.async {
+                guard let self else { return }
+                self.vmWakeInFlight = false
+                guard self.generation == expectedGeneration else { return }
+                switch result {
+                case .success(let status):
+                    self.log("VM wake: HTTP \(status)")
+                case .failure(MuseAPIError.unauthorized):
+                    if !self.vmWakeRefusalLogged {
+                        self.vmWakeRefusalLogged = true
+                        self.log("API refused to wake VM; opening the Muse app wakes it")
+                    }
+                case .failure(let error):
+                    self.log("VM wake failed: \(self.safeError(error))")
+                }
+            }
         }
     }
 }

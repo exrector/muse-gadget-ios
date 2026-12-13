@@ -444,4 +444,47 @@ final class MediaTransportAndAudioCoordinatorTests: XCTestCase {
         XCTAssertTrue(MuseLiveActivitySupport.isAvailable(osMajorVersion: 16, systemEnabled: true))
         XCTAssertTrue(MuseLiveActivitySupport.isAvailable(osMajorVersion: 17, systemEnabled: true))
     }
+
+    func testVMWakePolicyTriggersOn5xxOrResolutionHeaderAndRateLimits() {
+        XCTAssertTrue(MuseVMWakePolicy.shouldWake(
+            vmID: "vm-123",
+            httpStatus: 502,
+            resolutionHeader: "fail_ip_registry_not_found",
+            inFlight: false,
+            nowUptime: 100,
+            lastWakeUptime: -1
+        ))
+        XCTAssertFalse(MuseVMWakePolicy.shouldWake(
+            vmID: "vm-123",
+            httpStatus: 401,
+            resolutionHeader: nil,
+            inFlight: false,
+            nowUptime: 100,
+            lastWakeUptime: -1
+        ))
+        XCTAssertFalse(MuseVMWakePolicy.shouldWake(
+            vmID: "vm-123",
+            httpStatus: 502,
+            resolutionHeader: nil,
+            inFlight: false,
+            nowUptime: 115,
+            lastWakeUptime: 100
+        ))
+        XCTAssertTrue(MuseVMWakePolicy.shouldWake(
+            vmID: "vm-123",
+            httpStatus: 502,
+            resolutionHeader: nil,
+            inFlight: false,
+            nowUptime: 130,
+            lastWakeUptime: 100
+        ))
+        XCTAssertFalse(MuseVMWakePolicy.shouldWake(
+            vmID: "vm-123",
+            httpStatus: 502,
+            resolutionHeader: nil,
+            inFlight: true,
+            nowUptime: 200,
+            lastWakeUptime: 100
+        ))
+    }
 }
