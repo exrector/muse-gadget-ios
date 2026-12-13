@@ -4832,7 +4832,7 @@ private struct MuseVoiceCallView: View {
     }
 
     private var controls: some View {
-        HStack(spacing: inline ? 16 : 28) { controlButtons }
+        HStack(spacing: inline ? 12 : 16) { controlButtons }
     }
 
     @ViewBuilder private var controlButtons: some View {
@@ -4848,11 +4848,6 @@ private struct MuseVoiceCallView: View {
                     roundButton(call.isVideoHidden ? "video.slash.fill" : "video.fill",
                                 label: call.isVideoHidden ? "Показать видео" : "Скрыть видео",
                                 color: MuseTheme.elevated) { call.isVideoHidden.toggle() }
-                }
-                if call.isVideoCall, MusePictureInPicturePolicy.isEnabled {
-                    roundButton("pip", label: "Картинка в картинке", color: MuseTheme.elevated) {
-                        NotificationCenter.default.post(name: .museStartPictureInPicture, object: call.video)
-                    }
                 }
                 // Always in place, so the buttons never shift; it works only while Muse speaks.
                 roundButton("hand.raised.fill", label: "Перебить", color: MuseTheme.elevated,
