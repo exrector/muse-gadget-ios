@@ -1801,6 +1801,10 @@ final class MuseAppModel: ObservableObject {
                         museMessageID: messageID,
                         sessionID: activeChatSessionID
                     )
+                    let keys = Self.resourceKeys(in: text)
+                    if !keys.isEmpty {
+                        pruneDuplicatePresentationItems(matching: keys, in: activeChatSessionID)
+                    }
                     replyItemIDs[messageID] = item.id
                     chatItems.append(item)
                 }
@@ -1818,6 +1822,10 @@ final class MuseAppModel: ObservableObject {
                     chatItems[index].text = text
                 } else if !text.isEmpty {
                     let item = MuseChatItem(author: .muse, text: text, museMessageID: messageID, sessionID: activeChatSessionID)
+                    let keys = Self.resourceKeys(in: text)
+                    if !keys.isEmpty {
+                        pruneDuplicatePresentationItems(matching: keys, in: activeChatSessionID)
+                    }
                     replyItemIDs[messageID] = item.id
                     chatItems.append(item)
                     environment.diagnostics.record("late_reply")
@@ -1828,7 +1836,12 @@ final class MuseAppModel: ObservableObject {
                 let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
                 let marker = PalL10n.text(String(lines.first ?? ""))
                 let body = lines.count > 1 ? "\n" + lines[1] : ""
-                let item = MuseChatItem(author: .muse, text: marker + body, museMessageID: id, sessionID: activeChatSessionID)
+                let fullText = marker + body
+                let keys = Self.resourceKeys(in: fullText)
+                if !keys.isEmpty && hasRecentMuseResource(keys, in: activeChatSessionID) {
+                    break
+                }
+                let item = MuseChatItem(author: .muse, text: fullText, museMessageID: id, sessionID: activeChatSessionID)
                 replyItemIDs[id] = item.id
                 chatItems.append(item)
                 environment.diagnostics.record("presentation", detail: late ? "late" : "current")
@@ -1871,6 +1884,51 @@ final class MuseAppModel: ObservableObject {
         finishWaitingForReply()
     }
 
+    static func resourceKeys(in text: String) -> Set<String> {
+        let attachments = MuseSandboxMarkup.parse(text).attachments
+        return Set(attachments.map { MuseChatTimeline.canonicalResourceKey($0.vmPath) })
+    }
+
+    private func hasRecentMuseResource(_ keys: Set<String>, in sessionID: String?) -> Bool {
+        let recent = chatItems.suffix(8).filter { $0.author == .muse && $0.sessionID == sessionID }
+        return recent.contains { !Self.resourceKeys(in: $0.text).isDisjoint(with: keys) }
+    }
+
+    private func pruneDuplicatePresentationItems(matching keys: Set<String>, in sessionID: String?) {
+        let removed = chatItems.filter { item in
+            guard item.author == .muse, item.sessionID == sessionID,
+                  let mid = item.museMessageID, mid.contains("#") else { return false }
+            let itemKeys = Self.resourceKeys(in: item.text)
+            return !itemKeys.isEmpty && itemKeys.isSubset(of: keys)
+        }
+        guard !removed.isEmpty else { return }
+        let removedIDs = Set(removed.map(\.id))
+        chatItems.removeAll { removedIDs.contains($0.id) }
+        for item in removed {
+            if let mid = item.museMessageID { replyItemIDs.removeValue(forKey: mid) }
+        }
+    }
+
+    static func deduplicatingPresentationMedia(in items: [MuseChatItem]) -> [MuseChatItem] {
+        var canonicalBySession: [String?: Set<String>] = [:]
+        for item in items where item.author == .muse {
+            if let mid = item.museMessageID, mid.contains("#") { continue }
+            let keys = resourceKeys(in: item.text)
+            if !keys.isEmpty {
+                canonicalBySession[item.sessionID, default: []].formUnion(keys)
+            }
+        }
+        return items.filter { item in
+            guard item.author == .muse,
+                  let mid = item.museMessageID, mid.contains("#"),
+                  let nonPresentationKeys = canonicalBySession[item.sessionID] else {
+                return true
+            }
+            let itemKeys = resourceKeys(in: item.text)
+            return itemKeys.isEmpty || !itemKeys.isSubset(of: nonPresentationKeys)
+        }
+    }
+
     private func syncServerHistory() {
         if serverHistorySyncInFlight {
             pendingServerHistorySync = true
@@ -1904,11 +1962,12 @@ final class MuseAppModel: ObservableObject {
                 if self.liveCallItemIDs.isEmpty { self.liveCallStartedAt = nil }
             }
             guard !server.isEmpty else { return }
-            let merged = MuseChatMerge.mergeServer(
+            let mergedRaw = MuseChatMerge.mergeServer(
                 local: self.chatItems,
                 server: server,
                 clearedBefore: self.environment.chatCloud.clearedBefore
             )
+            let merged = Self.deduplicatingPresentationMedia(in: mergedRaw)
             let fingerprint = { (items: [MuseChatItem]) in
                 items.map { "\($0.id)|\($0.museMessageID ?? "")|\($0.text)|\($0.updatedAt.timeIntervalSince1970)" }
             }
