@@ -492,6 +492,8 @@ final class MuseVoiceCall: ObservableObject {
 
     // Shared with the audio thread, under `lock`.
     private let lock = NSLock()
+    private let audioLeaseID = UUID()
+    private var mediaServicesResetObserver: NSObjectProtocol?
     private var gateStream: MuseDuplexStream?
     /// Video-call media (Docs/VIDEO-CALLS-PLAN.md step 3): SRTP straight to Muse's media
     /// endpoint instead of the realtime stream. Audio only for now.
@@ -1327,10 +1329,18 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     private func startAudio(activateSession: Bool = true) throws {
-        let session = AVAudioSession.sharedInstance()
-        try configureAudioSession()
-        if activateSession {
-            try session.setActive(true)
+        try MuseAudioSessionCoordinator.shared.acquire(
+            id: audioLeaseID,
+            kind: .call,
+            activate: activateSession,
+            configure: { try self.configureAudioSession() }
+        )
+        if mediaServicesResetObserver == nil {
+            mediaServicesResetObserver = NotificationCenter.default.addObserver(
+                forName: .museAudioSessionMediaServicesReset, object: nil, queue: .main
+            ) { [weak self] _ in
+                self?.handleMediaServicesReset()
+            }
         }
         isAudioInterrupted = false
         routeToSpeakerIfBuiltIn()
@@ -1409,6 +1419,7 @@ final class MuseVoiceCall: ObservableObject {
         // of treating the interruption as a completed call. When CallKit owns the session, only
         // `provider(_:didActivate:)` activates and resumes the audio engine.
         if interruptionObserver == nil {
+            let session = AVAudioSession.sharedInstance()
             interruptionObserver = NotificationCenter.default.addObserver(
                 forName: AVAudioSession.interruptionNotification, object: session, queue: .main
             ) { [weak self] notification in
@@ -1432,7 +1443,7 @@ final class MuseVoiceCall: ObservableObject {
                     guard self.phase.isActive else { return }
                     guard !self.usingCallKit else { return }
                     do {
-                        try session.setActive(true)
+                        try AVAudioSession.sharedInstance().setActive(true)
                         if self.engineRunning {
                             self.restartEngine(reason: "interruption")
                         } else {
@@ -1537,6 +1548,10 @@ final class MuseVoiceCall: ObservableObject {
             NotificationCenter.default.removeObserver(backgroundObserver)
             self.backgroundObserver = nil
         }
+        if let mediaServicesResetObserver {
+            NotificationCenter.default.removeObserver(mediaServicesResetObserver)
+            self.mediaServicesResetObserver = nil
+        }
         wentBackgroundDuringCall = false
         withGate {
             gateInBackground = false
@@ -1549,8 +1564,40 @@ final class MuseVoiceCall: ObservableObject {
             engine.stop()
             engineRunning = false
         }
-        if !usingCallKit {
-            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        MuseAudioSessionCoordinator.shared.release(id: audioLeaseID, deactivateIfLast: !usingCallKit)
+    }
+
+    private func handleMediaServicesReset() {
+        guard phase.isActive else { return }
+        trace("media_services_reset")
+        withGate {
+            micBuffer.removeAll()
+            mediaMicBuffer48k.removeAll()
+            mediaOutQueue.removeAll()
+            gateEngineRunning = false
+        }
+        if engineRunning {
+            engine.inputNode.removeTap(onBus: 0)
+            ringBuffer.flush()
+            engine.stop()
+            engineRunning = false
+        }
+        do {
+            try MuseAudioSessionCoordinator.shared.acquire(
+                id: audioLeaseID,
+                kind: .call,
+                activate: !usingCallKit,
+                configure: { try self.configureAudioSession() }
+            )
+            routeToSpeakerIfBuiltIn()
+            if !engine.attachedNodes.contains(sourceNode) {
+                engine.attach(sourceNode)
+                engine.connect(sourceNode, to: engine.mainMixerNode, format: playbackFormat48k)
+            }
+            try startEngine()
+            trace("media_services_recovered")
+        } catch {
+            trace("media_services_recovery_failed=\(MuseDiagnostics.label(error))")
         }
     }
 
@@ -2046,7 +2093,7 @@ final class MuseVoiceCall: ObservableObject {
         let vidShownD = vidShown - profPrevFramesShown
         profPrevFramesShown = vidShown
 
-        let mediaAgeMS = media.map { Int(max(0, Date().timeIntervalSince($0.lastMedia)) * 1_000) } ?? -1
+        let mediaAgeMS = media.map { Int(max(0, ProcessInfo.processInfo.systemUptime - $0.lastMediaUptime) * 1_000) } ?? -1
         let bufferedMS = Int((Double(audioSnap.bufferedSamples) / Double(MuseAudioRingBuffer.sampleRate)) * 1_000)
         let cpuNowMS = Self.processCPUMS()
         let cpuDeltaMS = max(0, cpuNowMS - profPrevCPUMS)
@@ -2279,15 +2326,113 @@ final class MuseCallKitCoordinator: NSObject, CXProviderDelegate {
     }
 }
 
-/// High-resolution per-call NDJSON trace writer (`PalAgainDiagnostics/call-trace.ndjson`).
-/// Captures 250 ms telemetry ticks plus every call, media, diagnostics, runtime, and HTTP event
-/// on a private background queue so audio/main threads never block on disk I/O.
+extension Notification.Name {
+    static let museAudioSessionMediaServicesReset = Notification.Name("MuseAudioSessionCoordinator.mediaServicesReset")
+    static let museAudioSessionMediaServicesLost = Notification.Name("MuseAudioSessionCoordinator.mediaServicesLost")
+}
+
+/// Centralized AVAudioSession lease coordinator for calls, wake-word listening, and native speech,
+/// plus system `mediaServicesWereLost` / `mediaServicesWereReset` recovery signaling.
+final class MuseAudioSessionCoordinator {
+    enum LeaseKind: Int, Comparable {
+        case speech = 1
+        case wakeWord = 2
+        case call = 3
+
+        static func < (lhs: LeaseKind, rhs: LeaseKind) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
+    }
+
+    static let shared = MuseAudioSessionCoordinator()
+
+    private let lock = NSLock()
+    private var leases: [UUID: LeaseKind] = [:]
+    private(set) var mediaServicesLostCount = 0
+    private(set) var mediaServicesResetCount = 0
+    private var observers: [NSObjectProtocol] = []
+
+    init(notificationCenter: NotificationCenter = .default) {
+        observers.append(notificationCenter.addObserver(
+            forName: AVAudioSession.mediaServicesWereLostNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.lock.lock()
+            self?.mediaServicesLostCount += 1
+            self?.lock.unlock()
+            notificationCenter.post(name: .museAudioSessionMediaServicesLost, object: nil)
+        })
+        observers.append(notificationCenter.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.lock.lock()
+            self?.mediaServicesResetCount += 1
+            self?.lock.unlock()
+            notificationCenter.post(name: .museAudioSessionMediaServicesReset, object: nil)
+        })
+    }
+
+    deinit {
+        observers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    var activeHighestLease: LeaseKind? {
+        lock.lock()
+        defer { lock.unlock() }
+        return leases.values.max()
+    }
+
+    func canActivate(kind: LeaseKind) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let highest = leases.values.max() else { return true }
+        return kind >= highest
+    }
+
+    func acquire(
+        id: UUID,
+        kind: LeaseKind,
+        activate: Bool = true,
+        configure: () throws -> Void
+    ) throws {
+        lock.lock()
+        let highest = leases.values.max()
+        if let highest, kind < highest {
+            lock.unlock()
+            return
+        }
+        leases[id] = kind
+        lock.unlock()
+        try configure()
+        if activate {
+            try AVAudioSession.sharedInstance().setActive(true)
+        }
+    }
+
+    func release(id: UUID, deactivateIfLast: Bool = true) {
+        lock.lock()
+        leases.removeValue(forKey: id)
+        let isEmpty = leases.isEmpty
+        lock.unlock()
+        if isEmpty, deactivateIfLast {
+            try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        }
+    }
+}
+
+/// High-resolution per-call NDJSON trace writer (`PalAgainDiagnostics/call-trace.ndjson`)
+/// and bounded in-memory RTAI-style timeline inspector with redacted details and opaque correlation IDs.
 final class MuseCallProfiler {
     static let shared = MuseCallProfiler()
+    static let maxTimelineEvents = 500
 
     private let lock = NSLock()
     private var active = false
     private var startUptime: TimeInterval = 0
+    private var timelineBuffer: [Data] = []
     private let queue = DispatchQueue(label: "MuseGadgetLegacy.callProfilerIO", qos: .utility)
     private var fileHandle: FileHandle?
 
@@ -2299,15 +2444,54 @@ final class MuseCallProfiler {
             .appendingPathComponent("call-trace.ndjson")
     }
 
+    /// Produces a deterministic, non-reversible correlation tag (FNV-1a 32-bit) so logs
+    /// correlate turns/sessions without exposing raw server identifiers.
+    static func opaqueCorrelationID(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty else { return nil }
+        var hash: UInt32 = 0x811C9DC5
+        for byte in raw.utf8 {
+            hash ^= UInt32(byte)
+            hash = hash &* 0x01000193
+        }
+        return String(format: "id#%08x", hash)
+    }
+
+    static func redact(_ text: String) -> String {
+        var sanitized = text
+        let patterns = [
+            #"mgst_[A-Za-z0-9_-]+"#,
+            #"Bearer\s+[A-Za-z0-9._:-]+"#,
+            #"(access_token|refresh_token|token)=[^&\s]+"#
+        ]
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                let range = NSRange(sanitized.startIndex..., in: sanitized)
+                sanitized = regex.stringByReplacingMatches(in: sanitized, range: range, withTemplate: "[REDACTED]")
+            }
+        }
+        return sanitized
+    }
+
     func start(callID: String, isVideo: Bool, fullDuplex: Bool) {
-        #if DEBUG
         let now = ProcessInfo.processInfo.systemUptime
+        let opaqueCall = Self.opaqueCorrelationID(callID) ?? "id#none"
+        let iso = ISO8601DateFormatter().string(from: Date())
+        let startRecord: [String: Any] = [
+            "type": "start",
+            "t_ms": 0,
+            "ts": iso,
+            "corr": opaqueCall,
+            "video": isVideo,
+            "full_duplex": fullDuplex
+        ]
         lock.lock()
         active = true
         startUptime = now
+        timelineBuffer.removeAll(keepingCapacity: true)
+        appendTimelineLocked(startRecord)
         lock.unlock()
 
-        let iso = ISO8601DateFormatter().string(from: Date())
+        #if DEBUG
         queue.async { [weak self] in
             guard let self else { return }
             try? self.fileHandle?.close()
@@ -2319,20 +2503,12 @@ final class MuseCallProfiler {
             )
             FileManager.default.createFile(atPath: url.path, contents: nil)
             self.fileHandle = try? FileHandle(forWritingTo: url)
-            self.writeLineLocked([
-                "type": "start",
-                "t_ms": 0,
-                "ts": iso,
-                "call_id": callID,
-                "video": isVideo,
-                "full_duplex": fullDuplex
-            ])
+            self.writeLineLocked(startRecord)
         }
         #endif
     }
 
-    func event(cat: String, name: String, detail: String? = nil) {
-        #if DEBUG
+    func event(cat: String, name: String, detail: String? = nil, correlationID: String? = nil) {
         guard let tMS = elapsedMSIfActive() else { return }
         var record: [String: Any] = [
             "type": "event",
@@ -2340,9 +2516,16 @@ final class MuseCallProfiler {
             "cat": cat,
             "name": name
         ]
-        if let detail, !detail.isEmpty {
-            record["detail"] = detail
+        if let corr = Self.opaqueCorrelationID(correlationID) {
+            record["corr"] = corr
         }
+        if let detail, !detail.isEmpty {
+            record["detail"] = Self.redact(detail)
+        }
+        lock.lock()
+        appendTimelineLocked(record)
+        lock.unlock()
+        #if DEBUG
         queue.async { [weak self] in
             self?.writeLineLocked(record)
         }
@@ -2350,11 +2533,14 @@ final class MuseCallProfiler {
     }
 
     func tick(_ fields: [String: Any]) {
-        #if DEBUG
         guard let tMS = elapsedMSIfActive() else { return }
         var record = fields
         record["type"] = "tick"
         record["t_ms"] = tMS
+        lock.lock()
+        appendTimelineLocked(record)
+        lock.unlock()
+        #if DEBUG
         queue.async { [weak self] in
             self?.writeLineLocked(record)
         }
@@ -2362,24 +2548,48 @@ final class MuseCallProfiler {
     }
 
     func stop(reason: String) {
-        #if DEBUG
         let tMS = elapsedMSIfActive() ?? 0
+        let endRecord: [String: Any] = [
+            "type": "end",
+            "t_ms": tMS,
+            "reason": Self.redact(reason)
+        ]
         lock.lock()
         active = false
+        appendTimelineLocked(endRecord)
         lock.unlock()
 
+        #if DEBUG
         queue.async { [weak self] in
             guard let self else { return }
-            self.writeLineLocked([
-                "type": "end",
-                "t_ms": tMS,
-                "reason": reason
-            ])
+            self.writeLineLocked(endRecord)
             try? self.fileHandle?.synchronize()
             try? self.fileHandle?.close()
             self.fileHandle = nil
         }
         #endif
+    }
+
+    func exportTimelineNDJSON() -> Data {
+        lock.lock()
+        let lines = timelineBuffer
+        lock.unlock()
+        var out = Data()
+        for line in lines {
+            out.append(line)
+            out.append(0x0A)
+        }
+        return out
+    }
+
+    private func appendTimelineLocked(_ object: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else {
+            return
+        }
+        if timelineBuffer.count >= Self.maxTimelineEvents {
+            timelineBuffer.removeFirst()
+        }
+        timelineBuffer.append(data)
     }
 
     private func elapsedMSIfActive() -> Int? {

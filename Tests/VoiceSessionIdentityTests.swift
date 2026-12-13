@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import MuseGadgetLegacy
 
@@ -335,5 +336,80 @@ final class ChatOwnershipTests: XCTestCase {
             "type": "hatch.voice.turn_settled",
             "response_message_id": "resp-msg-other"
         ]))
+    }
+}
+
+final class MediaTransportAndAudioCoordinatorTests: XCTestCase {
+    func testRTCPValidatorAcceptsValidByeAndRejectsMalformedPackets() {
+        // Version 2, SC=1, PT=203 (BYE), length=1 (8 bytes total)
+        let validBye = Data([0x81, 0xCB, 0x00, 0x01, 0x00, 0x00, 0x00, 0xC8])
+        XCTAssertTrue(MuseRTCPValidator.isValidCompound(validBye))
+        XCTAssertTrue(MuseRTCPValidator.containsBye(validBye))
+
+        // Version 2, PT=200 (SR), length=0 (4 bytes)
+        let validSR = Data([0x80, 0xC8, 0x00, 0x00])
+        XCTAssertTrue(MuseRTCPValidator.isValidCompound(validSR))
+        XCTAssertFalse(MuseRTCPValidator.containsBye(validSR))
+
+        // Wrong version (v=1)
+        let wrongVersion = Data([0x41, 0xCB, 0x00, 0x01, 0x00, 0x00, 0x00, 0xC8])
+        XCTAssertFalse(MuseRTCPValidator.isValidCompound(wrongVersion))
+        XCTAssertFalse(MuseRTCPValidator.containsBye(wrongVersion))
+
+        // Truncated length
+        let truncated = Data([0x81, 0xCB, 0x00, 0x02, 0x00, 0x00, 0x00, 0xC8])
+        XCTAssertFalse(MuseRTCPValidator.isValidCompound(truncated))
+        XCTAssertFalse(MuseRTCPValidator.containsBye(truncated))
+    }
+
+    func testCallProfilerRedactsSecretsAndExportsBoundedTimeline() throws {
+        let corrA = MuseCallProfiler.opaqueCorrelationID("call-secret-123")
+        let corrB = MuseCallProfiler.opaqueCorrelationID("call-secret-123")
+        XCTAssertNotNil(corrA)
+        XCTAssertEqual(corrA, corrB)
+        XCTAssertFalse(corrA!.contains("call-secret-123"))
+
+        let redacted = MuseCallProfiler.redact("token=mgst_abc123XYZ and Bearer secret.jwt.token")
+        XCTAssertFalse(redacted.contains("mgst_abc123XYZ"))
+        XCTAssertFalse(redacted.contains("secret.jwt.token"))
+        XCTAssertTrue(redacted.contains("[REDACTED]"))
+
+        let profiler = MuseCallProfiler.shared
+        profiler.start(callID: "test-call-999", isVideo: true, fullDuplex: true)
+        profiler.event(cat: "http", name: "join", detail: "Bearer secret_val", correlationID: "test-call-999")
+        profiler.stop(reason: "done")
+
+        let ndjson = String(decoding: profiler.exportTimelineNDJSON(), as: UTF8.self)
+        XCTAssertTrue(ndjson.contains("\"type\":\"start\""))
+        XCTAssertTrue(ndjson.contains("\"type\":\"end\""))
+        XCTAssertFalse(ndjson.contains("test-call-999"))
+        XCTAssertFalse(ndjson.contains("secret_val"))
+    }
+
+    func testAudioSessionCoordinatorEnforcesLeasePriorityAndResetSignals() throws {
+        let center = NotificationCenter()
+        let coordinator = MuseAudioSessionCoordinator(notificationCenter: center)
+        let callID = UUID()
+        let wakeID = UUID()
+
+        try coordinator.acquire(id: callID, kind: .call, activate: false, configure: {})
+        XCTAssertEqual(coordinator.activeHighestLease, .call)
+        XCTAssertFalse(coordinator.canActivate(kind: .wakeWord))
+        XCTAssertTrue(coordinator.canActivate(kind: .call))
+
+        let resetExpectation = expectation(description: "media services reset forwarded")
+        let observer = center.addObserver(forName: .museAudioSessionMediaServicesReset, object: nil, queue: .main) { _ in
+            resetExpectation.fulfill()
+        }
+        defer { center.removeObserver(observer) }
+        center.post(name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
+        wait(for: [resetExpectation], timeout: 1)
+        XCTAssertEqual(coordinator.mediaServicesResetCount, 1)
+
+        coordinator.release(id: wakeID, deactivateIfLast: false)
+        XCTAssertEqual(coordinator.activeHighestLease, .call)
+        coordinator.release(id: callID, deactivateIfLast: false)
+        XCTAssertNil(coordinator.activeHighestLease)
+        XCTAssertTrue(coordinator.canActivate(kind: .wakeWord))
     }
 }
