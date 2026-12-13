@@ -922,6 +922,20 @@ final class MuseAppModel: ObservableObject {
     }
 
     func bindServices() {
+        MuseSystemCommandBridge.shared.onStartCall = { [weak self] in
+            self?.startCallInOpenChat()
+        }
+        MuseSystemCommandBridge.shared.onEndCall = { [weak self] in
+            self?.endCall()
+        }
+        MuseSystemCommandBridge.shared.onToggleMute = { [weak self] in
+            guard let self, self.voiceCall.phase.isActive else { return nil }
+            self.voiceCall.isMuted.toggle()
+            return self.voiceCall.isMuted
+        }
+        MuseSystemCommandBridge.shared.onNewSideChat = { [weak self] in
+            self?.createSideChat()
+        }
         environment.onPairingRemoved = { [weak self] in self?.didRemovePairing() }
         environment.onPairingRemovalFailure = { [weak self] in
             self?.alertMessage = PalL10n.text("Не удалось удалить пару. Повторите попытку.")
@@ -4699,7 +4713,7 @@ private struct MuseVoiceCallView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Group {
-            if call.hasVideo { Color.white } else if inline { MuseTheme.bar } else { MuseTheme.background }
+            if call.hasVideo && !call.isVideoHidden { Color.white } else if inline { MuseTheme.bar } else { MuseTheme.background }
         }.ignoresSafeArea())
         // Text and buttons stay readable on the white of Muse's video in dark mode too.
         .environment(\.colorScheme, call.hasVideo ? .light : colorScheme)
@@ -4724,7 +4738,7 @@ private struct MuseVoiceCallView: View {
     /// The whole square: Muse's video filling it, or the avatar moving with the call's voice.
     @ViewBuilder private var squareFace: some View {
         ZStack {
-            if !call.hasVideo {
+            if !call.hasVideo || call.isVideoHidden {
                 ZStack {
                     MuseTheme.elevated
                     // Whole and centred in a window of any shape, like the avatar's moving video over it.
@@ -4742,14 +4756,14 @@ private struct MuseVoiceCallView: View {
                 Color.white.overlay(MuseVideoSurface(renderer: call.video, fills: false,
                                                      subject: call.videoSubject, videoSize: call.videoSize,
                                                      pictureInPicture: call.phase.isActive && MusePictureInPicturePolicy.isEnabled))
-                    .opacity(call.hasVideo ? 1 : 0)
+                    .opacity(call.hasVideo && !call.isVideoHidden ? 1 : 0)
             }
         }
         .animation(.easeOut(duration: 0.2), value: call.hasVideo)
     }
 
     @ViewBuilder private var face: some View {
-        if call.hasVideo {
+        if call.hasVideo && !call.isVideoHidden {
             // Muse's own video in a media call: its avatar, talking in sync with its voice.
             // No frame or corners: on the call's white background Muse's video, which comes
             // on white, blends in instead of sitting in it as a white card.
@@ -4827,6 +4841,14 @@ private struct MuseVoiceCallView: View {
                 roundButton(call.isMuted ? "mic.slash.fill" : "mic.fill",
                             label: call.isMuted ? "Включить микрофон" : "Выключить микрофон",
                             color: MuseTheme.elevated) { call.isMuted.toggle() }
+                roundButton(call.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                            label: call.isSpeakerMuted ? "Включить динамик" : "Выключить динамик",
+                            color: MuseTheme.elevated) { call.isSpeakerMuted.toggle() }
+                if call.isVideoCall && call.hasVideo {
+                    roundButton(call.isVideoHidden ? "video.slash.fill" : "video.fill",
+                                label: call.isVideoHidden ? "Показать видео" : "Скрыть видео",
+                                color: MuseTheme.elevated) { call.isVideoHidden.toggle() }
+                }
                 if call.isVideoCall, MusePictureInPicturePolicy.isEnabled {
                     roundButton("pip", label: "Картинка в картинке", color: MuseTheme.elevated) {
                         NotificationCenter.default.post(name: .museStartPictureInPicture, object: call.video)

@@ -370,6 +370,19 @@ final class MuseVoiceCall: ObservableObject {
         }
     }
 
+    @Published var isSpeakerMuted = false {
+        didSet {
+            ringBuffer.setSpeakerMuted(isSpeakerMuted)
+            trace(isSpeakerMuted ? "speaker_muted=1" : "speaker_muted=0")
+        }
+    }
+
+    @Published var isVideoHidden = false {
+        didSet {
+            trace(isVideoHidden ? "video_hidden=1" : "video_hidden=0")
+        }
+    }
+
     private static let readyTimeout: TimeInterval = 40
     static let idleTimeoutKey = "callIdleTimeoutSeconds"
     static let fullDuplexKey = "callFullDuplex"
@@ -1011,6 +1024,8 @@ final class MuseVoiceCall: ObservableObject {
         firstFrameQueued = false
         video.reset()
         hasVideo = false
+        isVideoHidden = false
+        isSpeakerMuted = false
         videoSize = nil
         videoSubject = nil
         stopAudio()
@@ -2637,6 +2652,7 @@ final class MuseAudioRingBuffer {
     private var count = 0
     private var audibleSamples = 0
     private var isPlaying = false
+    private var speakerMuted = false
     private var underruns = 0
     private var firstBufferedUptime: TimeInterval = 0
     private var lastAudibleReadUptime: TimeInterval = 0
@@ -2650,6 +2666,12 @@ final class MuseAudioRingBuffer {
     deinit {
         storage.deinitialize(count: Self.capacity)
         storage.deallocate()
+    }
+
+    func setSpeakerMuted(_ muted: Bool) {
+        os_unfair_lock_lock(&lock)
+        speakerMuted = muted
+        os_unfair_lock_unlock(&lock)
     }
 
     func reset() {
@@ -2791,6 +2813,7 @@ final class MuseAudioRingBuffer {
         }
 
         let toRead = min(frameCount, count)
+        let shouldSilence = speakerMuted
         let firstChunk = min(toRead, Self.capacity - readIndex)
         memcpy(output, storage.advanced(by: readIndex), firstChunk * MemoryLayout<Float>.stride)
         let secondChunk = toRead - firstChunk
@@ -2809,6 +2832,9 @@ final class MuseAudioRingBuffer {
             if lastAudibleReadUptime > 0 && now - lastAudibleReadUptime < 1.0 {
                 underruns += 1
             }
+        }
+        if shouldSilence {
+            memset(output, 0, frameCount * MemoryLayout<Float>.stride)
         }
         os_unfair_lock_unlock(&lock)
     }

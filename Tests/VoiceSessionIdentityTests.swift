@@ -412,4 +412,36 @@ final class MediaTransportAndAudioCoordinatorTests: XCTestCase {
         XCTAssertNil(coordinator.activeHighestLease)
         XCTAssertTrue(coordinator.canActivate(kind: .wakeWord))
     }
+
+    func testSpeakerMuteSilencesOutputWithoutDisruptingRingBuffer() {
+        let ring = MuseAudioRingBuffer()
+        let samplesCount = MuseAudioRingBuffer.prebufferSamples
+        var pcm = Data(count: samplesCount * 2)
+        pcm.withUnsafeMutableBytes { raw in
+            let ptr = raw.bindMemory(to: Int16.self)
+            for i in 0..<samplesCount { ptr[i] = 8_000 }
+        }
+        ring.enqueuePCM16(pcm, sampleRate: MuseAudioRingBuffer.sampleRate, audible: true, keepSilence: true)
+        ring.setSpeakerMuted(true)
+
+        var output = [Float](repeating: 1.0, count: 960)
+        output.withUnsafeMutableBufferPointer { buf in
+            ring.render(into: buf.baseAddress!, frameCount: 960)
+        }
+        XCTAssertTrue(output.allSatisfy { $0 == 0 })
+        XCTAssertEqual(ring.snapshot().bufferedSamples, samplesCount - 960)
+
+        ring.setSpeakerMuted(false)
+        output.withUnsafeMutableBufferPointer { buf in
+            ring.render(into: buf.baseAddress!, frameCount: 960)
+        }
+        XCTAssertTrue(output.contains { $0 > 0.1 })
+    }
+
+    func testLiveActivityAvailabilityRespectsIOSBaseline() {
+        XCTAssertFalse(MuseLiveActivitySupport.isAvailable(osMajorVersion: 15, systemEnabled: true))
+        XCTAssertFalse(MuseLiveActivitySupport.isAvailable(osMajorVersion: 16, systemEnabled: false))
+        XCTAssertTrue(MuseLiveActivitySupport.isAvailable(osMajorVersion: 16, systemEnabled: true))
+        XCTAssertTrue(MuseLiveActivitySupport.isAvailable(osMajorVersion: 17, systemEnabled: true))
+    }
 }

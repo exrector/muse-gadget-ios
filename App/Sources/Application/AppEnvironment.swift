@@ -1,4 +1,10 @@
 import Foundation
+#if canImport(AppIntents)
+import AppIntents
+#endif
+#if canImport(ActivityKit)
+import ActivityKit
+#endif
 import os
 import UIKit
 
@@ -242,4 +248,110 @@ final class AppEnvironment {
         }
     }
 }
+
+/// Bridges Siri / Apple Shortcuts App Intents (iOS 16+) to the active app model without
+/// breaking the iOS 15 deployment baseline.
+final class MuseSystemCommandBridge {
+    static let shared = MuseSystemCommandBridge()
+
+    var onStartCall: (() -> Void)?
+    var onEndCall: (() -> Void)?
+    var onToggleMute: (() -> Bool?)?
+    var onNewSideChat: (() -> Void)?
+}
+
+enum MuseLiveActivitySupport {
+    static var isSupportedOnSystem: Bool {
+        #if canImport(ActivityKit)
+        if #available(iOS 16.2, *) {
+            return ActivityAuthorizationInfo().areActivitiesEnabled
+        }
+        #endif
+        return false
+    }
+
+    static func isAvailable(osMajorVersion: Int, systemEnabled: Bool) -> Bool {
+        osMajorVersion >= 16 && systemEnabled
+    }
+}
+
+#if canImport(AppIntents)
+@available(iOS 16.0, *)
+struct MuseStartCallIntent: AppIntent {
+    static var title: LocalizedStringResource = "Start Call with Muse"
+    static var openAppWhenRun: Bool = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        MuseSystemCommandBridge.shared.onStartCall?()
+        return .result()
+    }
+}
+
+@available(iOS 16.0, *)
+struct MuseEndCallIntent: AppIntent {
+    static var title: LocalizedStringResource = "End Muse Call"
+    static var openAppWhenRun: Bool = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        MuseSystemCommandBridge.shared.onEndCall?()
+        return .result()
+    }
+}
+
+@available(iOS 16.0, *)
+struct MuseToggleMuteIntent: AppIntent {
+    static var title: LocalizedStringResource = "Toggle Muse Call Microphone"
+    static var openAppWhenRun: Bool = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        _ = MuseSystemCommandBridge.shared.onToggleMute?()
+        return .result()
+    }
+}
+
+@available(iOS 16.0, *)
+struct MuseNewSideChatIntent: AppIntent {
+    static var title: LocalizedStringResource = "New Muse Side Chat"
+    static var openAppWhenRun: Bool = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        MuseSystemCommandBridge.shared.onNewSideChat?()
+        return .result()
+    }
+}
+
+@available(iOS 16.0, *)
+struct MuseAppShortcutsProvider: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(
+            intent: MuseStartCallIntent(),
+            phrases: ["Call Muse in \(.applicationName)", "Talk to Muse in \(.applicationName)"],
+            shortTitle: "Call Muse",
+            systemImageName: "phone.fill"
+        )
+        AppShortcut(
+            intent: MuseEndCallIntent(),
+            phrases: ["End Muse call in \(.applicationName)"],
+            shortTitle: "End Call",
+            systemImageName: "phone.down.fill"
+        )
+        AppShortcut(
+            intent: MuseToggleMuteIntent(),
+            phrases: ["Mute Muse call in \(.applicationName)"],
+            shortTitle: "Toggle Mute",
+            systemImageName: "mic.slash.fill"
+        )
+        AppShortcut(
+            intent: MuseNewSideChatIntent(),
+            phrases: ["New Muse chat in \(.applicationName)"],
+            shortTitle: "New Chat",
+            systemImageName: "plus.bubble.fill"
+        )
+    }
+}
+#endif
 
