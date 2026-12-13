@@ -54,19 +54,6 @@ final class DeviceIdentityStore {
         self.saveKeychainData = saveKeychainData ?? { _ in }
     }
 
-    convenience init(
-        defaults: UserDefaults = .standard,
-        credentialStore: CredentialStore,
-        backupFileURL: URL? = DeviceIdentityStore.defaultBackupURL()
-    ) {
-        self.init(
-            defaults: defaults,
-            backupFileURL: backupFileURL,
-            loadKeychainData: { credentialStore.loadDeviceIdentityData() },
-            saveKeychainData: { try credentialStore.saveDeviceIdentityData($0) }
-        )
-    }
-
     func loadOrCreate() -> DeviceIdentity {
         if let identity = decodeValid(defaults.data(forKey: key)) {
             let normalized = normalizeLegacyIfNeeded(identity)

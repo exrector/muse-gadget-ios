@@ -98,7 +98,9 @@ final class AppEnvironment {
         FreshInstallReset.runIfNeeded { credentialStore.clearAll() }
         let identity = DeviceIdentityStore(
             defaults: .standard,
-            credentialStore: credentialStore
+            backupFileURL: DeviceIdentityStore.defaultBackupURL(),
+            loadKeychainData: { credentialStore.loadDeviceIdentityData() },
+            saveKeychainData: { try credentialStore.saveDeviceIdentityData($0) }
         ).loadOrCreate()
         let voiceOutbox = MuseVoiceOutboxStore(pairingID: identity.nodeID, credentialStore: credentialStore)
         let permissions = PermissionCenter()
