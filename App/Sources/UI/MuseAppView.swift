@@ -6356,17 +6356,24 @@ private struct SettingsLine: View {
     @Environment(\.sizeCategory) private var sizeCategory
 
     var body: some View {
-        HStack(alignment: sizeCategory.isAccessibilityCategory ? .top : .center, spacing: 12) {
+        HStack(alignment: sizeCategory.isAccessibilityCategory ? .top : .firstTextBaseline, spacing: 12) {
             Image(systemName: icon).foregroundColor(tint).frame(width: 24)
             if sizeCategory.isAccessibilityCategory {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(PalL10n.key(title)).font(.subheadline)
-                    Text(value).font(.subheadline.weight(.semibold))
+                    Text(value)
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
-                Text(PalL10n.key(title)).font(.subheadline)
-                Spacer()
-                Text(value).font(.subheadline.weight(.semibold)).lineLimit(1)
+                Text(PalL10n.key(title))
+                    .font(.subheadline)
+                    .layoutPriority(1)
+                Spacer(minLength: 8)
+                Text(value)
+                    .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
