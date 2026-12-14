@@ -494,4 +494,98 @@ enum MacNativeCapabilities {
         }
         return result
     }
+
+    // MARK: - Terminal / Shell Execution (Direct / Non-Sandboxed macOS)
+
+    private static var shellSessionApproved = false
+
+    static func runShellCommand(
+        command: String,
+        timeoutSeconds: Double = 30,
+        requireApproval: Bool = true,
+        completion: @escaping (Bool, [String: Any]) -> Void
+    ) {
+        guard !isSandboxed else {
+            completion(false, [
+                "error": "unsupported_in_sandbox",
+                "hint": "system.run requires the Direct (non-sandboxed) macOS build."
+            ])
+            return
+        }
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            completion(false, ["error": "empty_command"])
+            return
+        }
+
+        let execute = {
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+                proc.arguments = ["-lc", trimmed]
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                proc.standardOutput = outPipe
+                proc.standardError = errPipe
+
+                var timedOut = false
+                let clampedTimeout = max(1, min(60, timeoutSeconds))
+                let timer = DispatchWorkItem {
+                    if proc.isRunning {
+                        timedOut = true
+                        proc.terminate()
+                    }
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + clampedTimeout, execute: timer)
+
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    timer.cancel()
+                    let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+                    let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+                    let maxChars = 32_768
+                    let stdoutRaw = String(data: outData, encoding: .utf8) ?? ""
+                    let stderrRaw = String(data: errData, encoding: .utf8) ?? ""
+                    let stdout = stdoutRaw.count > maxChars ? String(stdoutRaw.prefix(maxChars)) + "\n…[truncated]" : stdoutRaw
+                    let stderr = stderrRaw.count > maxChars ? String(stderrRaw.prefix(maxChars)) + "\n…[truncated]" : stderrRaw
+                    let ok = !timedOut && proc.terminationStatus == 0
+                    completion(ok, [
+                        "exit_code": Int(proc.terminationStatus),
+                        "timed_out": timedOut,
+                        "stdout": stdout,
+                        "stderr": stderr,
+                    ])
+                } catch {
+                    timer.cancel()
+                    completion(false, ["error": error.localizedDescription])
+                }
+            }
+        }
+
+        if !requireApproval || shellSessionApproved {
+            execute()
+            return
+        }
+
+        DispatchQueue.main.async {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Muse просит выполнить команду в терминале"
+            alert.informativeText = trimmed
+            alert.addButton(withTitle: "Выполнить")
+            alert.addButton(withTitle: "Разрешить на эту сессию")
+            alert.addButton(withTitle: "Отклонить")
+            let resp = alert.runModal()
+            if resp == .alertFirstButtonReturn {
+                execute()
+            } else if resp == .alertSecondButtonReturn {
+                shellSessionApproved = true
+                execute()
+            } else {
+                completion(false, ["error": "user_denied"])
+            }
+        }
+    }
 }

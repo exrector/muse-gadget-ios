@@ -978,6 +978,28 @@ final class MuseAppModel: ObservableObject {
             self.voiceCall.isMuted = muted
             return true
         }
+        environment.nativeServices.callStatusProvider = { [weak self] in
+            guard let self else { return ["in_call": false, "call_phase": "idle"] }
+            let phaseName: String
+            switch self.voiceCall.phase {
+            case .idle: phaseName = "idle"
+            case .connecting: phaseName = "connecting"
+            case .listening: phaseName = "listening"
+            case .thinking: phaseName = "thinking"
+            case .speaking: phaseName = "speaking"
+            case .ended: phaseName = "ended"
+            }
+            return [
+                "in_call": self.voiceCall.phase.isActive,
+                "call_phase": phaseName,
+                "is_video_call": self.voiceCall.isVideoCall,
+                "mic_muted": self.voiceCall.isMuted,
+                "speaker_muted": self.voiceCall.isSpeakerMuted,
+                "video_hidden": self.voiceCall.isVideoHidden,
+                "wake_word_enabled": self.heyMuseEnabled,
+                "wake_word_listening": self.heyMuseListening,
+            ]
+        }
         environment.nativeServices.onCameraPhotoCaptured = nil
         environment.pairing.onStateChange = { [weak self] state in
             guard let self else { return }
@@ -3172,6 +3194,7 @@ struct MuseCommandToast: Equatable {
         "display.set_avatar": "Аватар Muse",
         "call.start": "Начало звонка",
         "call.hangup": "Завершение звонка",
+        "call.status": "Статус звонка и микрофона",
         "call.mute": "Микрофон звонка",
         "call.unmute": "Микрофон звонка",
         "notification.schedule": "Уведомление",

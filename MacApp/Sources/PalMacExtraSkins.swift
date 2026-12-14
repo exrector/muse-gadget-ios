@@ -9,16 +9,19 @@ private struct SkinStatusPill: View {
     var offsetY: CGFloat = 48
 
     var body: some View {
-        if isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
-            Text(isDropTargeted ? PalL10n.text("mac.drop.send_to_muse") : state.statusBadge)
+        let errorText = state.transientCallError
+        if errorText != nil || isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
+            Text(errorText ?? (isDropTargeted ? PalL10n.text("mac.drop.send_to_muse") : state.statusBadge))
                 .font(.caption2.weight(.medium))
                 .foregroundColor(.white)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 3.5)
                 .background(
                     Capsule()
                         .fill(.ultraThinMaterial)
-                        .overlay(Capsule().fill(Color.black.opacity(0.46)))
+                        .overlay(Capsule().fill(errorText != nil ? Color.red.opacity(0.68) : Color.black.opacity(0.46)))
                 )
                 .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 0.6))
                 .offset(y: offsetY)

@@ -21,6 +21,7 @@ final class NativeCommandServices {
     var onRemoteStartCall: (() -> Bool)?
     var onRemoteHangUp: (() -> Bool)?
     var onRemoteSetCallMuted: ((Bool) -> Bool)?
+    var callStatusProvider: (() -> [String: Any])?
     /// Called on the main queue with the captured JPEG when `camera.capture` succeeds.
     var onCameraPhotoCaptured: ((Data) -> Void)?
     private let speech: NativeSpeechService
@@ -69,6 +70,7 @@ final class NativeCommandServices {
             "app_build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0",
             "foreground": UIApplication.shared.applicationState == .active,
             "permissions": permissions,
+            "call": callStatusProvider?() ?? ["in_call": false],
             "connectivity_events": connectivityEvents?() ?? []
         ]
     }
@@ -429,6 +431,19 @@ final class NativeCommandServices {
             } else {
                 Self.deliver(.failure("no_active_call"), to: completion)
             }
+        }
+    }
+
+    func callStatus(completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            let status = self.callStatusProvider?() ?? [
+                "in_call": false,
+                "call_phase": "idle",
+                "mic_muted": false,
+                "speaker_muted": false,
+                "video_hidden": false,
+            ]
+            Self.deliver(CommandResult(success: true, value: status), to: completion)
         }
     }
 

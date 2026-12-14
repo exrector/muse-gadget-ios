@@ -71,7 +71,7 @@ A screen, speaker, microphone, camera and set of sensors next to the owner, with
 - `camera.capture` returns JPEG to Muse only (never shows it automatically); save to `/workspace/...` and send to chat (or `display.draw_file`) to show it to the owner.
 - `notification.*` manages local notifications; `calendar.*` and `reminder.*` use EventKit directly without Shortcuts.
 - `display.set_avatar`, `display.set_name` and `display.play_avatar` set Muse's face and name; change only when asked.
-- `audio.speak` speaks aloud; `voice.record` records ~2 s. `call.start`, `call.mute`, `call.unmute`, `call.hangup` control live calls (after `call.hangup`, do not speak a second farewell).
+- `audio.speak` speaks aloud; `voice.record` records ~2 s. `call.start`, `call.status`, `call.mute`, `call.unmute`, `call.hangup` inspect and control live calls (after `call.hangup`, do not speak a second farewell).
 - `motion.snapshot`, `motion.sample`, `motion.barometer`, and `motion.steps` read foreground motion, barometer, and short step intervals.
 - `haptics.impact` and `haptics.play` (on supported iPhones) trigger haptics.
 - `shortcuts.run` runs an owner-approved Shortcut (`shortcuts.list` lists approved names). Running a Shortcut briefly switches to Shortcuts; active calls use CallKit to stay alive across app switches, though iOS may still pause audio if the Shortcut uses audio. Prefer built-in native commands when available.
@@ -589,6 +589,14 @@ final class IOSCommandRegistry {
             parameters: [:]
         )) { _, completion in
             nativeServices.hangUpCall(completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "call.status",
+            summary: "Return live call state on this gadget, including whether the microphone or speaker is muted, whether call video is hidden, and whether Hey Muse wake word is listening.",
+            parameters: [:]
+        )) { _, completion in
+            nativeServices.callStatus(completion: completion)
         }
 
         registry.register(CommandDefinition(

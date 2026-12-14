@@ -20,6 +20,8 @@ final class MacCommandRegistry: MuseCommandDispatching {
     var onSaveFileToDownloads: ((_ path: String, _ completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) -> Void)?
     var onSendScreenCapture: ((_ jpegData: Data, _ completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) -> Void)?
     var onCaptionChanged: ((_ text: String) -> Void)?
+    var callStatusProvider: (() -> [String: Any])?
+    var deviceHealthProvider: (() -> [String: Any])?
 
     private let speechSynthesizer = AVSpeechSynthesizer()
 
@@ -91,6 +93,10 @@ final class MacCommandRegistry: MuseCommandDispatching {
             ],
             "call.start": [
                 "description": "Start a live voice or video call with Muse on this Mac.",
+                "params": [:],
+            ],
+            "call.status": [
+                "description": "Return live call state on this Mac, including whether the microphone or speaker is muted, whether call video is hidden, and whether Hey Muse wake word is listening.",
                 "params": [:],
             ],
             "call.mute": [
@@ -178,6 +184,13 @@ final class MacCommandRegistry: MuseCommandDispatching {
                     "input": ["type": "string", "required": false],
                 ],
             ]
+            specs["system.run"] = [
+                "description": "Execute a zsh shell command on this Mac (prompts the user for approval unless approved for the session).",
+                "params": [
+                    "command": ["type": "string", "required": true],
+                    "timeout_s": ["type": "number", "required": false],
+                ],
+            ]
         }
         return specs
     }
@@ -195,7 +208,10 @@ final class MacCommandRegistry: MuseCommandDispatching {
         }
         switch name {
         case "device.health":
-            finish(true, ["status": "ok", "platform": "macos"])
+            DispatchQueue.main.async { [weak self] in
+                let health = self?.deviceHealthProvider?() ?? ["status": "ok", "platform": "macos"]
+                finish(true, health)
+            }
         case "device.status":
             finish(true, MacNativeCapabilities.deviceStatus())
         case "screen.capture":
@@ -280,6 +296,11 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 voiceCall?.start(threadID: thread)
             }
             finish(true, ["started": true])
+        case "call.status":
+            DispatchQueue.main.async { [weak self] in
+                let status = self?.callStatusProvider?() ?? ["in_call": false, "call_phase": "idle"]
+                finish(true, status)
+            }
         case "call.mute":
             DispatchQueue.main.async { [weak voiceCall] in
                 voiceCall?.isMuted = true
@@ -357,6 +378,12 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 } catch {
                     finish(false, ["error": error.localizedDescription])
                 }
+            }
+        case "system.run":
+            let command = (arguments["command"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let timeout = (arguments["timeout_s"] as? Double) ?? Double(arguments["timeout_s"] as? Int ?? 30)
+            MacNativeCapabilities.runShellCommand(command: command, timeoutSeconds: timeout, requireApproval: true) { ok, info in
+                finish(ok, info)
             }
         case "audio.speak":
             let text = (arguments["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -707,6 +734,8 @@ final class PalMacState: ObservableObject {
     @Published var isPaired: Bool
     @Published var pairedUsername: String?
     @Published var statusBadge: String
+    @Published var transientCallError: String?
+    private var transientCallErrorWorkItem: DispatchWorkItem?
     @Published var avatarImage: NSImage? {
         didSet {
             if let img = avatarImage, removeAvatarBackground {
@@ -916,6 +945,12 @@ final class PalMacState: ObservableObject {
         commands.vmImages = vmImages
         commands.voiceCall = voiceCall
         commands.gadgetChatIDProvider = { [weak self] in self?.gadgetChatSessionID ?? "" }
+        commands.callStatusProvider = { [weak self] in
+            self?.currentCallStatusPayload() ?? ["in_call": false, "call_phase": "idle"]
+        }
+        commands.deviceHealthProvider = { [weak self] in
+            self?.currentDeviceHealthPayload() ?? ["status": "ok", "platform": "macos"]
+        }
         commands.onCaptionChanged = { [weak self] caption in
             guard let self, !caption.isEmpty else { return }
             self.statusBadge = caption
@@ -969,6 +1004,21 @@ final class PalMacState: ObservableObject {
                 guard let self else { return }
                 self.appendLog("[CallPhase] \(phase)")
                 self.syncWakeWordState()
+                if case .ended(let reason) = phase,
+                   !reason.isEmpty,
+                   reason != PalL10n.text("Разговор завершён"),
+                   reason != PalL10n.text("Muse завершил разговор") {
+                    self.transientCallErrorWorkItem?.cancel()
+                    self.transientCallError = reason
+                    let item = DispatchWorkItem { [weak self] in
+                        self?.transientCallError = nil
+                    }
+                    self.transientCallErrorWorkItem = item
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: item)
+                } else if phase.isActive {
+                    self.transientCallErrorWorkItem?.cancel()
+                    self.transientCallError = nil
+                }
             }
             .store(in: &cancellables)
 
@@ -1252,6 +1302,64 @@ final class PalMacState: ObservableObject {
             runtimeReady: isOnline,
             callActive: voiceCall.phase.isActive
         )
+    }
+
+    private func currentCallStatusPayload() -> [String: Any] {
+        let phaseName: String
+        switch voiceCall.phase {
+        case .idle: phaseName = "idle"
+        case .connecting: phaseName = "connecting"
+        case .listening: phaseName = "listening"
+        case .thinking: phaseName = "thinking"
+        case .speaking: phaseName = "speaking"
+        case .ended: phaseName = "ended"
+        }
+        var payload: [String: Any] = [
+            "in_call": voiceCall.phase.isActive,
+            "call_phase": phaseName,
+            "is_video_call": voiceCall.isVideoCall,
+            "mic_muted": voiceCall.isMuted,
+            "speaker_muted": voiceCall.isSpeakerMuted,
+            "video_hidden": voiceCall.isVideoHidden,
+            "wake_word_enabled": wakeWordEnabled,
+            "wake_word_listening": isWakeWordListening,
+            "minimized": isMinimizedToEdge,
+        ]
+        if let frontApp = NSWorkspace.shared.frontmostApplication?.localizedName {
+            payload["frontmost_app"] = frontApp
+        }
+        return payload
+    }
+
+    private func currentDeviceHealthPayload() -> [String: Any] {
+        var payload = MacNativeCapabilities.deviceStatus()
+        payload["status"] = isOnline ? "ok" : "connecting"
+        payload["app_version"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        payload["app_build"] = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
+        payload["is_sandboxed"] = MacNativeCapabilities.isSandboxed
+        payload["skin"] = selectedSkin.rawValue
+        payload["minimized"] = isMinimizedToEdge
+        func permLabel(_ s: MacPermissionStatus) -> String {
+            switch s {
+            case .granted: return "granted"
+            case .denied: return "denied"
+            case .notDetermined: return "not_determined"
+            case .systemManaged: return "system_managed"
+            }
+        }
+        payload["permissions"] = [
+            "microphone": permLabel(micPermission),
+            "camera": permLabel(cameraPermission),
+            "bluetooth": permLabel(bluetoothPermission),
+            "downloads": permLabel(downloadsPermission),
+            "screen_capture": permLabel(screenCapturePermission),
+            "notifications": permLabel(notificationsPermission),
+            "calendar": permLabel(calendarPermission),
+            "reminders": permLabel(remindersPermission),
+            "contacts": permLabel(contactsPermission),
+        ]
+        payload["call"] = currentCallStatusPayload()
+        return payload
     }
 
     func reconnectRuntime() {
