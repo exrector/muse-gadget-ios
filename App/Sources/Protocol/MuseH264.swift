@@ -597,11 +597,37 @@ final class MuseVideoLayerView: NSView {
         renderer?.layer.videoGravity = .resizeAspect
         if let videoSize, videoSize.width > 0, videoSize.height > 0 {
             let aspect = videoSize.width / videoSize.height
-            let targetWidth = aspect < 1.0 ? bounds.width * 0.86 : bounds.width
-            let targetHeight = targetWidth / aspect
-            let x = (bounds.width - targetWidth) * 0.5
-            let y = (bounds.height - targetHeight) * 0.5 - 6
-            renderer?.layer.frame = CGRect(x: x, y: y, width: targetWidth, height: targetHeight)
+            if let subject, subject.width > 0.05, subject.height > 0.05 {
+                // Вписываем ширину персонажа в безопасную зону круга (76% диаметра),
+                // чтобы уши/голова любого аватара не заходили за дугу окружности.
+                let desiredWidth = (side * 0.76) / subject.width
+                let minWidth = aspect < 1.0 ? side * 0.76 : side
+                let maxWidth = side * 1.45
+                let targetWidth = min(maxWidth, max(minWidth, desiredWidth))
+                let targetHeight = targetWidth / aspect
+                let x = bounds.width * 0.5 - subject.midX * targetWidth
+
+                // Оптический центр лица/головы (от макушки вниз ~0.55 ширины головы или ~0.38 высоты).
+                let headSpan = min(subject.height * 0.38, subject.width * 0.55)
+                let focusFromTop = (subject.minY + headSpan) * targetHeight
+                // В AppKit координаты Y идут снизу вверх: ставим focusFromTop в центр круга,
+                // и гарантируем верхний отступ над макушкой (>= 10% диаметра).
+                let focusFromBottom = targetHeight - focusFromTop
+                var y = bounds.height * 0.5 - focusFromBottom
+                let crownFromBottom = targetHeight - subject.minY * targetHeight
+                let maxYForCrown = (bounds.height - side * 0.10) - crownFromBottom
+                y = min(y, maxYForCrown)
+                renderer?.layer.frame = CGRect(x: x, y: y, width: targetWidth, height: targetHeight)
+            } else {
+                let targetWidth = aspect < 1.0 ? side * 0.85 : side
+                let targetHeight = targetWidth / aspect
+                renderer?.layer.frame = CGRect(
+                    x: (bounds.width - targetWidth) * 0.5,
+                    y: (bounds.height - targetHeight) * 0.5,
+                    width: targetWidth,
+                    height: targetHeight
+                )
+            }
         } else {
             renderer?.layer.frame = bounds
         }
