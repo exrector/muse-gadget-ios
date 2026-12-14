@@ -19,9 +19,9 @@ enum PalWakeWordSensitivity: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .low: return "Low (fewer false triggers)"
-        case .default: return "Default"
-        case .high: return "High"
+        case .low: return PalL10n.text("mac.wakeword.sensitivity.low")
+        case .default: return PalL10n.text("mac.wakeword.sensitivity.default")
+        case .high: return PalL10n.text("mac.wakeword.sensitivity.high")
         }
     }
 }

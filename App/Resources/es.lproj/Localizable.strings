@@ -681,3 +681,17 @@
 "mac.edge.tab" = "Pestaña";
 "mac.edge.side_button" = "Botón lateral";
 "mac.edge.person" = "Asistente";
+
+"mac.settings.hey_muse_sensitivity" = "Sensibilidad de «Hey Muse»";
+"mac.wakeword.sensitivity.low" = "Baja (menos falsos positivos)";
+"mac.wakeword.sensitivity.default" = "Predeterminada";
+"mac.wakeword.sensitivity.high" = "Alta";
+"mac.settings.folders_title" = "Acceso a carpetas (fs.*)";
+"mac.settings.folders_add" = "+ Añadir carpeta…";
+"mac.settings.folders_empty" = "Por defecto solo es accesible Descargas. Añade cualquier carpeta (como Documentos o Proyectos) para que Muse pueda leer y crear archivos.";
+"mac.folders.panel_prompt" = "Permitir acceso";
+"mac.folders.panel_message" = "Elige una carpeta a la que Muse pueda acceder para leer y escribir archivos.";
+"mac.shell.approval_title" = "Muse solicita ejecutar un comando en Terminal";
+"mac.shell.approval_run" = "Ejecutar";
+"mac.shell.approval_session" = "Permitir en esta sesión";
+"mac.shell.approval_deny" = "Rechazar";

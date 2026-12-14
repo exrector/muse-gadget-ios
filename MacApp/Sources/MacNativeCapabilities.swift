@@ -572,11 +572,11 @@ enum MacNativeCapabilities {
             NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = "Muse просит выполнить команду в терминале"
+            alert.messageText = PalL10n.text("mac.shell.approval_title")
             alert.informativeText = trimmed
-            alert.addButton(withTitle: "Выполнить")
-            alert.addButton(withTitle: "Разрешить на эту сессию")
-            alert.addButton(withTitle: "Отклонить")
+            alert.addButton(withTitle: PalL10n.text("mac.shell.approval_run"))
+            alert.addButton(withTitle: PalL10n.text("mac.shell.approval_session"))
+            alert.addButton(withTitle: PalL10n.text("mac.shell.approval_deny"))
             let resp = alert.runModal()
             if resp == .alertFirstButtonReturn {
                 execute()

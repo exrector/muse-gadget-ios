@@ -1937,8 +1937,8 @@ final class PalMacState: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "Разрешить доступ"
-        panel.message = "Выберите папку, к которой Muse получит доступ (чтение и запись файлов)."
+        panel.prompt = PalL10n.text("mac.folders.panel_prompt")
+        panel.message = PalL10n.text("mac.folders.panel_message")
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK, let url = panel.url {
             if MacScopedFolderManager.shared.addFolder(url) {
@@ -3011,17 +3011,17 @@ private struct MacSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     HStack {
-                        Text("Доступ к папкам (fs.*)")
+                        Text(PalL10n.text("mac.settings.folders_title"))
                             .font(.caption.weight(.semibold))
                             .foregroundColor(.secondary)
                         Spacer()
-                        Button("+ Добавить папку…") { state.addGrantedFolder() }
+                        Button(PalL10n.text("mac.settings.folders_add")) { state.addGrantedFolder() }
                             .controlSize(.small)
                     }
                     .padding(.top, 4)
 
                     if state.grantedFolders.isEmpty {
-                        Text("По умолчанию доступна только папка Загрузки. Добавьте любые папки (например, Documents или PROJECTS), чтобы Muse мог читать и создавать в них файлы.")
+                        Text(PalL10n.text("mac.settings.folders_empty"))
                             .font(.caption2)
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -3059,7 +3059,7 @@ private struct MacSettingsView: View {
                     rightToggle(PalL10n.text("mac.settings.hey_muse"), isOn: $state.wakeWordEnabled)
                     if state.wakeWordEnabled {
                         HStack {
-                            Text("Hey Muse sensitivity")
+                            Text(PalL10n.text("mac.settings.hey_muse_sensitivity"))
                                 .font(.subheadline)
                             Spacer()
                             Picker("", selection: $state.wakeWordSensitivity) {

@@ -683,3 +683,17 @@
 "mac.edge.tab" = "Язычок";
 "mac.edge.side_button" = "Боковая кнопка";
 "mac.edge.person" = "Ассистент";
+
+"mac.settings.hey_muse_sensitivity" = "Чувствительность «Hey Muse»";
+"mac.wakeword.sensitivity.low" = "Низкая (меньше ложных)";
+"mac.wakeword.sensitivity.default" = "Средняя";
+"mac.wakeword.sensitivity.high" = "Высокая";
+"mac.settings.folders_title" = "Доступ к папкам (fs.*)";
+"mac.settings.folders_add" = "+ Добавить папку…";
+"mac.settings.folders_empty" = "По умолчанию доступна только папка «Загрузки». Добавьте любые папки (например, Documents или PROJECTS), чтобы Muse мог читать и создавать в них файлы.";
+"mac.folders.panel_prompt" = "Разрешить доступ";
+"mac.folders.panel_message" = "Выберите папку, к которой Muse получит доступ (чтение и запись файлов).";
+"mac.shell.approval_title" = "Muse просит выполнить команду в терминале";
+"mac.shell.approval_run" = "Выполнить";
+"mac.shell.approval_session" = "Разрешить на эту сессию";
+"mac.shell.approval_deny" = "Отклонить";

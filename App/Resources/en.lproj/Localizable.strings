@@ -683,3 +683,17 @@
 "mac.edge.tab" = "Edge tab";
 "mac.edge.side_button" = "Side button";
 "mac.edge.person" = "Assistant";
+
+"mac.settings.hey_muse_sensitivity" = "Hey Muse sensitivity";
+"mac.wakeword.sensitivity.low" = "Low (fewer false triggers)";
+"mac.wakeword.sensitivity.default" = "Default";
+"mac.wakeword.sensitivity.high" = "High";
+"mac.settings.folders_title" = "Folder access (fs.*)";
+"mac.settings.folders_add" = "+ Add folder…";
+"mac.settings.folders_empty" = "Only Downloads is accessible by default. Add any folders (such as Documents or Projects) so Muse can read and create files there.";
+"mac.folders.panel_prompt" = "Allow Access";
+"mac.folders.panel_message" = "Choose a folder Muse can access to read and write files.";
+"mac.shell.approval_title" = "Muse wants to run a Terminal command";
+"mac.shell.approval_run" = "Run";
+"mac.shell.approval_session" = "Allow for this session";
+"mac.shell.approval_deny" = "Deny";

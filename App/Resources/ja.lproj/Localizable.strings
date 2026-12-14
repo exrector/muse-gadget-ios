@@ -681,3 +681,17 @@
 "mac.edge.tab" = "エッジタブ";
 "mac.edge.side_button" = "サイドボタン";
 "mac.edge.person" = "アシスタント";
+
+"mac.settings.hey_muse_sensitivity" = "「Hey Muse」の感度";
+"mac.wakeword.sensitivity.low" = "低（誤反応を減らす）";
+"mac.wakeword.sensitivity.default" = "標準";
+"mac.wakeword.sensitivity.high" = "高";
+"mac.settings.folders_title" = "フォルダアクセス (fs.*)";
+"mac.settings.folders_add" = "+ フォルダを追加…";
+"mac.settings.folders_empty" = "初期状態ではダウンロードフォルダのみ利用可能です。Documents などのフォルダを追加すると、Muse がファイルの読み書きを行えます。";
+"mac.folders.panel_prompt" = "アクセスを許可";
+"mac.folders.panel_message" = "Muse にファイルの読み書きを許可するフォルダを選択してください。";
+"mac.shell.approval_title" = "Muse がターミナルコマンドの実行を求めています";
+"mac.shell.approval_run" = "実行";
+"mac.shell.approval_session" = "このセッション中は許可";
+"mac.shell.approval_deny" = "拒否";

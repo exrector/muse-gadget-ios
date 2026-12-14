@@ -681,3 +681,17 @@
 "mac.edge.tab" = "边缘标签";
 "mac.edge.side_button" = "侧边按钮";
 "mac.edge.person" = "助手";
+
+"mac.settings.hey_muse_sensitivity" = "“Hey Muse” 灵敏度";
+"mac.wakeword.sensitivity.low" = "低（减少误触发）";
+"mac.wakeword.sensitivity.default" = "默认";
+"mac.wakeword.sensitivity.high" = "高";
+"mac.settings.folders_title" = "文件夹访问权限 (fs.*)";
+"mac.settings.folders_add" = "+ 添加文件夹…";
+"mac.settings.folders_empty" = "默认仅可访问“下载”文件夹。添加任意文件夹（如文稿或项目），即可让 Muse 在其中读取和创建文件。";
+"mac.folders.panel_prompt" = "允许访问";
+"mac.folders.panel_message" = "选择允许 Muse 读写文件的文件夹。";
+"mac.shell.approval_title" = "Muse 请求在终端中运行命令";
+"mac.shell.approval_run" = "运行";
+"mac.shell.approval_session" = "本次会话全部允许";
+"mac.shell.approval_deny" = "拒绝";
