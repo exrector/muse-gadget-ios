@@ -1,0 +1,115 @@
+# Pal Mac Again — macOS Floating Gadget Client for Muse
+
+`Pal Mac Again` — нативный минималистичный macOS-клиент Muse в виде круглого плавающего окна (поверх всех окон, без лишнего UI и текстового чата на экране). Весь фокус — на живом аватаре, аудио/видеозвонках и мгновенном обмене файлами через Drag & Drop.
+
+> Ветка разработки: `macos-agent` (внутри общего Xcode-проекта `MuseGadgetLegacy.xcodeproj`, таргет `PalMacAgain`).
+
+---
+
+## 1. Архитектура и исходные файлы
+
+### macOS-специфичные файлы (`MacApp/`)
+- [PalMacAgainApp.swift](Sources/PalMacAgainApp.swift) — точка входа (`NSApplication`, `.accessory`), `PalMacState`, `MacCommandRegistry`, `FloatingCharmPanel`, `PalMacAppDelegate`, окно настроек `MacSettingsView`, честная проверка системных разрешений macOS, `MacHardwareCapabilities`.
+- [PalMacSkins.swift](Sources/PalMacSkins.swift) — `PalMacLayout`, единая модель кнопок `PalMacDialAction`, перечисление всех 11 скинов `PalMacSkin`, хост `CharmSkinHostView` (контекстное меню, Drag & Drop, 3D Genie-анимация), `CharmAvatarCenter`, `MacVideoCallView` и первые 3 скина (`Transparent Edition`, `Liquid Glass`, `Apple Watch`).
+- [PalMacExtraSkins.swift](Sources/PalMacExtraSkins.swift) — 6 дополнительных скинов (8 вариантов: `Ceramic`, `Eclipse`, `Unibody Silver / Space Black / Starlight`, `Petal`, `Aperture`, `Floating`).
+- [MacAvatarPlayer.swift](Sources/MacAvatarPlayer.swift) — видеоплеер аватара (`idle`, `listening`, `thinking`, `speaking`, одноразовые движения) + `MacAvatarBackgroundRemover` (удаление фона в статике через Apple Vision + Metal GPU с кэшированием масок).
+- [EdgeDockHandle.swift](Sources/EdgeDockHandle.swift) — «Маркер экрана»: компактная иконка у любого края экрана при сворачивании (перетаскивается вдоль краёв, раскрывается обратно с 3D-эффектом Genie).
+- [Info.plist](Info.plist) — описания разрешений (`NSBluetoothAlwaysUsageDescription`, `NSMicrophoneUsageDescription`, `NSCameraUsageDescription`, `NSLocalNetworkUsageDescription`).
+- [PalMacAgain.entitlements](PalMacAgain.entitlements) — права процесса (на этапе разработки `com.apple.security.app-sandbox = false` для прямого доступа к логам и локальным тестам).
+- [Resources/Assets.xcassets](Resources/Assets.xcassets) — логотип `PalLogo` (собака — дефолтная заставка) и `cognitiveMark` (логотип Cognitive Labs — шапка настроек).
+
+### Общие модули с iOS (`App/Sources/`)
+`PalMacAgain` переиспользует проверенное ядро `Pal Again` без дублирования протокола:
+- Протокол и сопряжение: `DeviceIdentity.swift`, `CredentialStore.swift`, `BLEFraming.swift`, `NoiseXX.swift`, `NoiseWire.swift`, `PairingCrypto.swift`, `MusePeripheral.swift`, `PairingCoordinator.swift`, `MuseRuntime.swift`, `MuseExtensionCore.swift`.
+- Аудио/видеозвонки: `MuseVoiceCall.swift`, `MuseVoice.swift`, `MuseCallJoin.swift`, `MuseSTUN.swift`, `MuseSRTP.swift`, `MuseOpus.swift`, `MuseMediaSession.swift`, `MuseH264.swift`.
+- Аватар и локализация: `MuseVMImages.swift`, `PalLocalization.swift`, `App/Resources/{en,ru,es,zh-Hans,ja}.lproj/Localizable.strings`.
+
+---
+
+## 2. Дизайн-система и скины (11 вариантов)
+
+### Жёсткие геометрические инварианты
+1. **Фиксированный диаметр аватара (`PalMacLayout.avatarDiameter = 156 pt`)** — одинаковый во всех 11 скинах; аватар никогда не меняет размер и не смещается при смене скина.
+2. **Внешняя полоска статуса сети** — рисуется строго **снаружи** диаметра `156 pt` (`156 + 2.5 pt`), внутрь аватара ничего не залезает:
+   - **Зелёный** — гаджет в сети (`isPaired && runtimeState == .registered`).
+   - **Жёлтый** — нет связи / подключается / не спарен.
+3. **Единый набор функциональных кнопок (`PalMacDialAction`)** — все скины строятся из одного списка действий (Настройки, Звонок, Микрофон, Свернуть к краю).
+4. **Расположение кнопок**:
+   - Все скины с отдельными кнопками (в безеле или снаружи) концентрируют кнопки в секторе **с 12 до 15 часов** (`PalMacLayout.quadrantButtonAngle`).
+   - Сегментные / лепестковые скины (`Liquid Glass`, `Petal`) распределяют элементы по полной окружности 360°.
+5. **Прозрачное окно `296×306 pt`** — внешний диаметр любого скина ≤ `234 pt`, чтобы мягкие тени никогда не обрезались по квадратной границе окна.
+6. **Без растровых картинок** — все корпуса, фаски, блики, стекло (`nativeLiquidGlass` с macOS 26 `.glassEffect` и fallback `.ultraThinMaterial`) и электроника рисуются программно средствами SwiftUI/AppKit и SF Symbols.
+
+### Список скинов
+| # | Скин | Ключ (`rawValue`) | Стиль и особенности |
+|---|---|---|---|
+| 1 | **Transparent Edition** | `circuit_glass` | Дымчатое стекло, реалистичная печатная плата (QFN-чипы, SMD, дорожки, винты), рифлёный край |
+| 2 | **Liquid Glass** | `segmented_glass` | 4 скруглённых сегмента из матового стекла с нативным `.glassEffect` |
+| 3 | **Apple Watch** | `stopwatch` | Полированный титан (`15 pt` безель с 60 гравированными насечками), заводная коронка на 12 ч и боковые пушеры в секторе 12–15 ч |
+| 4 | **Ceramic** | `ceramic` | Молочно-белая керамика в стиле Apple Watch Edition, серебристая окантовка, утопленные кнопки |
+| 5 | **Eclipse** | `eclipse` | Глянцевый чёрный монолит (Jet Black), бесшовный дисплей, скрытые кнопки, проявляющиеся при наведении |
+| 6 | **Unibody · Silver** | `unibody_silver` | Матовый анодированный алюминий Silver с CNC-фаской и кнопками в стиле Touch ID |
+| 7 | **Unibody · Space Black** | `unibody_space_black` | Матовый анодированный алюминий Space Black |
+| 8 | **Unibody · Starlight** | `unibody_starlight` | Тёплый анодированный алюминий Starlight |
+| 9 | **Petal** | `petal` | Отдельные изогнутые стеклянные лепестки (`Liquid Glass`), плавно раскрываются наружу при наведении |
+| 10 | **Aperture** | `aperture` | Концентрические кольца объектива iPhone Pro, внутреннее кольцо диафрагмы расширяется при активности ассистента |
+| 11 | **Floating** | `floating` | Пространственное стекло (Apple Vision Pro): тончайшая стеклянная окантовка без корпуса и парящие круглые кнопки |
+
+---
+
+## 3. Удаление фона аватара и разделение старых/новых Mac
+
+Реализовано через `MacHardwareCapabilities` (`PalMacAgainApp.swift`), `MacAvatarBackgroundRemover` (`MacAvatarPlayer.swift`) и аппаратный декодер в `MuseH264.swift`:
+
+| Возможность | Новые Mac (Apple Silicon `arm64` + macOS 14+) | Старые Mac (Intel `x86_64`, macOS 14+) | macOS < 14 |
+|---|---|---|---|
+| **Удаление фона в статике** (`idle`/`listening`/`thinking`/`speaking` + fallback) | Доступно, **включено по умолчанию**. Маски кэшируются на первом проходе петли (~48 масок), далее GPU-композитинг с минимальной нагрузкой. | Доступно, **выключено по умолчанию** (можно включить вручную). | Недоступно (тумблер отключён). |
+| **Удаление фона во время видеозвонка** | Доступно, **включено по умолчанию**. `VTDecompressionSession` (`32BGRA`) → Vision `VNGenerateForegroundInstanceMaskRequest` (~15 Гц с переиспользованием маски на промежуточных кадрах) + Metal GPU + backpressure без накопления задержки. | **Жёстко отключено** (`#if os(macOS) && arch(arm64)`), тумблер неактивен с пояснением. | **Жёстко отключено**. |
+
+---
+
+## 4. Функциональность
+
+- **Bluetooth-паринг (`MG-mac`) и выделенный чат**: при первом подключении создаётся отдельный боковой чат гаджета (`gadgetChatSessionID`). Когда гаджет спарен и активен, поле SDK-токена автоматически блокируется до удаления пары.
+- **Аудио/видеозвонки**: полный стек `MuseVoiceCall` + `VoiceProcessingIO` (с шумоподавлением Apple и фиксом `channelMap = [0]` для 9-канального микрофона macOS), универсальное центрирование аватара в круге (`MuseSubjectFraming`), настройки «Видеозвонки с аватаром», «Можно перебивать (Full Duplex)», «Muse приветствует первым», «Автозавершение при тишине». Звонок **не прерывается** при сворачивании окна к краю экрана.
+- **Обмен файлами**:
+  - Перетаскивание файла на круглый экран → загрузка на VM (`workspace/documents/inbox/<file>`, до 1 МБ) и автоматическое уведомление чата Muse.
+  - Входящие файлы от Muse (`display.draw_file` и вложения чата) → автоматическое сохранение в `~/Downloads` с быстрым пунктом «Показать в Загрузках» в контекстном меню.
+- **Команды macOS (`MacCommandRegistry`)**: `device.health`, `call.start/mute/unmute/hangup`, `clipboard.set`, `shortcuts.list`, `shortcuts.run`, `audio.speak`, `display.set_name`, `display.set_caption`, `display.draw_file`, `display.set_avatar`, `display.play_avatar`, `display.clear_avatar`.
+- **Маркер экрана**: сворачивание к любому из 4 краёв экрана с 3D-анимацией Genie, свободное перетаскивание маркера вдоль краёв, выбор иконки из выпадающего списка (Лапка, Логотип, Искра или собственный файл).
+- **Сохранение состояний (`UserDefaults`)**: позиция основного окна, позиция окна настроек, выбранный скин, позиция и стиль маркера экрана, режимы звонков, удаление фона, запись логов, поверх всех окон, иконка в строке меню.
+- **Системные разрешения macOS**: честная проверка реальных TCC-статусов (`Микрофон`, `Камера`, `Bluetooth`, `Папка «Загрузки»`, `Локальная сеть`, `Автоматизация`) с нативным запросом «Разрешить», прямым переходом в нужный раздел Системных настроек macOS и автообновлением статусов при возврате в окно.
+- **Диагностика и логи**: тумблер вкл/выкл записи логов + кнопка «Отправить логи» (системное меню «Поделиться» с файлом `~/Library/Logs/PalMacAgain/pal-mac-again.log`, зеркалируется в `/tmp/pal-mac-again.log`).
+- **Локализация**: полная поддержка 5 языков — `en`, `ru`, `es`, `zh-Hans`, `ja` (624 ключа в `Localizable.strings`, проверено `plutil -lint`).
+
+---
+
+## 5. Сборка и запуск
+
+```bash
+# Сборка Debug-версии Pal Mac Again
+xcodebuild \
+  -project MuseGadgetLegacy.xcodeproj \
+  -scheme PalMacAgain \
+  -configuration Debug \
+  -destination 'platform=macOS' \
+  -derivedDataPath /tmp/muse-mac-build \
+  build
+
+# Перезапуск приложения
+killall -9 "Pal Mac Again" 2>/dev/null || true
+open -n "/tmp/muse-mac-build/Build/Products/Debug/Pal Mac Again.app"
+```
+
+### Важные технические заметки (решённые проблемы)
+- **Потокобезопасность Combine**: все колбэки `MuseRuntime` / `appendLog`, обновляющие `@Published`-свойства `PalMacState`, принудительно диспатчатся на `DispatchQueue.main` (иначе `NSHostingView` ловит deadlock `__ulock_wait2`).
+- **Микрофон macOS с `VoiceProcessingIO`**: на macOS `VoiceProcessingIO` может отдавать 9-канальный вход `44100 Hz`; в `MuseVoice.swift` выставляется `converter.channelMap = [0]` для `channelCount > 2`, иначе `AVAudioConverter` отдаёт пустые буферы и Muse не слышит голос.
+- **Пробуждение из сна**: `NSWorkspace.didWakeNotification` инициирует мягкое переподключение `runtime`.
+
+---
+
+## 6. Что осталось перед релизом / слиянием в `main`
+
+- [ ] Подготовить полноценную иконку приложения macOS (`AppIcon.appiconset` в `MacApp/Resources/Assets.xcassets`).
+- [ ] Определиться с каналом дистрибуции (прямая раздача с Developer ID + Notarization или Mac App Store с включением App Sandbox и `com.apple.security.files.downloads.read-write`).
+- [ ] Провести регрессионный прогон iOS-сборки и тестов (`MuseGadgetLegacyTests`) перед слиянием `macos-agent` → `main`.
