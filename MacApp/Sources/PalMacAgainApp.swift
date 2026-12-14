@@ -494,10 +494,10 @@ final class PalMacState: ObservableObject {
             defaults.set(true, forKey: Self.loggingEnabledKey)
         }
         if defaults.object(forKey: Self.removeAvatarBgKey) == nil {
-            defaults.set(MacHardwareCapabilities.isAppleSilicon && MacHardwareCapabilities.supportsIdleCutout, forKey: Self.removeAvatarBgKey)
+            defaults.set(false, forKey: Self.removeAvatarBgKey)
         }
         if defaults.object(forKey: Self.removeCallBgKey) == nil {
-            defaults.set(MacHardwareCapabilities.supportsRealtimeCallCutout, forKey: Self.removeCallBgKey)
+            defaults.set(false, forKey: Self.removeCallBgKey)
         }
         self.showMenuBarIcon = defaults.bool(forKey: Self.showMenuBarKey)
         self.isAlwaysOnTop = defaults.bool(forKey: Self.alwaysOnTopKey)
@@ -1729,22 +1729,26 @@ private struct MacSettingsView: View {
                         }
                     }
 
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                         rightToggle(
                             PalL10n.text("mac.settings.remove_avatar_bg"),
+                            badge: "Hard Alpha",
                             isOn: MacHardwareCapabilities.supportsIdleCutout ? $state.removeAvatarBackground : .constant(false)
                         )
                         .disabled(!MacHardwareCapabilities.supportsIdleCutout)
-                        if !MacHardwareCapabilities.supportsIdleCutout {
-                            Text(PalL10n.text("mac.settings.macos14_only"))
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                        }
+                        Text(
+                            MacHardwareCapabilities.supportsIdleCutout
+                                ? PalL10n.text("mac.settings.hard_alpha_hint")
+                                : PalL10n.text("mac.settings.macos14_only")
+                        )
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
                     }
 
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                         rightToggle(
                             PalL10n.text("mac.settings.remove_call_bg"),
+                            badge: "Hard Alpha",
                             isOn: MacHardwareCapabilities.supportsRealtimeCallCutout ? $state.removeCallBackground : .constant(false)
                         )
                         .disabled(!MacHardwareCapabilities.supportsRealtimeCallCutout)
@@ -1757,6 +1761,18 @@ private struct MacSettingsView: View {
 
                     rightToggle(PalL10n.text("mac.menu.always_on_top"), isOn: $state.isAlwaysOnTop)
                     rightToggle(PalL10n.text("mac.settings.menubar_icon"), isOn: $state.showMenuBarIcon)
+                }
+
+                Divider()
+
+                // Справка по обмену файлами (лимит 2 МБ)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(PalL10n.text("mac.settings.files_section"))
+                        .font(.subheadline.weight(.medium))
+                    Text(PalL10n.text("mac.settings.files_guide"))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Divider()
@@ -1958,10 +1974,19 @@ private struct MacSettingsView: View {
         .frame(width: 500, height: 640)
     }
 
-    private func rightToggle(_ title: String, isOn: Binding<Bool>) -> some View {
-        HStack {
+    private func rightToggle(_ title: String, badge: String? = nil, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 6) {
             Text(title)
                 .font(.subheadline)
+            if let badge {
+                Text(badge)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.orange)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.orange.opacity(0.15))
+                    .clipShape(Capsule())
+            }
             Spacer()
             Toggle("", isOn: isOn)
                 .labelsHidden()

@@ -552,7 +552,7 @@
 "mac.drop.send_to_muse" = "Send to Muse";
 "mac.drop.sending" = "Sending: %@";
 "mac.drop.sent" = "Sent: %@";
-"mac.drop.too_large" = "File > 1 MB";
+"mac.drop.too_large" = "File > 2 MB";
 "mac.edge.custom" = "Custom file";
 "mac.edge.help" = "Click to expand Pal Mac Again; drag along screen edge";
 "mac.edge.logo" = "Logo";
@@ -642,3 +642,6 @@
 "mac.settings.remove_call_bg" = "Transparent avatar background (in calls)";
 "mac.settings.apple_silicon_only" = "Available on Apple Silicon Macs (macOS 14+)";
 "mac.settings.macos14_only" = "Requires macOS 14 or later";
+"mac.settings.hard_alpha_hint" = "Experimental: background cutout may look rough. Use at your own risk.";
+"mac.settings.files_section" = "File transfer (Drag & Drop)";
+"mac.settings.files_guide" = "Drop any file onto the round avatar to send it to Muse as-is (max 2 MB, Muse protocol limit). Files sent back by Muse are automatically saved to your Downloads folder.";

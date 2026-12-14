@@ -550,7 +550,7 @@
 "mac.drop.send_to_muse" = "Enviar a Muse";
 "mac.drop.sending" = "Enviando: %@";
 "mac.drop.sent" = "Enviado: %@";
-"mac.drop.too_large" = "Archivo > 1 MB";
+"mac.drop.too_large" = "Archivo > 2 MB";
 "mac.edge.custom" = "Archivo propio";
 "mac.edge.help" = "Haz clic para expandir Pal Mac Again; arrastra por el borde de la pantalla";
 "mac.edge.logo" = "Logotipo";
@@ -640,3 +640,6 @@
 "mac.settings.remove_call_bg" = "Fondo transparente del avatar (en llamadas)";
 "mac.settings.apple_silicon_only" = "Disponible en Mac con Apple Silicon (macOS 14+)";
 "mac.settings.macos14_only" = "Requiere macOS 14 o posterior";
+"mac.settings.hard_alpha_hint" = "Experimental: el recorte de fondo puede verse irregular. Úsalo bajo tu propio riesgo.";
+"mac.settings.files_section" = "Envío de archivos (arrastrar y soltar)";
+"mac.settings.files_guide" = "Arrastra cualquier archivo al avatar circular para enviarlo a Muse sin convertir (máximo 2 MB, límite del protocolo Muse). Los archivos que envíe Muse se guardan automáticamente en Descargas.";

@@ -550,7 +550,7 @@
 "mac.drop.send_to_muse" = "发送给 Muse";
 "mac.drop.sending" = "正在发送：%@";
 "mac.drop.sent" = "已发送：%@";
-"mac.drop.too_large" = "文件超过 1 MB";
+"mac.drop.too_large" = "文件超过 2 MB";
 "mac.edge.custom" = "自定义文件";
 "mac.edge.help" = "点击展开 Pal Mac Again；可沿屏幕边缘拖动";
 "mac.edge.logo" = "徽标";
@@ -640,3 +640,6 @@
 "mac.settings.remove_call_bg" = "移除虚拟形象背景（通话中）";
 "mac.settings.apple_silicon_only" = "仅支持 Apple 芯片 Mac（macOS 14+）";
 "mac.settings.macos14_only" = "需要 macOS 14 或更高版本";
+"mac.settings.hard_alpha_hint" = "实验性功能：背景抠图效果可能不稳定，请自行承担风险开启。";
+"mac.settings.files_section" = "文件传输（拖放）";
+"mac.settings.files_guide" = "将任意文件拖到圆形头像上即可原样发送给 Muse（最大 2 MB，受 Muse 协议限制）。Muse 发回的文件会自动保存到“下载”文件夹。";

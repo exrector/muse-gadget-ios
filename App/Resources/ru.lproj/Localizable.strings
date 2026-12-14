@@ -552,7 +552,7 @@
 "mac.drop.send_to_muse" = "Отправить в Muse";
 "mac.drop.sending" = "Отправка: %@";
 "mac.drop.sent" = "Отправлено: %@";
-"mac.drop.too_large" = "Файл > 1 МБ";
+"mac.drop.too_large" = "Файл > 2 МБ";
 "mac.edge.custom" = "Свой файл";
 "mac.edge.help" = "Нажмите, чтобы развернуть Pal Mac Again; перетащите вдоль края экрана";
 "mac.edge.logo" = "Логотип";
@@ -642,3 +642,6 @@
 "mac.settings.remove_call_bg" = "Убрать фон аватара (во время звонка)";
 "mac.settings.apple_silicon_only" = "Доступно только на Mac с Apple Silicon (macOS 14+)";
 "mac.settings.macos14_only" = "Требуется macOS 14 или новее";
+"mac.settings.hard_alpha_hint" = "Экспериментально: вырезание фона может работать неровно. Включайте на свой страх и риск.";
+"mac.settings.files_section" = "Обмен файлами (Drag & Drop)";
+"mac.settings.files_guide" = "Перетащите любой файл на круглый экран аватара, чтобы отправить его в Muse без конвертации (максимум 2 МБ — ограничение протокола Muse). Входящие файлы от Muse автоматически сохраняются в папку «Загрузки».";

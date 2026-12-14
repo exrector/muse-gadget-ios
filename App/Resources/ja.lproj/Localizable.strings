@@ -550,7 +550,7 @@
 "mac.drop.send_to_muse" = "Muse に送信";
 "mac.drop.sending" = "送信中：%@";
 "mac.drop.sent" = "送信済み：%@";
-"mac.drop.too_large" = "ファイルが 1 MB を超過";
+"mac.drop.too_large" = "ファイルが 2 MB を超過";
 "mac.edge.custom" = "カスタムファイル";
 "mac.edge.help" = "クリックして Pal Mac Again を展開、画面端に沿ってドラッグ可能";
 "mac.edge.logo" = "ロゴ";
@@ -640,3 +640,6 @@
 "mac.settings.remove_call_bg" = "アバターの背景を透過（通話中）";
 "mac.settings.apple_silicon_only" = "Apple シリコン搭載 Mac（macOS 14 以降）で利用可能";
 "mac.settings.macos14_only" = "macOS 14 以降が必要です";
+"mac.settings.hard_alpha_hint" = "実験的機能：背景透過の精度が不安定な場合があります。自己責任で有効にしてください。";
+"mac.settings.files_section" = "ファイル送受信（ドラッグ＆ドロップ）";
+"mac.settings.files_guide" = "丸いアバター画面にファイルをドラッグすると変換なしで Muse に送信できます（最大 2 MB、Muse プロトコル上限）。Muse から届くファイルは自動的にダウンロードフォルダに保存されます。";
