@@ -1442,10 +1442,12 @@ final class MuseVoiceCall: ObservableObject {
         }
         #if os(iOS)
         let wantVoiceProcessing = Self.fullDuplex && !Self.isUsingHeadphones()
+        #else
+        let wantVoiceProcessing = Self.fullDuplex
+        #endif
         if engine.inputNode.isVoiceProcessingEnabled != wantVoiceProcessing {
             try? engine.inputNode.setVoiceProcessingEnabled(wantVoiceProcessing)
         }
-        #endif
         try startEngine()
         // iOS stops the engine when the audio setup changes (a route switch, say) and does not
         // start it again; without this the microphone fell silent for the rest of a call.
@@ -1553,7 +1555,13 @@ final class MuseVoiceCall: ObservableObject {
             gateEngineRunning = true
             gatePlayingUntil = 0
             gateMuted = isMuted
+            #if os(iOS)
             gateFullDuplex = Self.fullDuplex
+            #else
+            let vpEnabled = engine.inputNode.isVoiceProcessingEnabled
+            gateFullDuplex = Self.fullDuplex && vpEnabled
+            trace("mac_vp=\(vpEnabled),full_duplex=\(gateFullDuplex)")
+            #endif
             bargeInFrames = 0
             micBuffer.removeAll()
             mediaMicBuffer48k.removeAll()
