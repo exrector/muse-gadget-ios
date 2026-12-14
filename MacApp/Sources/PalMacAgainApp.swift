@@ -1730,26 +1730,29 @@ private struct MacSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                // Шапка: логотип Cognitive Labs (индеец), имя гаджета и статус сети
-                HStack(spacing: 12) {
+                // Фирменная шапка Cognitive Labs по центру наверху (как в iOS Pal Again)
+                HStack(spacing: 6) {
+                    Text(verbatim: "COGNITIVE").kerning(0.5)
                     Image("cognitiveMark")
+                        .renderingMode(.template)
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 42, height: 42)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
-                        )
+                        .frame(width: 30, height: 30)
+                    Text(verbatim: "LABS").kerning(0.5)
+                }
+                .font(.custom("HelveticaNeue-Medium", size: 15))
+                .foregroundColor(.primary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.top, 2)
+                .padding(.bottom, 4)
+                .accessibilityElement()
+                .accessibilityLabel(Text(verbatim: "Cognitive Labs"))
 
+                // Информация о гаджете и статус сети
+                HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text("Pal Mac Again")
-                                .font(.headline)
-                            Text("· Cognitive Labs")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
+                        Text("Pal Mac Again")
+                            .font(.headline)
                         Text(PalL10n.format("mac.settings.gadget_name", state.identity.displayName))
                             .font(.subheadline.weight(.medium))
                         Text("Node ID: \(state.identity.nodeID) · BLE: \(state.identity.bluetoothName)")
