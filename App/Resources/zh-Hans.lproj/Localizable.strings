@@ -637,3 +637,6 @@
 "mac.status.vm_handshaking" = "Noise 握手…";
 "mac.status.vm_registering" = "正在注册…";
 "mac.settings.remove_avatar_bg" = "移除虚拟形象背景（静态）";
+"mac.settings.remove_call_bg" = "移除虚拟形象背景（通话中）";
+"mac.settings.apple_silicon_only" = "仅支持 Apple 芯片 Mac（macOS 14+）";
+"mac.settings.macos14_only" = "需要 macOS 14 或更高版本";

@@ -1177,7 +1177,8 @@ struct CharmAvatarCenter: View {
                 MacVideoCallView(
                     renderer: state.voiceCall.video,
                     subject: state.voiceCall.videoSubject,
-                    videoSize: state.voiceCall.videoSize
+                    videoSize: state.voiceCall.videoSize,
+                    removeBackground: state.effectiveRemoveCallBackground
                 )
                 .frame(width: diameter, height: diameter)
                 .clipShape(Circle())
@@ -1186,11 +1187,11 @@ struct CharmAvatarCenter: View {
                     files: state.avatarFiles,
                     name: state.avatarAnimationName,
                     version: state.avatarVersion,
-                    removeBackground: state.removeAvatarBackground
+                    removeBackground: state.effectiveRemoveIdleBackground
                 )
                 .frame(width: diameter, height: diameter)
                 .clipShape(Circle())
-            } else if let avatar = (state.removeAvatarBackground ? (state.avatarCutoutImage ?? state.avatarImage) : state.avatarImage) {
+            } else if let avatar = (state.effectiveRemoveIdleBackground ? (state.avatarCutoutImage ?? state.avatarImage) : state.avatarImage) {
                 Image(nsImage: avatar)
                     .resizable()
                     .scaledToFill()
@@ -1253,9 +1254,11 @@ struct MacVideoCallView: NSViewRepresentable {
     let renderer: MuseVideoRenderer
     let subject: CGRect?
     let videoSize: CGSize?
+    var removeBackground: Bool = false
 
     func makeNSView(context: Context) -> MuseVideoLayerView {
         let view = MuseVideoLayerView()
+        view.removeBackground = removeBackground
         view.renderer = renderer
         view.subject = subject
         view.videoSize = videoSize
@@ -1263,6 +1266,7 @@ struct MacVideoCallView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: MuseVideoLayerView, context: Context) {
+        view.removeBackground = removeBackground
         if view.renderer !== renderer { view.renderer = renderer }
         view.subject = subject
         view.videoSize = videoSize

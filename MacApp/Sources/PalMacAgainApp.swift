@@ -284,6 +284,29 @@ struct PalMacAgainEntry {
     }
 }
 
+enum MacHardwareCapabilities {
+    /// Новые Mac на базе Apple Silicon (M1 / M2 / M3 / M4 и новее) с аппаратным Neural Engine.
+    static var isAppleSilicon: Bool {
+        #if arch(arm64)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// Статическое удаление фона (кэшируемое по петле) требует macOS 14+ (Vision Instance Mask).
+    static var supportsIdleCutout: Bool {
+        if #available(macOS 14.0, *) { return true }
+        return false
+    }
+
+    /// Удаление фона в реальном времени во время видеозвонка разрешено только на Apple Silicon + macOS 14+.
+    static var supportsRealtimeCallCutout: Bool {
+        if #available(macOS 14.0, *) { return isAppleSilicon }
+        return false
+    }
+}
+
 enum MacPermissionStatus: Equatable {
     case granted
     case notDetermined
@@ -304,6 +327,7 @@ final class PalMacState: ObservableObject {
     private static let loggingEnabledKey = "PalMacAgain.loggingEnabled"
     private static let downloadsVerifiedKey = "PalMacAgain.downloadsVerified"
     private static let removeAvatarBgKey = "PalMacAgain.removeAvatarBackground"
+    private static let removeCallBgKey = "PalMacAgain.removeCallBackground"
 
     @Published var gadgetChatSessionID: String
     @Published var isInCall = false
@@ -388,10 +412,24 @@ final class PalMacState: ObservableObject {
     @Published var removeAvatarBackground: Bool {
         didSet {
             UserDefaults.standard.set(removeAvatarBackground, forKey: Self.removeAvatarBgKey)
-            if removeAvatarBackground, let img = avatarImage, avatarCutoutImage == nil {
+            if effectiveRemoveIdleBackground, let img = avatarImage, avatarCutoutImage == nil {
                 generateAvatarCutout(from: img)
             }
         }
+    }
+    @Published var removeCallBackground: Bool {
+        didSet {
+            UserDefaults.standard.set(removeCallBackground, forKey: Self.removeCallBgKey)
+            voiceCall.video.removeCallBackground = effectiveRemoveCallBackground
+        }
+    }
+
+    var effectiveRemoveIdleBackground: Bool {
+        MacHardwareCapabilities.supportsIdleCutout && removeAvatarBackground
+    }
+
+    var effectiveRemoveCallBackground: Bool {
+        MacHardwareCapabilities.supportsRealtimeCallCutout && removeCallBackground
     }
     @Published var pairingState: PairingCoordinator.State
     @Published var runtimeState: MuseRuntimeState = .idle
@@ -456,12 +494,16 @@ final class PalMacState: ObservableObject {
             defaults.set(true, forKey: Self.loggingEnabledKey)
         }
         if defaults.object(forKey: Self.removeAvatarBgKey) == nil {
-            defaults.set(true, forKey: Self.removeAvatarBgKey)
+            defaults.set(MacHardwareCapabilities.isAppleSilicon && MacHardwareCapabilities.supportsIdleCutout, forKey: Self.removeAvatarBgKey)
+        }
+        if defaults.object(forKey: Self.removeCallBgKey) == nil {
+            defaults.set(MacHardwareCapabilities.supportsRealtimeCallCutout, forKey: Self.removeCallBgKey)
         }
         self.showMenuBarIcon = defaults.bool(forKey: Self.showMenuBarKey)
         self.isAlwaysOnTop = defaults.bool(forKey: Self.alwaysOnTopKey)
         self.loggingEnabled = defaults.bool(forKey: Self.loggingEnabledKey)
         self.removeAvatarBackground = defaults.bool(forKey: Self.removeAvatarBgKey)
+        self.removeCallBackground = defaults.bool(forKey: Self.removeCallBgKey)
         self.edgeDockEdge = EdgeDockEdge(rawValue: defaults.string(forKey: Self.edgeDockEdgeKey) ?? "") ?? .right
         let savedFrac = defaults.object(forKey: Self.edgeDockFractionKey) as? Double ?? 0.68
         self.edgeDockOffsetFraction = min(max(savedFrac, 0.05), 0.95)
@@ -486,6 +528,7 @@ final class PalMacState: ObservableObject {
         let createdRuntime = MuseRuntime(identity: loadedIdentity, commands: commands, credentialStore: credentials)
         self.runtime = createdRuntime
         self.voiceCall = MuseVoiceCall(runtime: createdRuntime)
+        self.voiceCall.video.removeCallBackground = MacHardwareCapabilities.supportsRealtimeCallCutout && defaults.bool(forKey: Self.removeCallBgKey)
         let initialChatID: String
         if let existingChat = defaults.string(forKey: Self.gadgetChatKey), !existingChat.isEmpty {
             initialChatID = existingChat
@@ -1678,7 +1721,32 @@ private struct MacSettingsView: View {
                         }
                     }
 
-                    rightToggle(PalL10n.text("mac.settings.remove_avatar_bg"), isOn: $state.removeAvatarBackground)
+                    VStack(alignment: .leading, spacing: 2) {
+                        rightToggle(
+                            PalL10n.text("mac.settings.remove_avatar_bg"),
+                            isOn: MacHardwareCapabilities.supportsIdleCutout ? $state.removeAvatarBackground : .constant(false)
+                        )
+                        .disabled(!MacHardwareCapabilities.supportsIdleCutout)
+                        if !MacHardwareCapabilities.supportsIdleCutout {
+                            Text(PalL10n.text("mac.settings.macos14_only"))
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        rightToggle(
+                            PalL10n.text("mac.settings.remove_call_bg"),
+                            isOn: MacHardwareCapabilities.supportsRealtimeCallCutout ? $state.removeCallBackground : .constant(false)
+                        )
+                        .disabled(!MacHardwareCapabilities.supportsRealtimeCallCutout)
+                        if !MacHardwareCapabilities.supportsRealtimeCallCutout {
+                            Text(PalL10n.text("mac.settings.apple_silicon_only"))
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
                     rightToggle(PalL10n.text("mac.menu.always_on_top"), isOn: $state.isAlwaysOnTop)
                     rightToggle(PalL10n.text("mac.settings.menubar_icon"), isOn: $state.showMenuBarIcon)
                 }

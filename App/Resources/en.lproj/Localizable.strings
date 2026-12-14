@@ -639,3 +639,6 @@
 "mac.status.vm_handshaking" = "Noise handshake…";
 "mac.status.vm_registering" = "Registering…";
 "mac.settings.remove_avatar_bg" = "Transparent avatar background (idle)";
+"mac.settings.remove_call_bg" = "Transparent avatar background (in calls)";
+"mac.settings.apple_silicon_only" = "Available on Apple Silicon Macs (macOS 14+)";
+"mac.settings.macos14_only" = "Requires macOS 14 or later";

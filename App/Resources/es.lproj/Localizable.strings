@@ -637,3 +637,6 @@
 "mac.status.vm_handshaking" = "Negociación Noise…";
 "mac.status.vm_registering" = "Registrando…";
 "mac.settings.remove_avatar_bg" = "Fondo transparente del avatar (reposo)";
+"mac.settings.remove_call_bg" = "Fondo transparente del avatar (en llamadas)";
+"mac.settings.apple_silicon_only" = "Disponible en Mac con Apple Silicon (macOS 14+)";
+"mac.settings.macos14_only" = "Requiere macOS 14 o posterior";

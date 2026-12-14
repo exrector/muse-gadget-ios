@@ -637,3 +637,6 @@
 "mac.status.vm_handshaking" = "Noise ハンドシェイク…";
 "mac.status.vm_registering" = "登録中…";
 "mac.settings.remove_avatar_bg" = "アバターの背景を透過（待機時）";
+"mac.settings.remove_call_bg" = "アバターの背景を透過（通話中）";
+"mac.settings.apple_silicon_only" = "Apple シリコン搭載 Mac（macOS 14 以降）で利用可能";
+"mac.settings.macos14_only" = "macOS 14 以降が必要です";
