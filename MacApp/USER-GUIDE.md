@@ -3,6 +3,10 @@
 > [!WARNING]
 > **Pre-Alpha release:** Pal Mac Again is currently in a very early **Pre-Alpha** stage. It is still a raw build under active development—expect bugs, unfinished details, and breaking changes between TestFlight updates.
 
+<p align="center">
+  <img src="../Docs/images/macos-pal-again.png" width="760" alt="Pal Again for macOS (Pre-Alpha)">
+</p>
+
 **Pal Mac Again** is a minimalist, floating circular Muse gadget for macOS. It stays quietly above your windows with zero clutter—focused purely on your live Muse avatar, hands-free voice/video calls, **"Hey Muse"** voice activation, and instant Drag & Drop file exchange.
 
 Available in **5 languages**: English, Русский, Español, 简体中文, and 日本語 (follows your macOS system language automatically).
