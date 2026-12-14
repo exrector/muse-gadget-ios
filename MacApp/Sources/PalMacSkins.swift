@@ -183,10 +183,7 @@ struct CharmSkinHostView: View {
                     state: state,
                     actions: actions,
                     isHovered: isHovered,
-                    isDropTargeted: isDropTargeted,
-                    onCrownTap: {
-                        if state.isInCall { state.toggleMute() } else { onOpenSettings() }
-                    }
+                    isDropTargeted: isDropTargeted
                 )
             case .ceramic:
                 CeramicCharmView(
@@ -948,11 +945,10 @@ private struct StopwatchCharmView: View {
     let actions: [PalMacDialAction]
     let isHovered: Bool
     let isDropTargeted: Bool
-    let onCrownTap: () -> Void
 
     private var activeRimColor: Color {
         if isDropTargeted { return .white }
-        if state.isInCall { return Color.green.opacity(0.85) }
+        if state.isOnline { return Color(red: 0.18, green: 0.84, blue: 0.44) }
         if state.isConnectingOrSyncing { return Color.white.opacity(0.70) }
         return Color.white.opacity(0.32)
     }
@@ -964,23 +960,9 @@ private struct StopwatchCharmView: View {
         let count = max(1, actions.count)
 
         return ZStack {
-            // Top Digital Crown in brushed titanium / graphite
-            WatchCrownButton(
-                isInCall: state.isInCall,
-                isMuted: state.isMuted,
-                action: onCrownTap
-            )
-            .offset(y: -(caseDiameter * 0.5 + 7.0))
-            .help(state.isInCall ? (state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute")) : PalL10n.text("mac.action.settings"))
-
-            // Side titanium pushers concentrated along the right arc beside the top crown
+            // Side titanium pushers in the unified 12–15 o'clock arc (no extra dummy crown)
             ForEach(Array(actions.enumerated()), id: \.element.id) { index, item in
-                let deg = PalMacLayout.quadrantButtonAngle(
-                    index: index,
-                    count: count,
-                    startDegrees: -66.0,
-                    endDegrees: count > 4 ? 54.0 : 8.0
-                )
+                let deg = PalMacLayout.quadrantButtonAngle(index: index, count: count)
                 let rad = deg * .pi / 180.0
                 WatchSideButton(
                     icon: item.icon,
@@ -1112,64 +1094,6 @@ private struct StopwatchCharmView: View {
             }
             .frame(width: caseDiameter, height: caseDiameter)
         }
-        .offset(y: 8)
-    }
-}
-
-private struct WatchCrownButton: View {
-    let isInCall: Bool
-    let isMuted: Bool
-    let action: () -> Void
-
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(white: 0.62), Color(white: 0.28), Color(white: 0.48)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .frame(width: 28, height: 14)
-                    .overlay(
-                        HStack(spacing: 2.6) {
-                            ForEach(0..<7, id: \.self) { _ in
-                                Capsule()
-                                    .fill(Color.black.opacity(0.36))
-                                    .frame(width: 1.0, height: 8.5)
-                                    .overlay(
-                                        Capsule()
-                                            .fill(Color.white.opacity(0.26))
-                                            .frame(width: 0.5, height: 8.5)
-                                            .offset(x: 0.6)
-                                    )
-                            }
-                        }
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .stroke(Color.white.opacity(hovering ? 0.62 : 0.36), lineWidth: 0.8)
-                    )
-                    .shadow(color: .black.opacity(0.24), radius: 3, y: 1.5)
-
-                if isInCall {
-                    Image(systemName: isMuted ? "mic.slash.fill" : "mic.fill")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundColor(isMuted ? .orange : .white)
-                        .padding(3)
-                        .background(Circle().fill(Color(white: 0.14).opacity(0.88)))
-                        .offset(y: -1)
-                }
-            }
-            .scaleEffect(hovering ? 1.06 : 1.0)
-            .animation(.easeOut(duration: 0.15), value: hovering)
-        }
-        .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
-        .onHover { hovering = $0 }
     }
 }
 
