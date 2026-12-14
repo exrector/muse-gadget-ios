@@ -164,6 +164,7 @@ final class CredentialStore {
     }
 }
 
+#if os(iOS)
 enum MuseVoiceOutboxStoreError: Error {
     case unavailable
     case invalidArchive
@@ -305,6 +306,7 @@ final class MuseVoiceOutboxStore {
         )
     }
 }
+#endif
 
 
 /// iOS keeps Keychain items after the app is deleted, while UserDefaults and files go with it.
