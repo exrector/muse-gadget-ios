@@ -889,6 +889,25 @@ private struct StopwatchCharmView: View {
                     )
                     .frame(width: caseDiameter, height: caseDiameter)
                     .overlay(
+                        // Engraved metallic ticks (60 precision notches) around the titanium bezel
+                        ForEach(0..<60, id: \.self) { tick in
+                            let major = tick % 5 == 0
+                            let tickHeight: CGFloat = major ? 7.0 : 4.0
+                            let tickWidth: CGFloat = major ? 1.4 : 0.85
+                            ZStack {
+                                Capsule()
+                                    .fill(Color.black.opacity(major ? 0.52 : 0.34))
+                                    .frame(width: tickWidth, height: tickHeight)
+                                Capsule()
+                                    .fill(Color.white.opacity(major ? 0.42 : 0.22))
+                                    .frame(width: tickWidth * 0.6, height: tickHeight)
+                                    .offset(x: 0.65)
+                            }
+                            .offset(y: -(caseDiameter * 0.5 - bezelWall * 0.5))
+                            .rotationEffect(.degrees(Double(tick) * 6.0))
+                        }
+                    )
+                    .overlay(
                         Circle()
                             .strokeBorder(
                                 LinearGradient(
