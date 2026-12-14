@@ -351,6 +351,11 @@ final class MuseVoiceCall: ObservableObject {
     @Published private(set) var isMuseReady = false
     /// Set for a few seconds when Muse's server dropped a sentence (hatch.voice.input_suppressed).
     @Published private(set) var missedSentence = false
+    #if os(macOS)
+    /// Normalized 0...1 real-time microphone and speaker RMS levels for macOS skin visualizers.
+    @Published private(set) var inputAudioLevel: Double = 0
+    @Published private(set) var outputAudioLevel: Double = 0
+    #endif
     private var missedReset: DispatchWorkItem?
     private static let readyFallback: TimeInterval = 20
     /// Content-free timing of each step, for finding where a call loses time: an event name
@@ -540,6 +545,12 @@ final class MuseVoiceCall: ObservableObject {
     private var gateFenceQuietSince: TimeInterval?
     private var gatePhaseSpeaking = false
     private var gateFirstFrameQueued = false
+    #if os(macOS)
+    private var gateLastMicRMS: Double = 0
+    private var gateLastMicUptime: TimeInterval = 0
+    private var gateLastOutRMS: Double = 0
+    private var gateLastOutUptime: TimeInterval = 0
+    #endif
     private var bargeInFrames = 0
     private var remoteHangUpFallback: DispatchWorkItem?
     private var gatePlayingUntil: TimeInterval = 0
@@ -1099,6 +1110,16 @@ final class MuseVoiceCall: ObservableObject {
         isAudioInterrupted = false
         isMuseReady = false
         missedSentence = false
+        #if os(macOS)
+        withGate {
+            gateLastMicRMS = 0
+            gateLastMicUptime = 0
+            gateLastOutRMS = 0
+            gateLastOutUptime = 0
+        }
+        inputAudioLevel = 0
+        outputAudioLevel = 0
+        #endif
         trace("ended[\(reason)]")
         MuseCallProfiler.shared.stop(reason: "\(cause.rawValue): \(reason)")
         phase = .ended(reason)
@@ -1145,6 +1166,19 @@ final class MuseVoiceCall: ObservableObject {
             if clock - spoke < 0.5 { lastActivity = now }
         }
         if talking != isVoiceAudible { isVoiceAudible = talking }
+        #if os(macOS)
+        let levelPair: (mic: Double, out: Double) = withGate {
+            let micFresh = (clock - gateLastMicUptime) < 0.25 ? gateLastMicRMS : 0
+            let outFresh = (clock - gateLastOutUptime) < 0.28 ? gateLastOutRMS : 0
+            return (micFresh, outFresh)
+        }
+        let normMic = isMuted ? 0 : min(1.0, max(0.0, (levelPair.mic - 120.0) / 2600.0))
+        let normOut = isSpeakerMuted ? 0 : min(1.0, max(0.0, (levelPair.out - 120.0) / 2800.0))
+        let smoothedMic = inputAudioLevel * 0.45 + normMic * 0.55
+        let smoothedOut = outputAudioLevel * 0.45 + normOut * 0.55
+        inputAudioLevel = smoothedMic < 0.01 ? 0 : smoothedMic
+        outputAudioLevel = smoothedOut < 0.01 ? 0 : smoothedOut
+        #endif
         if !talking, !replyAudioOpen { replyHeard = false }
         if now.timeIntervalSince(lastCounters) >= 5 {
             lastCounters = now
@@ -1756,6 +1790,10 @@ final class MuseVoiceCall: ObservableObject {
                 let frame = micBuffer.prefix(MuseVoiceEvents.frameBytes)
                 micBuffer.removeFirst(MuseVoiceEvents.frameBytes)
                 let level = Self.rms(frame)
+                #if os(macOS)
+                gateLastMicRMS = level
+                gateLastMicUptime = now
+                #endif
                 rmsSum += level
                 rmsCount += 1
                 // The first half second sets the floor; after that it drops at once and rises
@@ -1861,6 +1899,10 @@ final class MuseVoiceCall: ObservableObject {
                 let packet = Data(mediaMicBuffer48k.prefix(Self.mediaPacketBytes48k))
                 mediaMicBuffer48k.removeFirst(Self.mediaPacketBytes48k)
                 let level = Self.rms(packet)
+                #if os(macOS)
+                gateLastMicRMS = level
+                gateLastMicUptime = now
+                #endif
                 rmsSum += level
                 rmsCount += 1
                 profMicRMSSum += level
@@ -1982,6 +2024,10 @@ final class MuseVoiceCall: ObservableObject {
                 gateFenceQuietSince = nil
             }
             if audible { audibleIn += 1 } else { quietIn += 1 }
+            #if os(macOS)
+            gateLastOutRMS = rms
+            gateLastOutUptime = nowUptime
+            #endif
             return true
         }
         guard allowed else { return }
@@ -2036,6 +2082,10 @@ final class MuseVoiceCall: ObservableObject {
         guard !withGate({ gateFenced }) else { return }
         withGate {
             if audible { audibleIn += 1 } else { quietIn += 1 }
+            #if os(macOS)
+            gateLastOutRMS = rms
+            gateLastOutUptime = nowUptime
+            #endif
         }
         let snap = ringBuffer.enqueuePCM16(pcm, sampleRate: MuseVoiceEvents.sampleRate, audible: audible, keepSilence: replyAudioOpen)
         if audible {

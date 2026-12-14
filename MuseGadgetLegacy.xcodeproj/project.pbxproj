@@ -94,6 +94,15 @@
 		A10000000000000000000M27 /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000001 /* Localizable.strings */; };
 		A10000000000000000000M28 /* MacWakeWordService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M0A /* MacWakeWordService.swift */; };
 		A10000000000000000000M29 /* MacNativeCapabilities.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M0B /* MacNativeCapabilities.swift */; };
+		A10000000000000000000M30 /* SkinCoreAndAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M0C /* SkinCoreAndAudio.swift */; };
+		A10000000000000000000M31 /* WastelandCRT.metal in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M0D /* WastelandCRT.metal */; };
+		A10000000000000000000M32 /* AncientDialSkin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M0E /* AncientDialSkin.swift */; };
+		A10000000000000000000M33 /* PersonalityCoreSkin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M0F /* PersonalityCoreSkin.swift */; };
+		A10000000000000000000M34 /* ArcReactorSkin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M10 /* ArcReactorSkin.swift */; };
+		A10000000000000000000M35 /* CompanionBallSkin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M11 /* CompanionBallSkin.swift */; };
+		A10000000000000000000M36 /* WastelandTerminalSkin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M12 /* WastelandTerminalSkin.swift */; };
+		A10000000000000000000M37 /* FederationCommunicatorSkin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M13 /* FederationCommunicatorSkin.swift */; };
+		A10000000000000000000M38 /* MedicalTricorderSkin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M14 /* MedicalTricorderSkin.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -200,6 +209,15 @@
 		B10000000000000000000M09 /* PalMacExtraSkins.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/PalMacExtraSkins.swift; sourceTree = "<group>"; };
 		B10000000000000000000M0A /* MacWakeWordService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/MacWakeWordService.swift; sourceTree = "<group>"; };
 		B10000000000000000000M0B /* MacNativeCapabilities.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/MacNativeCapabilities.swift; sourceTree = "<group>"; };
+		B10000000000000000000M0C /* SkinCoreAndAudio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/SkinCoreAndAudio.swift; sourceTree = "<group>"; };
+		B10000000000000000000M0D /* WastelandCRT.metal */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.metal; path = Sources/WastelandCRT.metal; sourceTree = "<group>"; };
+		B10000000000000000000M0E /* AncientDialSkin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AncientDialSkin.swift; sourceTree = "<group>"; };
+		B10000000000000000000M0F /* PersonalityCoreSkin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/PersonalityCoreSkin.swift; sourceTree = "<group>"; };
+		B10000000000000000000M10 /* ArcReactorSkin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/ArcReactorSkin.swift; sourceTree = "<group>"; };
+		B10000000000000000000M11 /* CompanionBallSkin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CompanionBallSkin.swift; sourceTree = "<group>"; };
+		B10000000000000000000M12 /* WastelandTerminalSkin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/WastelandTerminalSkin.swift; sourceTree = "<group>"; };
+		B10000000000000000000M13 /* FederationCommunicatorSkin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/FederationCommunicatorSkin.swift; sourceTree = "<group>"; };
+		B10000000000000000000M14 /* MedicalTricorderSkin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/MedicalTricorderSkin.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -239,7 +257,7 @@
 		G10000000000000000000005 /* Tests */ = {isa = PBXGroup; children = (B10000000000000000000010, B10000000000000000000F93, B10000000000000000000F94); path = Tests; sourceTree = "<group>"; };
 		G10000000000000000000006 /* Products */ = {isa = PBXGroup; children = (B10000000000000000000012, B10000000000000000000013, B10000000000000000000F14, B10000000000000000000M04); name = Products; sourceTree = "<group>"; };
 		G10000000000000000000007 /* Widget */ = {isa = PBXGroup; children = (B10000000000000000000F12, B10000000000000000000F13, B10000000000000000000F15, B10000000000000000000F18); path = Widget; sourceTree = "<group>"; };
-		G10000000000000000000008 /* MacApp */ = {isa = PBXGroup; children = (B10000000000000000000M01, B10000000000000000000M05, B10000000000000000000M09, B10000000000000000000M07, B10000000000000000000M08, B10000000000000000000M0A, B10000000000000000000M0B, B10000000000000000000M06, B10000000000000000000M02, B10000000000000000000M03); path = MacApp; sourceTree = "<group>"; };
+		G10000000000000000000008 /* MacApp */ = {isa = PBXGroup; children = (B10000000000000000000M01, B10000000000000000000M05, B10000000000000000000M09, B10000000000000000000M0C, B10000000000000000000M0D, B10000000000000000000M0E, B10000000000000000000M0F, B10000000000000000000M10, B10000000000000000000M11, B10000000000000000000M12, B10000000000000000000M13, B10000000000000000000M14, B10000000000000000000M07, B10000000000000000000M08, B10000000000000000000M0A, B10000000000000000000M0B, B10000000000000000000M06, B10000000000000000000M02, B10000000000000000000M03); path = MacApp; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -365,7 +383,7 @@
 		); runOnlyForDeploymentPostprocessing = 0; };
 		I10000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000010, A10000000000000000000F93, A10000000000000000000F94); runOnlyForDeploymentPostprocessing = 0; };
 		I10000000000000000000003 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000F12, A10000000000000000000F13); runOnlyForDeploymentPostprocessing = 0; };
-		I10000000000000000000004 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000M01, A10000000000000000000M11, A10000000000000000000M25, A10000000000000000000M26, A10000000000000000000M28, A10000000000000000000M29, A10000000000000000000M02, A10000000000000000000M03, A10000000000000000000M04, A10000000000000000000M05, A10000000000000000000M06, A10000000000000000000M07, A10000000000000000000M08, A10000000000000000000M09, A10000000000000000000M10, A10000000000000000000M12, A10000000000000000000M14, A10000000000000000000M15, A10000000000000000000M16, A10000000000000000000M17, A10000000000000000000M18, A10000000000000000000M19, A10000000000000000000M20, A10000000000000000000M21, A10000000000000000000M22, A10000000000000000000M23, A10000000000000000000M24); runOnlyForDeploymentPostprocessing = 0; };
+		I10000000000000000000004 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000M01, A10000000000000000000M11, A10000000000000000000M25, A10000000000000000000M30, A10000000000000000000M31, A10000000000000000000M32, A10000000000000000000M33, A10000000000000000000M34, A10000000000000000000M35, A10000000000000000000M36, A10000000000000000000M37, A10000000000000000000M38, A10000000000000000000M26, A10000000000000000000M28, A10000000000000000000M29, A10000000000000000000M02, A10000000000000000000M03, A10000000000000000000M04, A10000000000000000000M05, A10000000000000000000M06, A10000000000000000000M07, A10000000000000000000M08, A10000000000000000000M09, A10000000000000000000M10, A10000000000000000000M12, A10000000000000000000M14, A10000000000000000000M15, A10000000000000000000M16, A10000000000000000000M17, A10000000000000000000M18, A10000000000000000000M19, A10000000000000000000M20, A10000000000000000000M21, A10000000000000000000M22, A10000000000000000000M23, A10000000000000000000M24); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXVariantGroup section */

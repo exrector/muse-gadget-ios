@@ -17,6 +17,10 @@ enum EdgeDockEdge: String, CaseIterable {
 
 enum EdgeDockIconStyle: String, CaseIterable, Identifiable {
     case paw
+    case scribble
+    case edgeTab
+    case sideButton
+    case peekPerson
     case logo
     case spark
     case custom
@@ -26,10 +30,49 @@ enum EdgeDockIconStyle: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .paw: return PalL10n.text("mac.edge.paw")
+        case .scribble: return PalL10n.text("mac.edge.scribble")
+        case .edgeTab: return PalL10n.text("mac.edge.tab")
+        case .sideButton: return PalL10n.text("mac.edge.side_button")
+        case .peekPerson: return PalL10n.text("mac.edge.person")
         case .logo: return PalL10n.text("mac.edge.logo")
         case .spark: return PalL10n.text("mac.edge.spark")
         case .custom: return PalL10n.text("mac.edge.custom")
         }
+    }
+
+    var sfSymbolName: String {
+        switch self {
+        case .paw: return "pawprint.fill"
+        case .scribble: return "scribble.variable"
+        case .edgeTab: return Self.availableSymbol("arrowtriangle.backward.leadingside.rectangle", fallback: "arrowtriangle.left.fill")
+        case .sideButton: return Self.availableSymbol("button.vertical.left.press", fallback: "capsule.portrait.fill")
+        case .peekPerson: return Self.availableSymbol("person.fill.turn.left", fallback: "person.fill")
+        case .logo: return "dog.fill"
+        case .spark: return "sparkles"
+        case .custom: return "photo"
+        }
+    }
+
+    /// Ориентирует символ внутрь экрана в зависимости от края, к которому примагничен маркер.
+    func rotationDegrees(for edge: EdgeDockEdge) -> Double {
+        switch self {
+        case .paw:
+            return edge.iconRotationDegrees
+        case .edgeTab, .sideButton, .peekPerson:
+            // Эти символы по умолчанию направлены влево (идеально для правого края)
+            switch edge {
+            case .right: return 0
+            case .left: return 180
+            case .top: return -90
+            case .bottom: return 90
+            }
+        case .scribble, .logo, .spark, .custom:
+            return 0
+        }
+    }
+
+    private static func availableSymbol(_ preferred: String, fallback: String) -> String {
+        NSImage(systemSymbolName: preferred, accessibilityDescription: nil) != nil ? preferred : fallback
     }
 }
 
@@ -178,7 +221,7 @@ struct EdgeDockHandleView: View {
     var body: some View {
         ZStack {
             iconContent
-                .rotationEffect(.degrees(state.edgeDockEdge.iconRotationDegrees))
+                .rotationEffect(.degrees(state.edgeDockIconStyle.rotationDegrees(for: state.edgeDockEdge)))
                 .scaleEffect(isHovered ? 1.12 : (state.isInCall && pulse ? 1.07 : 1.0))
                 .shadow(color: Color.black.opacity(0.38), radius: 5, x: 0, y: 2)
         }
@@ -200,30 +243,28 @@ struct EdgeDockHandleView: View {
     @ViewBuilder
     private var iconContent: some View {
         switch state.edgeDockIconStyle {
-        case .paw:
-            Image(systemName: "pawprint.fill")
-                .font(.system(size: 32, weight: .bold))
-                .foregroundStyle(state.isInCall ? Color.orange : Color.black.opacity(0.92))
-                .overlay(
-                    Image(systemName: "pawprint.fill")
-                        .font(.system(size: 32, weight: .bold))
-                        .foregroundStyle(Color.white.opacity(0.16))
-                        .blur(radius: 0.4)
-                        .mask(
-                            LinearGradient(colors: [.white, .clear], startPoint: .top, endPoint: .bottom)
-                        )
+        case .paw, .scribble, .edgeTab, .sideButton, .peekPerson:
+            let sym = state.edgeDockIconStyle.sfSymbolName
+            Image(systemName: sym)
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundStyle(state.isInCall ? Color.orange : Color.primary.opacity(0.92))
+                .padding(8)
+                .background(
+                    Circle()
+                        .fill(.ultraThinMaterial)
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8))
                 )
         case .logo:
             Image("PalLogo")
                 .resizable()
                 .scaledToFill()
-                .frame(width: 34, height: 34)
+                .frame(width: 36, height: 36)
                 .clipShape(Circle())
         case .spark:
             Image(systemName: "sparkles")
-                .font(.system(size: 28, weight: .medium))
+                .font(.system(size: 26, weight: .medium))
                 .foregroundStyle(state.isInCall ? Color.orange : Color.white)
-                .padding(7)
+                .padding(8)
                 .background(Circle().fill(Color.black.opacity(0.75)))
         case .custom:
             if let path = state.customEdgeIconPath, let img = NSImage(contentsOfFile: path) {
@@ -233,8 +274,8 @@ struct EdgeDockHandleView: View {
                     .frame(width: 38, height: 38)
             } else {
                 Image(systemName: "pawprint.fill")
-                    .font(.system(size: 32, weight: .bold))
-                    .foregroundStyle(Color.black.opacity(0.92))
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(Color.primary.opacity(0.92))
             }
         }
     }

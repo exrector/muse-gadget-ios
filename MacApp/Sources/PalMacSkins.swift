@@ -110,8 +110,28 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
     case petal = "petal"
     case aperture = "aperture"
     case floating = "floating"
+    case ancientDial = "ancient_dial"
+    case personalityCore = "personality_core"
+    case arcReactor = "arc_reactor"
+    case companionBall = "companion_ball"
+    case wastelandTerminal = "wasteland_terminal"
+    case federationCommunicator = "federation_communicator"
+    case medicalTricorder = "medical_tricorder"
 
     var id: String { rawValue }
+
+    var baseCanvasSize: NSSize {
+        switch self {
+        case .ancientDial: return NSSize(width: 344, height: 344)
+        case .personalityCore: return NSSize(width: 326, height: 312)
+        case .arcReactor: return NSSize(width: 314, height: 314)
+        case .companionBall: return NSSize(width: 296, height: 332)
+        case .wastelandTerminal: return NSSize(width: 404, height: 296)
+        case .federationCommunicator: return NSSize(width: 256, height: 448)
+        case .medicalTricorder: return NSSize(width: 266, height: 448)
+        default: return PalMacLayout.panelSize
+        }
+    }
 
     var title: String {
         switch self {
@@ -126,6 +146,13 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .petal: return "Petal"
         case .aperture: return "Aperture"
         case .floating: return "Floating"
+        case .ancientDial: return "Ancient Dial"
+        case .personalityCore: return "Personality Core"
+        case .arcReactor: return "Arc Reactor"
+        case .companionBall: return "Companion Ball"
+        case .wastelandTerminal: return "Wasteland Terminal"
+        case .federationCommunicator: return "Federation Communicator"
+        case .medicalTricorder: return "Medical Tricorder"
         }
     }
 
@@ -142,6 +169,13 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .petal: return "camera.macro"
         case .aperture: return "camera.aperture"
         case .floating: return "visionpro"
+        case .ancientDial: return "sun.max.circle.fill"
+        case .personalityCore: return "eye.circle.fill"
+        case .arcReactor: return "bolt.ring.closed"
+        case .companionBall: return "circle.bottomhalf.filled"
+        case .wastelandTerminal: return "tv.inset.filled"
+        case .federationCommunicator: return "flipphone"
+        case .medicalTricorder: return "cross.case.fill"
         }
     }
 }
@@ -244,9 +278,66 @@ struct CharmSkinHostView: View {
                     isHovered: isHovered,
                     isDropTargeted: isDropTargeted
                 )
+            case .ancientDial:
+                AncientDialCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
+            case .personalityCore:
+                PersonalityCoreCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
+            case .arcReactor:
+                ArcReactorCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
+            case .companionBall:
+                CompanionBallCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
+            case .wastelandTerminal:
+                WastelandTerminalCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
+            case .federationCommunicator:
+                FederationCommunicatorCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
+            case .medicalTricorder:
+                MedicalTricorderCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
             }
         }
-        .frame(width: 296, height: 306)
+        .frame(
+            width: state.selectedSkin.baseCanvasSize.width,
+            height: state.selectedSkin.baseCanvasSize.height
+        )
+        .scaleEffect(state.skinScale)
+        .frame(
+            width: state.selectedSkin.baseCanvasSize.width * state.skinScale,
+            height: state.selectedSkin.baseCanvasSize.height * state.skinScale
+        )
         .environment(\.palMacAvatarTap, onHide)
         .scaleEffect(
             x: 1 - 0.86 * state.genieProgress,
@@ -301,6 +392,62 @@ struct CharmSkinHostView: View {
                         }
                     }
                 }
+            }
+            Menu(PalL10n.text("mac.menu.scale")) {
+                ForEach([0.75, 0.85, 1.0, 1.15, 1.25], id: \.self) { scaleVal in
+                    Button {
+                        state.skinScale = scaleVal
+                    } label: {
+                        let pct = "\(Int(round(scaleVal * 100)))%"
+                        if abs(state.skinScale - scaleVal) < 0.02 {
+                            Label(pct, systemImage: "checkmark")
+                        } else {
+                            Text(pct)
+                        }
+                    }
+                }
+            }
+            if state.selectedSkin == .companionBall {
+                Menu(PalL10n.text("mac.ball.variant")) {
+                    ForEach(CompanionBallVariant.allCases) { v in
+                        Button {
+                            state.companionBallVariant = v
+                        } label: {
+                            if state.companionBallVariant == v {
+                                Label(v.title, systemImage: "checkmark")
+                            } else {
+                                Text(v.title)
+                            }
+                        }
+                    }
+                }
+                Toggle(PalL10n.text("mac.ball.auto_close"), isOn: $state.companionBallAutoClose)
+            } else if state.selectedSkin == .wastelandTerminal {
+                Menu(PalL10n.text("mac.crt.palette")) {
+                    ForEach(WastelandCRTPalette.allCases) { pal in
+                        Button {
+                            state.wastelandPalette = pal
+                        } label: {
+                            if state.wastelandPalette == pal {
+                                Label(pal.title, systemImage: "checkmark")
+                            } else {
+                                Text(pal.title)
+                            }
+                        }
+                    }
+                }
+                Toggle(PalL10n.text("mac.crt.color_video"), isOn: $state.wastelandColorVideo)
+            } else if state.selectedSkin == .federationCommunicator {
+                Toggle(PalL10n.text("mac.comm.sounds"), isOn: $state.communicatorSoundsEnabled)
+                Toggle(PalL10n.text("mac.comm.auto_open"), isOn: $state.communicatorAutoOpenOnCall)
+            } else if state.selectedSkin == .medicalTricorder {
+                Button(state.tricorderScannerDetached ? PalL10n.text("mac.tricorder.dock") : PalL10n.text("mac.tricorder.detach")) {
+                    state.tricorderScannerDetached.toggle()
+                }
+                if state.tricorderScannerDetached {
+                    Toggle(PalL10n.text("mac.tricorder.hide_main"), isOn: $state.tricorderMainBodyHidden)
+                }
+                Toggle(PalL10n.text("mac.comm.sounds"), isOn: $state.tricorderSoundsEnabled)
             }
             Divider()
             Toggle(PalL10n.text("mac.menu.always_on_top"), isOn: $state.isAlwaysOnTop)

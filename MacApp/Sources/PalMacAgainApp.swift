@@ -440,6 +440,32 @@ enum MacHardwareCapabilities {
     }
 }
 
+enum PalMacLanguage: String, CaseIterable, Identifiable {
+    case system = "system"
+    case en = "en"
+    case ru = "ru"
+    case es = "es"
+    case zhHans = "zh-Hans"
+    case ja = "ja"
+
+    var id: String { rawValue }
+
+    var languageCode: String? {
+        self == .system ? nil : rawValue
+    }
+
+    var title: String {
+        switch self {
+        case .system: return PalL10n.text("mac.lang.system")
+        case .en: return "English"
+        case .ru: return "Русский"
+        case .es: return "Español"
+        case .zhHans: return "简体中文"
+        case .ja: return "日本語"
+        }
+    }
+}
+
 enum MacPermissionStatus: Equatable {
     case granted
     case notDetermined
@@ -462,6 +488,15 @@ final class PalMacState: ObservableObject {
     private static let removeAvatarBgKey = "PalMacAgain.removeAvatarBackground"
     private static let removeCallBgKey = "PalMacAgain.removeCallBackground"
     private static let wakeWordEnabledKey = "PalMacAgain.wakeWordEnabled"
+    private static let appLanguageKey = "PalMacAgain.appLanguage"
+    private static let skinScaleKey = "PalMacAgain.skinScale"
+    private static let companionBallVariantKey = "PalMacAgain.companionBallVariant"
+    private static let companionBallAutoCloseKey = "PalMacAgain.companionBallAutoClose"
+    private static let wastelandPaletteKey = "PalMacAgain.wastelandPalette"
+    private static let wastelandColorVideoKey = "PalMacAgain.wastelandColorVideo"
+    private static let communicatorSoundsKey = "PalMacAgain.communicatorSoundsEnabled"
+    private static let communicatorAutoOpenKey = "PalMacAgain.communicatorAutoOpenOnCall"
+    private static let tricorderSoundsKey = "PalMacAgain.tricorderSoundsEnabled"
 
     @Published var gadgetChatSessionID: String
     @Published var isInCall = false
@@ -528,9 +563,89 @@ final class PalMacState: ObservableObject {
     @Published var isWakeWordListening = false
     @Published var isSpeakerMuted = false
     @Published var isVideoHidden = false
+    @Published var micLevel: Double = 0
+    @Published var speakerLevel: Double = 0
+    @Published var recentChatMessages: [GadgetChatEntry] = []
+    @Published var allowsKeyboardInput = false {
+        didSet {
+            onAllowsKeyInputChanged?(allowsKeyboardInput)
+        }
+    }
+    @Published var appLanguage: PalMacLanguage {
+        didSet {
+            UserDefaults.standard.set(appLanguage.rawValue, forKey: Self.appLanguageKey)
+            PalL10n.setLanguageCode(appLanguage.languageCode)
+            refreshBadge()
+            onLanguageChanged?()
+        }
+    }
     @Published var selectedSkin: PalMacSkin {
         didSet {
             UserDefaults.standard.set(selectedSkin.rawValue, forKey: Self.selectedSkinKey)
+            if selectedSkin != .medicalTricorder {
+                tricorderScannerDetached = false
+                tricorderMainBodyHidden = false
+            }
+            onSkinLayoutChanged?()
+        }
+    }
+    @Published var skinScale: Double {
+        didSet {
+            let clamped = min(max(skinScale, 0.70), 1.35)
+            if clamped != skinScale {
+                skinScale = clamped
+                return
+            }
+            UserDefaults.standard.set(skinScale, forKey: Self.skinScaleKey)
+            onSkinLayoutChanged?()
+        }
+    }
+    @Published var companionBallVariant: CompanionBallVariant {
+        didSet {
+            UserDefaults.standard.set(companionBallVariant.rawValue, forKey: Self.companionBallVariantKey)
+        }
+    }
+    @Published var companionBallAutoClose: Bool {
+        didSet {
+            UserDefaults.standard.set(companionBallAutoClose, forKey: Self.companionBallAutoCloseKey)
+        }
+    }
+    @Published var wastelandPalette: WastelandCRTPalette {
+        didSet {
+            UserDefaults.standard.set(wastelandPalette.rawValue, forKey: Self.wastelandPaletteKey)
+        }
+    }
+    @Published var wastelandColorVideo: Bool {
+        didSet {
+            UserDefaults.standard.set(wastelandColorVideo, forKey: Self.wastelandColorVideoKey)
+        }
+    }
+    @Published var communicatorSoundsEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(communicatorSoundsEnabled, forKey: Self.communicatorSoundsKey)
+        }
+    }
+    @Published var communicatorAutoOpenOnCall: Bool {
+        didSet {
+            UserDefaults.standard.set(communicatorAutoOpenOnCall, forKey: Self.communicatorAutoOpenKey)
+        }
+    }
+    @Published var tricorderScannerDetached: Bool = false {
+        didSet {
+            onScannerDetachedChanged?(tricorderScannerDetached)
+            if !tricorderScannerDetached {
+                tricorderMainBodyHidden = false
+            }
+        }
+    }
+    @Published var tricorderMainBodyHidden: Bool = false {
+        didSet {
+            onMainBodyHiddenChanged?(tricorderMainBodyHidden)
+        }
+    }
+    @Published var tricorderSoundsEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(tricorderSoundsEnabled, forKey: Self.tricorderSoundsKey)
         }
     }
     @Published var isAlwaysOnTop: Bool {
@@ -639,6 +754,11 @@ final class PalMacState: ObservableObject {
     var onAlwaysOnTopChanged: ((Bool) -> Void)?
     var onShowMenuBarChanged: ((Bool) -> Void)?
     var onWakeWordExpand: (() -> Void)?
+    var onLanguageChanged: (() -> Void)?
+    var onSkinLayoutChanged: (() -> Void)?
+    var onAllowsKeyInputChanged: ((Bool) -> Void)?
+    var onScannerDetachedChanged: ((Bool) -> Void)?
+    var onMainBodyHiddenChanged: ((Bool) -> Void)?
 
     init() {
         let defaults = UserDefaults.standard
@@ -672,6 +792,19 @@ final class PalMacState: ObservableObject {
         self.museGreetsFirst = MuseVoiceCall.greets
         self.callIdleTimeout = MuseVoiceCall.idleTimeoutOption
         self.wakeWordEnabled = defaults.bool(forKey: Self.wakeWordEnabledKey)
+        let savedScale = defaults.object(forKey: Self.skinScaleKey) as? Double ?? 1.0
+        self.skinScale = min(max(savedScale, 0.70), 1.35)
+        self.companionBallVariant = CompanionBallVariant(rawValue: defaults.string(forKey: Self.companionBallVariantKey) ?? "") ?? .classic
+        self.companionBallAutoClose = defaults.object(forKey: Self.companionBallAutoCloseKey) as? Bool ?? true
+        self.wastelandPalette = WastelandCRTPalette(rawValue: defaults.string(forKey: Self.wastelandPaletteKey) ?? "") ?? .green
+        self.wastelandColorVideo = defaults.bool(forKey: Self.wastelandColorVideoKey)
+        self.communicatorSoundsEnabled = defaults.object(forKey: Self.communicatorSoundsKey) as? Bool ?? true
+        self.communicatorAutoOpenOnCall = defaults.object(forKey: Self.communicatorAutoOpenKey) as? Bool ?? true
+        self.tricorderSoundsEnabled = defaults.object(forKey: Self.tricorderSoundsKey) as? Bool ?? true
+        let savedLangRaw = defaults.string(forKey: Self.appLanguageKey) ?? ""
+        let initialLang = PalMacLanguage(rawValue: savedLangRaw) ?? .system
+        PalL10n.setLanguageCode(initialLang.languageCode)
+        self.appLanguage = initialLang
         let savedSkinRaw = defaults.string(forKey: Self.selectedSkinKey) ?? ""
         self.selectedSkin = PalMacSkin(rawValue: savedSkinRaw) ?? .circuitGlass
 
@@ -887,6 +1020,18 @@ final class PalMacState: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] hidden in
                 self?.isVideoHidden = hidden
+            }
+            .store(in: &cancellables)
+        voiceCall.$inputAudioLevel
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] level in
+                self?.micLevel = level
+            }
+            .store(in: &cancellables)
+        voiceCall.$outputAudioLevel
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] level in
+                self?.speakerLevel = level
             }
             .store(in: &cancellables)
 
@@ -1575,10 +1720,52 @@ final class PalMacState: ObservableObject {
 
     private var downloadedVMPaths = Set<String>()
 
+    func sendQuickChat(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, isOnline else { return }
+        let entry = GadgetChatEntry(
+            id: UUID().uuidString,
+            role: "user",
+            text: trimmed,
+            timestamp: Date()
+        )
+        recentChatMessages.append(entry)
+        if recentChatMessages.count > 40 {
+            recentChatMessages.removeFirst(recentChatMessages.count - 40)
+        }
+        runtime.sendChat(trimmed, sessionID: gadgetChatSessionID) { [weak self] result in
+            if case .failure(let err) = result {
+                self?.appendLog("[Chat] Ошибка отправки сообщения: \(err.localizedDescription)")
+            }
+        }
+    }
+
     private func handleIncomingChatRecord(_ record: [String: Any]) {
         let role = (record["role"] as? String) ?? (record["sender"] as? String) ?? ""
         let keys = record.keys.sorted().joined(separator: ",")
         appendLog("[ChatIn] role=\(role) keys=[\(keys)]")
+        let textCandidate = (record["text"] as? String)
+            ?? (record["content"] as? String)
+            ?? (record["message"] as? String)
+            ?? ""
+        let trimmedText = textCandidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedText.isEmpty && role != "user" {
+            let entry = GadgetChatEntry(
+                id: (record["id"] as? String) ?? UUID().uuidString,
+                role: role.isEmpty ? "assistant" : role,
+                text: trimmedText,
+                timestamp: Date()
+            )
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if !self.recentChatMessages.contains(where: { $0.id == entry.id }) {
+                    self.recentChatMessages.append(entry)
+                    if self.recentChatMessages.count > 40 {
+                        self.recentChatMessages.removeFirst(self.recentChatMessages.count - 40)
+                    }
+                }
+            }
+        }
         // Не скачиваем обратно собственные сообщения пользователя
         if role == "user" { return }
 
@@ -1703,7 +1890,8 @@ final class FloatingCharmPanel: NSPanel {
         hidesOnDeactivate = false
     }
 
-    override var canBecomeKey: Bool { false }
+    var allowsKeyInput = false
+    override var canBecomeKey: Bool { allowsKeyInput }
 
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
@@ -1740,11 +1928,72 @@ final class FloatingCharmPanel: NSPanel {
     }
 }
 
+final class MedicalScannerPanel: NSPanel {
+    var onDragEnded: ((NSRect) -> Void)?
+    private var dragStartMouse: NSPoint?
+    private var dragStartOrigin: NSPoint?
+    private var didDrag = false
+
+    init(contentRect: NSRect) {
+        super.init(
+            contentRect: contentRect,
+            styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        isFloatingPanel = true
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        isMovableByWindowBackground = false
+        hidesOnDeactivate = false
+    }
+
+    override var canBecomeKey: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            dragStartMouse = NSEvent.mouseLocation
+            dragStartOrigin = frame.origin
+            didDrag = false
+            super.sendEvent(event)
+        case .leftMouseDragged:
+            if let startMouse = dragStartMouse, let startOrigin = dragStartOrigin {
+                let current = NSEvent.mouseLocation
+                let dx = current.x - startMouse.x
+                let dy = current.y - startMouse.y
+                if abs(dx) > 3 || abs(dy) > 3 {
+                    didDrag = true
+                    setFrameOrigin(NSPoint(x: startOrigin.x + dx, y: startOrigin.y + dy))
+                    return
+                }
+            }
+            super.sendEvent(event)
+        case .leftMouseUp:
+            let wasDrag = didDrag
+            dragStartMouse = nil
+            dragStartOrigin = nil
+            didDrag = false
+            if wasDrag {
+                onDragEnded?(frame)
+                return
+            }
+            super.sendEvent(event)
+        default:
+            super.sendEvent(event)
+        }
+    }
+}
+
 final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private static let settingsOriginXKey = "PalMacAgain.settingsOriginX"
     private static let settingsOriginYKey = "PalMacAgain.settingsOriginY"
     private let state = PalMacState()
     private var panel: FloatingCharmPanel?
+    private var scannerPanel: MedicalScannerPanel?
     private var edgePanel: EdgeDockPanel?
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
@@ -1759,6 +2008,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         state.onAlwaysOnTopChanged = { [weak self] onTop in
             let level: NSWindow.Level = onTop ? .floating : .normal
             self?.panel?.level = level
+            self?.scannerPanel?.level = level
             self?.edgePanel?.level = level
         }
         state.onShowMenuBarChanged = { [weak self] visible in
@@ -1769,6 +2019,30 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             if self.state.isMinimizedToEdge {
                 self.expandFromEdge()
             }
+        }
+        state.onLanguageChanged = { [weak self] in
+            guard let self else { return }
+            self.setupEditMenuForShortcuts()
+            if self.state.showMenuBarIcon {
+                self.updateStatusItem(visible: false)
+                self.updateStatusItem(visible: true)
+            }
+        }
+        state.onSkinLayoutChanged = { [weak self] in
+            self?.resizePanelForCurrentSkin()
+        }
+        state.onAllowsKeyInputChanged = { [weak self] allows in
+            self?.panel?.allowsKeyInput = allows
+            if allows {
+                NSApp.activate(ignoringOtherApps: true)
+                self?.panel?.makeKey()
+            }
+        }
+        state.onScannerDetachedChanged = { [weak self] detached in
+            self?.updateDetachedScannerWindow(detached: detached)
+        }
+        state.onMainBodyHiddenChanged = { [weak self] hidden in
+            self?.updateMainPanelVisibility(hidden: hidden)
         }
     }
 
@@ -1821,10 +2095,118 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         statusItem = item
     }
 
-    private static let charmPanelSize = NSSize(width: 296, height: 306)
+    private var currentPanelSize: NSSize {
+        let base = state.selectedSkin.baseCanvasSize
+        return NSSize(
+            width: round(base.width * state.skinScale),
+            height: round(base.height * state.skinScale)
+        )
+    }
+
+    private func resizePanelForCurrentSkin() {
+        guard let panel else { return }
+        let newSize = currentPanelSize
+        let oldFrame = panel.frame
+        let centerX = oldFrame.midX
+        let centerY = oldFrame.midY
+        var newOrigin = NSPoint(x: round(centerX - newSize.width * 0.5), y: round(centerY - newSize.height * 0.5))
+        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
+            newOrigin.x = min(max(newOrigin.x, visible.minX), max(visible.minX, visible.maxX - newSize.width))
+            newOrigin.y = min(max(newOrigin.y, visible.minY), max(visible.minY, visible.maxY - newSize.height))
+        }
+        panel.setFrame(NSRect(origin: newOrigin, size: newSize), display: true)
+    }
+
+    private func updateMainPanelVisibility(hidden: Bool) {
+        guard let panel else { return }
+        if hidden && state.selectedSkin == .medicalTricorder && state.tricorderScannerDetached {
+            panel.orderOut(nil)
+        } else if !state.isMinimizedToEdge {
+            panel.orderFrontRegardless()
+        }
+    }
+
+    private func updateDetachedScannerWindow(detached: Bool) {
+        if !detached {
+            guard let sp = scannerPanel else { return }
+            if let panel, !state.tricorderMainBodyHidden {
+                // Smooth magnetic snap-back animation toward the Tricorder's scanner bay
+                let targetPoint = NSPoint(
+                    x: panel.frame.maxX - sp.frame.width - 14,
+                    y: panel.frame.midY - sp.frame.height * 0.5
+                )
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.28
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    sp.animator().setFrameOrigin(targetPoint)
+                    sp.animator().alphaValue = 0.0
+                }, completionHandler: { [weak self] in
+                    sp.orderOut(nil)
+                    sp.alphaValue = 1.0
+                    self?.scannerPanel = nil
+                })
+            } else {
+                sp.orderOut(nil)
+                scannerPanel = nil
+            }
+            return
+        }
+
+        let scannerSize = NSSize(width: 108, height: 168)
+        let panelFrame = panel?.frame ?? NSRect(x: 400, y: 300, width: 266, height: 448)
+        let startOrigin = NSPoint(
+            x: panelFrame.maxX - scannerSize.width - 14,
+            y: panelFrame.midY - scannerSize.height * 0.5
+        )
+        let popOrigin = NSPoint(
+            x: min((NSScreen.main?.visibleFrame.maxX ?? 1400) - scannerSize.width - 12, panelFrame.maxX + 14),
+            y: panelFrame.midY - scannerSize.height * 0.5
+        )
+
+        if scannerPanel == nil {
+            let sp = MedicalScannerPanel(contentRect: NSRect(origin: startOrigin, size: scannerSize))
+            sp.level = state.isAlwaysOnTop ? .floating : .normal
+            sp.contentView = NSHostingView(
+                rootView: MedicalScannerFloatingView(
+                    state: state,
+                    onDockBack: { [weak self] in
+                        if self?.state.tricorderSoundsEnabled == true {
+                            RetroAudioSynth.shared.playTricorderWarble()
+                        }
+                        self?.state.tricorderScannerDetached = false
+                    },
+                    onToggleMainBody: { [weak self] in
+                        self?.state.tricorderMainBodyHidden.toggle()
+                    }
+                )
+            )
+            sp.onDragEnded = { [weak self] frame in
+                guard let self, let mainPanel = self.panel, !self.state.tricorderMainBodyHidden else { return }
+                let bayCenter = NSPoint(x: mainPanel.frame.maxX - 36, y: mainPanel.frame.midY)
+                let scannerCenter = NSPoint(x: frame.midX, y: frame.midY)
+                if hypot(bayCenter.x - scannerCenter.x, bayCenter.y - scannerCenter.y) < 76 {
+                    if self.state.tricorderSoundsEnabled {
+                        RetroAudioSynth.shared.playTricorderWarble()
+                    }
+                    self.state.tricorderScannerDetached = false
+                }
+            }
+            sp.alphaValue = 0
+            sp.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.28
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                sp.animator().setFrameOrigin(popOrigin)
+                sp.animator().alphaValue = 1.0
+            }
+            scannerPanel = sp
+        } else {
+            scannerPanel?.orderFrontRegardless()
+        }
+    }
 
     private func setupFloatingPanel() {
-        let size = Self.charmPanelSize
+        let size = currentPanelSize
         let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         let defaultOrigin = NSPoint(x: visible.maxX - size.width - 28, y: visible.minY + 28)
         let origin = FloatingCharmPanel.savedOrigin(for: size) ?? defaultOrigin
@@ -1903,7 +2285,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         isAnimatingTransition = true
         state.isMinimizedToEdge = false
 
-        let charmSize = Self.charmPanelSize
+        let charmSize = currentPanelSize
         let visible = (edgePanel.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         let defaultOrigin = NSPoint(x: visible.maxX - charmSize.width - 28, y: visible.minY + 28)
         let targetOrigin = FloatingCharmPanel.savedOrigin(for: charmSize) ?? defaultOrigin
@@ -2069,8 +2451,22 @@ private struct MacSettingsView: View {
 
                 Divider()
 
-                // Внешний вид и маркер экрана
+                // Внешний вид, язык и маркер экрана
                 VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text(PalL10n.text("mac.settings.language"))
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Picker("", selection: $state.appLanguage) {
+                            ForEach(PalMacLanguage.allCases) { lang in
+                                Text(lang.title).tag(lang)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 210)
+                    }
+
                     HStack {
                         Text(PalL10n.text("mac.settings.skin"))
                             .font(.subheadline.weight(.medium))
@@ -2086,6 +2482,55 @@ private struct MacSettingsView: View {
                     }
 
                     HStack {
+                        Text(PalL10n.text("mac.menu.scale"))
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Slider(value: $state.skinScale, in: 0.75...1.30, step: 0.05)
+                            .frame(width: 150)
+                        Text("\(Int(round(state.skinScale * 100)))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                            .frame(width: 42, alignment: .trailing)
+                    }
+
+                    if state.selectedSkin == .companionBall {
+                        HStack {
+                            Text(PalL10n.text("mac.ball.variant"))
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Picker("", selection: $state.companionBallVariant) {
+                                ForEach(CompanionBallVariant.allCases) { v in
+                                    Text(v.title).tag(v)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(width: 170)
+                        }
+                        rightToggle(PalL10n.text("mac.ball.auto_close"), isOn: $state.companionBallAutoClose)
+                    } else if state.selectedSkin == .wastelandTerminal {
+                        HStack {
+                            Text(PalL10n.text("mac.crt.palette"))
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Picker("", selection: $state.wastelandPalette) {
+                                ForEach(WastelandCRTPalette.allCases) { pal in
+                                    Text(pal.title).tag(pal)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(width: 170)
+                        }
+                        rightToggle(PalL10n.text("mac.crt.color_video"), isOn: $state.wastelandColorVideo)
+                    } else if state.selectedSkin == .federationCommunicator {
+                        rightToggle(PalL10n.text("mac.comm.sounds"), isOn: $state.communicatorSoundsEnabled)
+                        rightToggle(PalL10n.text("mac.comm.auto_open"), isOn: $state.communicatorAutoOpenOnCall)
+                    } else if state.selectedSkin == .medicalTricorder {
+                        rightToggle(PalL10n.text("mac.comm.sounds"), isOn: $state.tricorderSoundsEnabled)
+                    }
+
+                    HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(PalL10n.text("mac.settings.marker"))
                                 .font(.subheadline.weight(.medium))
@@ -2096,7 +2541,7 @@ private struct MacSettingsView: View {
                         Spacer()
                         Picker("", selection: $state.edgeDockIconStyle) {
                             ForEach(EdgeDockIconStyle.allCases) { style in
-                                Text(style.title).tag(style)
+                                Label(style.title, systemImage: style.sfSymbolName).tag(style)
                             }
                         }
                         .labelsHidden()
