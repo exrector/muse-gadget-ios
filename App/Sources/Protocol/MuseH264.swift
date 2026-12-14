@@ -590,13 +590,11 @@ final class MuseVideoLayerView: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if let subject, let videoSize {
-            renderer?.layer.videoGravity = .resizeAspectFill
-            renderer?.layer.frame = MuseSubjectFraming.layerFrame(bounds: bounds.size, video: videoSize, subject: subject, margin: 0.08)
-        } else {
-            renderer?.layer.videoGravity = .resizeAspectFill
-            renderer?.layer.frame = bounds
-        }
+        layer?.cornerRadius = min(bounds.width, bounds.height) * 0.5
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor.white.cgColor
+        renderer?.layer.videoGravity = .resizeAspectFill
+        renderer?.layer.frame = bounds
         CATransaction.commit()
     }
 }
