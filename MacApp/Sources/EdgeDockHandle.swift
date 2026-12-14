@@ -214,9 +214,9 @@ struct EdgeDockHandleView: View {
                         )
                 )
         case .logo:
-            Image("cognitiveMark")
+            Image("PalLogo")
                 .resizable()
-                .scaledToFit()
+                .scaledToFill()
                 .frame(width: 34, height: 34)
                 .clipShape(Circle())
         case .spark:

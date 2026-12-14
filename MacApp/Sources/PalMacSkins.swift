@@ -784,10 +784,10 @@ struct CharmAvatarCenter: View {
                             .strokeBorder(stateGlowColor.opacity(state.avatarState == .idle ? 0.24 : 0.72), lineWidth: state.avatarState == .idle ? 1.0 : 2.2)
                     )
             } else {
-                Image("cognitiveMark")
+                Image("PalLogo")
                     .resizable()
-                    .scaledToFit()
-                    .frame(width: diameter * 0.56, height: diameter * 0.56)
+                    .scaledToFill()
+                    .frame(width: diameter, height: diameter)
                     .clipShape(Circle())
                     .shadow(color: accentColor.opacity(0.35), radius: 8, y: 1)
             }
