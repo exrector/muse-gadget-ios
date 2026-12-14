@@ -46,6 +46,7 @@ final class PalMacState: ObservableObject {
     @Published var pairingState: PairingCoordinator.State
     @Published var pairingLogs: [String] = []
     @Published var sdkTokenInput = ""
+    @Published var wifiSSIDInput: String
     @Published var hasStoredToken: Bool
     @Published var isPaired: Bool
     @Published var pairedUsername: String?
@@ -83,6 +84,7 @@ final class PalMacState: ObservableObject {
         self.identity = loadedIdentity
         self.pairing = PairingCoordinator(identity: loadedIdentity, credentials: credentials)
         self.pairingState = pairing.state
+        self.wifiSSIDInput = CurrentWiFi.preferredSSID() ?? ""
 
         let savedToken = credentials.loadSDKToken()
         self.hasStoredToken = (savedToken?.isEmpty == false)
@@ -151,7 +153,23 @@ final class PalMacState: ObservableObject {
     }
 
     func startBluetoothPairing() {
+        let cleanSSID = wifiSSIDInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSSID.isEmpty {
+            CurrentWiFi.saveFallbackSSID(cleanSSID)
+        }
         pairing.start()
+    }
+
+    func pasteTokenFromClipboard() {
+        if let text = NSPasteboard.general.string(forType: .string) {
+            sdkTokenInput = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    func refreshWiFiSSID() {
+        if let detected = CurrentWiFi.preferredSSID(), !detected.isEmpty {
+            wifiSSIDInput = detected
+        }
     }
 
     func stopBluetoothPairing() {
@@ -306,6 +324,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        setupEditMenuForShortcuts()
         setupFloatingPanel()
         updateStatusItem(visible: state.showMenuBarIcon)
         state.onAlwaysOnTopChanged = { [weak self] onTop in
@@ -314,6 +333,29 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
         state.onShowMenuBarChanged = { [weak self] visible in
             self?.updateStatusItem(visible: visible)
         }
+    }
+
+    private func setupEditMenuForShortcuts() {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+
+        NSApp.mainMenu = mainMenu
     }
 
     private func updateStatusItem(visible: Bool) {
@@ -377,9 +419,10 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openSettings() {
+        state.refreshWiFiSSID()
         if settingsWindow == nil {
             let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 440, height: 470),
+                contentRect: NSRect(x: 0, y: 0, width: 440, height: 535),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false
@@ -467,6 +510,7 @@ private struct MacSettingsView: View {
                 HStack {
                     SecureField("mgst_...", text: $state.sdkTokenInput)
                         .textFieldStyle(.roundedBorder)
+                    Button("Вставить") { state.pasteTokenFromClipboard() }
                     Button("Сохранить") { state.saveToken() }
                         .disabled(state.sdkTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -478,8 +522,18 @@ private struct MacSettingsView: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("2. Сопряжение по Bluetooth")
+                Text("2. Wi-Fi сеть и Bluetooth")
                     .font(.subheadline.weight(.medium))
+                HStack {
+                    TextField("Имя Wi-Fi сети (SSID)", text: $state.wifiSSIDInput)
+                        .textFieldStyle(.roundedBorder)
+                    Button {
+                        state.refreshWiFiSSID()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .help("Определить текущую Wi-Fi сеть")
+                }
                 HStack {
                     Button("Открыть окно паринга (MG-mac)") {
                         state.startBluetoothPairing()
@@ -530,6 +584,6 @@ private struct MacSettingsView: View {
             }
         }
         .padding(18)
-        .frame(width: 440, height: 470)
+        .frame(width: 440, height: 535)
     }
 }
