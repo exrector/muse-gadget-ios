@@ -1447,6 +1447,12 @@ final class MuseVoiceCall: ObservableObject {
         #endif
         if engine.inputNode.isVoiceProcessingEnabled != wantVoiceProcessing {
             try? engine.inputNode.setVoiceProcessingEnabled(wantVoiceProcessing)
+            #if !os(iOS)
+            engine.disconnectNodeOutput(sourceNode)
+            engine.connect(sourceNode, to: engine.mainMixerNode, format: playbackFormat48k)
+            engine.disconnectNodeOutput(engine.mainMixerNode)
+            engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
+            #endif
         }
         try startEngine()
         // iOS stops the engine when the audio setup changes (a route switch, say) and does not
@@ -1587,7 +1593,14 @@ final class MuseVoiceCall: ObservableObject {
         let input = engine.inputNode
         // The hardware's format right now: after a configuration change the old one no longer
         // matches, and a tap on a mismatched format makes AVAudioEngine raise an exception.
+        #if os(iOS)
         let format = input.inputFormat(forBus: 0)
+        #else
+        let inFmt = input.inputFormat(forBus: 0)
+        let outFmt = input.outputFormat(forBus: 0)
+        let format = (outFmt.sampleRate > 0 && outFmt.channelCount > 0) ? outFmt : inFmt
+        trace("mac_fmt in=\(Int(inFmt.sampleRate))/\(inFmt.channelCount)ch out=\(Int(outFmt.sampleRate))/\(outFmt.channelCount)ch vp=\(input.isVoiceProcessingEnabled)")
+        #endif
         guard format.sampleRate > 0, format.channelCount > 0 else { throw MuseVoiceCallError.microphoneNotReady }
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 2_048, format: format) { [weak self] buffer, _ in
