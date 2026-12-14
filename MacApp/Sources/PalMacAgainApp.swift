@@ -1223,8 +1223,10 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
         statusItem = item
     }
 
+    private static let charmPanelSize = NSSize(width: 296, height: 306)
+
     private func setupFloatingPanel() {
-        let size = NSSize(width: 256, height: 266)
+        let size = Self.charmPanelSize
         let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         let defaultOrigin = NSPoint(x: visible.maxX - size.width - 28, y: visible.minY + 28)
         let origin = FloatingCharmPanel.savedOrigin(for: size) ?? defaultOrigin
@@ -1303,7 +1305,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
         isAnimatingTransition = true
         state.isMinimizedToEdge = false
 
-        let charmSize = NSSize(width: 256, height: 266)
+        let charmSize = Self.charmPanelSize
         let visible = (edgePanel.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         let defaultOrigin = NSPoint(x: visible.maxX - charmSize.width - 28, y: visible.minY + 28)
         let targetOrigin = FloatingCharmPanel.savedOrigin(for: charmSize) ?? defaultOrigin
@@ -1396,39 +1398,18 @@ private struct MacSettingsView: View {
 
             Divider()
 
-            VStack(alignment: .leading, spacing: 6) {
+            HStack {
                 Text("Оформление (скин)")
                     .font(.subheadline.weight(.medium))
-                HStack(spacing: 8) {
+                Spacer()
+                Picker("", selection: $state.selectedSkin) {
                     ForEach(PalMacSkin.allCases) { skin in
-                        let selected = state.selectedSkin == skin
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                state.selectedSkin = skin
-                            }
-                        } label: {
-                            VStack(spacing: 5) {
-                                Image(systemName: skin.icon)
-                                    .font(.system(size: 16, weight: .semibold))
-                                Text(skin.title)
-                                    .font(.caption2.weight(.medium))
-                                    .multilineTextAlignment(.center)
-                                    .lineLimit(2)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .padding(.horizontal, 6)
-                            .background(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05))
-                            .foregroundColor(selected ? .accentColor : .primary)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 8)
-                                    .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
-                            )
-                        }
-                        .buttonStyle(.plain)
+                        Label(skin.title, systemImage: skin.icon).tag(skin)
                     }
                 }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 200)
             }
 
             Divider()

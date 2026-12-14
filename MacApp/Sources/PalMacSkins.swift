@@ -62,7 +62,7 @@ struct CharmSkinHostView: View {
                 )
             }
         }
-        .frame(width: 256, height: 266)
+        .frame(width: 296, height: 306)
         .scaleEffect(
             x: 1 - 0.86 * state.genieProgress,
             y: 1 - 0.90 * state.genieProgress,
@@ -309,13 +309,13 @@ private struct CircuitGlassDialView: View {
                 }
             }
 
-            // 4 circular glass buttons embedded directly in the smoked bezel (radius 95)
+            // 4 circular glass buttons centered inside the dark smoked ring (radius 91)
             SmokedBezelButton(
                 icon: "gearshape",
                 activeTint: nil,
                 action: onOpenSettings
             )
-            .offset(x: -82, y: -47.5)
+            .offset(x: -78.8, y: -45.5)
             .help("Настройки и Bluetooth")
 
             SmokedBezelButton(
@@ -323,7 +323,7 @@ private struct CircuitGlassDialView: View {
                 activeTint: state.isMuted ? Color.orange : nil,
                 action: { state.toggleMute() }
             )
-            .offset(x: 82, y: -47.5)
+            .offset(x: 78.8, y: -45.5)
             .help(state.isMuted ? "Включить микрофон" : "Выключить микрофон")
 
             SmokedBezelButton(
@@ -331,7 +331,7 @@ private struct CircuitGlassDialView: View {
                 activeTint: state.isInCall ? Color.red : nil,
                 action: state.toggleCall
             )
-            .offset(x: 82, y: 47.5)
+            .offset(x: 78.8, y: 45.5)
             .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
 
             SmokedBezelButton(
@@ -339,7 +339,7 @@ private struct CircuitGlassDialView: View {
                 activeTint: nil,
                 action: onHide
             )
-            .offset(y: 95)
+            .offset(y: 91)
             .help("Свернуть к краю экрана")
         }
         .onAppear {
@@ -780,7 +780,7 @@ private struct StopwatchCharmView: View {
                     if state.isInCall { state.toggleMute() } else { onOpenSettings() }
                 }
             )
-            .offset(y: -99)
+            .offset(y: -111)
             .help(state.isInCall ? (state.isMuted ? "Включить микрофон" : "Выключить микрофон") : "Настройки и Bluetooth")
 
             // Integrated left titanium side button (Settings) — monochrome material palette
@@ -790,7 +790,7 @@ private struct StopwatchCharmView: View {
                 rotation: -40,
                 action: onOpenSettings
             )
-            .offset(x: -66, y: -74)
+            .offset(x: -74, y: -83)
             .help("Настройки и Bluetooth")
 
             // Integrated right titanium side button (Call) — monochrome idle, subtle red when active
@@ -800,28 +800,28 @@ private struct StopwatchCharmView: View {
                 rotation: 40,
                 action: state.toggleCall
             )
-            .offset(x: 66, y: -74)
+            .offset(x: 74, y: -83)
             .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
 
-            // Slim titanium case + slightly domed crystal glass over central display
+            // Larger titanium case (214pt) with thicker sculpted bezel wall (13pt) + domed crystal glass
             ZStack {
                 // Soft contact & ambient shadow for floating feel over desktop
                 Circle()
                     .fill(Color.black.opacity(0.001))
-                    .frame(width: 192, height: 192)
+                    .frame(width: 214, height: 214)
                     .shadow(color: Color.black.opacity(0.28), radius: 14, y: 8)
                     .shadow(color: Color.black.opacity(0.14), radius: 3, y: 2)
 
                 // Dark translucent glass backdrop
                 Circle()
                     .fill(.ultraThinMaterial)
-                    .frame(width: 180, height: 180)
+                    .frame(width: 188, height: 188)
                     .overlay(Circle().fill(Color.black.opacity(0.18)))
 
                 CharmAvatarCenter(
                     state: state,
                     isDropTargeted: isDropTargeted,
-                    diameter: 178,
+                    diameter: 186,
                     iconSize: 44,
                     accentColor: activeRimColor
                 )
@@ -836,11 +836,11 @@ private struct StopwatchCharmView: View {
                                 Color.black.opacity(0.18)
                             ],
                             center: .center,
-                            startRadius: 36,
-                            endRadius: 90
+                            startRadius: 40,
+                            endRadius: 94
                         )
                     )
-                    .frame(width: 180, height: 180)
+                    .frame(width: 188, height: 188)
                     .allowsHitTesting(false)
 
                 Circle()
@@ -851,17 +851,17 @@ private struct StopwatchCharmView: View {
                             endPoint: .center
                         )
                     )
-                    .frame(width: 176, height: 176)
+                    .frame(width: 184, height: 184)
                     .allowsHitTesting(false)
 
-                // Thin polished titanium rim (6pt) with fine specular bevel
+                // Thick sculpted titanium bezel wall (13pt) with dual specular bevels
                 Circle()
                     .strokeBorder(
                         AngularGradient(
                             gradient: Gradient(colors: [
                                 Color(white: 0.72),
                                 Color(white: 0.34),
-                                Color(white: 0.20),
+                                Color(white: 0.18),
                                 Color(white: 0.56),
                                 Color(white: 0.24),
                                 Color(white: 0.72)
@@ -869,24 +869,24 @@ private struct StopwatchCharmView: View {
                             center: .center,
                             angle: .degrees(-45)
                         ),
-                        lineWidth: 6.5
+                        lineWidth: 13.0
                     )
-                    .frame(width: 192, height: 192)
+                    .frame(width: 214, height: 214)
                     .overlay(
                         Circle()
                             .strokeBorder(
                                 LinearGradient(
-                                    colors: [Color.white.opacity(0.68), Color.white.opacity(0.10), Color.white.opacity(0.26)],
+                                    colors: [Color.white.opacity(0.70), Color.white.opacity(0.12), Color.white.opacity(0.28)],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 ),
-                                lineWidth: 0.85
+                                lineWidth: 1.0
                             )
                     )
                     .overlay(
                         Circle()
-                            .strokeBorder(activeRimColor.opacity(state.isInCall || isDropTargeted ? 0.85 : 0.30), lineWidth: 0.9)
-                            .padding(6.2)
+                            .strokeBorder(activeRimColor.opacity(state.isInCall || isDropTargeted ? 0.85 : 0.35), lineWidth: 1.0)
+                            .padding(12.6)
                     )
                     .allowsHitTesting(false)
 
@@ -898,10 +898,10 @@ private struct StopwatchCharmView: View {
                         .padding(.vertical, 3.5)
                         .background(Capsule().fill(.ultraThinMaterial).overlay(Capsule().fill(Color.black.opacity(0.45))))
                         .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 0.6))
-                        .offset(y: 52)
+                        .offset(y: 54)
                 }
             }
-            .frame(width: 192, height: 192)
+            .frame(width: 214, height: 214)
         }
         .offset(y: 8)
     }
