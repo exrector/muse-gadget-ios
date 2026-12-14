@@ -28,7 +28,12 @@ private struct SkinStatusPill: View {
 }
 
 private func radialAngleDegrees(index: Int, count: Int, startDegrees: Double = -90.0) -> Double {
-    startDegrees + (360.0 / Double(max(1, count))) * Double(index)
+    PalMacLayout.quadrantButtonAngle(
+        index: index,
+        count: count,
+        startDegrees: startDegrees,
+        endDegrees: startDegrees + 90.0
+    )
 }
 
 private func radialOffset(degrees: Double, radius: CGFloat) -> CGSize {

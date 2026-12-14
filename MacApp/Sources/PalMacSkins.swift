@@ -4,6 +4,19 @@ enum PalMacLayout {
     static let panelSize = NSSize(width: 296, height: 306)
     /// Фиксированный диаметр внутреннего экрана аватара — одинаковый для всех скинов.
     static let avatarDiameter: CGFloat = 156
+
+    /// Располагает отдельные кнопки (в безеле или снаружи корпуса) в секторе с 12 до 15 часов
+    /// (по умолчанию от -90° до 0° — ровно 12, 13, 14, 15 часов для 4 кнопок).
+    static func quadrantButtonAngle(
+        index: Int,
+        count: Int,
+        startDegrees: Double = -90.0,
+        endDegrees: Double = 0.0
+    ) -> Double {
+        guard count > 1 else { return (startDegrees + endDegrees) * 0.5 }
+        let t = Double(index) / Double(count - 1)
+        return startDegrees + (endDegrees - startDegrees) * t
+    }
 }
 
 /// Единая модель функциональной кнопки гаджета — один источник истины для всех скинов.
@@ -451,13 +464,11 @@ private struct CircuitGlassDialView: View {
                 }
             }
 
-            // Functional buttons dynamically distributed around the dark smoked ring (radius 95)
+            // Functional buttons concentrated in the 12–15 o'clock quadrant (radius 95)
             let count = max(1, actions.count)
             let buttonRadius: CGFloat = PalMacLayout.avatarDiameter * 0.5 + 17.0
             ForEach(Array(actions.enumerated()), id: \.element.id) { index, item in
-                let deg: Double = (count == 4)
-                    ? [-150.0, 30.0, -30.0, 90.0][index]
-                    : (-90.0 + (360.0 / Double(count)) * Double(index))
+                let deg = PalMacLayout.quadrantButtonAngle(index: index, count: count)
                 let rad = deg * .pi / 180.0
                 SmokedBezelButton(
                     icon: item.icon,
@@ -886,11 +897,14 @@ private struct StopwatchCharmView: View {
             .offset(y: -(caseDiameter * 0.5 + 7.0))
             .help(state.isInCall ? (state.isMuted ? "Включить микрофон" : "Выключить микрофон") : "Настройки и Bluetooth")
 
-            // Side titanium pushers dynamically positioned around the case for every action
+            // Side titanium pushers concentrated in the 12–15 o'clock quadrant right beside the top crown
             ForEach(Array(actions.enumerated()), id: \.element.id) { index, item in
-                let deg: Double = (count == 4)
-                    ? [-135.0, -45.0, 45.0, 135.0][index]
-                    : (-135.0 + (360.0 / Double(count)) * Double(index))
+                let deg = PalMacLayout.quadrantButtonAngle(
+                    index: index,
+                    count: count,
+                    startDegrees: -66.0,
+                    endDegrees: 8.0
+                )
                 let rad = deg * .pi / 180.0
                 WatchSideButton(
                     icon: item.icon,
@@ -1103,7 +1117,7 @@ private struct WatchSideButton: View {
                             endPoint: .bottom
                         )
                     )
-                    .frame(width: 30, height: 19)
+                    .frame(width: 24, height: 18)
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .stroke(Color.white.opacity(hovering ? 0.62 : 0.38), lineWidth: 0.8)
