@@ -194,6 +194,9 @@ final class PalMacState: ObservableObject {
 }
 
 final class FloatingCharmPanel: NSPanel {
+    private var dragStartMouse: NSPoint?
+    private var dragStartOrigin: NSPoint?
+
     init(contentRect: NSRect) {
         super.init(
             contentRect: contentRect,
@@ -207,11 +210,37 @@ final class FloatingCharmPanel: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
-        isMovableByWindowBackground = true
+        isMovableByWindowBackground = false
         hidesOnDeactivate = false
     }
 
     override var canBecomeKey: Bool { true }
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            dragStartMouse = NSEvent.mouseLocation
+            dragStartOrigin = frame.origin
+            super.sendEvent(event)
+        case .leftMouseDragged:
+            if let startMouse = dragStartMouse, let startOrigin = dragStartOrigin {
+                let current = NSEvent.mouseLocation
+                let dx = current.x - startMouse.x
+                let dy = current.y - startMouse.y
+                if abs(dx) > 2 || abs(dy) > 2 {
+                    setFrameOrigin(NSPoint(x: startOrigin.x + dx, y: startOrigin.y + dy))
+                    return
+                }
+            }
+            super.sendEvent(event)
+        case .leftMouseUp:
+            dragStartMouse = nil
+            dragStartOrigin = nil
+            super.sendEvent(event)
+        default:
+            super.sendEvent(event)
+        }
+    }
 }
 
 final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
