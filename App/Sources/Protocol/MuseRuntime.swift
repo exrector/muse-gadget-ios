@@ -631,14 +631,9 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
 
     /// Version 2.0: live voice or video calls with Muse. Read on every connection.
     static var liveVoiceCallsEnabled: Bool {
-        #if os(iOS)
-        return UserDefaults.standard.bool(forKey: liveVoiceCallsKey)
+        UserDefaults.standard.bool(forKey: liveVoiceCallsKey)
             || MuseVoiceCall.usesMedia
             || ProcessInfo.processInfo.environment["PAL_NOISE_APP_ID"] == "hatch-web"
-        #else
-        return UserDefaults.standard.bool(forKey: liveVoiceCallsKey)
-            || ProcessInfo.processInfo.environment["PAL_NOISE_APP_ID"] == "hatch-web"
-        #endif
     }
 
     /// Reconnects with the saved credentials, for a setting that changes the connection itself.

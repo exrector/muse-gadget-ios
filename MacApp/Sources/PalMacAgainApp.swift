@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Combine
 import CoreBluetooth
 import SwiftUI
 import UniformTypeIdentifiers
@@ -12,12 +13,48 @@ extension DeviceIdentity {
 }
 
 final class MacCommandRegistry: MuseCommandDispatching {
+    weak var vmImages: MuseVMImageService?
+    weak var voiceCall: MuseVoiceCall?
+
     var commandSpecs: [String: Any] {
         [
             "device.health": [
                 "description": "Return macOS gadget health and connection status.",
                 "params": [:],
-            ]
+            ],
+            "call.start": [
+                "description": "Start a live voice or video call with Muse on this Mac.",
+                "params": [:],
+            ],
+            "call.mute": [
+                "description": "Mute the microphone during an active call.",
+                "params": [:],
+            ],
+            "call.unmute": [
+                "description": "Unmute the microphone during an active call.",
+                "params": [:],
+            ],
+            "call.hangup": [
+                "description": "End the active call.",
+                "params": [:],
+            ],
+            "display.set_avatar": [
+                "description": "Set this gadget's avatar picture or animation (idle, listening, thinking, speaking, call_speaking) from a file on the VM.",
+                "params": [
+                    "path": ["type": "string", "required": true],
+                    "state": ["type": "string", "required": false],
+                ],
+            ],
+            "display.play_avatar": [
+                "description": "Play one of the avatar's named movements once.",
+                "params": [
+                    "name": ["type": "string", "required": true],
+                ],
+            ],
+            "display.clear_avatar": [
+                "description": "Remove the custom avatar and revert to the default logo.",
+                "params": [:],
+            ],
         ]
     }
 
@@ -28,11 +65,63 @@ final class MacCommandRegistry: MuseCommandDispatching {
         onWorkerFinished: @escaping () -> Void,
         completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void
     ) {
-        defer { onWorkerFinished() }
         switch name {
         case "device.health":
+            onWorkerFinished()
             completion(true, ["status": "ok", "platform": "macos"])
+        case "call.start":
+            DispatchQueue.main.async { [weak voiceCall] in
+                voiceCall?.start()
+            }
+            onWorkerFinished()
+            completion(true, ["started": true])
+        case "call.mute":
+            DispatchQueue.main.async { [weak voiceCall] in
+                voiceCall?.isMuted = true
+            }
+            onWorkerFinished()
+            completion(true, ["muted": true])
+        case "call.unmute":
+            DispatchQueue.main.async { [weak voiceCall] in
+                voiceCall?.isMuted = false
+            }
+            onWorkerFinished()
+            completion(true, ["muted": false])
+        case "call.hangup":
+            DispatchQueue.main.async { [weak voiceCall] in
+                _ = voiceCall?.requestRemoteHangUp()
+            }
+            onWorkerFinished()
+            completion(true, ["ended": true])
+        case "display.set_avatar":
+            guard let vmImages else {
+                onWorkerFinished()
+                completion(false, ["error": "unavailable"])
+                return
+            }
+            vmImages.installAvatar(
+                path: arguments["path"] as? String ?? "",
+                state: arguments["state"] as? String
+            ) { result in
+                onWorkerFinished()
+                completion(result.success, result.value)
+            }
+        case "display.play_avatar":
+            guard let vmImages else {
+                onWorkerFinished()
+                completion(false, ["error": "unavailable"])
+                return
+            }
+            vmImages.playAvatar(name: arguments["name"] as? String ?? "") { result in
+                onWorkerFinished()
+                completion(result.success, result.value)
+            }
+        case "display.clear_avatar":
+            vmImages?.clearAvatar()
+            onWorkerFinished()
+            completion(true, ["cleared": true])
         default:
+            onWorkerFinished()
             completion(false, ["error": "unsupported_command"])
         }
     }
@@ -56,6 +145,23 @@ final class PalMacState: ObservableObject {
 
     @Published var isInCall = false
     @Published var isMuted = false
+    @Published var isCallVideoVisible = false
+    @Published var videoCallsWithAvatar: Bool {
+        didSet {
+            UserDefaults.standard.set(videoCallsWithAvatar, forKey: MuseVoiceCall.videoCallsKey)
+            runtime.restartConnection()
+        }
+    }
+    @Published var fullDuplexCalls: Bool {
+        didSet {
+            UserDefaults.standard.set(fullDuplexCalls, forKey: MuseVoiceCall.fullDuplexKey)
+        }
+    }
+    @Published var museGreetsFirst: Bool {
+        didSet {
+            UserDefaults.standard.set(museGreetsFirst, forKey: MuseVoiceCall.greetingKey)
+        }
+    }
     @Published var selectedSkin: PalMacSkin {
         didSet {
             UserDefaults.standard.set(selectedSkin.rawValue, forKey: Self.selectedSkinKey)
@@ -83,6 +189,11 @@ final class PalMacState: ObservableObject {
     @Published var pairedUsername: String?
     @Published var statusBadge: String
     @Published var avatarImage: NSImage?
+    @Published var avatarFiles: [String: URL] = [:]
+    @Published var avatarVersion = UUID()
+    @Published var avatarOneShot: String?
+    @Published var avatarState: MuseAvatarState = .idle
+    @Published var avatarsPreparing = 0
     @Published var isSyncingAvatar = false
     @Published var lastDroppedFile: String?
     @Published var lastSavedDownloadURL: URL?
@@ -92,12 +203,20 @@ final class PalMacState: ObservableObject {
     @Published var downloadsAccessible = false
 
     private var permissionProbePeripheral: CBPeripheralManager?
+    private var notificationObservers: [NSObjectProtocol] = []
+    private var cancellables = Set<AnyCancellable>()
 
     let identity: DeviceIdentity
     let credentials = CredentialStore()
     let pairing: PairingCoordinator
     let commands = MacCommandRegistry()
     let runtime: MuseRuntime
+    let voiceCall: MuseVoiceCall
+    let vmImages = MuseVMImageService()
+
+    var avatarAnimationName: String {
+        avatarOneShot ?? avatarState.rawValue
+    }
 
     var onAlwaysOnTopChanged: ((Bool) -> Void)?
     var onShowMenuBarChanged: ((Bool) -> Void)?
@@ -112,6 +231,9 @@ final class PalMacState: ObservableObject {
         }
         self.showMenuBarIcon = defaults.bool(forKey: Self.showMenuBarKey)
         self.isAlwaysOnTop = defaults.bool(forKey: Self.alwaysOnTopKey)
+        self.videoCallsWithAvatar = defaults.object(forKey: MuseVoiceCall.videoCallsKey) as? Bool ?? true
+        self.fullDuplexCalls = MuseVoiceCall.fullDuplex
+        self.museGreetsFirst = MuseVoiceCall.greets
         let savedSkinRaw = defaults.string(forKey: Self.selectedSkinKey) ?? ""
         self.selectedSkin = PalMacSkin(rawValue: savedSkinRaw) ?? .circuitGlass
 
@@ -124,7 +246,9 @@ final class PalMacState: ObservableObject {
         let loadedIdentity = store.loadOrCreate()
         self.identity = loadedIdentity
         self.pairing = PairingCoordinator(identity: loadedIdentity, credentials: credentials)
-        self.runtime = MuseRuntime(identity: loadedIdentity, commands: commands, credentialStore: credentials)
+        let createdRuntime = MuseRuntime(identity: loadedIdentity, commands: commands, credentialStore: credentials)
+        self.runtime = createdRuntime
+        self.voiceCall = MuseVoiceCall(runtime: createdRuntime)
         self.pairingState = pairing.state
         self.wifiSSIDInput = CurrentWiFi.pairingSSID()
 
@@ -133,7 +257,7 @@ final class PalMacState: ObservableObject {
         let savedCreds = credentials.loadDeviceCredentials()
         self.isPaired = (savedCreds != nil)
         self.pairedUsername = savedCreds?.username
-        self.statusBadge = Self.badgeText(pairing: pairing.state, runtime: .idle, isInCall: false, isPaired: savedCreds != nil, hasToken: savedToken?.isEmpty == false)
+        self.statusBadge = Self.badgeText(pairing: pairing.state, runtime: .idle, callPhase: .idle, isPaired: savedCreds != nil, hasToken: savedToken?.isEmpty == false)
         refreshPermissionStatuses()
 
         pairing.onStateChange = { [weak self] newState in
@@ -171,13 +295,90 @@ final class PalMacState: ObservableObject {
             self?.forgetPairing()
         }
 
+        vmImages.readVMFile = { [weak runtime] path, maxBytes, completion in
+            guard let runtime else {
+                completion(.failure(MuseRuntimeError.notConnected))
+                return
+            }
+            runtime.readVMFile(path: path, maxBytes: maxBytes, completion: completion)
+        }
+        vmImages.requestGadgetAPI = { [weak runtime] request in
+            guard let runtime else { throw MuseRuntimeError.notConnected }
+            return try await runtime.request(request)
+        }
+        commands.vmImages = vmImages
+        commands.voiceCall = voiceCall
+
+        voiceCall.onTrace = { [weak self] line in
+            self?.appendLog("[Call] " + line)
+        }
+        Publishers.CombineLatest4(
+            voiceCall.$phase,
+            voiceCall.$isVoiceAudible,
+            voiceCall.$hasVideo,
+            voiceCall.$isVideoHidden
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] phase, isAudible, hasVideo, isHidden in
+            guard let self else { return }
+            self.isInCall = phase.isActive
+            self.isCallVideoVisible = hasVideo && !isHidden
+            if isAudible || phase == .speaking {
+                self.avatarState = .speaking
+            } else if phase == .listening {
+                self.avatarState = .listening
+            } else if phase == .thinking || phase == .connecting {
+                self.avatarState = .thinking
+            } else {
+                self.avatarState = .idle
+            }
+            self.refreshBadge()
+        }
+        .store(in: &cancellables)
+
+        voiceCall.$isMuted
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] muted in
+                self?.isMuted = muted
+            }
+            .store(in: &cancellables)
+
+        reloadAvatarFromStore()
+
+        let center = NotificationCenter.default
+        notificationObservers.append(
+            center.addObserver(forName: .museAvatarChanged, object: nil, queue: .main) { [weak self] _ in
+                self?.reloadAvatarFromStore()
+            }
+        )
+        notificationObservers.append(
+            center.addObserver(forName: .museAvatarPreparing, object: nil, queue: .main) { [weak self] note in
+                self?.avatarsPreparing = note.object as? Int ?? 0
+            }
+        )
+        notificationObservers.append(
+            center.addObserver(forName: .museAvatarPlay, object: nil, queue: .main) { [weak self] note in
+                guard let request = note.object as? MuseAvatarPlayRequest else { return }
+                self?.avatarOneShot = request.name
+                DispatchQueue.main.asyncAfter(deadline: .now() + max(0.4, request.duration)) {
+                    if self?.avatarOneShot == request.name {
+                        self?.avatarOneShot = nil
+                    }
+                }
+            }
+        )
+
         if let savedCreds {
             runtime.start(credentials: savedCreds)
         }
     }
 
+    deinit {
+        notificationObservers.forEach(NotificationCenter.default.removeObserver)
+    }
+
     var isConnectingOrSyncing: Bool {
-        if isSyncingAvatar { return true }
+        if isSyncingAvatar || avatarsPreparing > 0 { return true }
         switch runtimeState {
         case .fetchingVM, .connecting, .handshaking, .registering:
             return true
@@ -197,7 +398,7 @@ final class PalMacState: ObservableObject {
         statusBadge = Self.badgeText(
             pairing: pairingState,
             runtime: runtimeState,
-            isInCall: isInCall,
+            callPhase: voiceCall.phase,
             isPaired: isPaired,
             hasToken: hasStoredToken
         )
@@ -206,11 +407,17 @@ final class PalMacState: ObservableObject {
     private static func badgeText(
         pairing: PairingCoordinator.State,
         runtime: MuseRuntimeState,
-        isInCall: Bool,
+        callPhase: MuseVoiceCall.Phase,
         isPaired: Bool,
         hasToken: Bool
     ) -> String {
-        if isInCall { return "В эфире" }
+        switch callPhase {
+        case .connecting: return "Звонок…"
+        case .listening: return "Слушает"
+        case .thinking: return "Думает…"
+        case .speaking: return "Говорит"
+        case .idle, .ended: break
+        }
         switch pairing {
         case .advertising: return "Поиск Muse (MG-mac)"
         case .connected: return "BLE подключён"
@@ -238,33 +445,27 @@ final class PalMacState: ObservableObject {
         runtime.start(credentials: creds)
     }
 
-    private func syncAvatarFromVM() {
-        guard !isSyncingAvatar else { return }
-        isSyncingAvatar = true
-        runtime.readVMFile(path: "workspace/pal-again/avatars.json", maxBytes: 64 * 1024) { [weak self] result in
-            guard let self else { return }
-            if case .success(let data) = result,
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let anims = json["animations"] as? [String: Any] {
-                let candidatePath = ((anims["idle"] as? [String: Any])?["path"] as? String)
-                    ?? ((anims["listening"] as? [String: Any])?["path"] as? String)
-                if let candidatePath, candidatePath.lowercased().hasSuffix(".png") || candidatePath.lowercased().hasSuffix(".jpg") || candidatePath.lowercased().hasSuffix(".jpeg") {
-                    self.fetchAvatarImage(path: candidatePath)
-                    return
-                }
-            }
-            self.fetchAvatarImage(path: "workspace/face.jpg")
+    private func reloadAvatarFromStore() {
+        avatarFiles = vmImages.avatarVideoFiles()
+        avatarVersion = UUID()
+        if let data = vmImages.currentAvatar(), let image = NSImage(data: data) {
+            avatarImage = image
         }
     }
 
-    private func fetchAvatarImage(path: String) {
-        runtime.readVMFile(path: path, maxBytes: 2 * 1024 * 1024) { [weak self] result in
+    private func syncAvatarFromVM() {
+        guard !isSyncingAvatar else { return }
+        isSyncingAvatar = true
+        vmImages.syncFromVM()
+        vmImages.buildAvatarVideos()
+        runtime.readVMFile(path: "workspace/face.jpg", maxBytes: 2 * 1024 * 1024) { [weak self] result in
             guard let self else { return }
             self.isSyncingAvatar = false
-            if case .success(let data) = result, let image = NSImage(data: data) {
+            if self.avatarImage == nil, case .success(let data) = result, let image = NSImage(data: data) {
                 self.avatarImage = image
-                self.appendLog("[Avatar] Загружен (\(path))")
+                self.appendLog("[Avatar] Загружен fallback face.jpg")
             }
+            self.reloadAvatarFromStore()
         }
     }
 
@@ -350,9 +551,15 @@ final class PalMacState: ObservableObject {
     }
 
     func toggleCall() {
-        isInCall.toggle()
-        if !isInCall { isMuted = false }
-        refreshBadge()
+        if voiceCall.phase.isActive {
+            voiceCall.hangUp()
+        } else {
+            voiceCall.start()
+        }
+    }
+
+    func toggleMute() {
+        voiceCall.isMuted.toggle()
     }
 
     func acceptDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
@@ -667,6 +874,17 @@ private struct MacSettingsView: View {
                     }
                 }
             }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Звонки (Audio / Video)")
+                    .font(.subheadline.weight(.medium))
+                Toggle("Видеозвонки с аватаром", isOn: $state.videoCallsWithAvatar)
+                Toggle("Можно перебивать (Full Duplex)", isOn: $state.fullDuplexCalls)
+                Toggle("Muse приветствует первым", isOn: $state.museGreetsFirst)
+            }
+            .toggleStyle(.switch)
 
             Divider()
 

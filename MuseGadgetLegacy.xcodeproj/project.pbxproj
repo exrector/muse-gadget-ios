@@ -77,6 +77,17 @@
 		A10000000000000000000M10 /* MuseExtensionCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F90 /* MuseExtensionCore.swift */; };
 		A10000000000000000000M11 /* PalMacSkins.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M05 /* PalMacSkins.swift */; };
 		A10000000000000000000M12 /* MuseRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000A /* MuseRuntime.swift */; };
+		A10000000000000000000M13 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M06 /* Assets.xcassets */; };
+		A10000000000000000000M14 /* MuseVMImages.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F01 /* MuseVMImages.swift */; };
+		A10000000000000000000M15 /* MacAvatarPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M07 /* MacAvatarPlayer.swift */; };
+		A10000000000000000000M16 /* MuseSRTP.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F20 /* MuseSRTP.swift */; };
+		A10000000000000000000M17 /* MuseOpus.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F21 /* MuseOpus.swift */; };
+		A10000000000000000000M18 /* MuseH264.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F23 /* MuseH264.swift */; };
+		A10000000000000000000M19 /* MuseMediaSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F22 /* MuseMediaSession.swift */; };
+		A10000000000000000000M20 /* MuseVoiceCall.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F1C /* MuseVoiceCall.swift */; };
+		A10000000000000000000M21 /* MuseCallJoin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F1D /* MuseCallJoin.swift */; };
+		A10000000000000000000M22 /* MuseSTUN.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F1E /* MuseSTUN.swift */; };
+		A10000000000000000000M23 /* MuseVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F1A /* MuseVoice.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -177,6 +188,8 @@
 		B10000000000000000000M03 /* PalMacAgain.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PalMacAgain.entitlements; sourceTree = "<group>"; };
 		B10000000000000000000M04 /* PalMacAgain.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PalMacAgain.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B10000000000000000000M05 /* PalMacSkins.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/PalMacSkins.swift; sourceTree = "<group>"; };
+		B10000000000000000000M06 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Resources/Assets.xcassets; sourceTree = "<group>"; };
+		B10000000000000000000M07 /* MacAvatarPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/MacAvatarPlayer.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -216,7 +229,7 @@
 		G10000000000000000000005 /* Tests */ = {isa = PBXGroup; children = (B10000000000000000000010, B10000000000000000000F93, B10000000000000000000F94); path = Tests; sourceTree = "<group>"; };
 		G10000000000000000000006 /* Products */ = {isa = PBXGroup; children = (B10000000000000000000012, B10000000000000000000013, B10000000000000000000F14, B10000000000000000000M04); name = Products; sourceTree = "<group>"; };
 		G10000000000000000000007 /* Widget */ = {isa = PBXGroup; children = (B10000000000000000000F12, B10000000000000000000F13, B10000000000000000000F15, B10000000000000000000F18); path = Widget; sourceTree = "<group>"; };
-		G10000000000000000000008 /* MacApp */ = {isa = PBXGroup; children = (B10000000000000000000M01, B10000000000000000000M05, B10000000000000000000M02, B10000000000000000000M03); path = MacApp; sourceTree = "<group>"; };
+		G10000000000000000000008 /* MacApp */ = {isa = PBXGroup; children = (B10000000000000000000M01, B10000000000000000000M05, B10000000000000000000M07, B10000000000000000000M06, B10000000000000000000M02, B10000000000000000000M03); path = MacApp; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -287,7 +300,7 @@
 		J10000000000000000000001 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000F17, A1000000000000000000000F, A1000000000000000000001E, A1000000000000000000001F, A10000000000000000000020, A10000000000000000000021); runOnlyForDeploymentPostprocessing = 0; };
 		J10000000000000000000002 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		J10000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000F14, A10000000000000000000F18); runOnlyForDeploymentPostprocessing = 0; };
-		J10000000000000000000004 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		J10000000000000000000004 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000M13); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
@@ -323,7 +336,7 @@
 		); runOnlyForDeploymentPostprocessing = 0; };
 		I10000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000010, A10000000000000000000F93, A10000000000000000000F94); runOnlyForDeploymentPostprocessing = 0; };
 		I10000000000000000000003 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000F12, A10000000000000000000F13); runOnlyForDeploymentPostprocessing = 0; };
-		I10000000000000000000004 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000M01, A10000000000000000000M11, A10000000000000000000M02, A10000000000000000000M03, A10000000000000000000M04, A10000000000000000000M05, A10000000000000000000M06, A10000000000000000000M07, A10000000000000000000M08, A10000000000000000000M09, A10000000000000000000M10, A10000000000000000000M12); runOnlyForDeploymentPostprocessing = 0; };
+		I10000000000000000000004 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000M01, A10000000000000000000M11, A10000000000000000000M02, A10000000000000000000M03, A10000000000000000000M04, A10000000000000000000M05, A10000000000000000000M06, A10000000000000000000M07, A10000000000000000000M08, A10000000000000000000M09, A10000000000000000000M10, A10000000000000000000M12, A10000000000000000000M14, A10000000000000000000M15, A10000000000000000000M16, A10000000000000000000M17, A10000000000000000000M18, A10000000000000000000M19, A10000000000000000000M20, A10000000000000000000M21, A10000000000000000000M22, A10000000000000000000M23); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXVariantGroup section */

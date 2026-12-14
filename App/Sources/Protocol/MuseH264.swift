@@ -4,7 +4,11 @@
 
 import AVFoundation
 import CoreMedia
+#if os(iOS)
 import UIKit
+#else
+import AppKit
+#endif
 import VideoToolbox
 
 /// Orders slightly out-of-order UDP RTP packets by 16-bit sequence number before depacketization,
@@ -531,6 +535,7 @@ final class MuseVideoRenderer {
     }
 }
 
+#if os(iOS)
 /// Hosts the renderer's layer in SwiftUI.
 final class MuseVideoLayerView: UIView {
     /// When both are known, the avatar inside the picture is framed to the view, not the picture.
@@ -558,3 +563,41 @@ final class MuseVideoLayerView: UIView {
         CATransaction.commit()
     }
 }
+#else
+/// AppKit-хост для `MuseVideoRenderer.layer` во время видеозвонка.
+final class MuseVideoLayerView: NSView {
+    var subject: CGRect? { didSet { if subject != oldValue { needsLayout = true } } }
+    var videoSize: CGSize? { didSet { if videoSize != oldValue { needsLayout = true } } }
+
+    var renderer: MuseVideoRenderer? {
+        didSet {
+            oldValue?.layer.removeFromSuperlayer()
+            wantsLayer = true
+            if let renderer { layer?.addSublayer(renderer.layer) }
+            needsLayout = true
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let subject, let videoSize {
+            renderer?.layer.videoGravity = .resizeAspectFill
+            renderer?.layer.frame = MuseSubjectFraming.layerFrame(bounds: bounds.size, video: videoSize, subject: subject, margin: 0.08)
+        } else {
+            renderer?.layer.videoGravity = .resizeAspectFill
+            renderer?.layer.frame = bounds
+        }
+        CATransaction.commit()
+    }
+}
+#endif

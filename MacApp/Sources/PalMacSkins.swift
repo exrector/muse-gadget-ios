@@ -240,7 +240,7 @@ private struct CircuitGlassDialView: View {
                 icon: state.isMuted ? "mic.slash.fill" : "mic.fill",
                 tint: state.isMuted ? .orange : .white,
                 active: state.isMuted,
-                action: { state.isMuted.toggle() }
+                action: { state.toggleMute() }
             )
             .offset(x: 81, y: -47)
             .help(state.isMuted ? "Включить микрофон" : "Выключить микрофон")
@@ -384,7 +384,7 @@ private struct SegmentedLiquidGlassView: View {
                 icon: state.isMuted ? "mic.slash.fill" : "mic.fill",
                 tint: state.isMuted ? .orange : .clear,
                 iconColor: state.isMuted ? .white : .primary,
-                action: { state.isMuted.toggle() }
+                action: { state.toggleMute() }
             )
             .help(state.isMuted ? "Включить микрофон" : "Выключить микрофон")
 
@@ -550,7 +550,7 @@ private struct StopwatchCharmView: View {
         ZStack {
             // Top crown
             Button {
-                if state.isInCall { state.isMuted.toggle() } else { onOpenSettings() }
+                if state.isInCall { state.toggleMute() } else { onOpenSettings() }
             } label: {
                 ZStack {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -686,8 +686,9 @@ private struct StopwatchCharmView: View {
     }
 }
 
-/// Центральная область циферблата: живой аватар Muse (если загружен), SF Symbol fallback
-/// и плавная круговая анимация подключения / синхронизации.
+/// Центральная область циферблата: живой видео-аватар Muse (`MacAvatarPlayer` для `idle`/
+/// `listening`/`thinking`/`speaking` и одноразовых движений), статичный аватар или логотип
+/// программы (`cognitiveMark`), а также плавная анимация подключения / синхронизации.
 struct CharmAvatarCenter: View {
     @ObservedObject var state: PalMacState
     let isDropTargeted: Bool
@@ -696,10 +697,61 @@ struct CharmAvatarCenter: View {
     let accentColor: Color
 
     @State private var spinAngle: Double = 0
+    @State private var pulseScale: CGFloat = 1.0
+
+    private var stateGlowColor: Color {
+        switch state.avatarState {
+        case .listening: return Color.cyan
+        case .speaking: return Color.orange
+        case .thinking: return Color.purple
+        case .idle: return accentColor
+        }
+    }
 
     var body: some View {
         ZStack {
-            if let avatar = state.avatarImage, !isDropTargeted {
+            if isDropTargeted {
+                Image(systemName: "arrow.down.doc.fill")
+                    .font(.system(size: iconSize, weight: .light))
+                    .foregroundColor(.white.opacity(0.95))
+                    .shadow(color: accentColor.opacity(0.45), radius: 7, y: 1)
+            } else if state.isInCall && state.isCallVideoVisible {
+                MacVideoCallView(
+                    renderer: state.voiceCall.video,
+                    subject: state.voiceCall.videoSubject,
+                    videoSize: state.voiceCall.videoSize
+                )
+                .frame(width: diameter, height: diameter)
+                .clipShape(Circle())
+                .overlay(
+                    Circle()
+                        .strokeBorder(stateGlowColor.opacity(0.75), lineWidth: 2.0)
+                        .scaleEffect(pulseScale)
+                )
+            } else if !state.avatarFiles.isEmpty {
+                MacAvatarPlayer(
+                    files: state.avatarFiles,
+                    name: state.avatarAnimationName,
+                    version: state.avatarVersion
+                )
+                .frame(width: diameter, height: diameter)
+                .clipShape(Circle())
+                .overlay(
+                    Circle()
+                        .fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.18), Color.clear, Color.black.opacity(0.16)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(stateGlowColor.opacity(state.avatarState == .idle ? 0.25 : 0.72), lineWidth: state.avatarState == .idle ? 1.0 : 2.2)
+                        .scaleEffect(state.avatarState == .idle ? 1.0 : pulseScale)
+                )
+            } else if let avatar = state.avatarImage {
                 Image(nsImage: avatar)
                     .resizable()
                     .scaledToFill()
@@ -717,13 +769,15 @@ struct CharmAvatarCenter: View {
                     )
                     .overlay(
                         Circle()
-                            .strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
+                            .strokeBorder(stateGlowColor.opacity(state.avatarState == .idle ? 0.24 : 0.72), lineWidth: state.avatarState == .idle ? 1.0 : 2.2)
                     )
             } else {
-                Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : (state.isInCall ? "waveform" : "sparkles"))
-                    .font(.system(size: iconSize, weight: .light))
-                    .foregroundColor(.white.opacity(0.95))
-                    .shadow(color: accentColor.opacity(0.45), radius: 7, y: 1)
+                Image("cognitiveMark")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: diameter * 0.56, height: diameter * 0.56)
+                    .clipShape(Circle())
+                    .shadow(color: accentColor.opacity(0.35), radius: 8, y: 1)
             }
 
             if state.isConnectingOrSyncing {
@@ -750,5 +804,31 @@ struct CharmAvatarCenter: View {
             }
         }
         .frame(width: diameter, height: diameter)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                pulseScale = 1.025
+            }
+        }
+    }
+}
+
+/// AppKit-представление видеопотока аватара во время видеозвонка.
+struct MacVideoCallView: NSViewRepresentable {
+    let renderer: MuseVideoRenderer
+    let subject: CGRect?
+    let videoSize: CGSize?
+
+    func makeNSView(context: Context) -> MuseVideoLayerView {
+        let view = MuseVideoLayerView()
+        view.renderer = renderer
+        view.subject = subject
+        view.videoSize = videoSize
+        return view
+    }
+
+    func updateNSView(_ view: MuseVideoLayerView, context: Context) {
+        if view.renderer !== renderer { view.renderer = renderer }
+        view.subject = subject
+        view.videoSize = videoSize
     }
 }
