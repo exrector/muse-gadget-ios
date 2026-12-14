@@ -1179,47 +1179,108 @@ final class PalMacState: ObservableObject {
 
     func handleDroppedFile(urls: [URL]) {
         guard !urls.isEmpty else { return }
+        let maxBytes = 2 * 1024 * 1024
         for url in urls.prefix(3) {
             let filename = url.lastPathComponent
             lastDroppedFile = filename
             statusBadge = PalL10n.format("mac.drop.sending", filename)
             appendLog("[Drop] Отправка файла в Muse: \(filename)")
-            guard let data = try? Data(contentsOf: url), !data.isEmpty else {
-                appendLog("[Drop] Не удалось прочитать файл \(filename)")
-                refreshBadge()
+
+            let extType = UTType(filenameExtension: url.pathExtension)
+            let isImage = extType?.conforms(to: .image) ?? false
+
+            if isImage, let image = NSImage(contentsOf: url), let jpeg = Self.encodeJPEGForMuse(image, maxBytes: maxBytes) {
+                appendLog("[Drop] Картинка подготовлена как JPEG (\(jpeg.count) байт), отправка через /chat")
+                let prompt = "Пользователь отправил тебе изображение «\(filename)». Посмотри его и прокомментируй."
+                runtime.sendImage(jpeg: jpeg, message: prompt, sessionID: gadgetChatSessionID) { [weak self] result in
+                    DispatchQueue.main.async {
+                        self?.finishDroppedUpload(filename: filename, result: result)
+                    }
+                }
                 continue
             }
-            guard data.count <= MuseDocumentPath.maxBytes else {
-                appendLog("[Drop] Файл \(filename) больше 1 МБ (\(data.count) байт)")
+
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+                appendLog("[Drop] Не удалось прочитать файл \(filename)")
+                statusBadge = PalL10n.text("mac.drop.error")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.refreshBadge() }
+                continue
+            }
+            guard data.count <= maxBytes else {
+                appendLog("[Drop] Файл \(filename) больше 2 МБ (\(data.count) байт)")
                 statusBadge = PalL10n.text("mac.drop.too_large")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.refreshBadge() }
                 continue
             }
-            let docSubpath = "inbox/\(filename)"
-            runtime.writeVMDocument(path: docSubpath, data: data) { [weak self] result in
+            let mimeType = extType?.preferredMIMEType ?? "application/octet-stream"
+            appendLog("[Drop] Документ \(filename) (\(mimeType), \(data.count) байт), отправка через /chat")
+            runtime.sendDocument(
+                data: data,
+                filename: filename,
+                mimeType: mimeType,
+                sessionID: gadgetChatSessionID
+            ) { [weak self] result in
                 DispatchQueue.main.async {
-                    guard let self else { return }
-                    switch result {
-                    case .success:
-                        let vmFullPath = "\(MuseDocumentPath.root)/\(docSubpath)"
-                        self.appendLog("[Drop] Файл загружен на VM: \(vmFullPath)")
-                        let prompt = "Пользователь отправил тебе файл «\(filename)» (сохранён на VM по пути \(vmFullPath), \(data.count) байт). Изучи его содержимое и ответь."
-                        self.runtime.sendChat(prompt, sessionID: self.gadgetChatSessionID) { [weak self] chatResult in
-                            if case .failure(let err) = chatResult {
-                                self?.appendLog("[Drop] Ошибка уведомления чата: \(err.localizedDescription)")
-                            }
-                        }
-                        self.statusBadge = PalL10n.format("mac.drop.sent", filename)
-                    case .failure(let err):
-                        self.appendLog("[Drop] Ошибка загрузки на VM: \(err.localizedDescription)")
-                        self.statusBadge = PalL10n.text("mac.drop.error")
-                    }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-                        self?.refreshBadge()
-                    }
+                    self?.finishDroppedUpload(filename: filename, result: result)
                 }
             }
         }
+    }
+
+    private func finishDroppedUpload(filename: String, result: Result<[String: Any], Error>) {
+        switch result {
+        case .success:
+            appendLog("[Drop] Файл успешно доставлен в Muse: \(filename)")
+            statusBadge = PalL10n.format("mac.drop.sent", filename)
+        case .failure(let err):
+            appendLog("[Drop] Ошибка отправки \(filename): \(err)")
+            statusBadge = PalL10n.text("mac.drop.error")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            self?.refreshBadge()
+        }
+    }
+
+    private static func encodeJPEGForMuse(_ image: NSImage, maxBytes: Int) -> Data? {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let srcW = CGFloat(cg.width)
+        let srcH = CGFloat(cg.height)
+        let maxSide: CGFloat = 1600
+        let scale = min(1.0, maxSide / max(srcW, srcH))
+        let dstW = max(1, Int((srcW * scale).rounded()))
+        let dstH = max(1, Int((srcH * scale).rounded()))
+
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: dstW,
+            pixelsHigh: dstH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )
+        guard let rep else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        image.draw(
+            in: NSRect(x: 0, y: 0, width: dstW, height: dstH),
+            from: .zero,
+            operation: .copy,
+            fraction: 1.0
+        )
+        NSGraphicsContext.restoreGraphicsState()
+
+        for quality in [0.82, 0.65, 0.45] {
+            if let data = rep.representation(using: .jpeg, properties: [.compressionFactor: quality]),
+               data.count <= maxBytes {
+                return data
+            }
+        }
+        return nil
     }
 
     private func downloadVMFileToDownloads(path: String, completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) {
