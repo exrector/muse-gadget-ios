@@ -1112,7 +1112,7 @@ final class PalMacState: ObservableObject {
     }()
 
     private static let logFileLock = NSLock()
-    private static let osLog = Logger(subsystem: "com.exrector.PalMacAgain", category: "app")
+    private static let osLog = Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "macos")
 
     private static let mirrorLogURL = URL(fileURLWithPath: "/tmp/pal-mac-again.log")
 
