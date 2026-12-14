@@ -1257,12 +1257,68 @@ final class PalMacState: ObservableObject {
         }
     }
 
+    private var downloadedVMPaths = Set<String>()
+
     private func handleIncomingChatRecord(_ record: [String: Any]) {
-        guard let attachments = record["attachments"] as? [[String: Any]] else { return }
-        for item in attachments {
-            if let path = (item["vm_path"] as? String) ?? (item["path"] as? String),
-               MuseVMImageService.isValidVMPath(path) {
-                downloadVMFileToDownloads(path: path) { _, _ in }
+        let role = (record["role"] as? String) ?? (record["sender"] as? String) ?? ""
+        let keys = record.keys.sorted().joined(separator: ",")
+        appendLog("[ChatIn] role=\(role) keys=[\(keys)]")
+        // Не скачиваем обратно собственные сообщения пользователя
+        if role == "user" { return }
+
+        var foundPaths: [String] = []
+        func normalizeVMPath(_ raw: String) -> String? {
+            var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.hasPrefix("sandbox://") { s = String(s.dropFirst("sandbox://".count)) }
+            else if s.hasPrefix("sandbox:") { s = String(s.dropFirst("sandbox:".count)) }
+            while s.hasPrefix("/") { s.removeFirst() }
+            if s.hasPrefix("workspace/"), MuseVMImageService.isValidVMPath(s) {
+                return s
+            }
+            return nil
+        }
+
+        func scanValue(_ value: Any?) {
+            if let str = value as? String {
+                if let p = normalizeVMPath(str) {
+                    foundPaths.append(p)
+                } else if str.contains("workspace/") {
+                    let pattern = #"(?:sandbox:/*|/)?(workspace/[A-Za-z0-9._/\-]+)"#
+                    if let regex = try? NSRegularExpression(pattern: pattern) {
+                        let ns = str as NSString
+                        for match in regex.matches(in: str, range: NSRange(location: 0, length: ns.length)) {
+                            if match.numberOfRanges > 1 {
+                                let candidate = ns.substring(with: match.range(at: 1))
+                                    .trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)]}\"'"))
+                                if MuseVMImageService.isValidVMPath(candidate) {
+                                    foundPaths.append(candidate)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if let dict = value as? [String: Any] {
+                for (_, v) in dict { scanValue(v) }
+            } else if let arr = value as? [Any] {
+                for v in arr { scanValue(v) }
+            }
+        }
+
+        scanValue(record)
+
+        var unique: [String] = []
+        for p in foundPaths where !unique.contains(p) {
+            unique.append(p)
+        }
+        guard !unique.isEmpty else { return }
+        for path in unique {
+            guard !downloadedVMPaths.contains(path) else { continue }
+            downloadedVMPaths.insert(path)
+            appendLog("[Downloads] Найден файл от Muse в чате: \(path) -> скачиваем в Загрузки")
+            downloadVMFileToDownloads(path: path) { [weak self] ok, info in
+                if !ok {
+                    self?.appendLog("[Downloads] Не удалось скачать \(path): \(info)")
+                }
             }
         }
     }
