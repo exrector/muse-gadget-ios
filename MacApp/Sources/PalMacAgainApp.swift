@@ -294,6 +294,7 @@ final class PalMacState: ObservableObject {
     private static let customEdgeIconPathKey = "PalMacAgain.customEdgeIconPath"
     private static let gadgetChatKey = "PalMacAgain.gadgetChatSessionID"
     private static let gadgetGreetingKey = "PalMacAgain.gadgetChatGreetingPending"
+    private static let loggingEnabledKey = "PalMacAgain.loggingEnabled"
 
     @Published var gadgetChatSessionID: String
     @Published var isInCall = false
@@ -370,6 +371,11 @@ final class PalMacState: ObservableObject {
             onShowMenuBarChanged?(showMenuBarIcon)
         }
     }
+    @Published var loggingEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(loggingEnabled, forKey: Self.loggingEnabledKey)
+        }
+    }
     @Published var pairingState: PairingCoordinator.State
     @Published var runtimeState: MuseRuntimeState = .idle
     @Published var pairingLogs: [String] = []
@@ -420,8 +426,12 @@ final class PalMacState: ObservableObject {
         if defaults.object(forKey: Self.alwaysOnTopKey) == nil {
             defaults.set(true, forKey: Self.alwaysOnTopKey)
         }
+        if defaults.object(forKey: Self.loggingEnabledKey) == nil {
+            defaults.set(true, forKey: Self.loggingEnabledKey)
+        }
         self.showMenuBarIcon = defaults.bool(forKey: Self.showMenuBarKey)
         self.isAlwaysOnTop = defaults.bool(forKey: Self.alwaysOnTopKey)
+        self.loggingEnabled = defaults.bool(forKey: Self.loggingEnabledKey)
         self.edgeDockEdge = EdgeDockEdge(rawValue: defaults.string(forKey: Self.edgeDockEdgeKey) ?? "") ?? .right
         let savedFrac = defaults.object(forKey: Self.edgeDockFractionKey) as? Double ?? 0.68
         self.edgeDockOffsetFraction = min(max(savedFrac, 0.05), 0.95)
@@ -649,6 +659,10 @@ final class PalMacState: ObservableObject {
         notificationObservers.forEach(NotificationCenter.default.removeObserver)
     }
 
+    var isOnline: Bool {
+        isPaired && runtimeState == .registered
+    }
+
     var isConnectingOrSyncing: Bool {
         if isSyncingAvatar || avatarsPreparing > 0 { return true }
         switch runtimeState {
@@ -679,6 +693,7 @@ final class PalMacState: ObservableObject {
     private static let mirrorLogURL = URL(fileURLWithPath: "/tmp/pal-mac-again.log")
 
     private func appendLog(_ line: String) {
+        guard loggingEnabled else { return }
         let stamped = "[\(Self.logTimeFormatter.string(from: Date()))] \(line)"
         Self.osLog.notice("\(stamped, privacy: .public)")
         Self.logFileLock.lock()
@@ -706,6 +721,27 @@ final class PalMacState: ObservableObject {
             pushToUI()
         } else {
             DispatchQueue.main.async(execute: pushToUI)
+        }
+    }
+
+    func shareLogs(from view: NSView? = nil) {
+        let url = Self.logFileURL
+        if !FileManager.default.fileExists(atPath: url.path) {
+            let fallback = "[Pal Mac Again] Лог-файл пуст.\n"
+            try? fallback.data(using: .utf8)?.write(to: url, options: .atomic)
+        }
+        if let anchorView = view ?? NSApp.keyWindow?.contentView {
+            let picker = NSSharingServicePicker(items: [url])
+            let rect = NSRect(x: anchorView.bounds.midX, y: anchorView.bounds.minY + 40, width: 1, height: 1)
+            picker.show(relativeTo: rect, of: anchorView, preferredEdge: .minY)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    func openSystemPrivacyPane(_ anchor: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -1150,7 +1186,9 @@ final class FloatingCharmPanel: NSPanel {
     }
 }
 
-final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
+final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private static let settingsOriginXKey = "PalMacAgain.settingsOriginX"
+    private static let settingsOriginYKey = "PalMacAgain.settingsOriginY"
     private let state = PalMacState()
     private var panel: FloatingCharmPanel?
     private var edgePanel: EdgeDockPanel?
@@ -1347,18 +1385,57 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
         sender.state = state.isAlwaysOnTop ? .on : .off
     }
 
+    private static func savedSettingsOrigin(for size: NSSize) -> NSPoint? {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: settingsOriginXKey) != nil,
+              defaults.object(forKey: settingsOriginYKey) != nil else { return nil }
+        let point = NSPoint(
+            x: defaults.double(forKey: settingsOriginXKey),
+            y: defaults.double(forKey: settingsOriginYKey)
+        )
+        let rect = NSRect(origin: point, size: size)
+        guard NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) else {
+            return nil
+        }
+        return point
+    }
+
+    private func persistSettingsOrigin(_ window: NSWindow) {
+        let defaults = UserDefaults.standard
+        defaults.set(Double(window.frame.origin.x), forKey: Self.settingsOriginXKey)
+        defaults.set(Double(window.frame.origin.y), forKey: Self.settingsOriginYKey)
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === settingsWindow {
+            persistSettingsOrigin(win)
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === settingsWindow {
+            persistSettingsOrigin(win)
+        }
+    }
+
     @objc private func openSettings() {
         state.refreshWiFiSSID()
         state.refreshPermissionStatuses()
         if settingsWindow == nil {
+            let size = NSSize(width: 500, height: 640)
             let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 440, height: 590),
+                contentRect: NSRect(origin: .zero, size: size),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false
             )
             win.title = "Pal Mac Again"
-            win.center()
+            win.delegate = self
+            if let saved = Self.savedSettingsOrigin(for: size) {
+                win.setFrameOrigin(saved)
+            } else {
+                win.center()
+            }
             win.isReleasedWhenClosed = false
             win.contentView = NSHostingView(rootView: MacSettingsView(state: state))
             settingsWindow = win
@@ -1377,221 +1454,343 @@ private struct MacSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Pal Mac Again")
-                        .font(.headline)
-                    Text("Node ID: \(state.identity.nodeID) · BLE: \(state.identity.bluetoothName)")
-                        .font(.caption.monospaced())
-                        .foregroundColor(.secondary)
-                }
-                Spacer()
-                Text(state.isPaired ? "Спарен" : "Не спарен")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(state.isPaired ? .green : .orange)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background((state.isPaired ? Color.green : Color.orange).opacity(0.15))
-                    .clipShape(Capsule())
-            }
-
-            Divider()
-
-            HStack {
-                Text("Оформление (скин)")
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-                Picker("", selection: $state.selectedSkin) {
-                    ForEach(PalMacSkin.allCases) { skin in
-                        Label(skin.title, systemImage: skin.icon).tag(skin)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(width: 200)
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Сворачивание к краю экрана")
-                    .font(.subheadline.weight(.medium))
-                HStack(spacing: 6) {
-                    ForEach(EdgeDockIconStyle.allCases) { style in
-                        let selected = state.edgeDockIconStyle == style
-                        Button {
-                            if style == .custom {
-                                state.pickCustomEdgeIcon()
-                            } else {
-                                state.edgeDockIconStyle = style
-                            }
-                        } label: {
-                            Text(style.title)
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
-                                .foregroundColor(selected ? .accentColor : .primary)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                Text("При скрытии часы сворачиваются в лапу на краю экрана; её можно перетаскивать вдоль любого края.")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Звонки (Audio / Video)")
-                    .font(.subheadline.weight(.medium))
-                Toggle("Видеозвонки с аватаром", isOn: $state.videoCallsWithAvatar)
-                Toggle("Можно перебивать (Full Duplex)", isOn: $state.fullDuplexCalls)
-                Toggle("Muse приветствует первым", isOn: $state.museGreetsFirst)
-                HStack {
-                    Text("Автозавершение при тишине")
-                        .font(.subheadline)
-                    Spacer()
-                    Picker("", selection: $state.callIdleTimeout) {
-                        ForEach(MuseCallIdleTimeout.allCases) { option in
-                            Text(option.localizedTitle).tag(option)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 120)
-                }
-            }
-            .toggleStyle(.switch)
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("1. SDK-токен (mgst_...)")
-                    .font(.subheadline.weight(.medium))
-                HStack {
-                    SecureField("mgst_...", text: $state.sdkTokenInput)
-                        .textFieldStyle(.roundedBorder)
-                    Button("Вставить") { state.pasteTokenFromClipboard() }
-                    Button("Сохранить") { state.saveToken() }
-                        .disabled(state.sdkTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                Text(state.hasStoredToken ? "Токен сохранён в Keychain" : "Введите SDK-токен из gadgets.muse.ai")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("2. Wi-Fi сеть и Bluetooth")
-                    .font(.subheadline.weight(.medium))
-                HStack {
-                    TextField("Имя Wi-Fi сети (SSID)", text: $state.wifiSSIDInput)
-                        .textFieldStyle(.roundedBorder)
-                    Button {
-                        state.refreshWiFiSSID()
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .help("Определить текущую Wi-Fi сеть")
-                }
-                Text("Mac уже в сети: если он по кабелю или SSID скрыт, оставьте «Current Wi-Fi».")
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                HStack {
-                    Button("Открыть окно паринга (MG-mac)") {
-                        state.startBluetoothPairing()
-                    }
-                    .disabled(!state.hasStoredToken)
-
-                    Button("Остановить") {
-                        state.stopBluetoothPairing()
-                    }
-
-                    Spacer()
-
-                    if state.isPaired {
-                        Button("Переподключить") {
-                            state.reconnectRuntime()
-                        }
-                        Button("Удалить пару", role: .destructive) {
-                            state.forgetPairing()
-                        }
-                    }
-                }
-                Text("BLE: \(state.pairingState.title) · VM: \(state.statusBadge)")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("3. Системные разрешения macOS")
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
-                    Button("Запросить") {
-                        state.requestSystemPermissions()
-                    }
-                    .controlSize(.small)
-                }
+            VStack(alignment: .leading, spacing: 14) {
+                // Шапка: логотип Cognitive Labs (индеец), имя гаджета и статус сети
                 HStack(spacing: 12) {
-                    permBadge("Микрофон", ok: state.micAuthorized)
-                    permBadge("Камера", ok: state.cameraAuthorized)
-                    permBadge("Bluetooth", ok: state.bluetoothAuthorized)
-                    permBadge("Загрузки", ok: state.downloadsAccessible)
-                }
-            }
+                    Image("cognitiveMark")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 42, height: 42)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .stroke(Color.primary.opacity(0.12), lineWidth: 0.8)
+                        )
 
-            Divider()
-
-            HStack {
-                Toggle("Поверх всех окон", isOn: $state.isAlwaysOnTop)
-                Spacer()
-                Toggle("Иконка в строке меню", isOn: $state.showMenuBarIcon)
-            }
-            .font(.subheadline)
-
-            HStack(spacing: 8) {
-                Button("Открыть лог-файл") { state.openLogFile() }
-                Button("Копировать логи") { state.copyLogsToClipboard() }
-                Spacer()
-            }
-
-            if !state.pairingLogs.isEmpty {
-                ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(state.pairingLogs.suffix(6).enumerated()), id: \.offset) { _, line in
-                            Text(line)
-                                .font(.caption2.monospaced())
+                        HStack(spacing: 6) {
+                            Text("Pal Mac Again")
+                                .font(.headline)
+                            Text("· Cognitive Labs")
+                                .font(.caption)
                                 .foregroundColor(.secondary)
                         }
+                        Text("Гаджет: \(state.identity.displayName)")
+                            .font(.subheadline.weight(.medium))
+                        Text("Node ID: \(state.identity.nodeID) · BLE: \(state.identity.bluetoothName)")
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.secondary)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Spacer()
+
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(state.isOnline ? Color.green : Color.yellow)
+                            .frame(width: 8, height: 8)
+                        Text(state.isOnline ? "В сети" : (state.isPaired ? "Нет связи" : "Не спарен"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(state.isOnline ? .green : .orange)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background((state.isOnline ? Color.green : Color.orange).opacity(0.14))
+                    .clipShape(Capsule())
                 }
-                .frame(height: 64)
-                .padding(6)
-                .background(Color.primary.opacity(0.04))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                Divider()
+
+                // Внешний вид и маркер экрана
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Оформление (скин)")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Picker("", selection: $state.selectedSkin) {
+                            ForEach(PalMacSkin.allCases) { skin in
+                                Label(skin.title, systemImage: skin.icon).tag(skin)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 210)
+                    }
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Маркер экрана")
+                                .font(.subheadline.weight(.medium))
+                            Text("Иконка у края экрана при сворачивании")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Picker("", selection: $state.edgeDockIconStyle) {
+                            ForEach(EdgeDockIconStyle.allCases) { style in
+                                Text(style.title).tag(style)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 170)
+                        .onChange(of: state.edgeDockIconStyle) { newStyle in
+                            if newStyle == .custom && (state.customEdgeIconPath == nil || state.customEdgeIconPath?.isEmpty == true) {
+                                state.pickCustomEdgeIcon()
+                            }
+                        }
+
+                        if state.edgeDockIconStyle == .custom {
+                            Button("Выбрать…") {
+                                state.pickCustomEdgeIcon()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+
+                    rightToggle("Поверх всех окон", isOn: $state.isAlwaysOnTop)
+                    rightToggle("Иконка в строке меню", isOn: $state.showMenuBarIcon)
+                }
+
+                Divider()
+
+                // Звонки
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Звонки (Audio / Video)")
+                        .font(.subheadline.weight(.medium))
+                    rightToggle("Видеозвонки с аватаром", isOn: $state.videoCallsWithAvatar)
+                    rightToggle("Можно перебивать (Full Duplex)", isOn: $state.fullDuplexCalls)
+                    rightToggle("Muse приветствует первым", isOn: $state.museGreetsFirst)
+                    HStack {
+                        Text("Автозавершение при тишине")
+                            .font(.subheadline)
+                        Spacer()
+                        Picker("", selection: $state.callIdleTimeout) {
+                            ForEach(MuseCallIdleTimeout.allCases) { option in
+                                Text(option.localizedTitle).tag(option)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 140)
+                    }
+                }
+
+                Divider()
+
+                // 1. SDK-токен (неактивен, если гаджет уже спарен)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("1. SDK-токен (mgst_...)")
+                        .font(.subheadline.weight(.medium))
+                    HStack(spacing: 8) {
+                        SecureField("mgst_...", text: $state.sdkTokenInput)
+                            .textFieldStyle(.roundedBorder)
+                            .disabled(state.isPaired)
+                        Button("Вставить") { state.pasteTokenFromClipboard() }
+                            .fixedSize()
+                            .disabled(state.isPaired)
+                        Button("Сохранить") { state.saveToken() }
+                            .fixedSize()
+                            .disabled(state.isPaired || state.sdkTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    Text(
+                        state.isPaired
+                            ? "Гаджет уже активен и привязан. Чтобы сменить токен, сначала удалите пару."
+                            : (state.hasStoredToken ? "Токен сохранён в Keychain" : "Введите SDK-токен из gadgets.muse.ai")
+                    )
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                }
+
+                Divider()
+
+                // 2. Wi-Fi сеть и Bluetooth (полные кнопки без обрезки)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("2. Wi-Fi сеть и Bluetooth")
+                        .font(.subheadline.weight(.medium))
+                    HStack {
+                        TextField("Имя Wi-Fi сети (SSID)", text: $state.wifiSSIDInput)
+                            .textFieldStyle(.roundedBorder)
+                        Button {
+                            state.refreshWiFiSSID()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .help("Определить текущую Wi-Fi сеть")
+                    }
+                    Text("Mac уже в сети: если он по кабелю или SSID скрыт, оставьте «Current Wi-Fi».")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+
+                    VStack(spacing: 6) {
+                        HStack(spacing: 8) {
+                            Button("Открыть окно паринга (MG-mac)") {
+                                state.startBluetoothPairing()
+                            }
+                            .frame(maxWidth: .infinity)
+                            .disabled(!state.hasStoredToken || state.isPaired)
+
+                            Button("Остановить паринг") {
+                                state.stopBluetoothPairing()
+                            }
+                            .frame(maxWidth: .infinity)
+                            .disabled(state.pairingState == .idle)
+                        }
+
+                        if state.isPaired {
+                            HStack(spacing: 8) {
+                                Button("Переподключить") {
+                                    state.reconnectRuntime()
+                                }
+                                .frame(maxWidth: .infinity)
+
+                                Button("Удалить пару", role: .destructive) {
+                                    state.forgetPairing()
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                        }
+                    }
+
+                    Text("BLE: \(state.pairingState.title) · VM: \(state.statusBadge)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                Divider()
+
+                // 3. Полный список системных разрешений macOS
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("3. Системные разрешения macOS")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Button("Запросить все") {
+                            state.requestSystemPermissions()
+                        }
+                        .controlSize(.small)
+                    }
+
+                    VStack(spacing: 6) {
+                        permissionRow(
+                            title: "Микрофон",
+                            subtitle: "Голосовые и видеозвонки с Muse",
+                            granted: state.micAuthorized,
+                            statusText: state.micAuthorized ? "Разрешено" : "Требуется",
+                            privacyAnchor: "Privacy_Microphone"
+                        )
+                        permissionRow(
+                            title: "Камера",
+                            subtitle: "Видеопоток во время звонков",
+                            granted: state.cameraAuthorized,
+                            statusText: state.cameraAuthorized ? "Разрешено" : "Требуется",
+                            privacyAnchor: "Privacy_Camera"
+                        )
+                        permissionRow(
+                            title: "Bluetooth",
+                            subtitle: "Сопряжение Mac как гаджета Muse",
+                            granted: state.bluetoothAuthorized,
+                            statusText: state.bluetoothAuthorized ? "Разрешено" : "Требуется",
+                            privacyAnchor: "Privacy_Bluetooth"
+                        )
+                        permissionRow(
+                            title: "Локальная сеть",
+                            subtitle: "Связь с устройствами в локальной сети",
+                            granted: nil,
+                            statusText: "Системное",
+                            privacyAnchor: "Privacy_LocalNetwork"
+                        )
+                        permissionRow(
+                            title: "Папка «Загрузки»",
+                            subtitle: "Автосохранение файлов, присланных Muse",
+                            granted: state.downloadsAccessible,
+                            statusText: state.downloadsAccessible ? "Доступно" : "Нет доступа",
+                            privacyAnchor: "Privacy_FilesAndFolders"
+                        )
+                        permissionRow(
+                            title: "Автоматизация (Команды)",
+                            subtitle: "Запуск Apple Shortcuts по команде Muse",
+                            granted: nil,
+                            statusText: "По запросу",
+                            privacyAnchor: "Privacy_Automation"
+                        )
+                        permissionRow(
+                            title: "Буфер обмена",
+                            subtitle: "Копирование текста от ассистента",
+                            granted: true,
+                            statusText: "Доступно",
+                            privacyAnchor: nil
+                        )
+                    }
+                    .padding(10)
+                    .background(Color.primary.opacity(0.04))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+
+                Divider()
+
+                // 4. Диагностика и логи (без текстового окна)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("4. Диагностика и логи")
+                        .font(.subheadline.weight(.medium))
+                    rightToggle("Запись логов", isOn: $state.loggingEnabled)
+                    HStack {
+                        Text("Отправка файла диагностики при проблемах со связью или звонками")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Button("Отправить логи") {
+                            state.shareLogs()
+                        }
+                        .fixedSize()
+                    }
+                }
             }
+            .padding(18)
         }
-        .padding(18)
-        }
-        .frame(width: 440, height: 610)
+        .frame(width: 500, height: 640)
     }
 
-    private func permBadge(_ title: String, ok: Bool) -> some View {
-        HStack(spacing: 4) {
-            Circle()
-                .fill(ok ? Color.green : Color.orange)
-                .frame(width: 7, height: 7)
+    private func rightToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        HStack {
             Text(title)
+                .font(.subheadline)
+            Spacer()
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+    }
+
+    private func permissionRow(
+        title: String,
+        subtitle: String,
+        granted: Bool?,
+        statusText: String,
+        privacyAnchor: String?
+    ) -> some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(granted == true ? Color.green : (granted == false ? Color.orange : Color.secondary.opacity(0.6)))
+                .frame(width: 7, height: 7)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.caption.weight(.medium))
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            Text(statusText)
                 .font(.caption2)
-                .foregroundColor(.secondary)
+                .foregroundColor(granted == true ? .green : (granted == false ? .orange : .secondary))
+            if let anchor = privacyAnchor {
+                Button("Настройки") {
+                    state.openSystemPrivacyPane(anchor)
+                }
+                .controlSize(.mini)
+                .fixedSize()
+            }
         }
     }
 }

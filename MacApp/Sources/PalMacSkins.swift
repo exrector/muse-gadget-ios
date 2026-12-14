@@ -1160,6 +1160,12 @@ struct CharmAvatarCenter: View {
         }
     }
 
+    private var onlineRingColor: Color {
+        state.isOnline
+            ? Color(red: 0.18, green: 0.84, blue: 0.44)
+            : Color(red: 0.98, green: 0.78, blue: 0.14)
+    }
+
     var body: some View {
         ZStack {
             if isDropTargeted {
@@ -1175,11 +1181,6 @@ struct CharmAvatarCenter: View {
                 )
                 .frame(width: diameter, height: diameter)
                 .clipShape(Circle())
-                .overlay(
-                    Circle()
-                        .strokeBorder(stateGlowColor.opacity(0.75), lineWidth: 2.0)
-                        .scaleEffect(pulseScale)
-                )
             } else if !state.avatarFiles.isEmpty {
                 MacAvatarPlayer(
                     files: state.avatarFiles,
@@ -1198,11 +1199,6 @@ struct CharmAvatarCenter: View {
                             )
                         )
                 )
-                .overlay(
-                    Circle()
-                        .strokeBorder(stateGlowColor.opacity(state.avatarState == .idle ? 0.25 : 0.72), lineWidth: state.avatarState == .idle ? 1.0 : 2.2)
-                        .scaleEffect(state.avatarState == .idle ? 1.0 : pulseScale)
-                )
             } else if let avatar = state.avatarImage {
                 Image(nsImage: avatar)
                     .resizable()
@@ -1219,10 +1215,6 @@ struct CharmAvatarCenter: View {
                                 )
                             )
                     )
-                    .overlay(
-                        Circle()
-                            .strokeBorder(stateGlowColor.opacity(state.avatarState == .idle ? 0.24 : 0.72), lineWidth: state.avatarState == .idle ? 1.0 : 2.2)
-                    )
             } else {
                 Image("PalLogo")
                     .resizable()
@@ -1231,6 +1223,16 @@ struct CharmAvatarCenter: View {
                     .clipShape(Circle())
                     .shadow(color: accentColor.opacity(0.35), radius: 8, y: 1)
             }
+
+            // Постоянная цветовая полоска статуса сети вокруг аватара (зелёный — в сети, жёлтый — нет связи)
+            Circle()
+                .strokeBorder(
+                    onlineRingColor.opacity(state.isOnline ? 0.92 : 0.90),
+                    lineWidth: 2.5
+                )
+                .frame(width: diameter, height: diameter)
+                .animation(.easeInOut(duration: 0.35), value: state.isOnline)
+                .allowsHitTesting(false)
 
             if state.isConnectingOrSyncing {
                 Circle()
