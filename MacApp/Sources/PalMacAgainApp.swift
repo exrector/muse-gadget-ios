@@ -194,8 +194,31 @@ final class PalMacState: ObservableObject {
 }
 
 final class FloatingCharmPanel: NSPanel {
+    private static let originXKey = "PalMacAgain.panelOriginX"
+    private static let originYKey = "PalMacAgain.panelOriginY"
     private var dragStartMouse: NSPoint?
     private var dragStartOrigin: NSPoint?
+
+    static func savedOrigin(for size: NSSize) -> NSPoint? {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: originXKey) != nil,
+              defaults.object(forKey: originYKey) != nil else { return nil }
+        let point = NSPoint(
+            x: defaults.double(forKey: originXKey),
+            y: defaults.double(forKey: originYKey)
+        )
+        let rect = NSRect(origin: point, size: size)
+        guard NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) else {
+            return nil
+        }
+        return point
+    }
+
+    private func persistOrigin() {
+        let defaults = UserDefaults.standard
+        defaults.set(Double(frame.origin.x), forKey: Self.originXKey)
+        defaults.set(Double(frame.origin.y), forKey: Self.originYKey)
+    }
 
     init(contentRect: NSRect) {
         super.init(
@@ -234,6 +257,9 @@ final class FloatingCharmPanel: NSPanel {
             }
             super.sendEvent(event)
         case .leftMouseUp:
+            if dragStartMouse != nil {
+                persistOrigin()
+            }
             dragStartMouse = nil
             dragStartOrigin = nil
             super.sendEvent(event)
@@ -289,7 +315,8 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
     private func setupFloatingPanel() {
         let size = NSSize(width: 256, height: 266)
         let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        let origin = NSPoint(x: visible.maxX - size.width - 28, y: visible.minY + 28)
+        let defaultOrigin = NSPoint(x: visible.maxX - size.width - 28, y: visible.minY + 28)
+        let origin = FloatingCharmPanel.savedOrigin(for: size) ?? defaultOrigin
         let panel = FloatingCharmPanel(contentRect: NSRect(origin: origin, size: size))
         panel.level = state.isAlwaysOnTop ? .floating : .normal
         panel.contentView = NSHostingView(
@@ -455,70 +482,68 @@ private struct CircularCharmView: View {
             .offset(x: 66, y: -73)
             .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
 
-            // Physical watch bezel (same light frosted-glass tone as the frame, with 60 tick marks)
+            // Distinct dark metallic watch bezel + airy translucent interior with accent rings
             ZStack {
                 // Airy translucent interior behind the avatar
                 Circle()
                     .fill(.ultraThinMaterial)
-                    .opacity(0.35)
-                    .frame(width: 170, height: 170)
+                    .opacity(0.42)
+                    .frame(width: 178, height: 178)
                     .overlay(
                         Circle()
                             .fill(
                                 RadialGradient(
-                                    colors: [ringColor.opacity(0.16), Color.black.opacity(0.06)],
+                                    colors: [ringColor.opacity(0.16), Color.black.opacity(0.08)],
                                     center: .center,
                                     startRadius: 8,
-                                    endRadius: 85
+                                    endRadius: 88
                                 )
                             )
                     )
 
+                // Subtle inner precision ring holding the dial look
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75)
+                    .frame(width: 164, height: 164)
+
                 // Accent status ring
                 Circle()
-                    .strokeBorder(ringColor.opacity(isDropTargeted ? 0.98 : 0.88), lineWidth: isDropTargeted ? 3.2 : 2.0)
-                    .frame(width: 168, height: 168)
+                    .strokeBorder(ringColor.opacity(isDropTargeted ? 0.98 : 0.85), lineWidth: isDropTargeted ? 3.2 : 2.0)
+                    .frame(width: 176, height: 176)
 
-                // Light silver-glass bezel ring matching the outer frame
+                // Distinct physical metallic bezel ring
                 Circle()
-                    .strokeBorder(.ultraThinMaterial, lineWidth: 15)
-                    .frame(width: 198, height: 198)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color(white: 0.42), Color(white: 0.16), Color(white: 0.28)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 10
+                    )
+                    .frame(width: 196, height: 196)
                     .overlay(
                         Circle()
                             .strokeBorder(
                                 LinearGradient(
-                                    colors: [Color.white.opacity(0.55), Color.white.opacity(0.18)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
+                                    colors: [Color.white.opacity(0.55), Color.white.opacity(0.10)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
                                 ),
-                                lineWidth: 15
+                                lineWidth: 1.0
                             )
                     )
                     .overlay(
                         Circle()
-                            .strokeBorder(Color.white.opacity(0.70), lineWidth: 1.0)
+                            .strokeBorder(Color.black.opacity(0.45), lineWidth: 0.8)
+                            .padding(9.5)
                     )
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8)
-                            .padding(14.5)
-                    )
-                    .shadow(color: .black.opacity(0.20), radius: 12, y: 6)
-
-                // 60 watch bezel tick marks (every 5th tick is a major hour mark)
-                ForEach(0..<60, id: \.self) { tick in
-                    let isMajor = tick % 5 == 0
-                    Capsule()
-                        .fill(Color.primary.opacity(isMajor ? 0.62 : 0.28))
-                        .frame(width: isMajor ? 1.8 : 0.9, height: isMajor ? 7.5 : 4.0)
-                        .offset(y: -91.5)
-                        .rotationEffect(.degrees(Double(tick) * 6.0))
-                }
+                    .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
 
                 Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : (state.isInCall ? "waveform" : "sparkles"))
-                    .font(.system(size: 44, weight: .light))
+                    .font(.system(size: 46, weight: .light))
                     .foregroundColor(.white.opacity(0.95))
-                    .shadow(color: Color.black.opacity(0.35), radius: 6, y: 2)
+                    .shadow(color: Color.black.opacity(0.40), radius: 6, y: 2)
 
                 if isHovered || isDropTargeted || state.isInCall || !state.isPaired {
                     Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
@@ -526,16 +551,16 @@ private struct CircularCharmView: View {
                         .foregroundColor(.white)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.45))
+                        .background(Color.black.opacity(0.48))
                         .clipShape(Capsule())
                         .overlay(
                             Capsule()
-                                .stroke(Color.white.opacity(0.30), lineWidth: 0.8)
+                                .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
                         )
-                        .offset(y: 50)
+                        .offset(y: 54)
                 }
             }
-            .frame(width: 198, height: 198)
+            .frame(width: 196, height: 196)
         }
         .offset(y: 8)
         .frame(width: 256, height: 266)
