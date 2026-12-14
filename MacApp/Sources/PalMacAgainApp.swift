@@ -430,7 +430,10 @@ final class PalMacState: ObservableObject {
         )
 
         if let savedCreds {
+            appendLog("[App] Старт Pal Mac Again (creds OK)")
             runtime.start(credentials: savedCreds)
+        } else {
+            appendLog("[App] Старт Pal Mac Again (не спарен)")
         }
     }
 
@@ -462,12 +465,11 @@ final class PalMacState: ObservableObject {
         return f
     }()
 
+    private static let logFileLock = NSLock()
+
     private func appendLog(_ line: String) {
         let stamped = "[\(Self.logTimeFormatter.string(from: Date()))] \(line)"
-        pairingLogs.append(stamped)
-        if pairingLogs.count > 250 {
-            pairingLogs.removeFirst(pairingLogs.count - 250)
-        }
+        Self.logFileLock.lock()
         if let data = (stamped + "\n").data(using: .utf8) {
             let url = Self.logFileURL
             if let handle = try? FileHandle(forWritingTo: url) {
@@ -477,6 +479,20 @@ final class PalMacState: ObservableObject {
             } else {
                 try? data.write(to: url, options: .atomic)
             }
+        }
+        Self.logFileLock.unlock()
+
+        let pushToUI = { [weak self] in
+            guard let self else { return }
+            self.pairingLogs.append(stamped)
+            if self.pairingLogs.count > 250 {
+                self.pairingLogs.removeFirst(self.pairingLogs.count - 250)
+            }
+        }
+        if Thread.isMainThread {
+            pushToUI()
+        } else {
+            DispatchQueue.main.async(execute: pushToUI)
         }
     }
 
