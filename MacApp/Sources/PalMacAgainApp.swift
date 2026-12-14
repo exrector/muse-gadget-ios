@@ -2213,6 +2213,15 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var statusItem: NSStatusItem?
     private var isAnimatingTransition = false
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if state.isMinimizedToEdge {
+            expandFromEdge()
+        } else {
+            panel?.orderFrontRegardless()
+        }
+        return true
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupEditMenuForShortcuts()
         setupFloatingPanel()
