@@ -645,3 +645,4 @@
 "mac.settings.hard_alpha_hint" = "Experimental: background cutout may look rough. Use at your own risk.";
 "mac.settings.files_section" = "File transfer (Drag & Drop)";
 "mac.settings.files_guide" = "Drop any file onto the round avatar to send it to Muse as-is (max 2 MB, Muse protocol limit). Files sent back by Muse are automatically saved to your Downloads folder.";
+"mac.settings.hey_muse" = "Voice wake word \"Hey Muse\"";

@@ -643,3 +643,4 @@
 "mac.settings.hard_alpha_hint" = "実験的機能：背景透過の精度が不安定な場合があります。自己責任で有効にしてください。";
 "mac.settings.files_section" = "ファイル送受信（ドラッグ＆ドロップ）";
 "mac.settings.files_guide" = "丸いアバター画面にファイルをドラッグすると変換なしで Muse に送信できます（最大 2 MB、Muse プロトコル上限）。Muse から届くファイルは自動的にダウンロードフォルダに保存されます。";
+"mac.settings.hey_muse" = "音声ウェイクワード「Hey Muse」";

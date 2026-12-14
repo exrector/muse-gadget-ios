@@ -14,6 +14,7 @@
 - [PalMacExtraSkins.swift](Sources/PalMacExtraSkins.swift) — 6 дополнительных скинов (8 вариантов: `Ceramic`, `Eclipse`, `Unibody Silver / Space Black / Starlight`, `Petal`, `Aperture`, `Floating`).
 - [MacAvatarPlayer.swift](Sources/MacAvatarPlayer.swift) — видеоплеер аватара (`idle`, `listening`, `thinking`, `speaking`, одноразовые движения) + `MacAvatarBackgroundRemover` (удаление фона в статике через Apple Vision + Metal GPU с кэшированием масок).
 - [EdgeDockHandle.swift](Sources/EdgeDockHandle.swift) — «Маркер экрана»: компактная иконка у любого края экрана при сворачивании (перетаскивается вдоль краёв, раскрывается обратно с 3D-эффектом Genie).
+- [MacWakeWordService.swift](Sources/MacWakeWordService.swift) — локальная голосовая активация **«Hey Muse»** на базе официальной модели `hey_muse.pte` и C-раннера `libMuseWakeWord.a` (ExecuTorch + ESP-NN, собираемого через `Tools/build-wakeword-ios.sh` с поддержкой `macosx`). При обнаружении разворачивает свёрнутый гаджет и сразу начинает звонок.
 - [Info.plist](Info.plist) — описания разрешений (`NSBluetoothAlwaysUsageDescription`, `NSMicrophoneUsageDescription`, `NSCameraUsageDescription`, `NSLocalNetworkUsageDescription`).
 - [PalMacAgain.entitlements](PalMacAgain.entitlements) — права процесса (на этапе разработки `com.apple.security.app-sandbox = false` для прямого доступа к логам и локальным тестам).
 - [Resources/Assets.xcassets](Resources/Assets.xcassets) — логотип `PalLogo` (собака — дефолтная заставка) и `cognitiveMark` (логотип Cognitive Labs — шапка настроек).

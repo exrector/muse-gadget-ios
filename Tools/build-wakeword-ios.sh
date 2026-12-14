@@ -11,7 +11,7 @@ MODEL="$WW/models/hey_muse.pte"
 CACHE="${HOME}/Library/Caches/PalAgainWakeWord"
 
 case "$PLATFORM" in
-    iphoneos|iphonesimulator) ;;
+    iphoneos|iphonesimulator|macosx) ;;
     *) echo "Unsupported wake-word platform: $PLATFORM" >&2; exit 1 ;;
 esac
 for file in "$MODEL" "$WW/ww_runner_espnn.cpp" "$WW/ww_frontend.c"; do
@@ -112,6 +112,8 @@ compile_arch() {
     local arch=$1 target outdir object_count=0 source
     if [[ "$PLATFORM" == "iphoneos" ]]; then
         target="$arch-apple-ios15.0"
+    elif [[ "$PLATFORM" == "macosx" ]]; then
+        target="$arch-apple-macos12.0"
     else
         target="$arch-apple-ios15.0-simulator"
     fi

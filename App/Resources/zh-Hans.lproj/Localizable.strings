@@ -643,3 +643,4 @@
 "mac.settings.hard_alpha_hint" = "实验性功能：背景抠图效果可能不稳定，请自行承担风险开启。";
 "mac.settings.files_section" = "文件传输（拖放）";
 "mac.settings.files_guide" = "将任意文件拖到圆形头像上即可原样发送给 Muse（最大 2 MB，受 Muse 协议限制）。Muse 发回的文件会自动保存到“下载”文件夹。";
+"mac.settings.hey_muse" = "语音唤醒词“Hey Muse”";

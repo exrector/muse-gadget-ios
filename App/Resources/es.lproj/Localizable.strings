@@ -643,3 +643,4 @@
 "mac.settings.hard_alpha_hint" = "Experimental: el recorte de fondo puede verse irregular. Úsalo bajo tu propio riesgo.";
 "mac.settings.files_section" = "Envío de archivos (arrastrar y soltar)";
 "mac.settings.files_guide" = "Arrastra cualquier archivo al avatar circular para enviarlo a Muse sin convertir (máximo 2 MB, límite del protocolo Muse). Los archivos que envíe Muse se guardan automáticamente en Descargas.";
+"mac.settings.hey_muse" = "Activación por voz «Hey Muse»";

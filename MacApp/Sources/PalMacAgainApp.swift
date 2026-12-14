@@ -112,43 +112,41 @@ final class MacCommandRegistry: MuseCommandDispatching {
         onWorkerFinished: @escaping () -> Void,
         completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void
     ) {
+        let finish: (Bool, [String: Any]) -> Void = { ok, value in
+            completion(ok, value)
+            onWorkerFinished()
+        }
         switch name {
         case "device.health":
-            onWorkerFinished()
-            completion(true, ["status": "ok", "platform": "macos"])
+            finish(true, ["status": "ok", "platform": "macos"])
         case "call.start":
             let thread = gadgetChatIDProvider?()
             DispatchQueue.main.async { [weak voiceCall] in
                 voiceCall?.start(threadID: thread)
             }
-            onWorkerFinished()
-            completion(true, ["started": true])
+            finish(true, ["started": true])
         case "call.mute":
             DispatchQueue.main.async { [weak voiceCall] in
                 voiceCall?.isMuted = true
             }
-            onWorkerFinished()
-            completion(true, ["muted": true])
+            finish(true, ["muted": true])
         case "call.unmute":
             DispatchQueue.main.async { [weak voiceCall] in
                 voiceCall?.isMuted = false
             }
-            onWorkerFinished()
-            completion(true, ["muted": false])
+            finish(true, ["muted": false])
         case "call.hangup":
             DispatchQueue.main.async { [weak voiceCall] in
                 _ = voiceCall?.requestRemoteHangUp()
             }
-            onWorkerFinished()
-            completion(true, ["ended": true])
+            finish(true, ["ended": true])
         case "clipboard.set":
             let text = arguments["text"] as? String ?? ""
             DispatchQueue.main.async {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(text, forType: .string)
             }
-            onWorkerFinished()
-            completion(true, ["copied": true, "length": text.count])
+            finish(true, ["copied": true, "length": text.count])
         case "shortcuts.list":
             DispatchQueue.global(qos: .userInitiated).async {
                 let proc = Process()
@@ -162,18 +160,15 @@ final class MacCommandRegistry: MuseCommandDispatching {
                     proc.waitUntilExit()
                     let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
                     let names = out.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty }
-                    onWorkerFinished()
-                    completion(proc.terminationStatus == 0, ["shortcuts": names])
+                    finish(proc.terminationStatus == 0, ["shortcuts": names])
                 } catch {
-                    onWorkerFinished()
-                    completion(false, ["error": error.localizedDescription])
+                    finish(false, ["error": error.localizedDescription])
                 }
             }
         case "shortcuts.run":
             let shortcutName = (arguments["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !shortcutName.isEmpty else {
-                onWorkerFinished()
-                completion(false, ["error": "missing_name"])
+                finish(false, ["error": "missing_name"])
                 return
             }
             let inputText = arguments["input"] as? String
@@ -195,18 +190,15 @@ final class MacCommandRegistry: MuseCommandDispatching {
                     try proc.run()
                     proc.waitUntilExit()
                     let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                    onWorkerFinished()
-                    completion(proc.terminationStatus == 0, ["ran": shortcutName, "output": out])
+                    finish(proc.terminationStatus == 0, ["ran": shortcutName, "output": out])
                 } catch {
-                    onWorkerFinished()
-                    completion(false, ["error": error.localizedDescription])
+                    finish(false, ["error": error.localizedDescription])
                 }
             }
         case "audio.speak":
             let text = (arguments["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else {
-                onWorkerFinished()
-                completion(false, ["error": "empty_text"])
+                finish(false, ["error": "empty_text"])
                 return
             }
             DispatchQueue.main.async { [weak self] in
@@ -214,61 +206,50 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 let utterance = AVSpeechUtterance(string: text)
                 self.speechSynthesizer.speak(utterance)
             }
-            onWorkerFinished()
-            completion(true, ["spoken": true])
+            finish(true, ["spoken": true])
         case "display.set_name":
             let newName = (arguments["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !newName.isEmpty { MuseAgentName.save(newName) }
-            onWorkerFinished()
-            completion(!newName.isEmpty, ["name": newName])
+            finish(!newName.isEmpty, ["name": newName])
         case "display.set_caption":
             let caption = (arguments["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             DispatchQueue.main.async { [weak self] in
                 self?.onCaptionChanged?(caption)
             }
-            onWorkerFinished()
-            completion(true, ["caption": caption])
+            finish(true, ["caption": caption])
         case "display.draw_file":
             let path = arguments["path"] as? String ?? ""
             guard let onSaveFileToDownloads else {
-                onWorkerFinished()
-                completion(false, ["error": "unavailable"])
+                finish(false, ["error": "unavailable"])
                 return
             }
             onSaveFileToDownloads(path) { success, value in
-                onWorkerFinished()
-                completion(success, value)
+                finish(success, value)
             }
         case "display.set_avatar":
             guard let vmImages else {
-                onWorkerFinished()
-                completion(false, ["error": "unavailable"])
+                finish(false, ["error": "unavailable"])
                 return
             }
             vmImages.installAvatar(
                 path: arguments["path"] as? String ?? "",
                 state: arguments["state"] as? String
             ) { result in
-                onWorkerFinished()
-                completion(result.success, result.value)
+                finish(result.success, result.value)
             }
         case "display.play_avatar":
             guard let vmImages else {
-                onWorkerFinished()
-                completion(false, ["error": "unavailable"])
+                finish(false, ["error": "unavailable"])
                 return
             }
             vmImages.playAvatar(name: arguments["name"] as? String ?? "") { result in
-                onWorkerFinished()
-                completion(result.success, result.value)
+                finish(result.success, result.value)
             }
         case "display.clear_avatar":
             vmImages?.clearAvatar()
-            onWorkerFinished()
-            completion(true, ["cleared": true])
+            finish(true, ["cleared": true])
         default:
-            onWorkerFinished()
-            completion(false, ["error": "unsupported_command"])
+            finish(false, ["error": "unsupported_command"])
         }
     }
 }
@@ -328,6 +309,7 @@ final class PalMacState: ObservableObject {
     private static let downloadsVerifiedKey = "PalMacAgain.downloadsVerified"
     private static let removeAvatarBgKey = "PalMacAgain.removeAvatarBackground"
     private static let removeCallBgKey = "PalMacAgain.removeCallBackground"
+    private static let wakeWordEnabledKey = "PalMacAgain.wakeWordEnabled"
 
     @Published var gadgetChatSessionID: String
     @Published var isInCall = false
@@ -385,6 +367,13 @@ final class PalMacState: ObservableObject {
             UserDefaults.standard.set(callIdleTimeout.rawValue, forKey: MuseVoiceCall.idleTimeoutKey)
         }
     }
+    @Published var wakeWordEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(wakeWordEnabled, forKey: Self.wakeWordEnabledKey)
+            syncWakeWordState()
+        }
+    }
+    @Published var isWakeWordListening = false
     @Published var isSpeakerMuted = false
     @Published var isVideoHidden = false
     @Published var selectedSkin: PalMacSkin {
@@ -474,6 +463,7 @@ final class PalMacState: ObservableObject {
     let runtime: MuseRuntime
     let voiceCall: MuseVoiceCall
     let vmImages = MuseVMImageService()
+    let wakeWord = MacWakeWordService()
 
     var avatarAnimationName: String {
         avatarOneShot ?? avatarState.rawValue
@@ -481,6 +471,7 @@ final class PalMacState: ObservableObject {
 
     var onAlwaysOnTopChanged: ((Bool) -> Void)?
     var onShowMenuBarChanged: ((Bool) -> Void)?
+    var onWakeWordExpand: (() -> Void)?
 
     init() {
         let defaults = UserDefaults.standard
@@ -513,6 +504,7 @@ final class PalMacState: ObservableObject {
         self.fullDuplexCalls = MuseVoiceCall.fullDuplex
         self.museGreetsFirst = MuseVoiceCall.greets
         self.callIdleTimeout = MuseVoiceCall.idleTimeoutOption
+        self.wakeWordEnabled = defaults.bool(forKey: Self.wakeWordEnabledKey)
         let savedSkinRaw = defaults.string(forKey: Self.selectedSkinKey) ?? ""
         self.selectedSkin = PalMacSkin(rawValue: savedSkinRaw) ?? .circuitGlass
 
@@ -575,6 +567,7 @@ final class PalMacState: ObservableObject {
             self.runtimeState = newState
             self.appendLog("[VMState] \(newState)")
             self.refreshBadge()
+            self.syncWakeWordState()
             if newState == .registered {
                 self.syncAvatarFromVM()
                 self.sendGadgetGreetingIfNeeded()
@@ -637,9 +630,27 @@ final class PalMacState: ObservableObject {
         voiceCall.$phase
             .receive(on: DispatchQueue.main)
             .sink { [weak self] phase in
-                self?.appendLog("[CallPhase] \(phase)")
+                guard let self else { return }
+                self.appendLog("[CallPhase] \(phase)")
+                self.syncWakeWordState()
             }
             .store(in: &cancellables)
+
+        wakeWord.$isListening
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] listening in
+                self?.isWakeWordListening = listening
+            }
+            .store(in: &cancellables)
+
+        wakeWord.onLog = { [weak self] line in
+            self?.appendLog("[HeyMuse] \(line)")
+        }
+        wakeWord.onWakeWord = { [weak self] in
+            guard let self, !self.voiceCall.phase.isActive else { return }
+            self.onWakeWordExpand?()
+            self.voiceCall.start(threadID: self.gadgetChatSessionID)
+        }
         Publishers.CombineLatest3(
             voiceCall.$isVideoCall,
             voiceCall.$hasVideo,
@@ -872,6 +883,14 @@ final class PalMacState: ObservableObject {
             }
         }
         return hasToken ? PalL10n.text("mac.status.unpaired") : PalL10n.text("mac.status.needs_token")
+    }
+
+    private func syncWakeWordState() {
+        wakeWord.update(
+            enabled: wakeWordEnabled,
+            runtimeReady: isOnline,
+            callActive: voiceCall.phase.isActive
+        )
     }
 
     func reconnectRuntime() {
@@ -1247,7 +1266,13 @@ final class PalMacState: ObservableObject {
                         self.statusBadge = PalL10n.format("mac.drop.downloaded", savedURL.lastPathComponent)
                         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in self?.refreshBadge() }
                     }
-                    completion(true, ["saved": true, "path": savedURL.path, "bytes": data.count])
+                    completion(true, [
+                        "saved": true,
+                        "delivered": true,
+                        "filename": savedURL.lastPathComponent,
+                        "path": savedURL.path,
+                        "bytes": data.count
+                    ])
                 } catch {
                     completion(false, ["error": "save_failed"])
                 }
@@ -1441,6 +1466,12 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         state.onShowMenuBarChanged = { [weak self] visible in
             self?.updateStatusItem(visible: visible)
+        }
+        state.onWakeWordExpand = { [weak self] in
+            guard let self else { return }
+            if self.state.isMinimizedToEdge {
+                self.expandFromEdge()
+            }
         }
     }
 
@@ -1837,6 +1868,7 @@ private struct MacSettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(PalL10n.text("mac.settings.calls_section"))
                         .font(.subheadline.weight(.medium))
+                    rightToggle(PalL10n.text("mac.settings.hey_muse"), isOn: $state.wakeWordEnabled)
                     rightToggle(PalL10n.text("mac.settings.video_calls"), isOn: $state.videoCallsWithAvatar)
                     rightToggle(PalL10n.text("mac.settings.full_duplex"), isOn: $state.fullDuplexCalls)
                     rightToggle(PalL10n.text("mac.settings.muse_greets"), isOn: $state.museGreetsFirst)
