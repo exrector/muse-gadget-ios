@@ -4,6 +4,7 @@ import CoreGraphics
 import EventKit
 import Foundation
 import IOKit.ps
+import ScreenCaptureKit
 import ServiceManagement
 import UserNotifications
 
@@ -11,6 +12,11 @@ import UserNotifications
 enum MacNativeCapabilities {
     private static let eventStore = EKEventStore()
     private static let contactStore = CNContactStore()
+
+    /// True when running inside the macOS App Sandbox (Mac App Store / TestFlight).
+    static var isSandboxed: Bool {
+        ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
+    }
 
     // MARK: - Launch at Login (macOS 13+)
 
@@ -59,63 +65,69 @@ enum MacNativeCapabilities {
                 completion(.failure(NSError(domain: "PalMacAgain", code: 403, userInfo: [NSLocalizedDescriptionKey: "screen_capture_not_authorized"])))
                 return
             }
-            let tmpURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("pal-screen-\(UUID().uuidString).jpg")
-            defer { try? FileManager.default.removeItem(at: tmpURL) }
 
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            proc.arguments = ["-x", "-m", "-t", "jpg", tmpURL.path]
-            do {
-                try proc.run()
-                proc.waitUntilExit()
-                guard proc.terminationStatus == 0,
-                      let raw = try? Data(contentsOf: tmpURL),
-                      !raw.isEmpty else {
-                    completion(.failure(NSError(domain: "PalMacAgain", code: 500, userInfo: [NSLocalizedDescriptionKey: "capture_failed"])))
-                    return
-                }
-                if raw.count <= maxBytes {
-                    completion(.success(raw))
-                    return
-                }
-                // Сжимаем до ≤ 1600 px, если скриншот Retina больше 2 МБ
-                guard let image = NSImage(data: raw),
-                      let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-                    completion(.failure(NSError(domain: "PalMacAgain", code: 413, userInfo: [NSLocalizedDescriptionKey: "capture_too_large"])))
-                    return
-                }
-                let srcW = CGFloat(cg.width)
-                let srcH = CGFloat(cg.height)
-                let scale = min(1.0, 1600.0 / max(srcW, srcH))
-                let dstW = max(1, Int((srcW * scale).rounded()))
-                let dstH = max(1, Int((srcH * scale).rounded()))
-                guard let rep = NSBitmapImageRep(
-                    bitmapDataPlanes: nil, pixelsWide: dstW, pixelsHigh: dstH,
-                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-                ) else {
-                    completion(.failure(NSError(domain: "PalMacAgain", code: 500, userInfo: [NSLocalizedDescriptionKey: "encode_failed"])))
-                    return
-                }
-                NSGraphicsContext.saveGraphicsState()
-                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-                NSGraphicsContext.current?.imageInterpolation = .high
-                image.draw(in: NSRect(x: 0, y: 0, width: dstW, height: dstH), from: .zero, operation: .copy, fraction: 1.0)
-                NSGraphicsContext.restoreGraphicsState()
-
-                for q in [0.78, 0.58, 0.40] {
-                    if let compressed = rep.representation(using: .jpeg, properties: [.compressionFactor: q]),
-                       compressed.count <= maxBytes {
-                        completion(.success(compressed))
-                        return
+            if #available(macOS 14.0, *) {
+                Task {
+                    do {
+                        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+                        let mainDisplayID = CGMainDisplayID()
+                        guard let display = content.displays.first(where: { $0.displayID == mainDisplayID }) ?? content.displays.first else {
+                            completion(.failure(NSError(domain: "PalMacAgain", code: 500, userInfo: [NSLocalizedDescriptionKey: "capture_no_display"])))
+                            return
+                        }
+                        let filter = SCContentFilter(display: display, excludingWindows: [])
+                        let config = SCStreamConfiguration()
+                        config.width = min(display.width, 1600)
+                        config.height = Int((Double(display.height) * Double(config.width) / max(1.0, Double(display.width))).rounded())
+                        config.showsCursor = false
+                        let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+                        encodeCGImageToJPEG(cgImage, maxBytes: maxBytes, completion: completion)
+                    } catch {
+                        completion(.failure(error))
                     }
                 }
-                completion(.failure(NSError(domain: "PalMacAgain", code: 413, userInfo: [NSLocalizedDescriptionKey: "capture_too_large"])))
-            } catch {
-                completion(.failure(error))
+                return
+            }
+
+            guard let cgImage = CGDisplayCreateImage(CGMainDisplayID()) else {
+                completion(.failure(NSError(domain: "PalMacAgain", code: 500, userInfo: [NSLocalizedDescriptionKey: "capture_failed"])))
+                return
+            }
+            encodeCGImageToJPEG(cgImage, maxBytes: maxBytes, completion: completion)
+        }
+    }
+
+    private static func encodeCGImageToJPEG(_ cg: CGImage, maxBytes: Int, completion: @escaping (Result<Data, Error>) -> Void) {
+        let srcW = CGFloat(cg.width)
+        let srcH = CGFloat(cg.height)
+        let scale = min(1.0, 1600.0 / max(srcW, srcH))
+        let dstW = max(1, Int((srcW * scale).rounded()))
+        let dstH = max(1, Int((srcH * scale).rounded()))
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: dstW, pixelsHigh: dstH,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else {
+            completion(.failure(NSError(domain: "PalMacAgain", code: 500, userInfo: [NSLocalizedDescriptionKey: "encode_failed"])))
+            return
+        }
+
+        let image = NSImage(cgImage: cg, size: NSSize(width: srcW, height: srcH))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        image.draw(in: NSRect(x: 0, y: 0, width: dstW, height: dstH), from: .zero, operation: .copy, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+
+        for q in [0.82, 0.65, 0.45, 0.30] {
+            if let compressed = rep.representation(using: .jpeg, properties: [.compressionFactor: q]),
+               compressed.count <= maxBytes {
+                completion(.success(compressed))
+                return
             }
         }
+        completion(.failure(NSError(domain: "PalMacAgain", code: 413, userInfo: [NSLocalizedDescriptionKey: "capture_too_large"])))
     }
 
     // MARK: - Notifications
@@ -172,6 +184,10 @@ enum MacNativeCapabilities {
     // MARK: - Volume & Media Keys
 
     static func handleVolume(arguments: [String: Any], completion: @escaping (Bool, [String: Any]) -> Void) {
+        guard !isSandboxed else {
+            completion(false, ["error": "unsupported_in_sandbox"])
+            return
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             if let level = arguments["level"] as? Int {
                 let clamped = max(0, min(100, level))
@@ -186,6 +202,10 @@ enum MacNativeCapabilities {
     }
 
     static func handleMediaControl(action: String, completion: @escaping (Bool, [String: Any]) -> Void) {
+        guard !isSandboxed else {
+            completion(false, ["error": "unsupported_in_sandbox"])
+            return
+        }
         let keyCode: Int32
         switch action.lowercased() {
         case "play", "pause", "play_pause", "toggle": keyCode = 16 // NX_KEYTYPE_PLAY

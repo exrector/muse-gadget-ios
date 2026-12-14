@@ -24,7 +24,7 @@ final class MacCommandRegistry: MuseCommandDispatching {
     private let speechSynthesizer = AVSpeechSynthesizer()
 
     var commandSpecs: [String: Any] {
-        [
+        var specs: [String: Any] = [
             "device.health": [
                 "description": "Return macOS gadget health and connection status.",
                 "params": [:],
@@ -53,19 +53,6 @@ final class MacCommandRegistry: MuseCommandDispatching {
                     "title": ["type": "string", "required": false],
                     "body": ["type": "string", "required": true],
                     "subtitle": ["type": "string", "required": false],
-                ],
-            ],
-            "audio.volume": [
-                "description": "Get or set the Mac's output volume (0-100) and mute state.",
-                "params": [
-                    "level": ["type": "integer", "required": false],
-                    "muted": ["type": "boolean", "required": false],
-                ],
-            ],
-            "media.control": [
-                "description": "Control media playback on this Mac (play_pause, next, previous).",
-                "params": [
-                    "action": ["type": "string", "required": true],
                 ],
             ],
             "calendar.list": [
@@ -124,17 +111,6 @@ final class MacCommandRegistry: MuseCommandDispatching {
                     "text": ["type": "string", "required": true],
                 ],
             ],
-            "shortcuts.list": [
-                "description": "List available Apple Shortcuts on this Mac.",
-                "params": [:],
-            ],
-            "shortcuts.run": [
-                "description": "Run an Apple Shortcut on this Mac by name.",
-                "params": [
-                    "name": ["type": "string", "required": true],
-                    "input": ["type": "string", "required": false],
-                ],
-            ],
             "audio.speak": [
                 "description": "Speak a short phrase aloud on this Mac when not in an active call.",
                 "params": [
@@ -177,6 +153,33 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 "params": [:],
             ],
         ]
+        if !MacNativeCapabilities.isSandboxed {
+            specs["audio.volume"] = [
+                "description": "Get or set the Mac's output volume (0-100) and mute state.",
+                "params": [
+                    "level": ["type": "integer", "required": false],
+                    "muted": ["type": "boolean", "required": false],
+                ],
+            ]
+            specs["media.control"] = [
+                "description": "Control media playback on this Mac (play_pause, next, previous).",
+                "params": [
+                    "action": ["type": "string", "required": true],
+                ],
+            ]
+            specs["shortcuts.list"] = [
+                "description": "List available Apple Shortcuts on this Mac.",
+                "params": [:],
+            ]
+            specs["shortcuts.run"] = [
+                "description": "Run an Apple Shortcut on this Mac by name.",
+                "params": [
+                    "name": ["type": "string", "required": true],
+                    "input": ["type": "string", "required": false],
+                ],
+            ]
+        }
+        return specs
     }
 
     func dispatchCommand(
@@ -300,6 +303,10 @@ final class MacCommandRegistry: MuseCommandDispatching {
             }
             finish(true, ["copied": true, "length": text.count])
         case "shortcuts.list":
+            guard !MacNativeCapabilities.isSandboxed else {
+                finish(false, ["error": "unsupported_in_sandbox"])
+                return
+            }
             DispatchQueue.global(qos: .userInitiated).async {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
@@ -318,6 +325,10 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 }
             }
         case "shortcuts.run":
+            guard !MacNativeCapabilities.isSandboxed else {
+                finish(false, ["error": "unsupported_in_sandbox"])
+                return
+            }
             let shortcutName = (arguments["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !shortcutName.isEmpty else {
                 finish(false, ["error": "missing_name"])
@@ -1111,7 +1122,8 @@ final class PalMacState: ObservableObject {
         Self.osLog.notice("\(stamped, privacy: .public)")
         Self.logFileLock.lock()
         if let data = (stamped + "\n").data(using: .utf8) {
-            for url in [Self.logFileURL, Self.mirrorLogURL] {
+            let targets = MacNativeCapabilities.isSandboxed ? [Self.logFileURL] : [Self.logFileURL, Self.mirrorLogURL]
+            for url in targets {
                 if let handle = try? FileHandle(forWritingTo: url) {
                     _ = try? handle.seekToEnd()
                     try? handle.write(contentsOf: data)
