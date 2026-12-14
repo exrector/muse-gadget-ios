@@ -28,6 +28,10 @@
 	<string>NSApplication</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Pal Mac Again uses Bluetooth to pair this Mac as a Muse gadget.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Pal Mac Again uses the camera for live video calls with Muse.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Pal Mac Again uses the local network to communicate with nearby devices.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Pal Mac Again uses the microphone for live voice conversations with Muse.</string>
 </dict>

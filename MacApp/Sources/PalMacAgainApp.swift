@@ -84,7 +84,7 @@ final class PalMacState: ObservableObject {
         self.identity = loadedIdentity
         self.pairing = PairingCoordinator(identity: loadedIdentity, credentials: credentials)
         self.pairingState = pairing.state
-        self.wifiSSIDInput = CurrentWiFi.preferredSSID() ?? ""
+        self.wifiSSIDInput = CurrentWiFi.pairingSSID()
 
         let savedToken = credentials.loadSDKToken()
         self.hasStoredToken = (savedToken?.isEmpty == false)
@@ -167,9 +167,7 @@ final class PalMacState: ObservableObject {
     }
 
     func refreshWiFiSSID() {
-        if let detected = CurrentWiFi.preferredSSID(), !detected.isEmpty {
-            wifiSSIDInput = detected
-        }
+        wifiSSIDInput = CurrentWiFi.pairingSSID()
     }
 
     func stopBluetoothPairing() {
@@ -534,6 +532,9 @@ private struct MacSettingsView: View {
                     }
                     .help("Определить текущую Wi-Fi сеть")
                 }
+                Text("Mac уже в сети: если он по кабелю или SSID скрыт, оставьте «Current Wi-Fi».")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
                 HStack {
                     Button("Открыть окно паринга (MG-mac)") {
                         state.startBluetoothPairing()
