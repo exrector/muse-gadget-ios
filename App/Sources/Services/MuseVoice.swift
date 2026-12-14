@@ -125,6 +125,9 @@ final class MuseVoiceResampler {
         if inputFormat != buffer.format {
             inputFormat = buffer.format
             converter = AVAudioConverter(from: buffer.format, to: output)
+            if let converter, buffer.format.channelCount > 2 {
+                converter.channelMap = [0]
+            }
         }
         guard let converter else { return Data() }
         let ratio = output.sampleRate / buffer.format.sampleRate
