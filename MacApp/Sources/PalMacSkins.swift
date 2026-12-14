@@ -6,15 +6,17 @@ enum PalMacLayout {
     static let avatarDiameter: CGFloat = 156
 
     /// Располагает отдельные кнопки (в безеле или снаружи корпуса) в верхней правой дуге
-    /// (для ≤4 кнопок: 12–15 часов; для 5–6 кнопок: чуть шире, 11:30–15:30, чтобы сохранялся комфортный зазор).
+    /// (для ≤4 кнопок: 12–15 часов; для 5 кнопок: ~11:45–15:15, для 6+: 11:30–15:30).
     static func quadrantButtonAngle(
         index: Int,
         count: Int,
         startDegrees: Double? = nil,
         endDegrees: Double? = nil
     ) -> Double {
-        let start = startDegrees ?? (count > 4 ? -105.0 : -90.0)
-        let end = endDegrees ?? (count > 4 ? 15.0 : 0.0)
+        let defaultStart: Double = count <= 4 ? -90.0 : (count == 5 ? -96.0 : -105.0)
+        let defaultEnd: Double = count <= 4 ? 0.0 : (count == 5 ? 6.0 : 15.0)
+        let start = startDegrees ?? defaultStart
+        let end = endDegrees ?? defaultEnd
         guard count > 1 else { return (start + end) * 0.5 }
         let t = Double(index) / Double(count - 1)
         return start + (end - start) * t
@@ -72,14 +74,18 @@ struct PalMacDialAction: Identifiable {
                 activeTint: state.wakeWordEnabled ? .green : nil,
                 action: { state.wakeWordEnabled.toggle() }
             ),
-            PalMacDialAction(
-                id: "hide",
-                icon: "eye.slash",
-                help: PalL10n.text("mac.action.hide_to_edge"),
-                activeTint: nil,
-                action: onHide
-            ),
         ]
+    }
+}
+
+private struct PalMacAvatarTapKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var palMacAvatarTap: (() -> Void)? {
+        get { self[PalMacAvatarTapKey.self] }
+        set { self[PalMacAvatarTapKey.self] = newValue }
     }
 }
 
@@ -235,6 +241,7 @@ struct CharmSkinHostView: View {
             }
         }
         .frame(width: 296, height: 306)
+        .environment(\.palMacAvatarTap, onHide)
         .scaleEffect(
             x: 1 - 0.86 * state.genieProgress,
             y: 1 - 0.90 * state.genieProgress,
@@ -1164,6 +1171,7 @@ struct CharmAvatarCenter: View {
     let iconSize: CGFloat
     let accentColor: Color
 
+    @Environment(\.palMacAvatarTap) private var onAvatarTap
     @State private var spinAngle: Double = 0
     @State private var pulseScale: CGFloat = 1.0
 
@@ -1257,6 +1265,11 @@ struct CharmAvatarCenter: View {
             }
         }
         .frame(width: diameter, height: diameter)
+        .contentShape(Circle())
+        .onTapGesture {
+            onAvatarTap?()
+        }
+        .help(PalL10n.text("mac.action.hide_to_edge"))
         .onAppear {
             withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
                 pulseScale = 1.025

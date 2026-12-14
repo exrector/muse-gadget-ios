@@ -1372,6 +1372,7 @@ final class FloatingCharmPanel: NSPanel {
     private static let originYKey = "PalMacAgain.panelOriginY"
     private var dragStartMouse: NSPoint?
     private var dragStartOrigin: NSPoint?
+    private var didDrag = false
 
     static func savedOrigin(for size: NSSize) -> NSPoint? {
         let defaults = UserDefaults.standard
@@ -1418,24 +1419,29 @@ final class FloatingCharmPanel: NSPanel {
         case .leftMouseDown:
             dragStartMouse = NSEvent.mouseLocation
             dragStartOrigin = frame.origin
+            didDrag = false
             super.sendEvent(event)
         case .leftMouseDragged:
             if let startMouse = dragStartMouse, let startOrigin = dragStartOrigin {
                 let current = NSEvent.mouseLocation
                 let dx = current.x - startMouse.x
                 let dy = current.y - startMouse.y
-                if abs(dx) > 2 || abs(dy) > 2 {
+                if abs(dx) > 3 || abs(dy) > 3 {
+                    didDrag = true
                     setFrameOrigin(NSPoint(x: startOrigin.x + dx, y: startOrigin.y + dy))
                     return
                 }
             }
             super.sendEvent(event)
         case .leftMouseUp:
-            if dragStartMouse != nil {
+            let wasDrag = didDrag
+            if dragStartMouse != nil && wasDrag {
                 persistOrigin()
             }
             dragStartMouse = nil
             dragStartOrigin = nil
+            didDrag = false
+            if wasDrag { return }
             super.sendEvent(event)
         default:
             super.sendEvent(event)
