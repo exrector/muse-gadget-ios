@@ -22,9 +22,15 @@ struct PalMacAgainEntry {
 final class PalMacState: ObservableObject {
     private static let showMenuBarKey = "PalMacAgain.showMenuBarIcon"
     private static let alwaysOnTopKey = "PalMacAgain.alwaysOnTop"
+    private static let selectedSkinKey = "PalMacAgain.selectedSkin"
 
     @Published var isInCall = false
     @Published var isMuted = false
+    @Published var selectedSkin: PalMacSkin {
+        didSet {
+            UserDefaults.standard.set(selectedSkin.rawValue, forKey: Self.selectedSkinKey)
+        }
+    }
     @Published var isAlwaysOnTop: Bool {
         didSet {
             UserDefaults.standard.set(isAlwaysOnTop, forKey: Self.alwaysOnTopKey)
@@ -64,6 +70,8 @@ final class PalMacState: ObservableObject {
         }
         self.showMenuBarIcon = defaults.bool(forKey: Self.showMenuBarKey)
         self.isAlwaysOnTop = defaults.bool(forKey: Self.alwaysOnTopKey)
+        let savedSkinRaw = defaults.string(forKey: Self.selectedSkinKey) ?? ""
+        self.selectedSkin = PalMacSkin(rawValue: savedSkinRaw) ?? .circuitGlass
 
         let store = DeviceIdentityStore(
             defaults: defaults,
@@ -162,6 +170,28 @@ final class PalMacState: ObservableObject {
         isInCall.toggle()
         if !isInCall { isMuted = false }
         statusBadge = Self.badgeText(pairing: pairingState, isInCall: isInCall, isPaired: isPaired, hasToken: hasStoredToken)
+    }
+
+    func acceptDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
+        var urls: [URL] = []
+        let group = DispatchGroup()
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                group.enter()
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                        urls.append(url)
+                    } else if let url = item as? URL {
+                        urls.append(url)
+                    }
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
+            self?.handleDroppedFile(urls: urls)
+        }
+        return !providers.isEmpty
     }
 
     func handleDroppedFile(urls: [URL]) {
@@ -320,7 +350,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
         let panel = FloatingCharmPanel(contentRect: NSRect(origin: origin, size: size))
         panel.level = state.isAlwaysOnTop ? .floating : .normal
         panel.contentView = NSHostingView(
-            rootView: CircularCharmView(
+            rootView: CharmSkinHostView(
                 state: state,
                 onOpenSettings: { [weak self] in self?.openSettings() },
                 onToggleMenuBar: { [weak self] in self?.state.showMenuBarIcon.toggle() },
@@ -349,7 +379,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
     @objc private func openSettings() {
         if settingsWindow == nil {
             let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 420, height: 390),
+                contentRect: NSRect(x: 0, y: 0, width: 440, height: 470),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false
@@ -366,262 +396,6 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func quitApp() {
         NSApp.terminate(nil)
-    }
-}
-
-private struct CircularCharmView: View {
-    @ObservedObject var state: PalMacState
-    let onOpenSettings: () -> Void
-    let onToggleMenuBar: () -> Void
-    let onHide: () -> Void
-    let onQuit: () -> Void
-
-    @State private var isHovered = false
-    @State private var isDropTargeted = false
-
-    private let accent = Color(red: 0.00, green: 0.64, blue: 0.72)
-    private let stopwatchYellow = Color(red: 0.98, green: 0.76, blue: 0.14)
-    private let stopwatchBlue = Color(red: 0.12, green: 0.56, blue: 0.98)
-
-    private var ringColor: Color {
-        if isDropTargeted { return .white }
-        if state.isInCall { return .green }
-        if case .advertising = state.pairingState { return .orange }
-        if case .connected = state.pairingState { return .blue }
-        if state.isPaired { return accent }
-        return .orange
-    }
-
-    var body: some View {
-        ZStack {
-            // Top crown: same dark metallic finish as bezel, with knurled finger ridges
-            Button {
-                if state.isInCall {
-                    state.isMuted.toggle()
-                } else {
-                    onOpenSettings()
-                }
-            } label: {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color(white: 0.42), Color(white: 0.16), Color(white: 0.28)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: 32, height: 18)
-                        .overlay(
-                            // Knurled finger ridges
-                            HStack(spacing: 3) {
-                                ForEach(0..<7, id: \.self) { _ in
-                                    Capsule()
-                                        .fill(Color.black.opacity(0.45))
-                                        .frame(width: 1.4, height: 11)
-                                        .overlay(
-                                            Capsule()
-                                                .fill(Color.white.opacity(0.22))
-                                                .frame(width: 0.7, height: 11)
-                                                .offset(x: 0.7)
-                                        )
-                                }
-                            }
-                            .offset(y: -1)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(Color.white.opacity(0.45), lineWidth: 0.9)
-                        )
-                    if state.isInCall {
-                        Image(systemName: state.isMuted ? "mic.slash.fill" : "mic.fill")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundColor(state.isMuted ? .orange : .white)
-                            .padding(3)
-                            .background(Color.black.opacity(0.55))
-                            .clipShape(Circle())
-                            .offset(y: -2)
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            .offset(y: -104)
-            .help(state.isInCall ? (state.isMuted ? "Включить микрофон" : "Выключить микрофон") : "Настройки")
-
-            // Top-left pusher (-42°): Blue button protruding cleanly from the bezel
-            Button(action: onOpenSettings) {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [stopwatchBlue, stopwatchBlue.opacity(0.78)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(width: 32, height: 24)
-                    .overlay(
-                        Image(systemName: "gearshape.fill")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(.white)
-                            .offset(y: -3)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(Color.white.opacity(0.55), lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .rotationEffect(.degrees(-42))
-            .offset(x: -70, y: -77)
-            .help("Настройки и Bluetooth")
-
-            // Top-right pusher (+42°): Yellow button protruding cleanly from the bezel
-            Button(action: state.toggleCall) {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: state.isInCall
-                                ? [Color.red, Color.red.opacity(0.78)]
-                                : [stopwatchYellow, stopwatchYellow.opacity(0.80)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(width: 32, height: 24)
-                    .overlay(
-                        Image(systemName: state.isInCall ? "phone.down.fill" : "phone.fill")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(state.isInCall ? .white : Color.black.opacity(0.82))
-                            .offset(y: -3)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(Color.white.opacity(0.60), lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .rotationEffect(.degrees(42))
-            .offset(x: 70, y: -77)
-            .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
-
-            // Distinct dark metallic watch bezel + airy translucent interior with accent rings
-            ZStack {
-                // Airy translucent interior behind the avatar
-                Circle()
-                    .fill(.ultraThinMaterial)
-                    .opacity(0.42)
-                    .frame(width: 178, height: 178)
-                    .overlay(
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [ringColor.opacity(0.16), Color.black.opacity(0.08)],
-                                    center: .center,
-                                    startRadius: 8,
-                                    endRadius: 88
-                                )
-                            )
-                    )
-
-                // Subtle inner precision ring holding the dial look
-                Circle()
-                    .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75)
-                    .frame(width: 164, height: 164)
-
-                // Accent status ring
-                Circle()
-                    .strokeBorder(ringColor.opacity(isDropTargeted ? 0.98 : 0.85), lineWidth: isDropTargeted ? 3.2 : 2.0)
-                    .frame(width: 176, height: 176)
-
-                // Distinct physical metallic bezel ring
-                Circle()
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [Color(white: 0.42), Color(white: 0.16), Color(white: 0.28)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 10
-                    )
-                    .frame(width: 196, height: 196)
-                    .overlay(
-                        Circle()
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.55), Color.white.opacity(0.10)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                ),
-                                lineWidth: 1.0
-                            )
-                    )
-                    .overlay(
-                        Circle()
-                            .strokeBorder(Color.black.opacity(0.45), lineWidth: 0.8)
-                            .padding(9.5)
-                    )
-                    .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
-
-                Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : (state.isInCall ? "waveform" : "sparkles"))
-                    .font(.system(size: 46, weight: .light))
-                    .foregroundColor(.white.opacity(0.95))
-                    .shadow(color: Color.black.opacity(0.40), radius: 6, y: 2)
-
-                if isHovered || isDropTargeted || state.isInCall || !state.isPaired {
-                    Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.48))
-                        .clipShape(Capsule())
-                        .overlay(
-                            Capsule()
-                                .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
-                        )
-                        .offset(y: 54)
-                }
-            }
-            .frame(width: 196, height: 196)
-        }
-        .offset(y: 8)
-        .frame(width: 256, height: 266)
-        .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.16)) { isHovered = hovering }
-        }
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            var urls: [URL] = []
-            let group = DispatchGroup()
-            for provider in providers {
-                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                    group.enter()
-                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                        if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
-                            urls.append(url)
-                        } else if let url = item as? URL {
-                            urls.append(url)
-                        }
-                        group.leave()
-                    }
-                }
-            }
-            group.notify(queue: .main) {
-                state.handleDroppedFile(urls: urls)
-            }
-            return !providers.isEmpty
-        }
-        .contextMenu {
-            Button(state.isInCall ? "Завершить звонок" : "Начать звонок") {
-                state.toggleCall()
-            }
-            Divider()
-            Toggle("Поверх всех окон", isOn: $state.isAlwaysOnTop)
-            Button(state.showMenuBarIcon ? "Скрыть иконку из строки меню" : "Показать иконку в строке меню", action: onToggleMenuBar)
-            Button("Настройки и Bluetooth…", action: onOpenSettings)
-            Divider()
-            Button("Скрыть шар", action: onHide)
-            Button("Выйти из Pal Mac Again", action: onQuit)
-        }
     }
 }
 
@@ -646,6 +420,43 @@ private struct MacSettingsView: View {
                     .padding(.vertical, 3)
                     .background((state.isPaired ? Color.green : Color.orange).opacity(0.15))
                     .clipShape(Capsule())
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Оформление (скин)")
+                    .font(.subheadline.weight(.medium))
+                HStack(spacing: 8) {
+                    ForEach(PalMacSkin.allCases) { skin in
+                        let selected = state.selectedSkin == skin
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                state.selectedSkin = skin
+                            }
+                        } label: {
+                            VStack(spacing: 5) {
+                                Image(systemName: skin.icon)
+                                    .font(.system(size: 16, weight: .semibold))
+                                Text(skin.title)
+                                    .font(.caption2.weight(.medium))
+                                    .multilineTextAlignment(.center)
+                                    .lineLimit(2)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .padding(.horizontal, 6)
+                            .background(selected ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.05))
+                            .foregroundColor(selected ? .accentColor : .primary)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 1.5)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
 
             Divider()
@@ -719,6 +530,6 @@ private struct MacSettingsView: View {
             }
         }
         .padding(18)
-        .frame(width: 420, height: 390)
+        .frame(width: 440, height: 470)
     }
 }

@@ -75,6 +75,7 @@
 		A10000000000000000000M08 /* MusePeripheral.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000004 /* MusePeripheral.swift */; };
 		A10000000000000000000M09 /* PairingCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000005 /* PairingCoordinator.swift */; };
 		A10000000000000000000M10 /* MuseExtensionCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F90 /* MuseExtensionCore.swift */; };
+		A10000000000000000000M11 /* PalMacSkins.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M05 /* PalMacSkins.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -174,6 +175,7 @@
 		B10000000000000000000M02 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B10000000000000000000M03 /* PalMacAgain.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PalMacAgain.entitlements; sourceTree = "<group>"; };
 		B10000000000000000000M04 /* PalMacAgain.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PalMacAgain.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B10000000000000000000M05 /* PalMacSkins.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/PalMacSkins.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -213,7 +215,7 @@
 		G10000000000000000000005 /* Tests */ = {isa = PBXGroup; children = (B10000000000000000000010, B10000000000000000000F93, B10000000000000000000F94); path = Tests; sourceTree = "<group>"; };
 		G10000000000000000000006 /* Products */ = {isa = PBXGroup; children = (B10000000000000000000012, B10000000000000000000013, B10000000000000000000F14, B10000000000000000000M04); name = Products; sourceTree = "<group>"; };
 		G10000000000000000000007 /* Widget */ = {isa = PBXGroup; children = (B10000000000000000000F12, B10000000000000000000F13, B10000000000000000000F15, B10000000000000000000F18); path = Widget; sourceTree = "<group>"; };
-		G10000000000000000000008 /* MacApp */ = {isa = PBXGroup; children = (B10000000000000000000M01, B10000000000000000000M02, B10000000000000000000M03); path = MacApp; sourceTree = "<group>"; };
+		G10000000000000000000008 /* MacApp */ = {isa = PBXGroup; children = (B10000000000000000000M01, B10000000000000000000M05, B10000000000000000000M02, B10000000000000000000M03); path = MacApp; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -320,7 +322,7 @@
 		); runOnlyForDeploymentPostprocessing = 0; };
 		I10000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000010, A10000000000000000000F93, A10000000000000000000F94); runOnlyForDeploymentPostprocessing = 0; };
 		I10000000000000000000003 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000F12, A10000000000000000000F13); runOnlyForDeploymentPostprocessing = 0; };
-		I10000000000000000000004 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000M01, A10000000000000000000M02, A10000000000000000000M03, A10000000000000000000M04, A10000000000000000000M05, A10000000000000000000M06, A10000000000000000000M07, A10000000000000000000M08, A10000000000000000000M09, A10000000000000000000M10); runOnlyForDeploymentPostprocessing = 0; };
+		I10000000000000000000004 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000M01, A10000000000000000000M11, A10000000000000000000M02, A10000000000000000000M03, A10000000000000000000M04, A10000000000000000000M05, A10000000000000000000M06, A10000000000000000000M07, A10000000000000000000M08, A10000000000000000000M09, A10000000000000000000M10); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXVariantGroup section */
