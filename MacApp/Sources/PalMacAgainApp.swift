@@ -142,10 +142,35 @@ final class PalMacState: ObservableObject {
     private static let showMenuBarKey = "PalMacAgain.showMenuBarIcon"
     private static let alwaysOnTopKey = "PalMacAgain.alwaysOnTop"
     private static let selectedSkinKey = "PalMacAgain.selectedSkin"
+    private static let edgeDockEdgeKey = "PalMacAgain.edgeDockEdge"
+    private static let edgeDockFractionKey = "PalMacAgain.edgeDockFraction"
+    private static let edgeDockIconKey = "PalMacAgain.edgeDockIcon"
+    private static let customEdgeIconPathKey = "PalMacAgain.customEdgeIconPath"
 
     @Published var isInCall = false
     @Published var isMuted = false
     @Published var isCallVideoVisible = false
+    @Published var isMinimizedToEdge = false
+    @Published var edgeDockEdge: EdgeDockEdge {
+        didSet {
+            UserDefaults.standard.set(edgeDockEdge.rawValue, forKey: Self.edgeDockEdgeKey)
+        }
+    }
+    @Published var edgeDockOffsetFraction: Double {
+        didSet {
+            UserDefaults.standard.set(edgeDockOffsetFraction, forKey: Self.edgeDockFractionKey)
+        }
+    }
+    @Published var edgeDockIconStyle: EdgeDockIconStyle {
+        didSet {
+            UserDefaults.standard.set(edgeDockIconStyle.rawValue, forKey: Self.edgeDockIconKey)
+        }
+    }
+    @Published var customEdgeIconPath: String? {
+        didSet {
+            UserDefaults.standard.set(customEdgeIconPath, forKey: Self.customEdgeIconPathKey)
+        }
+    }
     @Published var videoCallsWithAvatar: Bool {
         didSet {
             UserDefaults.standard.set(videoCallsWithAvatar, forKey: MuseVoiceCall.videoCallsKey)
@@ -231,6 +256,11 @@ final class PalMacState: ObservableObject {
         }
         self.showMenuBarIcon = defaults.bool(forKey: Self.showMenuBarKey)
         self.isAlwaysOnTop = defaults.bool(forKey: Self.alwaysOnTopKey)
+        self.edgeDockEdge = EdgeDockEdge(rawValue: defaults.string(forKey: Self.edgeDockEdgeKey) ?? "") ?? .right
+        let savedFrac = defaults.object(forKey: Self.edgeDockFractionKey) as? Double ?? 0.68
+        self.edgeDockOffsetFraction = min(max(savedFrac, 0.05), 0.95)
+        self.edgeDockIconStyle = EdgeDockIconStyle(rawValue: defaults.string(forKey: Self.edgeDockIconKey) ?? "") ?? .paw
+        self.customEdgeIconPath = defaults.string(forKey: Self.customEdgeIconPathKey)
         self.videoCallsWithAvatar = defaults.object(forKey: MuseVoiceCall.videoCallsKey) as? Bool ?? true
         self.fullDuplexCalls = MuseVoiceCall.fullDuplex
         self.museGreetsFirst = MuseVoiceCall.greets
@@ -562,6 +592,19 @@ final class PalMacState: ObservableObject {
         voiceCall.isMuted.toggle()
     }
 
+    func pickCustomEdgeIcon() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.title = "Выберите рисунок для свёрнутого ярлычка"
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url {
+            customEdgeIconPath = url.path
+            edgeDockIconStyle = .custom
+        }
+    }
+
     func acceptDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
         var urls: [URL] = []
         let group = DispatchGroup()
@@ -691,16 +734,21 @@ final class FloatingCharmPanel: NSPanel {
 final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
     private let state = PalMacState()
     private var panel: FloatingCharmPanel?
+    private var edgePanel: EdgeDockPanel?
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
+    private var isAnimatingTransition = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupEditMenuForShortcuts()
         setupFloatingPanel()
+        setupEdgePanel()
         updateStatusItem(visible: state.showMenuBarIcon)
         state.requestSystemPermissions()
         state.onAlwaysOnTopChanged = { [weak self] onTop in
-            self?.panel?.level = onTop ? .floating : .normal
+            let level: NSWindow.Level = onTop ? .floating : .normal
+            self?.panel?.level = level
+            self?.edgePanel?.level = level
         }
         state.onShowMenuBarChanged = { [weak self] visible in
             self?.updateStatusItem(visible: visible)
@@ -768,7 +816,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
                 state: state,
                 onOpenSettings: { [weak self] in self?.openSettings() },
                 onToggleMenuBar: { [weak self] in self?.state.showMenuBarIcon.toggle() },
-                onHide: { [weak panel] in panel?.orderOut(nil) },
+                onHide: { [weak self] in self?.minimizeToEdge() },
                 onQuit: { NSApp.terminate(nil) }
             )
         )
@@ -776,12 +824,90 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
         self.panel = panel
     }
 
-    @objc private func togglePanel() {
-        guard let panel else { return }
-        if panel.isVisible {
+    private func setupEdgePanel() {
+        let edge = EdgeDockPanel(
+            edge: state.edgeDockEdge,
+            fraction: state.edgeDockOffsetFraction,
+            rootView: AnyView(EdgeDockHandleView(state: state))
+        )
+        edge.level = state.isAlwaysOnTop ? .floating : .normal
+        edge.onClick = { [weak self] in
+            self?.expandFromEdge()
+        }
+        edge.onPositionChanged = { [weak self] newEdge, newFraction in
+            self?.state.edgeDockEdge = newEdge
+            self?.state.edgeDockOffsetFraction = newFraction
+        }
+        self.edgePanel = edge
+    }
+
+    /// Анимация втягивания в краевую лапу («эффект джинна»).
+    private func minimizeToEdge() {
+        guard let panel, let edgePanel, !isAnimatingTransition, !state.isMinimizedToEdge else { return }
+        isAnimatingTransition = true
+        state.isMinimizedToEdge = true
+
+        let targetOrigin = EdgeDockPanel.origin(
+            for: state.edgeDockEdge,
+            fraction: state.edgeDockOffsetFraction,
+            on: panel.screen ?? NSScreen.main
+        )
+        edgePanel.setFrameOrigin(targetOrigin)
+        let targetFrame = NSRect(origin: targetOrigin, size: EdgeDockPanel.size)
+        let savedFrame = panel.frame
+
+        edgePanel.alphaValue = 0
+        edgePanel.orderFrontRegardless()
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.34
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.42, 0.0, 0.2, 1.0)
+            panel.animator().setFrame(targetFrame, display: true)
+            panel.animator().alphaValue = 0.0
+            edgePanel.animator().alphaValue = 1.0
+        }, completionHandler: { [weak self] in
             panel.orderOut(nil)
+            panel.setFrame(savedFrame, display: false)
+            panel.alphaValue = 1.0
+            self?.isAnimatingTransition = false
+        })
+    }
+
+    /// Плавное разворачивание часов из лапы обратно на рабочее место («эффект джинна»).
+    private func expandFromEdge() {
+        guard let panel, let edgePanel, !isAnimatingTransition, state.isMinimizedToEdge else { return }
+        isAnimatingTransition = true
+        state.isMinimizedToEdge = false
+
+        let charmSize = NSSize(width: 256, height: 266)
+        let visible = (edgePanel.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+        let defaultOrigin = NSPoint(x: visible.maxX - charmSize.width - 28, y: visible.minY + 28)
+        let targetOrigin = FloatingCharmPanel.savedOrigin(for: charmSize) ?? defaultOrigin
+        let targetFrame = NSRect(origin: targetOrigin, size: charmSize)
+
+        let startFrame = edgePanel.frame
+        panel.setFrame(startFrame, display: false)
+        panel.alphaValue = 0.0
+        panel.orderFrontRegardless()
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.38
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
+            panel.animator().setFrame(targetFrame, display: true)
+            panel.animator().alphaValue = 1.0
+            edgePanel.animator().alphaValue = 0.0
+        }, completionHandler: { [weak self] in
+            edgePanel.orderOut(nil)
+            edgePanel.alphaValue = 1.0
+            self?.isAnimatingTransition = false
+        })
+    }
+
+    @objc private func togglePanel() {
+        if state.isMinimizedToEdge {
+            expandFromEdge()
         } else {
-            panel.orderFrontRegardless()
+            minimizeToEdge()
         }
     }
 
@@ -819,7 +945,8 @@ private struct MacSettingsView: View {
     @ObservedObject var state: PalMacState
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Pal Mac Again")
@@ -873,6 +1000,37 @@ private struct MacSettingsView: View {
                         .buttonStyle(.plain)
                     }
                 }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Сворачивание к краю экрана")
+                    .font(.subheadline.weight(.medium))
+                HStack(spacing: 6) {
+                    ForEach(EdgeDockIconStyle.allCases) { style in
+                        let selected = state.edgeDockIconStyle == style
+                        Button {
+                            if style == .custom {
+                                state.pickCustomEdgeIcon()
+                            } else {
+                                state.edgeDockIconStyle = style
+                            }
+                        } label: {
+                            Text(style.title)
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(selected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.06))
+                                .foregroundColor(selected ? .accentColor : .primary)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                Text("При скрытии часы сворачиваются в лапу на краю экрана; её можно перетаскивать вдоль любого края.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
             }
 
             Divider()
@@ -994,7 +1152,8 @@ private struct MacSettingsView: View {
             }
         }
         .padding(18)
-        .frame(width: 440, height: 590)
+        }
+        .frame(width: 440, height: 610)
     }
 
     private func permBadge(_ title: String, ok: Bool) -> some View {
