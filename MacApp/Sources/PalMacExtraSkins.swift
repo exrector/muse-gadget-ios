@@ -148,6 +148,7 @@ struct CeramicCharmView: View {
                 let off = radialOffset(degrees: deg, radius: buttonRingRadius)
                 CeramicRecessedButton(
                     icon: item.icon,
+                    iconColor: item.iconColor,
                     activeTint: item.activeTint,
                     action: item.action
                 )
@@ -214,6 +215,7 @@ struct CeramicCharmView: View {
 
 private struct CeramicRecessedButton: View {
     let icon: String
+    let iconColor: Color?
     let activeTint: Color?
     let action: () -> Void
 
@@ -257,9 +259,9 @@ private struct CeramicRecessedButton: View {
                     )
 
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(
-                        activeTint ?? Color(white: hovering ? 0.14 : 0.28)
+                        iconColor ?? Color(white: hovering ? 0.14 : 0.28)
                     )
             }
             .scaleEffect(hovering ? 1.06 : 1.0)
@@ -389,6 +391,7 @@ struct EclipseCharmView: View {
                 let off = radialOffset(degrees: deg, radius: buttonRingRadius)
                 EclipseStealthButton(
                     icon: item.icon,
+                    iconColor: item.iconColor,
                     activeTint: item.activeTint,
                     gadgetHovered: isHovered,
                     action: item.action
@@ -404,6 +407,7 @@ struct EclipseCharmView: View {
 
 private struct EclipseStealthButton: View {
     let icon: String
+    let iconColor: Color?
     let activeTint: Color?
     let gadgetHovered: Bool
     let action: () -> Void
@@ -429,9 +433,9 @@ private struct EclipseStealthButton: View {
                     )
 
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundColor(
-                        activeTint ?? Color.white.opacity(hovering ? 0.98 : 0.78)
+                        iconColor ?? Color.white.opacity(hovering ? 0.98 : 0.78)
                     )
             }
             .scaleEffect(hovering ? 1.08 : 1.0)
@@ -595,6 +599,7 @@ struct UnibodyCharmView: View {
                 let off = radialOffset(degrees: deg, radius: buttonRingRadius)
                 UnibodyTouchIDButton(
                     icon: item.icon,
+                    iconColor: item.iconColor,
                     activeTint: item.activeTint,
                     finish: finish,
                     action: item.action
@@ -653,6 +658,7 @@ struct UnibodyCharmView: View {
 
 private struct UnibodyTouchIDButton: View {
     let icon: String
+    let iconColor: Color?
     let activeTint: Color?
     let finish: UnibodyFinish
     let action: () -> Void
@@ -686,8 +692,8 @@ private struct UnibodyTouchIDButton: View {
                     )
 
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(activeTint ?? finish.iconColor.opacity(hovering ? 1.0 : 0.84))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(iconColor ?? finish.iconColor.opacity(hovering ? 1.0 : 0.84))
             }
             .scaleEffect(hovering ? 1.05 : 1.0)
             .animation(.easeOut(duration: 0.14), value: hovering)
@@ -732,6 +738,7 @@ struct PetalCharmView: View {
                     innerRadius: innerR,
                     outerRadius: outerR,
                     icon: item.icon,
+                    iconColor: item.iconColor,
                     activeTint: item.activeTint,
                     hovering: hoveredPetal == index,
                     action: item.action
@@ -797,6 +804,7 @@ private struct GlassPetalButton: View {
     let innerRadius: CGFloat
     let outerRadius: CGFloat
     let icon: String
+    let iconColor: Color?
     let activeTint: Color?
     let hovering: Bool
     let action: () -> Void
@@ -858,8 +866,8 @@ private struct GlassPetalButton: View {
                     .shadow(color: .black.opacity(hovering ? 0.22 : 0.14), radius: hovering ? 7 : 4.5, y: hovering ? 4 : 2.5)
 
                 Image(systemName: icon)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundColor(activeTint != nil ? .white : .primary.opacity(hovering ? 0.96 : 0.80))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(activeTint != nil ? .white : (iconColor ?? .primary.opacity(hovering ? 0.96 : 0.80)))
                     .offset(x: cos(midRadians) * midR, y: sin(midRadians) * midR)
             }
             .frame(width: 244, height: 244)
@@ -1002,6 +1010,7 @@ struct ApertureCharmView: View {
                 let off = radialOffset(degrees: deg, radius: buttonRingRadius)
                 ApertureBezelButton(
                     icon: item.icon,
+                    iconColor: item.iconColor,
                     activeTint: item.activeTint,
                     action: item.action
                 )
@@ -1047,6 +1056,7 @@ struct ApertureCharmView: View {
 
 private struct ApertureBezelButton: View {
     let icon: String
+    let iconColor: Color?
     let activeTint: Color?
     let action: () -> Void
 
@@ -1077,8 +1087,8 @@ private struct ApertureBezelButton: View {
                     )
 
                 Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundColor(activeTint ?? Color.white.opacity(hovering ? 0.96 : 0.78))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(iconColor ?? Color.white.opacity(hovering ? 0.96 : 0.78))
             }
             .scaleEffect(hovering ? 1.07 : 1.0)
             .animation(.easeOut(duration: 0.14), value: hovering)
@@ -1160,6 +1170,7 @@ struct FloatingCharmView: View {
                 let off = radialOffset(degrees: deg, radius: radius)
                 FloatingGlassOrbButton(
                     icon: item.icon,
+                    iconColor: item.iconColor,
                     activeTint: item.activeTint,
                     action: item.action
                 )
@@ -1173,6 +1184,7 @@ struct FloatingCharmView: View {
 
 private struct FloatingGlassOrbButton: View {
     let icon: String
+    let iconColor: Color?
     let activeTint: Color?
     let action: () -> Void
 
@@ -1226,8 +1238,8 @@ private struct FloatingGlassOrbButton: View {
                     )
 
                 Image(systemName: icon)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(activeTint != nil ? .white : .primary.opacity(hovering ? 0.98 : 0.82))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(activeTint != nil ? .white : (iconColor ?? .primary.opacity(hovering ? 0.98 : 0.82)))
             }
             .scaleEffect(hovering ? 1.14 : 1.0)
             .animation(.spring(response: 0.24, dampingFraction: 0.70), value: hovering)

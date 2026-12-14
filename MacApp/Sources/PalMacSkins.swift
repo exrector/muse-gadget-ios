@@ -30,6 +30,7 @@ struct PalMacDialAction: Identifiable {
     let id: String
     let icon: String
     let help: String
+    let iconColor: Color?
     let activeTint: Color?
     let action: () -> Void
 
@@ -38,40 +39,48 @@ struct PalMacDialAction: Identifiable {
         onOpenSettings: @escaping () -> Void,
         onHide: @escaping () -> Void
     ) -> [PalMacDialAction] {
-        [
+        let greenOn = Color(red: 0.18, green: 0.80, blue: 0.42)
+        let redOff = Color(red: 0.96, green: 0.28, blue: 0.26)
+        let blueWake = Color(red: 0.16, green: 0.58, blue: 1.0)
+        return [
             PalMacDialAction(
                 id: "settings",
                 icon: "gearshape",
                 help: PalL10n.text("mac.action.settings"),
+                iconColor: nil,
                 activeTint: nil,
                 action: onOpenSettings
             ),
             PalMacDialAction(
                 id: "call",
-                icon: state.isInCall ? "phone.down.fill" : "phone",
+                icon: state.isInCall ? "phone.down.fill" : "phone.fill",
                 help: state.isInCall ? PalL10n.text("mac.action.end_call") : PalL10n.text("mac.action.start_call"),
-                activeTint: state.isInCall ? .red : nil,
+                iconColor: state.isInCall ? redOff : greenOn,
+                activeTint: state.isInCall ? redOff : nil,
                 action: state.toggleCall
             ),
             PalMacDialAction(
                 id: "mute",
-                icon: state.isMuted ? "mic.slash.fill" : "mic",
+                icon: state.isMuted ? "mic.slash.fill" : "mic.fill",
                 help: state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"),
-                activeTint: state.isMuted ? .orange : nil,
+                iconColor: state.isMuted ? redOff : greenOn,
+                activeTint: state.isMuted ? redOff : nil,
                 action: { state.toggleMute() }
             ),
             PalMacDialAction(
                 id: "speaker",
-                icon: state.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2",
+                icon: state.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                 help: state.isSpeakerMuted ? PalL10n.text("mac.menu.unmute_speaker") : PalL10n.text("mac.menu.mute_speaker"),
-                activeTint: state.isSpeakerMuted ? .orange : nil,
+                iconColor: state.isSpeakerMuted ? redOff : greenOn,
+                activeTint: state.isSpeakerMuted ? redOff : nil,
                 action: { state.toggleSpeakerMute() }
             ),
             PalMacDialAction(
                 id: "wakeword",
                 icon: "waveform",
                 help: state.wakeWordEnabled ? PalL10n.text("mac.action.hey_muse_off") : PalL10n.text("mac.action.hey_muse_on"),
-                activeTint: state.wakeWordEnabled ? .green : nil,
+                iconColor: state.wakeWordEnabled ? blueWake : redOff,
+                activeTint: state.wakeWordEnabled ? blueWake : nil,
                 action: { state.wakeWordEnabled.toggle() }
             ),
         ]
@@ -533,6 +542,7 @@ private struct CircuitGlassDialView: View {
                 let rad = deg * .pi / 180.0
                 SmokedBezelButton(
                     icon: item.icon,
+                    iconColor: item.iconColor,
                     activeTint: item.activeTint,
                     action: item.action
                 )
@@ -550,6 +560,7 @@ private struct CircuitGlassDialView: View {
 
 private struct SmokedBezelButton: View {
     let icon: String
+    let iconColor: Color?
     let activeTint: Color?
     let action: () -> Void
 
@@ -585,8 +596,12 @@ private struct SmokedBezelButton: View {
                     .shadow(color: Color.black.opacity(0.24), radius: 3, y: 1)
 
                 Image(systemName: icon)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.white.opacity(activeTint != nil ? 0.98 : (hovering ? 0.96 : 0.80)))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(
+                        activeTint != nil
+                            ? Color.white.opacity(0.98)
+                            : (iconColor ?? Color.white.opacity(hovering ? 0.96 : 0.80))
+                    )
             }
             .scaleEffect(hovering ? 1.07 : 1.0)
             .animation(.easeOut(duration: 0.15), value: hovering)
@@ -761,6 +776,7 @@ private struct SegmentedLiquidGlassView: View {
                     endAngle: midAngle + halfSpan,
                     midAngle: midAngle,
                     icon: item.icon,
+                    iconColor: item.iconColor,
                     activeTint: item.activeTint,
                     hovering: hoveredSegment == index,
                     action: item.action
@@ -837,6 +853,7 @@ private struct LiquidGlassSegmentButton: View {
     let endAngle: Double
     let midAngle: Double
     let icon: String
+    let iconColor: Color?
     let activeTint: Color?
     let hovering: Bool
     let action: () -> Void
@@ -881,8 +898,12 @@ private struct LiquidGlassSegmentButton: View {
                     .shadow(color: Color.black.opacity(0.14), radius: 5, y: 2.5)
 
                 Image(systemName: icon)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(activeTint != nil ? AnyShapeStyle(Color.white) : AnyShapeStyle(Color.primary.opacity(hovering ? 0.96 : 0.82)))
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(
+                        activeTint != nil
+                            ? AnyShapeStyle(Color.white)
+                            : (iconColor.map { AnyShapeStyle($0) } ?? AnyShapeStyle(Color.primary.opacity(hovering ? 0.96 : 0.82)))
+                    )
                     .offset(x: cos(rad) * iconRadius, y: sin(rad) * iconRadius)
             }
             .frame(width: 240, height: 240)
@@ -978,6 +999,7 @@ private struct StopwatchCharmView: View {
                 let rad = deg * .pi / 180.0
                 WatchSideButton(
                     icon: item.icon,
+                    iconColor: item.iconColor,
                     activeTint: item.activeTint,
                     rotation: deg + 90.0,
                     action: item.action
@@ -1168,6 +1190,7 @@ private struct WatchCrownButton: View {
 
 private struct WatchSideButton: View {
     let icon: String
+    let iconColor: Color?
     let activeTint: Color?
     let rotation: Double
     let action: () -> Void
@@ -1195,8 +1218,8 @@ private struct WatchSideButton: View {
                     .shadow(color: Color.black.opacity(0.24), radius: 3, y: 1.5)
 
                 Image(systemName: icon)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundColor(.white.opacity(0.92))
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundColor(activeTint != nil ? .white : (iconColor ?? .white.opacity(0.92)))
                     .offset(y: -2)
             }
             .scaleEffect(hovering ? 1.06 : 1.0)
