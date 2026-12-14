@@ -209,12 +209,12 @@ final class FloatingCharmPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        hasShadow = false
         isMovableByWindowBackground = false
         hidesOnDeactivate = false
     }
 
-    override var canBecomeKey: Bool { true }
+    override var canBecomeKey: Bool { false }
 
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
@@ -287,7 +287,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupFloatingPanel() {
-        let size = NSSize(width: 244, height: 252)
+        let size = NSSize(width: 256, height: 266)
         let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         let origin = NSPoint(x: visible.maxX - size.width - 28, y: visible.minY + 28)
         let panel = FloatingCharmPanel(contentRect: NSRect(origin: origin, size: size))
@@ -513,8 +513,8 @@ private struct CircularCharmView: View {
             }
             .frame(width: 196, height: 196)
         }
-        .offset(y: 10)
-        .frame(width: 244, height: 252)
+        .offset(y: 8)
+        .frame(width: 256, height: 266)
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.16)) { isHovered = hovering }
         }
