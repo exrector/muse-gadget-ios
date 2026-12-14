@@ -1,0 +1,145 @@
+# Pal Mac Again — User Guide (macOS)
+
+**Pal Mac Again** is a minimalist, floating circular Muse gadget for macOS. It stays quietly above your windows with zero clutter—focused purely on your live Muse avatar, hands-free voice/video calls, **"Hey Muse"** voice activation, and instant Drag & Drop file exchange.
+
+Available in **5 languages**: English, Русский, Español, 简体中文, and 日本語 (follows your macOS system language automatically).
+
+---
+
+## 1. System Requirements
+
+- **macOS 12.0 (Monterey)** or later (optimized for **macOS 26** with native Liquid Glass).
+- **Apple Silicon (M1 / M2 / M3 / M4)** or **Intel Mac**.
+- An active **Muse** account and an SDK token (`mgst_...`) from `gadgets.muse.ai`.
+
+| Feature | Apple Silicon (macOS 14+) | Intel Mac (macOS 14+) | macOS 12–13 |
+|---|---|---|---|
+| Floating gadget, all 11 skins, calls, file transfer, **"Hey Muse"** | Full support | Full support | Full support |
+| Transparent avatar background (idle) — *Hard Alpha* | Optional (off by default) | Optional (off by default) | Disabled |
+| Transparent avatar background (in calls) — *Hard Alpha* | Optional (off by default) | Disabled | Disabled |
+
+---
+
+## 2. First-Time Setup
+
+Right-click the floating orb (or click the **Settings** gear button) and choose **Settings & Bluetooth…**.
+
+### Step 1 — Enter Your SDK Token
+1. Copy your SDK token (`mgst_...`) from `gadgets.muse.ai`.
+2. Click **Paste** and then **Save**. The token is stored securely in your macOS Keychain.
+3. Once your Mac is paired, the token field locks automatically. To change the token later, click **Forget pairing** first.
+
+### Step 2 — Pair via Bluetooth
+1. Check the **Wi-Fi network name (SSID)** field. If your Mac is on Ethernet or a hidden network, leave it as **`Current Wi-Fi`**.
+2. Click **Open pairing window (MG-mac)**.
+3. Open the official **Muse** app on your phone, add a new gadget, and select **`MG-mac`**.
+4. Once pairing finishes, the status ring around the avatar turns **green** and your Muse avatar syncs automatically.
+
+### Step 3 — Grant macOS System Permissions
+In section **3. macOS System Permissions**, click **Allow** next to each item (or **Open Settings** to toggle it directly in macOS System Settings):
+- **Microphone** — required for voice/video calls and **"Hey Muse"**.
+- **Camera** — optional, for video feed during calls.
+- **Bluetooth** — required for pairing your Mac as a Muse gadget.
+- **Downloads folder** — allows auto-saving files that Muse sends you.
+- **Local Network** — enables local device communication.
+- **Automation (Shortcuts)** — lets Muse run your Apple Shortcuts on this Mac.
+
+---
+
+## 3. Daily Controls & Gestures
+
+### Moving & Minimizing
+- **Move anywhere:** click and drag the orb anywhere on your desktop. Its position (and the Settings window position) is saved automatically.
+- **Minimize to screen edge:** **single-click the avatar's face/nose** to fold the orb into a compact **Screen Marker** docked at the edge of your display.
+  - Active calls **continue uninterrupted** while minimized.
+  - Drag the Screen Marker along any of the 4 screen edges to place it where you like.
+  - Click the Screen Marker to expand the orb back out.
+
+### The 5 Quick Buttons
+Every skin shares the same 5 controls (arranged neatly along the upper-right arc, or as equal segments/petals on segmented skins):
+
+| Icon | Control | Action |
+|---|---|---|
+| ⚙️ `gearshape` | **Settings** | Open Settings & Bluetooth window |
+| 📞 `phone` | **Call** | Start or end a live voice/video call (turns **red** during a call) |
+| 🎙️ `mic` | **Microphone** | Mute or unmute your microphone (turns **orange** when muted) |
+| 🔊 `speaker.wave.2` | **Speaker** | Mute or unmute Muse's voice (turns **orange** when muted) |
+| 〰️ `waveform` | **Hey Muse** | Toggle hands-free **"Hey Muse"** voice wake word (turns **green** when active) |
+
+### Online Status Ring
+A thin colored ring sits right outside the circular avatar on every skin:
+- **Green ring** — Online and connected to Muse.
+- **Yellow ring** — Offline, reconnecting, or not paired yet.
+
+### Right-Click Menu
+Right-click anywhere on the orb for quick access to:
+- Start/End call, Mute mic/speaker, Hide/Show video (audio-only mode).
+- **Show in Downloads** (jumps straight to the latest file Muse sent you).
+- **Skin (Appearance)** switcher.
+- **Always on top** toggle and **Menu bar icon** visibility.
+- **Settings & Bluetooth…**, **Hide**, and **Quit Pal Mac Again**.
+
+---
+
+## 4. Voice & Video Calls and "Hey Muse"
+
+### Starting a Call
+- Click the **Call** button on any skin, **or**
+- Enable **Voice wake word "Hey Muse"** (via the `waveform` button on the skin or in Settings) and simply say **"Hey Muse"**.
+  - Wake-word detection runs **100% locally on your Mac** using the official `hey_muse.pte` model—nothing is uploaded until the wake word triggers.
+  - If the orb is minimized to the screen edge, saying **"Hey Muse"** automatically expands it and starts the call.
+  - When the call ends (or when your Mac wakes from sleep), **"Hey Muse"** automatically resumes listening.
+
+### Call Settings
+- **Video calls with avatar** — show live animated video during calls (disable for audio-only).
+- **Allow barge-in (Full Duplex)** — interrupt Muse naturally while it is speaking.
+- **Muse greets first** — let Muse open the conversation when a call connects.
+- **Auto-end on silence** — automatically hang up after your chosen period of silence.
+
+---
+
+## 5. File Transfer (Drag & Drop)
+
+Pal Mac Again supports two-way file exchange directly through the official Muse protocol:
+
+### Sending Files to Muse
+- **Drag and drop any file** (images, PDF, TXT, DOCX, code, audio, etc.) onto the circular avatar screen.
+- Files are sent **as-is with no conversion** directly to your gadget's Muse chat (including during an active call—you can drop an image and immediately talk to Muse about it).
+- **Maximum file size: `2 MB`** (Muse protocol limit).
+
+### Receiving Files from Muse
+- Whenever Muse creates or sends you an image or document, Pal Mac Again **automatically downloads and saves it to your `~/Downloads` folder** and sends a delivery confirmation back to Muse.
+- Right-click the orb and choose **Show in Downloads: `<filename>`** to reveal the latest received file in Finder.
+
+---
+
+## 6. Appearance & 11 Switchable Skins
+
+Switch skins anytime in **Settings → Appearance (skin)** or via **Right-Click → Skin (Appearance)**:
+
+1. **Transparent Edition** — smoked glass bezel revealing precision internal PCB electronics.
+2. **Liquid Glass** — segmented frosted glass ring built with native macOS 26 Liquid Glass.
+3. **Apple Watch** — brushed titanium bezel with 60 engraved notches, top Digital Crown, and side pushers.
+4. **Ceramic** — monolithic milky-white ceramic case with silver trim and recessed buttons.
+5. **Eclipse** — seamless glossy Jet Black monolith with stealth hover-reveal buttons.
+6. **Unibody · Silver** — matte anodized silver aluminum with diamond-cut chamfer and Touch ID-style buttons.
+7. **Unibody · Space Black** — dark anodized Space Black aluminum finish.
+8. **Unibody · Starlight** — warm champagne-silver Starlight aluminum finish.
+9. **Petal** — organic curved glass petals that bloom outward on hover.
+10. **Aperture** — iPhone Pro-inspired concentric camera lens rings with an expanding active diaphragm.
+11. **Floating** — weightless Apple Vision Pro-style spatial glass orbs with no unifying case.
+
+### Screen Marker
+In **Settings → Screen marker**, pick how the minimized edge handle looks: **Paw**, **Logo**, **Spark**, or **Custom file** (any PNG/JPG/SVG image of your choice).
+
+### Transparent Avatar Background (*Hard Alpha*)
+Both **Transparent avatar background (idle)** and **Transparent avatar background (in calls)** are experimental **Hard Alpha** options (off by default). They use Apple Vision to cut out the avatar's background so your character floats directly over glass skins. Because cutout edges can look rough depending on the avatar, enable them at your own risk.
+
+---
+
+## 7. Troubleshooting & Logs
+
+- **Connection shows yellow / Offline:** open Settings and click **Reconnect**, or check your internet connection. After waking from sleep, Pal Mac Again reconnects automatically within a few seconds.
+- **File says `File > 2 MB`:** the Muse protocol caps direct file uploads at **2 MB** per file. Resize or compress the file under 2 MB and drop it again.
+- **Muse can't hear you or "Hey Muse" doesn't trigger:** open **Settings → 3. macOS System Permissions** and verify **Microphone** shows **Allowed** (green checkmark).
+- **Sharing diagnostics:** in **Settings → 4. Diagnostics & Logs**, make sure **Record logs** is enabled, reproduce the issue, and click **Share logs** to send `pal-mac-again.log` via Mail, AirDrop, or Messages.

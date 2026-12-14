@@ -3,6 +3,8 @@
 `Pal Mac Again` — нативный минималистичный macOS-клиент Muse в виде круглого плавающего окна (поверх всех окон, без лишнего UI и текстового чата на экране). Весь фокус — на живом аватаре, аудио/видеозвонках и мгновенном обмене файлами через Drag & Drop.
 
 > Ветка разработки: `macos-agent` (внутри общего Xcode-проекта `MuseGadgetLegacy.xcodeproj`, таргет `PalMacAgain`).
+>
+> 📖 **User Guide (English):** [USER-GUIDE.md](USER-GUIDE.md)
 
 ---
 
