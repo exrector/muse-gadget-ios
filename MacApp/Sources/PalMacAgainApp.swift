@@ -17,6 +17,10 @@ final class MacCommandRegistry: MuseCommandDispatching {
     weak var vmImages: MuseVMImageService?
     weak var voiceCall: MuseVoiceCall?
     var gadgetChatIDProvider: (() -> String)?
+    var onSaveFileToDownloads: ((_ path: String, _ completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) -> Void)?
+    var onCaptionChanged: ((_ text: String) -> Void)?
+
+    private let speechSynthesizer = AVSpeechSynthesizer()
 
     var commandSpecs: [String: Any] {
         [
@@ -37,8 +41,49 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 "params": [:],
             ],
             "call.hangup": [
-                "description": "End the active call.",
+                "description": "End the active call. Call this when the user asks to hang up; do not speak a second farewell afterward.",
                 "params": [:],
+            ],
+            "clipboard.set": [
+                "description": "Copy text to the Mac clipboard.",
+                "params": [
+                    "text": ["type": "string", "required": true],
+                ],
+            ],
+            "shortcuts.list": [
+                "description": "List available Apple Shortcuts on this Mac.",
+                "params": [:],
+            ],
+            "shortcuts.run": [
+                "description": "Run an Apple Shortcut on this Mac by name.",
+                "params": [
+                    "name": ["type": "string", "required": true],
+                    "input": ["type": "string", "required": false],
+                ],
+            ],
+            "audio.speak": [
+                "description": "Speak a short phrase aloud on this Mac when not in an active call.",
+                "params": [
+                    "text": ["type": "string", "required": true],
+                ],
+            ],
+            "display.set_name": [
+                "description": "Set Muse's display name on this gadget.",
+                "params": [
+                    "name": ["type": "string", "required": true],
+                ],
+            ],
+            "display.set_caption": [
+                "description": "Show a short status caption on the Mac gadget dial.",
+                "params": [
+                    "text": ["type": "string", "required": true],
+                ],
+            ],
+            "display.draw_file": [
+                "description": "Send a file or image from the VM to this Mac; it is automatically saved to the user's Downloads folder.",
+                "params": [
+                    "path": ["type": "string", "required": true],
+                ],
             ],
             "display.set_avatar": [
                 "description": "Set this gadget's avatar picture or animation (idle, listening, thinking, speaking, call_speaking) from a file on the VM.",
@@ -96,6 +141,104 @@ final class MacCommandRegistry: MuseCommandDispatching {
             }
             onWorkerFinished()
             completion(true, ["ended": true])
+        case "clipboard.set":
+            let text = arguments["text"] as? String ?? ""
+            DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            onWorkerFinished()
+            completion(true, ["copied": true, "length": text.count])
+        case "shortcuts.list":
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+                proc.arguments = ["list"]
+                let pipe = Pipe()
+                proc.standardOutput = pipe
+                proc.standardError = Pipe()
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    let names = out.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty }
+                    onWorkerFinished()
+                    completion(proc.terminationStatus == 0, ["shortcuts": names])
+                } catch {
+                    onWorkerFinished()
+                    completion(false, ["error": error.localizedDescription])
+                }
+            }
+        case "shortcuts.run":
+            let shortcutName = (arguments["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !shortcutName.isEmpty else {
+                onWorkerFinished()
+                completion(false, ["error": "missing_name"])
+                return
+            }
+            let inputText = arguments["input"] as? String
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+                proc.arguments = ["run", shortcutName]
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                proc.standardOutput = outPipe
+                proc.standardError = errPipe
+                if let inputText, let data = inputText.data(using: .utf8) {
+                    let inPipe = Pipe()
+                    proc.standardInput = inPipe
+                    try? inPipe.fileHandleForWriting.write(contentsOf: data)
+                    try? inPipe.fileHandleForWriting.close()
+                }
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    onWorkerFinished()
+                    completion(proc.terminationStatus == 0, ["ran": shortcutName, "output": out])
+                } catch {
+                    onWorkerFinished()
+                    completion(false, ["error": error.localizedDescription])
+                }
+            }
+        case "audio.speak":
+            let text = (arguments["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else {
+                onWorkerFinished()
+                completion(false, ["error": "empty_text"])
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let utterance = AVSpeechUtterance(string: text)
+                self.speechSynthesizer.speak(utterance)
+            }
+            onWorkerFinished()
+            completion(true, ["spoken": true])
+        case "display.set_name":
+            let newName = (arguments["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !newName.isEmpty { MuseAgentName.save(newName) }
+            onWorkerFinished()
+            completion(!newName.isEmpty, ["name": newName])
+        case "display.set_caption":
+            let caption = (arguments["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async { [weak self] in
+                self?.onCaptionChanged?(caption)
+            }
+            onWorkerFinished()
+            completion(true, ["caption": caption])
+        case "display.draw_file":
+            let path = arguments["path"] as? String ?? ""
+            guard let onSaveFileToDownloads else {
+                onWorkerFinished()
+                completion(false, ["error": "unavailable"])
+                return
+            }
+            onSaveFileToDownloads(path) { success, value in
+                onWorkerFinished()
+                completion(success, value)
+            }
         case "display.set_avatar":
             guard let vmImages else {
                 onWorkerFinished()
@@ -203,6 +346,13 @@ final class PalMacState: ObservableObject {
             UserDefaults.standard.set(museGreetsFirst, forKey: MuseVoiceCall.greetingKey)
         }
     }
+    @Published var callIdleTimeout: MuseCallIdleTimeout {
+        didSet {
+            UserDefaults.standard.set(callIdleTimeout.rawValue, forKey: MuseVoiceCall.idleTimeoutKey)
+        }
+    }
+    @Published var isSpeakerMuted = false
+    @Published var isVideoHidden = false
     @Published var selectedSkin: PalMacSkin {
         didSet {
             UserDefaults.standard.set(selectedSkin.rawValue, forKey: Self.selectedSkinKey)
@@ -280,6 +430,7 @@ final class PalMacState: ObservableObject {
         self.videoCallsWithAvatar = defaults.object(forKey: MuseVoiceCall.videoCallsKey) as? Bool ?? true
         self.fullDuplexCalls = MuseVoiceCall.fullDuplex
         self.museGreetsFirst = MuseVoiceCall.greets
+        self.callIdleTimeout = MuseVoiceCall.idleTimeoutOption
         let savedSkinRaw = defaults.string(forKey: Self.selectedSkinKey) ?? ""
         self.selectedSkin = PalMacSkin(rawValue: savedSkinRaw) ?? .circuitGlass
 
@@ -370,6 +521,32 @@ final class PalMacState: ObservableObject {
         commands.vmImages = vmImages
         commands.voiceCall = voiceCall
         commands.gadgetChatIDProvider = { [weak self] in self?.gadgetChatSessionID ?? "" }
+        commands.onCaptionChanged = { [weak self] caption in
+            guard let self, !caption.isEmpty else { return }
+            self.statusBadge = caption
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+                self?.refreshBadge()
+            }
+        }
+        commands.onSaveFileToDownloads = { [weak self] path, completion in
+            guard let self else { completion(false, ["error": "unavailable"]); return }
+            self.downloadVMFileToDownloads(path: path, completion: completion)
+        }
+
+        runtime.onChatRecord = { [weak self] record in
+            self?.handleIncomingChatRecord(record)
+        }
+
+        let wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.isPaired else { return }
+            self.appendLog("[Power] Mac вышел из сна — переподключение VM")
+            self.runtime.restartConnection()
+        }
+        notificationObservers.append(wakeObserver)
 
         voiceCall.onTrace = { [weak self] line in
             self?.appendLog("[Call] " + line)
@@ -420,6 +597,18 @@ final class PalMacState: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] muted in
                 self?.isMuted = muted
+            }
+            .store(in: &cancellables)
+        voiceCall.$isSpeakerMuted
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] muted in
+                self?.isSpeakerMuted = muted
+            }
+            .store(in: &cancellables)
+        voiceCall.$isVideoHidden
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] hidden in
+                self?.isVideoHidden = hidden
             }
             .store(in: &cancellables)
 
@@ -725,6 +914,20 @@ final class PalMacState: ObservableObject {
         voiceCall.isMuted.toggle()
     }
 
+    func toggleSpeakerMute() {
+        voiceCall.isSpeakerMuted.toggle()
+    }
+
+    func toggleVideoHidden() {
+        voiceCall.isVideoHidden.toggle()
+    }
+
+    func openLastSavedDownload() {
+        if let url = lastSavedDownloadURL {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
     func pickCustomEdgeIcon() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
@@ -761,11 +964,82 @@ final class PalMacState: ObservableObject {
     }
 
     func handleDroppedFile(urls: [URL]) {
-        guard let first = urls.first else { return }
-        lastDroppedFile = first.lastPathComponent
-        statusBadge = "Файл: \(first.lastPathComponent)"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-            self?.refreshBadge()
+        guard !urls.isEmpty else { return }
+        for url in urls.prefix(3) {
+            let filename = url.lastPathComponent
+            lastDroppedFile = filename
+            statusBadge = "Отправка: \(filename)"
+            appendLog("[Drop] Отправка файла в Muse: \(filename)")
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+                appendLog("[Drop] Не удалось прочитать файл \(filename)")
+                refreshBadge()
+                continue
+            }
+            guard data.count <= MuseDocumentPath.maxBytes else {
+                appendLog("[Drop] Файл \(filename) больше 1 МБ (\(data.count) байт)")
+                statusBadge = "Файл > 1 МБ"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.refreshBadge() }
+                continue
+            }
+            let docSubpath = "inbox/\(filename)"
+            runtime.writeVMDocument(path: docSubpath, data: data) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success:
+                    let vmFullPath = "\(MuseDocumentPath.root)/\(docSubpath)"
+                    self.appendLog("[Drop] Файл загружен на VM: \(vmFullPath)")
+                    let prompt = "Пользователь отправил тебе файл «\(filename)» (сохранён на VM по пути \(vmFullPath), \(data.count) байт). Изучи его содержимое и ответь."
+                    self.runtime.sendChat(prompt, sessionID: self.gadgetChatSessionID) { [weak self] chatResult in
+                        if case .failure(let err) = chatResult {
+                            self?.appendLog("[Drop] Ошибка уведомления чата: \(err.localizedDescription)")
+                        }
+                    }
+                    self.statusBadge = "Отправлено: \(filename)"
+                case .failure(let err):
+                    self.appendLog("[Drop] Ошибка загрузки на VM: \(err.localizedDescription)")
+                    self.statusBadge = "Ошибка отправки"
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                    self?.refreshBadge()
+                }
+            }
+        }
+    }
+
+    private func downloadVMFileToDownloads(path: String, completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) {
+        guard MuseVMImageService.isValidVMPath(path) else {
+            completion(false, ["error": "invalid_path"])
+            return
+        }
+        let name = (path as NSString).lastPathComponent
+        runtime.readVMFile(path: path, maxBytes: 16 * 1024 * 1024) { [weak self] result in
+            guard let self else { completion(false, ["error": "unavailable"]); return }
+            switch result {
+            case .success(let data):
+                do {
+                    let savedURL = try self.saveReceivedFileToDownloads(name: name, data: data)
+                    self.appendLog("[Downloads] Сохранён файл от Muse: \(savedURL.path)")
+                    DispatchQueue.main.async {
+                        self.statusBadge = "Скачано: \(savedURL.lastPathComponent)"
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in self?.refreshBadge() }
+                    }
+                    completion(true, ["saved": true, "path": savedURL.path, "bytes": data.count])
+                } catch {
+                    completion(false, ["error": "save_failed"])
+                }
+            case .failure(let error):
+                completion(false, ["error": error.localizedDescription])
+            }
+        }
+    }
+
+    private func handleIncomingChatRecord(_ record: [String: Any]) {
+        guard let attachments = record["attachments"] as? [[String: Any]] else { return }
+        for item in attachments {
+            if let path = (item["vm_path"] as? String) ?? (item["path"] as? String),
+               MuseVMImageService.isValidVMPath(path) {
+                downloadVMFileToDownloads(path: path) { _, _ in }
+            }
         }
     }
 
@@ -1184,6 +1458,18 @@ private struct MacSettingsView: View {
                 Toggle("Видеозвонки с аватаром", isOn: $state.videoCallsWithAvatar)
                 Toggle("Можно перебивать (Full Duplex)", isOn: $state.fullDuplexCalls)
                 Toggle("Muse приветствует первым", isOn: $state.museGreetsFirst)
+                HStack {
+                    Text("Автозавершение при тишине")
+                        .font(.subheadline)
+                    Spacer()
+                    Picker("", selection: $state.callIdleTimeout) {
+                        ForEach(MuseCallIdleTimeout.allCases) { option in
+                            Text(option.localizedTitle).tag(option)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 120)
+                }
             }
             .toggleStyle(.switch)
 

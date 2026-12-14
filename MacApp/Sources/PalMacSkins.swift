@@ -85,6 +85,25 @@ struct CharmSkinHostView: View {
             Button(state.isInCall ? "Завершить звонок" : "Начать звонок") {
                 state.toggleCall()
             }
+            if state.isInCall {
+                Button(state.isMuted ? "Включить микрофон" : "Выключить микрофон") {
+                    state.toggleMute()
+                }
+                Button(state.isSpeakerMuted ? "Включить динамик" : "Выключить динамик") {
+                    state.toggleSpeakerMute()
+                }
+                if state.voiceCall.isVideoCall {
+                    Button(state.isVideoHidden ? "Показать видео" : "Скрыть видео (только аудио)") {
+                        state.toggleVideoHidden()
+                    }
+                }
+            }
+            if let lastFile = state.lastSavedDownloadURL {
+                Divider()
+                Button("Показать в Загрузках: \(lastFile.lastPathComponent)") {
+                    state.openLastSavedDownload()
+                }
+            }
             Menu("Скин (оформление)") {
                 ForEach(PalMacSkin.allCases) { skin in
                     Button {
