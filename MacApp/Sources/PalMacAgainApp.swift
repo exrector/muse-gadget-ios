@@ -1855,6 +1855,25 @@ final class PalMacState: ObservableObject {
         }
         // Не скачиваем обратно собственные сообщения пользователя
         if role == "user" { return }
+        // Игнорируем промежуточные служебные события инструментов (браузера/суб-агентов),
+        // чтобы их внутренние скриншоты не забивали ~/Downloads.
+        let eventType = ((record["event"] as? String) ?? (record["type"] as? String) ?? "").lowercased()
+        if eventType.contains("tool") || eventType.contains("browser") || eventType.contains("subagent") {
+            return
+        }
+
+        func isUserFacingVMFilePath(_ path: String) -> Bool {
+            let components = path.split(separator: "/")
+            // Любая скрытая директория/файл (напр. workspace/.hatch-browser/, .cache/, .tmp/) — служебная
+            if components.contains(where: { $0.hasPrefix(".") }) { return false }
+            let lower = path.lowercased()
+            if lower.contains("/tmp/") || lower.contains("/temp/") { return false }
+            let fileName = (path as NSString).lastPathComponent.lowercased()
+            if fileName.hasPrefix("ga-child-tool-") || fileName.hasPrefix("tool-call-") || fileName == "mac-screen.jpg" {
+                return false
+            }
+            return true
+        }
 
         var foundPaths: [String] = []
         func normalizeVMPath(_ raw: String) -> String? {
@@ -1862,7 +1881,7 @@ final class PalMacState: ObservableObject {
             if s.hasPrefix("sandbox://") { s = String(s.dropFirst("sandbox://".count)) }
             else if s.hasPrefix("sandbox:") { s = String(s.dropFirst("sandbox:".count)) }
             while s.hasPrefix("/") { s.removeFirst() }
-            if s.hasPrefix("workspace/"), MuseVMImageService.isValidVMPath(s) {
+            if s.hasPrefix("workspace/"), MuseVMImageService.isValidVMPath(s), isUserFacingVMFilePath(s) {
                 return s
             }
             return nil
@@ -1880,7 +1899,7 @@ final class PalMacState: ObservableObject {
                             if match.numberOfRanges > 1 {
                                 let candidate = ns.substring(with: match.range(at: 1))
                                     .trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)]}\"'"))
-                                if MuseVMImageService.isValidVMPath(candidate) {
+                                if MuseVMImageService.isValidVMPath(candidate), isUserFacingVMFilePath(candidate) {
                                     foundPaths.append(candidate)
                                 }
                             }
