@@ -428,7 +428,7 @@ private struct CircularCharmView: View {
             }
             .buttonStyle(.plain)
             .rotationEffect(.degrees(-42))
-            .offset(x: -74, y: -79)
+            .offset(x: -74, y: -74)
             .help("Настройки и Bluetooth")
 
             // Top-right pusher (+42°): Yellow button -> Start/End Live Call
@@ -461,28 +461,26 @@ private struct CircularCharmView: View {
             }
             .buttonStyle(.plain)
             .rotationEffect(.degrees(42))
-            .offset(x: 74, y: -79)
+            .offset(x: 74, y: -74)
             .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
 
-            // Outer metallic stopwatch bezel
-            Circle()
-                .fill(
-                    LinearGradient(
-                        colors: [Color(white: 0.26), Color(white: 0.11)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .frame(width: 196, height: 196)
-                .overlay(
-                    Circle()
-                        .stroke(Color.white.opacity(0.18), lineWidth: 1.2)
-                )
-                .shadow(color: .black.opacity(0.42), radius: 10, y: 5)
-                .offset(y: 6)
-
-            // Inner circular avatar screen
+            // Centered bezel + avatar screen + status ring
             ZStack {
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(white: 0.26), Color(white: 0.11)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 196, height: 196)
+                    .overlay(
+                        Circle()
+                            .stroke(Color.white.opacity(0.18), lineWidth: 1.2)
+                    )
+                    .shadow(color: .black.opacity(0.42), radius: 10, y: 5)
+
                 Circle()
                     .fill(
                         RadialGradient(
@@ -492,33 +490,30 @@ private struct CircularCharmView: View {
                             endRadius: 88
                         )
                     )
+                    .frame(width: 176, height: 176)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(ringColor.opacity(isDropTargeted ? 0.98 : 0.82), lineWidth: isDropTargeted ? 3.5 : 2.2)
+                    )
 
                 Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : (state.isInCall ? "waveform" : "sparkles"))
                     .font(.system(size: 48, weight: .light))
                     .foregroundColor(.white.opacity(0.92))
 
                 if isHovered || isDropTargeted || state.isInCall || !state.isPaired {
-                    VStack {
-                        Spacer()
-                        Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.62))
-                            .clipShape(Capsule())
-                            .padding(.bottom, 14)
-                    }
+                    Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.62))
+                        .clipShape(Capsule())
+                        .offset(y: 56)
                 }
             }
-            .frame(width: 176, height: 176)
-            .clipShape(Circle())
-            .overlay(
-                Circle()
-                    .stroke(ringColor.opacity(isDropTargeted ? 0.98 : 0.82), lineWidth: isDropTargeted ? 3.5 : 2.2)
-            )
-            .offset(y: 6)
+            .frame(width: 196, height: 196)
         }
+        .offset(y: 10)
         .frame(width: 244, height: 252)
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.16)) { isHovered = hovering }
