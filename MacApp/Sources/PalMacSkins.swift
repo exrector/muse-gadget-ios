@@ -210,10 +210,13 @@ private struct CircuitGlassDialView: View {
                     .strokeBorder(ringColor.opacity(isDropTargeted ? 0.98 : 0.82), lineWidth: isDropTargeted ? 3.0 : 1.8)
                     .frame(width: 158, height: 158)
 
-                Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : (state.isInCall ? "waveform" : "sparkles"))
-                    .font(.system(size: 42, weight: .light))
-                    .foregroundColor(.white.opacity(0.95))
-                    .shadow(color: ringColor.opacity(0.45), radius: 8)
+                CharmAvatarCenter(
+                    state: state,
+                    isDropTargeted: isDropTargeted,
+                    diameter: 154,
+                    iconSize: 42,
+                    accentColor: ringColor
+                )
 
                 if isHovered || isDropTargeted || state.isInCall || !state.isPaired {
                     Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
@@ -438,10 +441,13 @@ private struct SegmentedLiquidGlassView: View {
                     )
                     .shadow(color: .black.opacity(0.20), radius: 10, y: 5)
 
-                Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : (state.isInCall ? "waveform" : "sparkles"))
-                    .font(.system(size: 40, weight: .light))
-                    .foregroundColor(.white)
-                    .shadow(color: Color.black.opacity(0.28), radius: 5, y: 2)
+                CharmAvatarCenter(
+                    state: state,
+                    isDropTargeted: isDropTargeted,
+                    diameter: 150,
+                    iconSize: 40,
+                    accentColor: Color.orange
+                )
 
                 if isHovered || isDropTargeted || state.isInCall || !state.isPaired {
                     Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
@@ -654,12 +660,15 @@ private struct StopwatchCharmView: View {
                     .overlay(Circle().strokeBorder(Color.black.opacity(0.45), lineWidth: 0.8).padding(9.5))
                     .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
 
-                Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : (state.isInCall ? "waveform" : "sparkles"))
-                    .font(.system(size: 46, weight: .light))
-                    .foregroundColor(.white.opacity(0.95))
-                    .shadow(color: Color.black.opacity(0.40), radius: 6, y: 2)
+                CharmAvatarCenter(
+                    state: state,
+                    isDropTargeted: isDropTargeted,
+                    diameter: 174,
+                    iconSize: 46,
+                    accentColor: Color.orange
+                )
 
-                if isHovered || isDropTargeted || state.isInCall || !state.isPaired {
+                if isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
                     Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
                         .font(.caption2.weight(.semibold))
                         .foregroundColor(.white)
@@ -674,5 +683,72 @@ private struct StopwatchCharmView: View {
             .frame(width: 196, height: 196)
         }
         .offset(y: 8)
+    }
+}
+
+/// Центральная область циферблата: живой аватар Muse (если загружен), SF Symbol fallback
+/// и плавная круговая анимация подключения / синхронизации.
+struct CharmAvatarCenter: View {
+    @ObservedObject var state: PalMacState
+    let isDropTargeted: Bool
+    let diameter: CGFloat
+    let iconSize: CGFloat
+    let accentColor: Color
+
+    @State private var spinAngle: Double = 0
+
+    var body: some View {
+        ZStack {
+            if let avatar = state.avatarImage, !isDropTargeted {
+                Image(nsImage: avatar)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: diameter, height: diameter)
+                    .clipShape(Circle())
+                    .overlay(
+                        Circle()
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.22), Color.clear, Color.black.opacity(0.18)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.24), lineWidth: 1)
+                    )
+            } else {
+                Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : (state.isInCall ? "waveform" : "sparkles"))
+                    .font(.system(size: iconSize, weight: .light))
+                    .foregroundColor(.white.opacity(0.95))
+                    .shadow(color: accentColor.opacity(0.45), radius: 7, y: 1)
+            }
+
+            if state.isConnectingOrSyncing {
+                Circle()
+                    .trim(from: 0, to: 0.28)
+                    .stroke(
+                        AngularGradient(
+                            gradient: Gradient(colors: [accentColor.opacity(0.0), accentColor.opacity(0.95)]),
+                            center: .center
+                        ),
+                        style: StrokeStyle(lineWidth: 3.0, lineCap: .round)
+                    )
+                    .frame(width: diameter - 4, height: diameter - 4)
+                    .rotationEffect(.degrees(spinAngle))
+                    .onAppear {
+                        spinAngle = 0
+                        withAnimation(.linear(duration: 1.05).repeatForever(autoreverses: false)) {
+                            spinAngle = 360
+                        }
+                    }
+                    .onDisappear {
+                        spinAngle = 0
+                    }
+            }
+        }
+        .frame(width: diameter, height: diameter)
     }
 }

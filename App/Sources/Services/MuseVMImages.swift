@@ -802,32 +802,6 @@ extension Notification.Name {
 
 /// A deliberately narrow user-visible part of the VM filesystem. The daemon accepts home-relative
 /// paths, but Pal Again never exposes that whole namespace to the UI.
-enum MuseDocumentPath {
-    static let root = "pal-again-documents"
-    static let maxBytes = 1_048_576
-
-    static func remotePath(_ raw: String) -> String? {
-        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if value.hasPrefix(root + "/") { value.removeFirst(root.count + 1) }
-        guard !value.isEmpty, value.utf8.count <= 180, !value.hasPrefix("/"), !value.contains("\0") else {
-            return nil
-        }
-        let parts = value.split(separator: "/", omittingEmptySubsequences: false)
-        guard !parts.isEmpty,
-              parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.hasPrefix(".") }) else {
-            return nil
-        }
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_ ."))
-        guard parts.allSatisfy({ String($0).unicodeScalars.allSatisfy(allowed.contains) }) else { return nil }
-        return root + "/" + parts.joined(separator: "/")
-    }
-
-    static func localName(for remotePath: String) -> String? {
-        let name = (remotePath as NSString).lastPathComponent
-        return remotePath.hasPrefix(root + "/") && !name.isEmpty ? name : nil
-    }
-}
-
 final class MuseDocumentStore {
     private let directory: URL
 

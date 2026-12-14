@@ -1,7 +1,46 @@
 import Foundation
 import Network
 import os
+#if os(iOS)
 import UIKit
+#endif
+
+enum MuseDocumentPath {
+    static let root = "pal-again-documents"
+    static let maxBytes = 1_048_576
+
+    static func remotePath(_ raw: String) -> String? {
+        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.hasPrefix(root + "/") { value.removeFirst(root.count + 1) }
+        guard !value.isEmpty, value.utf8.count <= 180, !value.hasPrefix("/"), !value.contains("\0") else {
+            return nil
+        }
+        let parts = value.split(separator: "/", omittingEmptySubsequences: false)
+        guard !parts.isEmpty,
+              parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.hasPrefix(".") }) else {
+            return nil
+        }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_ ."))
+        guard parts.allSatisfy({ String($0).unicodeScalars.allSatisfy(allowed.contains) }) else { return nil }
+        return root + "/" + parts.joined(separator: "/")
+    }
+
+    static func localName(for remotePath: String) -> String? {
+        let name = (remotePath as NSString).lastPathComponent
+        return remotePath.hasPrefix(root + "/") && !name.isEmpty ? name : nil
+    }
+}
+
+protocol MuseCommandDispatching: AnyObject {
+    var commandSpecs: [String: Any] { get }
+    func dispatchCommand(
+        name: String,
+        arguments: [String: Any],
+        timeoutMS: Int?,
+        onWorkerFinished: @escaping () -> Void,
+        completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void
+    )
+}
 
 enum MuseAppVersion {
     static var current: String {
@@ -542,7 +581,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     var onRegistered: (() -> Void)?
 
     private let identity: DeviceIdentity
-    private let commands: IOSCommandRegistry
+    private let commands: MuseCommandDispatching
     private let api: MuseAPIClient
     private let credentialStore: CredentialStore
     private let logger = Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "runtime")
@@ -592,9 +631,14 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
 
     /// Version 2.0: live voice or video calls with Muse. Read on every connection.
     static var liveVoiceCallsEnabled: Bool {
-        UserDefaults.standard.bool(forKey: liveVoiceCallsKey)
+        #if os(iOS)
+        return UserDefaults.standard.bool(forKey: liveVoiceCallsKey)
             || MuseVoiceCall.usesMedia
             || ProcessInfo.processInfo.environment["PAL_NOISE_APP_ID"] == "hatch-web"
+        #else
+        return UserDefaults.standard.bool(forKey: liveVoiceCallsKey)
+            || ProcessInfo.processInfo.environment["PAL_NOISE_APP_ID"] == "hatch-web"
+        #endif
     }
 
     /// Reconnects with the saved credentials, for a setting that changes the connection itself.
@@ -628,7 +672,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
 
     init(
         identity: DeviceIdentity,
-        commands: IOSCommandRegistry,
+        commands: MuseCommandDispatching,
         credentialStore: CredentialStore,
         api: MuseAPIClient = MuseAPIClient()
     ) {
@@ -1336,17 +1380,28 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
 
     private func sendRegistration() {
         registerID = UUID().uuidString.lowercased()
+        #if os(iOS)
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let platformName = "ios"
+        let deviceFamily = MuseDeviceDescription.deviceFamily
+        let modelID = MuseDeviceDescription.modelID(isPad: isPad)
+        let modelName = MuseDeviceDescription.modelName(
+            machine: MuseHapticRoute.machineIdentifier, isPad: isPad
+        )
+        #else
+        let platformName = "macos"
+        let deviceFamily = "gadget"
+        let modelID = "pal-again-macos"
+        let modelName = "Mac"
+        #endif
         let params: [String: Any] = [
             "node_id": identity.nodeID,
             "display_name": identity.displayName,
-            "platform": "ios",
+            "platform": platformName,
             "version": MuseAppVersion.current,
-            "device_family": MuseDeviceDescription.deviceFamily,
-            "model_id": MuseDeviceDescription.modelID(isPad: isPad),
-            "metadata": ["model_name": MuseDeviceDescription.modelName(
-                machine: MuseHapticRoute.machineIdentifier, isPad: isPad
-            )],
+            "device_family": deviceFamily,
+            "model_id": modelID,
+            "metadata": ["model_name": modelName],
             "is_wakeup_supported": false,
             "commands_v2": commands.commandSpecs
         ]
@@ -1437,12 +1492,15 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             self?.finishRequest(streamID: streamID, result: .failure(MuseRuntimeError.requestTimedOut))
         }
         let requestStartedAt = ProcessInfo.processInfo.systemUptime
+        #if os(iOS)
         MuseCallProfiler.shared.event(
             cat: "http",
             name: "req",
             detail: "\(method) \(path) bytes=\(body.count) sid=\(streamID)"
         )
+        #endif
         let wrappedCompletion: (Result<MuseHTTPResult, Error>) -> Void = { result in
+            #if os(iOS)
             let durMS = Int((ProcessInfo.processInfo.systemUptime - requestStartedAt) * 1_000)
             switch result {
             case .success(let res):
@@ -1458,6 +1516,9 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                     detail: "\(method) \(path) err=\(MuseDiagnostics.label(error)) dur_ms=\(durMS) sid=\(streamID)"
                 )
             }
+            #else
+            _ = requestStartedAt
+            #endif
             completion(result)
         }
         pendingRequests[streamID] = PendingHTTPRequest(
@@ -1753,12 +1814,14 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                     didRunV2VoiceTTSProbe = true
                     probeV2VoiceTTS()
                 }
+                #if os(iOS)
                 if ProcessInfo.processInfo.environment["PAL_V2_VIDEO_PROBE"] == "1" {
                     MuseVideoProbe.shared.run(runtime: self)
                 }
                 if ProcessInfo.processInfo.environment["PAL_V2_REALTIME_PROBE"] == "1" {
                     MuseVoiceProbe.shared.run(runtime: self)
                 }
+                #endif
                 if ProcessInfo.processInfo.environment["PAL_V2_HISTORY_TTS_PROBE"] == "1",
                    !didRunV2HistoryTTSProbe {
                     didRunV2HistoryTTSProbe = true
@@ -1798,7 +1861,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
         let command = message["command"] as? String ?? ""
         let arguments = message["params"] as? [String: Any] ?? [:]
-        commands.invoke(
+        commands.dispatchCommand(
             name: command,
             arguments: arguments,
             timeoutMS: timeoutMS,
@@ -1807,23 +1870,23 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                     self?.invokes.finishWorker(invocation)
                 }
             }
-        ) { [weak self] result in
+        ) { [weak self] success, value in
             self?.queue.async {
                 guard let self else { return }
                 guard self.invokes.deliverResult(invocation, currentOwnerGeneration: self.generation) else {
                     self.log("Command \(command): result discarded after session ended")
                     return
                 }
-                let outcome = result.success ? "ok" : result.value["error"] as? String ?? "failed"
+                let outcome = success ? "ok" : value["error"] as? String ?? "failed"
                 self.log("Command \(command): \(outcome)")
-                DispatchQueue.main.async { self.onCommandFinished?(command, result.success) }
+                DispatchQueue.main.async { self.onCommandFinished?(command, success) }
                 var response: [String: Any] = [
                     "method": "link.result",
                     "id": invokeID,
-                    "ok": result.success
+                    "ok": success
                 ]
-                if result.success { response["payload"] = result.value }
-                else { response["error"] = result.value["error"] as? String ?? "command failed" }
+                if success { response["payload"] = value }
+                else { response["error"] = value["error"] as? String ?? "command failed" }
                 self.sendControl(response)
             }
         }
@@ -2303,7 +2366,9 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
 
     private func log(_ message: String) {
         logger.info("\(message, privacy: .public)")
+        #if os(iOS)
         MuseCallProfiler.shared.event(cat: "runtime", name: "log", detail: message)
+        #endif
         DispatchQueue.main.async { self.onLog?(message) }
     }
 

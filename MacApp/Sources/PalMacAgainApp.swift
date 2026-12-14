@@ -4,9 +4,37 @@ import CoreBluetooth
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum MuseAppVersion {
-    static var pairingFirmware: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+extension DeviceIdentity {
+    var displayName: String {
+        let name = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? "Pal Mac Again" : name
+    }
+}
+
+final class MacCommandRegistry: MuseCommandDispatching {
+    var commandSpecs: [String: Any] {
+        [
+            "device.health": [
+                "description": "Return macOS gadget health and connection status.",
+                "params": [:],
+            ]
+        ]
+    }
+
+    func dispatchCommand(
+        name: String,
+        arguments: [String: Any],
+        timeoutMS: Int?,
+        onWorkerFinished: @escaping () -> Void,
+        completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void
+    ) {
+        defer { onWorkerFinished() }
+        switch name {
+        case "device.health":
+            completion(true, ["status": "ok", "platform": "macos"])
+        default:
+            completion(false, ["error": "unsupported_command"])
+        }
     }
 }
 
@@ -46,6 +74,7 @@ final class PalMacState: ObservableObject {
         }
     }
     @Published var pairingState: PairingCoordinator.State
+    @Published var runtimeState: MuseRuntimeState = .idle
     @Published var pairingLogs: [String] = []
     @Published var sdkTokenInput = ""
     @Published var wifiSSIDInput: String
@@ -53,6 +82,8 @@ final class PalMacState: ObservableObject {
     @Published var isPaired: Bool
     @Published var pairedUsername: String?
     @Published var statusBadge: String
+    @Published var avatarImage: NSImage?
+    @Published var isSyncingAvatar = false
     @Published var lastDroppedFile: String?
     @Published var lastSavedDownloadURL: URL?
     @Published var micAuthorized = false
@@ -65,6 +96,8 @@ final class PalMacState: ObservableObject {
     let identity: DeviceIdentity
     let credentials = CredentialStore()
     let pairing: PairingCoordinator
+    let commands = MacCommandRegistry()
+    let runtime: MuseRuntime
 
     var onAlwaysOnTopChanged: ((Bool) -> Void)?
     var onShowMenuBarChanged: ((Bool) -> Void)?
@@ -91,6 +124,7 @@ final class PalMacState: ObservableObject {
         let loadedIdentity = store.loadOrCreate()
         self.identity = loadedIdentity
         self.pairing = PairingCoordinator(identity: loadedIdentity, credentials: credentials)
+        self.runtime = MuseRuntime(identity: loadedIdentity, commands: commands, credentialStore: credentials)
         self.pairingState = pairing.state
         self.wifiSSIDInput = CurrentWiFi.pairingSSID()
 
@@ -99,7 +133,7 @@ final class PalMacState: ObservableObject {
         let savedCreds = credentials.loadDeviceCredentials()
         self.isPaired = (savedCreds != nil)
         self.pairedUsername = savedCreds?.username
-        self.statusBadge = Self.badgeText(pairing: pairing.state, isInCall: false, isPaired: savedCreds != nil, hasToken: savedToken?.isEmpty == false)
+        self.statusBadge = Self.badgeText(pairing: pairing.state, runtime: .idle, isInCall: false, isPaired: savedCreds != nil, hasToken: savedToken?.isEmpty == false)
         refreshPermissionStatuses()
 
         pairing.onStateChange = { [weak self] newState in
@@ -108,29 +142,70 @@ final class PalMacState: ObservableObject {
             let creds = self.credentials.loadDeviceCredentials()
             self.isPaired = (creds != nil)
             self.pairedUsername = creds?.username
-            self.statusBadge = Self.badgeText(
-                pairing: newState,
-                isInCall: self.isInCall,
-                isPaired: self.isPaired,
-                hasToken: self.hasStoredToken
-            )
+            self.refreshBadge()
         }
         pairing.onLog = { [weak self] line in
-            guard let self else { return }
-            self.pairingLogs.append(line)
-            if self.pairingLogs.count > 40 {
-                self.pairingLogs.removeFirst(self.pairingLogs.count - 40)
-            }
+            self?.appendLog("[BLE] " + line)
         }
         pairing.onCredentialsStored = { [weak self] creds in
             guard let self else { return }
             self.isPaired = true
             self.pairedUsername = creds.username
+            self.appendLog("[VM] Запуск подключения к Muse VM…")
+            self.runtime.start(credentials: creds)
+            self.refreshBadge()
         }
+
+        runtime.onStateChange = { [weak self] newState in
+            guard let self else { return }
+            self.runtimeState = newState
+            self.refreshBadge()
+            if newState == .registered {
+                self.syncAvatarFromVM()
+            }
+        }
+        runtime.onLog = { [weak self] line in
+            self?.appendLog("[VM] " + line)
+        }
+        runtime.onUnpaired = { [weak self] in
+            self?.forgetPairing()
+        }
+
+        if let savedCreds {
+            runtime.start(credentials: savedCreds)
+        }
+    }
+
+    var isConnectingOrSyncing: Bool {
+        if isSyncingAvatar { return true }
+        switch runtimeState {
+        case .fetchingVM, .connecting, .handshaking, .registering:
+            return true
+        case .idle, .registered, .failed:
+            return false
+        }
+    }
+
+    private func appendLog(_ line: String) {
+        pairingLogs.append(line)
+        if pairingLogs.count > 40 {
+            pairingLogs.removeFirst(pairingLogs.count - 40)
+        }
+    }
+
+    private func refreshBadge() {
+        statusBadge = Self.badgeText(
+            pairing: pairingState,
+            runtime: runtimeState,
+            isInCall: isInCall,
+            isPaired: isPaired,
+            hasToken: hasStoredToken
+        )
     }
 
     private static func badgeText(
         pairing: PairingCoordinator.State,
+        runtime: MuseRuntimeState,
         isInCall: Bool,
         isPaired: Bool,
         hasToken: Bool
@@ -142,9 +217,54 @@ final class PalMacState: ObservableObject {
         case .encrypted: return "Шифрование OK"
         case .provisioning: return "Сохранение пары…"
         case .failed: return "Ошибка Bluetooth"
-        default:
-            if isPaired { return "Готов" }
-            return hasToken ? "Не спарен" : "Нужен токен"
+        default: break
+        }
+        if isPaired {
+            switch runtime {
+            case .fetchingVM: return "Поиск VM…"
+            case .connecting: return "Подключение…"
+            case .handshaking: return "Noise-рукопожатие…"
+            case .registering: return "Регистрация…"
+            case .registered: return "В сети · Muse"
+            case .failed: return "Ошибка связи"
+            case .idle: return "Готов"
+            }
+        }
+        return hasToken ? "Не спарен" : "Нужен токен"
+    }
+
+    func reconnectRuntime() {
+        guard let creds = credentials.loadDeviceCredentials() else { return }
+        runtime.start(credentials: creds)
+    }
+
+    private func syncAvatarFromVM() {
+        guard !isSyncingAvatar else { return }
+        isSyncingAvatar = true
+        runtime.readVMFile(path: "workspace/pal-again/avatars.json", maxBytes: 64 * 1024) { [weak self] result in
+            guard let self else { return }
+            if case .success(let data) = result,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let anims = json["animations"] as? [String: Any] {
+                let candidatePath = ((anims["idle"] as? [String: Any])?["path"] as? String)
+                    ?? ((anims["listening"] as? [String: Any])?["path"] as? String)
+                if let candidatePath, candidatePath.lowercased().hasSuffix(".png") || candidatePath.lowercased().hasSuffix(".jpg") || candidatePath.lowercased().hasSuffix(".jpeg") {
+                    self.fetchAvatarImage(path: candidatePath)
+                    return
+                }
+            }
+            self.fetchAvatarImage(path: "workspace/face.jpg")
+        }
+    }
+
+    private func fetchAvatarImage(path: String) {
+        runtime.readVMFile(path: path, maxBytes: 2 * 1024 * 1024) { [weak self] result in
+            guard let self else { return }
+            self.isSyncingAvatar = false
+            if case .success(let data) = result, let image = NSImage(data: data) {
+                self.avatarImage = image
+                self.appendLog("[Avatar] Загружен (\(path))")
+            }
         }
     }
 
@@ -155,9 +275,9 @@ final class PalMacState: ObservableObject {
             try pairing.saveSDKToken(trimmed)
             sdkTokenInput = ""
             hasStoredToken = true
-            statusBadge = Self.badgeText(pairing: pairingState, isInCall: isInCall, isPaired: isPaired, hasToken: true)
+            refreshBadge()
         } catch {
-            pairingLogs.append("Токен отклонён: нужен формат mgst_...")
+            appendLog("Токен отклонён: нужен формат mgst_...")
         }
     }
 
@@ -220,17 +340,19 @@ final class PalMacState: ObservableObject {
     }
 
     func forgetPairing() {
+        runtime.stop()
         try? pairing.forgetPairing()
         isPaired = false
         pairedUsername = nil
+        avatarImage = nil
         isInCall = false
-        statusBadge = Self.badgeText(pairing: pairingState, isInCall: false, isPaired: false, hasToken: hasStoredToken)
+        refreshBadge()
     }
 
     func toggleCall() {
         isInCall.toggle()
         if !isInCall { isMuted = false }
-        statusBadge = Self.badgeText(pairing: pairingState, isInCall: isInCall, isPaired: isPaired, hasToken: hasStoredToken)
+        refreshBadge()
     }
 
     func acceptDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
@@ -260,8 +382,7 @@ final class PalMacState: ObservableObject {
         lastDroppedFile = first.lastPathComponent
         statusBadge = "Файл: \(first.lastPathComponent)"
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-            guard let self else { return }
-            self.statusBadge = Self.badgeText(pairing: self.pairingState, isInCall: self.isInCall, isPaired: self.isPaired, hasToken: self.hasStoredToken)
+            self?.refreshBadge()
         }
     }
 
@@ -595,12 +716,15 @@ private struct MacSettingsView: View {
                     Spacer()
 
                     if state.isPaired {
+                        Button("Переподключить") {
+                            state.reconnectRuntime()
+                        }
                         Button("Удалить пару", role: .destructive) {
                             state.forgetPairing()
                         }
                     }
                 }
-                Text("Статус BLE: \(state.pairingState.title)")
+                Text("BLE: \(state.pairingState.title) · VM: \(state.statusBadge)")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
