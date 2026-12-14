@@ -158,6 +158,12 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 "description": "Remove the custom avatar and revert to the default logo.",
                 "params": [:],
             ],
+            "downloads.list": [
+                "description": "List files in the user's macOS Downloads folder (names, sizes, modified dates, and total count).",
+                "params": [
+                    "limit": ["type": "integer", "required": false],
+                ],
+            ],
         ]
         if !MacNativeCapabilities.isSandboxed {
             specs["audio.volume"] = [
@@ -438,6 +444,41 @@ final class MacCommandRegistry: MuseCommandDispatching {
         case "display.clear_avatar":
             vmImages?.clearAvatar()
             finish(true, ["cleared": true])
+        case "downloads.list":
+            let limit = max(1, min(100, arguments["limit"] as? Int ?? 50))
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
+                    finish(false, ["error": "downloads_unavailable"])
+                    return
+                }
+                do {
+                    let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey]
+                    let urls = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
+                    let fmt = ISO8601DateFormatter()
+                    let sorted = urls.sorted { a, b in
+                        let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                        let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                        return da > db
+                    }
+                    let items: [[String: Any]] = sorted.prefix(limit).map { u in
+                        let rv = try? u.resourceValues(forKeys: Set(keys))
+                        var entry: [String: Any] = [
+                            "name": u.lastPathComponent,
+                            "is_directory": rv?.isDirectory ?? false,
+                        ]
+                        if let sz = rv?.fileSize { entry["size_bytes"] = sz }
+                        if let m = rv?.contentModificationDate { entry["modified"] = fmt.string(from: m) }
+                        return entry
+                    }
+                    finish(true, [
+                        "total_count": urls.count,
+                        "shown_count": items.count,
+                        "files": items,
+                    ])
+                } catch {
+                    finish(false, ["error": error.localizedDescription])
+                }
+            }
         default:
             finish(false, ["error": "unsupported_command"])
         }
