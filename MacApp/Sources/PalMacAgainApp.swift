@@ -2258,7 +2258,21 @@ final class FloatingCharmPanel: NSPanel {
     }
 
     var allowsKeyInput = false
+    var topEdgeOverflow: CGFloat = 18
     override var canBecomeKey: Bool { allowsKeyInput }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        guard let targetScreen = screen ?? self.screen ?? NSScreen.main else { return frameRect }
+        let visible = targetScreen.visibleFrame
+        var r = frameRect
+        // Позволяем невидимому полю тени заходить под строку меню, чтобы видимый корпус
+        // прижимался вплотную к верхнему краю экрана, как обычные окна macOS.
+        let maxY = visible.maxY + topEdgeOverflow
+        if r.maxY > maxY {
+            r.origin.y = maxY - r.height
+        }
+        return r
+    }
 
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
@@ -2482,6 +2496,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private func resizePanelForCurrentSkin() {
         guard let panel else { return }
         let newSize = currentPanelSize
+        panel.topEdgeOverflow = state.selectedSkin.topEdgeOverflow * state.skinScale
         let oldFrame = panel.frame
         let centerX = oldFrame.midX
         let centerY = oldFrame.midY
@@ -2587,6 +2602,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         let defaultOrigin = NSPoint(x: visible.maxX - size.width - 28, y: visible.minY + 28)
         let origin = FloatingCharmPanel.savedOrigin(for: size) ?? defaultOrigin
         let panel = FloatingCharmPanel(contentRect: NSRect(origin: origin, size: size))
+        panel.topEdgeOverflow = state.selectedSkin.topEdgeOverflow * state.skinScale
         panel.level = state.isAlwaysOnTop ? .floating : .normal
         panel.contentView = NSHostingView(
             rootView: CharmSkinHostView(

@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum PalMacLayout {
-    static let panelSize = NSSize(width: 296, height: 306)
+    static let panelSize = NSSize(width: 268, height: 268)
     /// Фиксированный диаметр внутреннего экрана аватара — одинаковый для всех скинов.
     static let avatarDiameter: CGFloat = 156
 
@@ -130,6 +130,24 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .federationCommunicator: return NSSize(width: 256, height: 448)
         case .medicalTricorder: return NSSize(width: 266, height: 448)
         default: return PalMacLayout.panelSize
+        }
+    }
+
+    var isCircularHitRegion: Bool {
+        switch self {
+        case .wastelandTerminal, .federationCommunicator, .medicalTricorder:
+            return false
+        default:
+            return true
+        }
+    }
+
+    var topEdgeOverflow: CGFloat {
+        switch self {
+        case .wastelandTerminal, .federationCommunicator, .medicalTricorder:
+            return 10
+        default:
+            return 18
         }
     }
 
@@ -351,9 +369,15 @@ struct CharmSkinHostView: View {
         )
         .blur(radius: state.genieProgress * 3.0)
         .opacity(Double(1 - state.genieProgress * 0.82))
-        .onHover { hovering in
-            withAnimation(.easeInOut(duration: 0.16)) { isHovered = hovering }
-        }
+        .charmBodyHover(
+            size: CGSize(
+                width: state.selectedSkin.baseCanvasSize.width * state.skinScale,
+                height: state.selectedSkin.baseCanvasSize.height * state.skinScale
+            ),
+            circular: state.selectedSkin.isCircularHitRegion,
+            padding: 14 * state.skinScale,
+            isHovered: $isHovered
+        )
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             state.acceptDroppedProviders(providers)
         }
@@ -509,6 +533,32 @@ extension View {
             }
         } else {
             self
+        }
+    }
+
+    @ViewBuilder
+    func charmBodyHover(size: CGSize, circular: Bool, padding: CGFloat, isHovered: Binding<Bool>) -> some View {
+        if #available(macOS 13.0, *), circular {
+            self.onContinuousHover { phase in
+                switch phase {
+                case .active(let pt):
+                    let dx = pt.x - size.width * 0.5
+                    let dy = pt.y - size.height * 0.5
+                    let maxR = min(size.width, size.height) * 0.5 - padding
+                    let inside = (dx * dx + dy * dy) <= maxR * maxR
+                    if isHovered.wrappedValue != inside {
+                        withAnimation(.easeInOut(duration: 0.16)) { isHovered.wrappedValue = inside }
+                    }
+                case .ended:
+                    if isHovered.wrappedValue {
+                        withAnimation(.easeInOut(duration: 0.16)) { isHovered.wrappedValue = false }
+                    }
+                }
+            }
+        } else {
+            self.onHover { hovering in
+                withAnimation(.easeInOut(duration: 0.16)) { isHovered.wrappedValue = hovering }
+            }
         }
     }
 
