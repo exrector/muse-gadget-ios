@@ -394,7 +394,7 @@ private struct CircularCharmView: View {
 
     var body: some View {
         ZStack {
-            // Top crown: integrated seamlessly into the bezel (mute in call)
+            // Top crown: same dark metallic finish as bezel, with knurled finger ridges
             Button {
                 if state.isInCall {
                     state.isMuted.toggle()
@@ -403,30 +403,52 @@ private struct CircularCharmView: View {
                 }
             } label: {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .frame(width: 28, height: 18)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color(white: 0.42), Color(white: 0.16), Color(white: 0.28)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: 32, height: 18)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(Color.white.opacity(0.32))
+                            // Knurled finger ridges
+                            HStack(spacing: 3) {
+                                ForEach(0..<7, id: \.self) { _ in
+                                    Capsule()
+                                        .fill(Color.black.opacity(0.45))
+                                        .frame(width: 1.4, height: 11)
+                                        .overlay(
+                                            Capsule()
+                                                .fill(Color.white.opacity(0.22))
+                                                .frame(width: 0.7, height: 11)
+                                                .offset(x: 0.7)
+                                        )
+                                }
+                            }
+                            .offset(y: -1)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .stroke(Color.white.opacity(0.65), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(Color.white.opacity(0.45), lineWidth: 0.9)
                         )
                     if state.isInCall {
                         Image(systemName: state.isMuted ? "mic.slash.fill" : "mic.fill")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundColor(state.isMuted ? .orange : .primary)
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(state.isMuted ? .orange : .white)
+                            .padding(3)
+                            .background(Color.black.opacity(0.55))
+                            .clipShape(Circle())
                             .offset(y: -2)
                     }
                 }
             }
             .buttonStyle(.plain)
-            .offset(y: -99)
+            .offset(y: -104)
             .help(state.isInCall ? (state.isMuted ? "Включить микрофон" : "Выключить микрофон") : "Настройки")
 
-            // Top-left pusher (-42°): Blue button flush with the bezel
+            // Top-left pusher (-42°): Blue button protruding cleanly from the bezel
             Button(action: onOpenSettings) {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(
@@ -436,24 +458,24 @@ private struct CircularCharmView: View {
                             endPoint: .bottom
                         )
                     )
-                    .frame(width: 32, height: 22)
+                    .frame(width: 32, height: 24)
                     .overlay(
                         Image(systemName: "gearshape.fill")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 10.5, weight: .semibold))
                             .foregroundColor(.white)
-                            .offset(y: -2)
+                            .offset(y: -3)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(Color.white.opacity(0.60), lineWidth: 1)
+                            .stroke(Color.white.opacity(0.55), lineWidth: 1)
                     )
             }
             .buttonStyle(.plain)
             .rotationEffect(.degrees(-42))
-            .offset(x: -66, y: -73)
+            .offset(x: -70, y: -77)
             .help("Настройки и Bluetooth")
 
-            // Top-right pusher (+42°): Yellow button flush with the bezel
+            // Top-right pusher (+42°): Yellow button protruding cleanly from the bezel
             Button(action: state.toggleCall) {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(
@@ -465,21 +487,21 @@ private struct CircularCharmView: View {
                             endPoint: .bottom
                         )
                     )
-                    .frame(width: 32, height: 22)
+                    .frame(width: 32, height: 24)
                     .overlay(
                         Image(systemName: state.isInCall ? "phone.down.fill" : "phone.fill")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(state.isInCall ? .white : Color.black.opacity(0.80))
-                            .offset(y: -2)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(state.isInCall ? .white : Color.black.opacity(0.82))
+                            .offset(y: -3)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(Color.white.opacity(0.65), lineWidth: 1)
+                            .stroke(Color.white.opacity(0.60), lineWidth: 1)
                     )
             }
             .buttonStyle(.plain)
             .rotationEffect(.degrees(42))
-            .offset(x: 66, y: -73)
+            .offset(x: 70, y: -77)
             .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
 
             // Distinct dark metallic watch bezel + airy translucent interior with accent rings
