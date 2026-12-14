@@ -287,7 +287,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupFloatingPanel() {
-        let size = NSSize(width: 212, height: 212)
+        let size = NSSize(width: 244, height: 252)
         let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
         let origin = NSPoint(x: visible.maxX - size.width - 28, y: visible.minY + 28)
         let panel = FloatingCharmPanel(contentRect: NSRect(origin: origin, size: size))
@@ -353,6 +353,8 @@ private struct CircularCharmView: View {
     @State private var isDropTargeted = false
 
     private let accent = Color(red: 0.00, green: 0.64, blue: 0.72)
+    private let stopwatchYellow = Color(red: 0.98, green: 0.76, blue: 0.14)
+    private let stopwatchBlue = Color(red: 0.12, green: 0.56, blue: 0.98)
 
     private var ringColor: Color {
         if isDropTargeted { return .white }
@@ -365,92 +367,159 @@ private struct CircularCharmView: View {
 
     var body: some View {
         ZStack {
-            Circle()
-                .fill(.ultraThinMaterial)
+            // Top crown: mute during active call, subtle stopwatch crown when idle
+            Button {
+                if state.isInCall {
+                    state.isMuted.toggle()
+                } else {
+                    onOpenSettings()
+                }
+            } label: {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [Color(white: 0.42), Color(white: 0.22)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                        .frame(width: 26, height: 14)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(Color.white.opacity(0.22), lineWidth: 0.8)
+                        )
+                    if state.isInCall {
+                        Image(systemName: state.isMuted ? "mic.slash.fill" : "mic.fill")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundColor(state.isMuted ? .orange : .white)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .offset(y: -105)
+            .help(state.isInCall ? (state.isMuted ? "Включить микрофон" : "Выключить микрофон") : "Настройки")
 
-            // Placeholder live avatar surface (replaced by real avatar video/animation loop)
+            // Top-left pusher (-42°): Blue button -> Settings & Bluetooth
+            Button(action: onOpenSettings) {
+                VStack(spacing: 0) {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: [stopwatchBlue, stopwatchBlue.opacity(0.75)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .frame(width: 30, height: 18)
+                        .overlay(
+                            Image(systemName: "gearshape.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(.white)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(Color.white.opacity(0.30), lineWidth: 1)
+                        )
+                    Rectangle()
+                        .fill(Color(white: 0.26))
+                        .frame(width: 12, height: 8)
+                }
+            }
+            .buttonStyle(.plain)
+            .rotationEffect(.degrees(-42))
+            .offset(x: -74, y: -79)
+            .help("Настройки и Bluetooth")
+
+            // Top-right pusher (+42°): Yellow button -> Start/End Live Call
+            Button(action: state.toggleCall) {
+                VStack(spacing: 0) {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                colors: state.isInCall
+                                    ? [Color.red, Color.red.opacity(0.78)]
+                                    : [stopwatchYellow, stopwatchYellow.opacity(0.82)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        .frame(width: 30, height: 18)
+                        .overlay(
+                            Image(systemName: state.isInCall ? "phone.down.fill" : "phone.fill")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundColor(state.isInCall ? .white : Color.black.opacity(0.82))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(Color.white.opacity(0.35), lineWidth: 1)
+                        )
+                    Rectangle()
+                        .fill(Color(white: 0.26))
+                        .frame(width: 12, height: 8)
+                }
+            }
+            .buttonStyle(.plain)
+            .rotationEffect(.degrees(42))
+            .offset(x: 74, y: -79)
+            .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
+
+            // Outer metallic stopwatch bezel
             Circle()
                 .fill(
-                    RadialGradient(
-                        colors: [ringColor.opacity(0.32), Color.black.opacity(0.68)],
-                        center: .center,
-                        startRadius: 12,
-                        endRadius: 96
+                    LinearGradient(
+                        colors: [Color(white: 0.26), Color(white: 0.11)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
                     )
                 )
+                .frame(width: 196, height: 196)
+                .overlay(
+                    Circle()
+                        .stroke(Color.white.opacity(0.18), lineWidth: 1.2)
+                )
+                .shadow(color: .black.opacity(0.42), radius: 10, y: 5)
+                .offset(y: 6)
 
-            Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : (state.isInCall ? "waveform" : "sparkles"))
-                .font(.system(size: 46, weight: .light))
-                .foregroundColor(.white.opacity(0.92))
+            // Inner circular avatar screen
+            ZStack {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [ringColor.opacity(0.30), Color.black.opacity(0.85)],
+                            center: .center,
+                            startRadius: 10,
+                            endRadius: 88
+                        )
+                    )
 
-            // Subtle bottom status pill on hover or during drop/pairing
-            if isHovered || isDropTargeted || state.isInCall || !state.isPaired {
-                VStack {
-                    Spacer()
-                    Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.55))
-                        .clipShape(Capsule())
-                        .padding(.bottom, isHovered ? 46 : 16)
-                }
-            }
+                Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : (state.isInCall ? "waveform" : "sparkles"))
+                    .font(.system(size: 48, weight: .light))
+                    .foregroundColor(.white.opacity(0.92))
 
-            // Minimal hover-only call & settings controls
-            if isHovered {
-                VStack {
-                    HStack {
+                if isHovered || isDropTargeted || state.isInCall || !state.isPaired {
+                    VStack {
                         Spacer()
-                        Button(action: onOpenSettings) {
-                            Image(systemName: "gearshape.fill")
-                                .font(.caption)
-                                .foregroundColor(.white)
-                                .frame(width: 26, height: 26)
-                                .background(Color.black.opacity(0.55))
-                                .clipShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .padding(18)
+                        Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.62))
+                            .clipShape(Capsule())
+                            .padding(.bottom, 14)
                     }
-                    Spacer()
-                    HStack(spacing: 12) {
-                        if state.isInCall {
-                            Button {
-                                state.isMuted.toggle()
-                            } label: {
-                                Image(systemName: state.isMuted ? "mic.slash.fill" : "mic.fill")
-                                    .font(.caption)
-                                    .foregroundColor(.white)
-                                    .frame(width: 30, height: 30)
-                                    .background(state.isMuted ? Color.orange : Color.black.opacity(0.55))
-                                    .clipShape(Circle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-
-                        Button(action: state.toggleCall) {
-                            Image(systemName: state.isInCall ? "phone.down.fill" : "phone.fill")
-                                .font(.subheadline)
-                                .foregroundColor(.white)
-                                .frame(width: 42, height: 30)
-                                .background(state.isInCall ? Color.red : accent)
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .padding(.bottom, 12)
                 }
             }
+            .frame(width: 176, height: 176)
+            .clipShape(Circle())
+            .overlay(
+                Circle()
+                    .stroke(ringColor.opacity(isDropTargeted ? 0.98 : 0.82), lineWidth: isDropTargeted ? 3.5 : 2.2)
+            )
+            .offset(y: 6)
         }
-        .frame(width: 196, height: 196)
-        .clipShape(Circle())
-        .overlay(
-            Circle()
-                .stroke(ringColor.opacity(isDropTargeted ? 0.95 : 0.78), lineWidth: isDropTargeted ? 3.5 : 2.2)
-        )
-        .padding(8)
+        .frame(width: 244, height: 252)
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.16)) { isHovered = hovering }
         }
