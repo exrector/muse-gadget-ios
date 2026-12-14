@@ -58,6 +58,14 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
     case circuitGlass = "circuit_glass"
     case segmentedGlass = "segmented_glass"
     case stopwatch = "stopwatch"
+    case ceramic = "ceramic"
+    case eclipse = "eclipse"
+    case unibodySilver = "unibody_silver"
+    case unibodySpaceBlack = "unibody_space_black"
+    case unibodyStarlight = "unibody_starlight"
+    case petal = "petal"
+    case aperture = "aperture"
+    case floating = "floating"
 
     var id: String { rawValue }
 
@@ -66,6 +74,14 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .circuitGlass: return "Transparent Edition"
         case .segmentedGlass: return "Liquid Glass"
         case .stopwatch: return "Apple Watch"
+        case .ceramic: return "Ceramic"
+        case .eclipse: return "Eclipse"
+        case .unibodySilver: return "Unibody · Silver"
+        case .unibodySpaceBlack: return "Unibody · Space Black"
+        case .unibodyStarlight: return "Unibody · Starlight"
+        case .petal: return "Petal"
+        case .aperture: return "Aperture"
+        case .floating: return "Floating"
         }
     }
 
@@ -74,6 +90,14 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .circuitGlass: return "circle.dashed.inset.filled"
         case .segmentedGlass: return "circle.grid.cross"
         case .stopwatch: return "applewatch"
+        case .ceramic: return "circle.inset.filled"
+        case .eclipse: return "moon.circle.fill"
+        case .unibodySilver: return "macmini"
+        case .unibodySpaceBlack: return "macmini.fill"
+        case .unibodyStarlight: return "laptopcomputer"
+        case .petal: return "camera.macro"
+        case .aperture: return "camera.aperture"
+        case .floating: return "visionpro"
         }
     }
 }
@@ -119,6 +143,65 @@ struct CharmSkinHostView: View {
                     onCrownTap: {
                         if state.isInCall { state.toggleMute() } else { onOpenSettings() }
                     }
+                )
+            case .ceramic:
+                CeramicCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
+            case .eclipse:
+                EclipseCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
+            case .unibodySilver:
+                UnibodyCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted,
+                    finish: .silver
+                )
+            case .unibodySpaceBlack:
+                UnibodyCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted,
+                    finish: .spaceBlack
+                )
+            case .unibodyStarlight:
+                UnibodyCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted,
+                    finish: .starlight
+                )
+            case .petal:
+                PetalCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
+            case .aperture:
+                ApertureCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
+            case .floating:
+                FloatingCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
                 )
             }
         }
@@ -190,7 +273,7 @@ struct CharmSkinHostView: View {
 
 // MARK: - Shared Tactile & Glass Helpers
 
-private struct TactileButtonStyle: ButtonStyle {
+struct TactileButtonStyle: ButtonStyle {
     var pressedScale: CGFloat = 0.94
 
     func makeBody(configuration: Configuration) -> some View {
@@ -201,7 +284,7 @@ private struct TactileButtonStyle: ButtonStyle {
     }
 }
 
-private extension View {
+extension View {
     @ViewBuilder
     func nativeLiquidGlass<S: Shape>(in shape: S, tint: Color? = nil) -> some View {
         if #available(macOS 26.0, *) {
@@ -731,7 +814,7 @@ private struct LiquidGlassSegmentButton: View {
 }
 
 /// Сегмент кольца с плавно скруглёнными углами для эстетики Apple Liquid Glass.
-private struct RoundedRingArcSegment: Shape {
+struct RoundedRingArcSegment: Shape {
     let startAngle: Angle
     let endAngle: Angle
     let innerRadius: CGFloat
