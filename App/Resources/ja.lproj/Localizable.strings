@@ -646,3 +646,14 @@
 "mac.settings.hey_muse" = "音声ウェイクワード「Hey Muse」";
 "mac.action.hey_muse_on" = "「Hey Muse」を有効にする";
 "mac.action.hey_muse_off" = "「Hey Muse」を無効にする";
+"mac.settings.launch_at_login" = "ログイン時に起動";
+"mac.perm.screen" = "画面収録";
+"mac.perm.screen_sub" = "依頼時に Muse が画面を確認できるようにする";
+"mac.perm.notifications" = "通知";
+"mac.perm.notifications_sub" = "Muse からの macOS ネイティブ通知";
+"mac.perm.calendar" = "カレンダー";
+"mac.perm.calendar_sub" = "カレンダー予定の確認と作成";
+"mac.perm.reminders" = "リマインダー";
+"mac.perm.reminders_sub" = "macOS リマインダーの確認と作成";
+"mac.perm.contacts" = "連絡先";
+"mac.perm.contacts_sub" = "名前で連絡先を検索";

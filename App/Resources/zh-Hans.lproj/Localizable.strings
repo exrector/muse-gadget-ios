@@ -646,3 +646,14 @@
 "mac.settings.hey_muse" = "语音唤醒词“Hey Muse”";
 "mac.action.hey_muse_on" = "开启“Hey Muse”语音唤醒";
 "mac.action.hey_muse_off" = "关闭“Hey Muse”语音唤醒";
+"mac.settings.launch_at_login" = "登录时自动启动";
+"mac.perm.screen" = "屏幕录制";
+"mac.perm.screen_sub" = "按您要求让 Muse 查看屏幕内容";
+"mac.perm.notifications" = "通知";
+"mac.perm.notifications_sub" = "接收来自 Muse 的 macOS 系统通知";
+"mac.perm.calendar" = "日历";
+"mac.perm.calendar_sub" = "查看和创建日历日程";
+"mac.perm.reminders" = "提醒事项";
+"mac.perm.reminders_sub" = "查看和创建 macOS 提醒事项";
+"mac.perm.contacts" = "通讯录";
+"mac.perm.contacts_sub" = "按姓名搜索联系人";

@@ -30,6 +30,16 @@
 	<string>Pal Mac Again uses Bluetooth to pair this Mac as a Muse gadget.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Pal Mac Again uses the camera for live video calls with Muse.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Pal Mac Again accesses your Calendar so Muse can read and create events when you ask.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Pal Mac Again accesses your Calendar so Muse can read and create events when you ask.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>Pal Mac Again accesses your Reminders so Muse can read and create tasks when you ask.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Pal Mac Again accesses your Reminders so Muse can read and create tasks when you ask.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Pal Mac Again searches your Contacts when you ask Muse to look up a person.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Pal Mac Again uses the local network to communicate with nearby devices.</string>
 	<key>NSMicrophoneUsageDescription</key>

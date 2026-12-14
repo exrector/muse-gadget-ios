@@ -648,3 +648,14 @@
 "mac.settings.hey_muse" = "Voice wake word \"Hey Muse\"";
 "mac.action.hey_muse_on" = "Enable \"Hey Muse\" wake word";
 "mac.action.hey_muse_off" = "Disable \"Hey Muse\" wake word";
+"mac.settings.launch_at_login" = "Launch at login";
+"mac.perm.screen" = "Screen Recording";
+"mac.perm.screen_sub" = "Let Muse see your screen when you ask";
+"mac.perm.notifications" = "Notifications";
+"mac.perm.notifications_sub" = "Native macOS alerts and reminders from Muse";
+"mac.perm.calendar" = "Calendar";
+"mac.perm.calendar_sub" = "Read and create calendar events";
+"mac.perm.reminders" = "Reminders";
+"mac.perm.reminders_sub" = "Read and create macOS reminders";
+"mac.perm.contacts" = "Contacts";
+"mac.perm.contacts_sub" = "Search contacts by name";

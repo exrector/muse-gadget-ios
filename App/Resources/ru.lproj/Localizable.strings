@@ -648,3 +648,14 @@
 "mac.settings.hey_muse" = "Голосовая команда «Hey Muse»";
 "mac.action.hey_muse_on" = "Включить «Hey Muse»";
 "mac.action.hey_muse_off" = "Выключить «Hey Muse»";
+"mac.settings.launch_at_login" = "Запускать при входе в macOS";
+"mac.perm.screen" = "Запись экрана";
+"mac.perm.screen_sub" = "Показать экран Muse по вашей просьбе";
+"mac.perm.notifications" = "Уведомления";
+"mac.perm.notifications_sub" = "Системные уведомления и напоминания от Muse";
+"mac.perm.calendar" = "Календарь";
+"mac.perm.calendar_sub" = "Просмотр и создание событий календаря";
+"mac.perm.reminders" = "Напоминания";
+"mac.perm.reminders_sub" = "Просмотр и создание напоминаний macOS";
+"mac.perm.contacts" = "Контакты";
+"mac.perm.contacts_sub" = "Поиск контактов по имени";

@@ -18,6 +18,7 @@ final class MacCommandRegistry: MuseCommandDispatching {
     weak var voiceCall: MuseVoiceCall?
     var gadgetChatIDProvider: (() -> String)?
     var onSaveFileToDownloads: ((_ path: String, _ completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) -> Void)?
+    var onSendScreenCapture: ((_ jpegData: Data, _ completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) -> Void)?
     var onCaptionChanged: ((_ text: String) -> Void)?
 
     private let speechSynthesizer = AVSpeechSynthesizer()
@@ -27,6 +28,79 @@ final class MacCommandRegistry: MuseCommandDispatching {
             "device.health": [
                 "description": "Return macOS gadget health and connection status.",
                 "params": [:],
+            ],
+            "device.status": [
+                "description": "Return this Mac's battery level, charging state, OS version, and frontmost app.",
+                "params": [:],
+            ],
+            "screen.capture": [
+                "description": "Capture a screenshot of the user's Mac screen and send it to this chat so Muse can see what is on screen.",
+                "params": [:],
+            ],
+            "clipboard.get": [
+                "description": "Read the current plain text from the Mac clipboard.",
+                "params": [:],
+            ],
+            "url.open": [
+                "description": "Open an http or https URL in the default browser on this Mac.",
+                "params": [
+                    "url": ["type": "string", "required": true],
+                ],
+            ],
+            "notify.send": [
+                "description": "Show a native macOS notification banner to the user.",
+                "params": [
+                    "title": ["type": "string", "required": false],
+                    "body": ["type": "string", "required": true],
+                    "subtitle": ["type": "string", "required": false],
+                ],
+            ],
+            "audio.volume": [
+                "description": "Get or set the Mac's output volume (0-100) and mute state.",
+                "params": [
+                    "level": ["type": "integer", "required": false],
+                    "muted": ["type": "boolean", "required": false],
+                ],
+            ],
+            "media.control": [
+                "description": "Control media playback on this Mac (play_pause, next, previous).",
+                "params": [
+                    "action": ["type": "string", "required": true],
+                ],
+            ],
+            "calendar.list": [
+                "description": "List upcoming macOS Calendar events for the next N days (default 7).",
+                "params": [
+                    "days": ["type": "integer", "required": false],
+                ],
+            ],
+            "calendar.create": [
+                "description": "Create a new macOS Calendar event (ISO-8601 start_iso and end_iso).",
+                "params": [
+                    "title": ["type": "string", "required": true],
+                    "start_iso": ["type": "string", "required": false],
+                    "end_iso": ["type": "string", "required": false],
+                    "notes": ["type": "string", "required": false],
+                ],
+            ],
+            "reminders.list": [
+                "description": "List incomplete macOS Reminders.",
+                "params": [:],
+            ],
+            "reminders.create": [
+                "description": "Create a new macOS Reminder.",
+                "params": [
+                    "title": ["type": "string", "required": true],
+                    "due_iso": ["type": "string", "required": false],
+                    "notes": ["type": "string", "required": false],
+                ],
+            ],
+            "contacts.search": [
+                "description": "Search macOS Contacts by name.",
+                "params": [
+                    "query": ["type": "string", "required": true],
+                    "limit": ["type": "integer", "required": false],
+                ],
             ],
             "call.start": [
                 "description": "Start a live voice or video call with Muse on this Mac.",
@@ -119,6 +193,84 @@ final class MacCommandRegistry: MuseCommandDispatching {
         switch name {
         case "device.health":
             finish(true, ["status": "ok", "platform": "macos"])
+        case "device.status":
+            finish(true, MacNativeCapabilities.deviceStatus())
+        case "screen.capture":
+            MacNativeCapabilities.captureMainScreenJPEG { [weak self] result in
+                switch result {
+                case .success(let jpeg):
+                    guard let onSend = self?.onSendScreenCapture else {
+                        finish(false, ["error": "unavailable"])
+                        return
+                    }
+                    onSend(jpeg) { ok, info in
+                        finish(ok, info)
+                    }
+                case .failure(let err):
+                    finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "clipboard.get":
+            DispatchQueue.main.async {
+                let text = NSPasteboard.general.string(forType: .string) ?? ""
+                let clipped = text.count > 32_768 ? String(text.prefix(32_768)) : text
+                finish(true, ["text": clipped, "length": text.count, "truncated": text.count > 32_768])
+            }
+        case "url.open":
+            let raw = (arguments["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = URL(string: raw),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else {
+                finish(false, ["error": "invalid_url"])
+                return
+            }
+            DispatchQueue.main.async {
+                let opened = NSWorkspace.shared.open(url)
+                finish(opened, ["opened": opened, "url": raw])
+            }
+        case "notify.send":
+            let title = arguments["title"] as? String ?? "Muse"
+            let body = (arguments["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let subtitle = arguments["subtitle"] as? String
+            guard !body.isEmpty else {
+                finish(false, ["error": "empty_body"])
+                return
+            }
+            MacNativeCapabilities.sendNotification(title: title, body: body, subtitle: subtitle) { ok, info in
+                finish(ok, info)
+            }
+        case "audio.volume":
+            MacNativeCapabilities.handleVolume(arguments: arguments) { ok, info in
+                finish(ok, info)
+            }
+        case "media.control":
+            let action = arguments["action"] as? String ?? "play_pause"
+            MacNativeCapabilities.handleMediaControl(action: action) { ok, info in
+                finish(ok, info)
+            }
+        case "calendar.list":
+            let days = arguments["days"] as? Int ?? 7
+            MacNativeCapabilities.listCalendarEvents(days: days) { ok, info in
+                finish(ok, info)
+            }
+        case "calendar.create":
+            MacNativeCapabilities.createCalendarEvent(arguments: arguments) { ok, info in
+                finish(ok, info)
+            }
+        case "reminders.list":
+            MacNativeCapabilities.listReminders { ok, info in
+                finish(ok, info)
+            }
+        case "reminders.create":
+            MacNativeCapabilities.createReminder(arguments: arguments) { ok, info in
+                finish(ok, info)
+            }
+        case "contacts.search":
+            let query = arguments["query"] as? String ?? ""
+            let limit = arguments["limit"] as? Int ?? 10
+            MacNativeCapabilities.searchContacts(query: query, limit: limit) { ok, info in
+                finish(ok, info)
+            }
         case "call.start":
             let thread = gadgetChatIDProvider?()
             DispatchQueue.main.async { [weak voiceCall] in
@@ -451,6 +603,21 @@ final class PalMacState: ObservableObject {
     @Published var cameraPermission: MacPermissionStatus = .notDetermined
     @Published var bluetoothPermission: MacPermissionStatus = .notDetermined
     @Published var downloadsPermission: MacPermissionStatus = .notDetermined
+    @Published var screenCapturePermission: MacPermissionStatus = .notDetermined
+    @Published var notificationsPermission: MacPermissionStatus = .notDetermined
+    @Published var calendarPermission: MacPermissionStatus = .notDetermined
+    @Published var remindersPermission: MacPermissionStatus = .notDetermined
+    @Published var contactsPermission: MacPermissionStatus = .notDetermined
+    @Published var launchAtLogin: Bool = MacNativeCapabilities.isLaunchAtLoginEnabled {
+        didSet {
+            guard launchAtLogin != MacNativeCapabilities.isLaunchAtLoginEnabled else { return }
+            _ = MacNativeCapabilities.setLaunchAtLogin(launchAtLogin)
+            let actual = MacNativeCapabilities.isLaunchAtLoginEnabled
+            if actual != launchAtLogin {
+                launchAtLogin = actual
+            }
+        }
+    }
 
     private var permissionProbePeripheral: CBPeripheralManager?
     private var notificationObservers: [NSObjectProtocol] = []
@@ -607,6 +774,23 @@ final class PalMacState: ObservableObject {
         commands.onSaveFileToDownloads = { [weak self] path, completion in
             guard let self else { completion(false, ["error": "unavailable"]); return }
             self.downloadVMFileToDownloads(path: path, completion: completion)
+        }
+        commands.onSendScreenCapture = { [weak self] jpeg, completion in
+            guard let self else { completion(false, ["error": "unavailable"]); return }
+            self.appendLog("[Screen] Отправка скриншота экрана в Muse (\(jpeg.count) байт)")
+            self.runtime.sendMediaAttachment(
+                data: jpeg,
+                filename: "mac-screen.jpg",
+                mimeType: "image/jpeg",
+                sessionID: self.gadgetChatSessionID
+            ) { result in
+                switch result {
+                case .success:
+                    completion(true, ["captured": true, "sent_to_chat": true, "bytes": jpeg.count])
+                case .failure(let err):
+                    completion(false, ["error": err.localizedDescription])
+                }
+            }
         }
 
         runtime.onChatRecord = { [weak self] record in
@@ -1021,6 +1205,77 @@ final class PalMacState: ObservableObject {
             }
         } else {
             downloadsPermission = .notDetermined
+        }
+
+        screenCapturePermission = MacNativeCapabilities.screenCaptureGranted ? .granted : .notDetermined
+        calendarPermission = MacNativeCapabilities.calendarPermissionStatus
+        remindersPermission = MacNativeCapabilities.remindersPermissionStatus
+        contactsPermission = MacNativeCapabilities.contactsPermissionStatus
+        MacNativeCapabilities.notificationStatus { [weak self] st in
+            self?.notificationsPermission = st
+        }
+        if launchAtLogin != MacNativeCapabilities.isLaunchAtLoginEnabled {
+            launchAtLogin = MacNativeCapabilities.isLaunchAtLoginEnabled
+        }
+    }
+
+    func requestScreenCapturePermission() {
+        NSApp.activate(ignoringOtherApps: true)
+        if !MacNativeCapabilities.requestScreenCaptureAccess() {
+            openSystemPrivacyPane("Privacy_ScreenCapture")
+        }
+        refreshPermissionStatuses()
+    }
+
+    func requestNotificationsPermission() {
+        NSApp.activate(ignoringOtherApps: true)
+        if notificationsPermission == .denied {
+            if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                NSWorkspace.shared.open(url)
+            }
+            return
+        }
+        MacNativeCapabilities.requestNotifications { [weak self] granted in
+            self?.refreshPermissionStatuses()
+            if !granted, let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+
+    func requestCalendarPermission() {
+        NSApp.activate(ignoringOtherApps: true)
+        if calendarPermission == .denied {
+            openSystemPrivacyPane("Privacy_Calendars")
+            return
+        }
+        MacNativeCapabilities.requestCalendarAccess { [weak self] granted in
+            self?.refreshPermissionStatuses()
+            if !granted { self?.openSystemPrivacyPane("Privacy_Calendars") }
+        }
+    }
+
+    func requestRemindersPermission() {
+        NSApp.activate(ignoringOtherApps: true)
+        if remindersPermission == .denied {
+            openSystemPrivacyPane("Privacy_Reminders")
+            return
+        }
+        MacNativeCapabilities.requestRemindersAccess { [weak self] granted in
+            self?.refreshPermissionStatuses()
+            if !granted { self?.openSystemPrivacyPane("Privacy_Reminders") }
+        }
+    }
+
+    func requestContactsPermission() {
+        NSApp.activate(ignoringOtherApps: true)
+        if contactsPermission == .denied {
+            openSystemPrivacyPane("Privacy_Contacts")
+            return
+        }
+        MacNativeCapabilities.requestContactsAccess { [weak self] granted in
+            self?.refreshPermissionStatuses()
+            if !granted { self?.openSystemPrivacyPane("Privacy_Contacts") }
         }
     }
 
@@ -1857,6 +2112,9 @@ private struct MacSettingsView: View {
 
                     rightToggle(PalL10n.text("mac.menu.always_on_top"), isOn: $state.isAlwaysOnTop)
                     rightToggle(PalL10n.text("mac.settings.menubar_icon"), isOn: $state.showMenuBarIcon)
+                    if MacNativeCapabilities.supportsLaunchAtLogin {
+                        rightToggle(PalL10n.text("mac.settings.launch_at_login"), isOn: $state.launchAtLogin)
+                    }
                 }
 
                 Divider()
@@ -2040,6 +2298,46 @@ private struct MacSettingsView: View {
                             subtitle: PalL10n.text("mac.perm.automation_sub"),
                             status: .systemManaged,
                             onAction: { state.openSystemPrivacyPane("Privacy_Automation") }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "macwindow",
+                            title: PalL10n.text("mac.perm.screen"),
+                            subtitle: PalL10n.text("mac.perm.screen_sub"),
+                            status: state.screenCapturePermission,
+                            onAction: { state.requestScreenCapturePermission() }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "bell.badge.fill",
+                            title: PalL10n.text("mac.perm.notifications"),
+                            subtitle: PalL10n.text("mac.perm.notifications_sub"),
+                            status: state.notificationsPermission,
+                            onAction: { state.requestNotificationsPermission() }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "calendar",
+                            title: PalL10n.text("mac.perm.calendar"),
+                            subtitle: PalL10n.text("mac.perm.calendar_sub"),
+                            status: state.calendarPermission,
+                            onAction: { state.requestCalendarPermission() }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "checklist",
+                            title: PalL10n.text("mac.perm.reminders"),
+                            subtitle: PalL10n.text("mac.perm.reminders_sub"),
+                            status: state.remindersPermission,
+                            onAction: { state.requestRemindersPermission() }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "person.crop.circle",
+                            title: PalL10n.text("mac.perm.contacts"),
+                            subtitle: PalL10n.text("mac.perm.contacts_sub"),
+                            status: state.contactsPermission,
+                            onAction: { state.requestContactsPermission() }
                         )
                     }
                     .padding(12)
