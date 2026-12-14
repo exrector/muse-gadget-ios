@@ -284,6 +284,13 @@ struct PalMacAgainEntry {
     }
 }
 
+enum MacPermissionStatus: Equatable {
+    case granted
+    case notDetermined
+    case denied
+    case systemManaged
+}
+
 final class PalMacState: ObservableObject {
     private static let showMenuBarKey = "PalMacAgain.showMenuBarIcon"
     private static let alwaysOnTopKey = "PalMacAgain.alwaysOnTop"
@@ -295,6 +302,7 @@ final class PalMacState: ObservableObject {
     private static let gadgetChatKey = "PalMacAgain.gadgetChatSessionID"
     private static let gadgetGreetingKey = "PalMacAgain.gadgetChatGreetingPending"
     private static let loggingEnabledKey = "PalMacAgain.loggingEnabled"
+    private static let downloadsVerifiedKey = "PalMacAgain.downloadsVerified"
 
     @Published var gadgetChatSessionID: String
     @Published var isInCall = false
@@ -394,10 +402,10 @@ final class PalMacState: ObservableObject {
     @Published var isSyncingAvatar = false
     @Published var lastDroppedFile: String?
     @Published var lastSavedDownloadURL: URL?
-    @Published var micAuthorized = false
-    @Published var cameraAuthorized = false
-    @Published var bluetoothAuthorized = false
-    @Published var downloadsAccessible = false
+    @Published var micPermission: MacPermissionStatus = .notDetermined
+    @Published var cameraPermission: MacPermissionStatus = .notDetermined
+    @Published var bluetoothPermission: MacPermissionStatus = .notDetermined
+    @Published var downloadsPermission: MacPermissionStatus = .notDetermined
 
     private var permissionProbePeripheral: CBPeripheralManager?
     private var notificationObservers: [NSObjectProtocol] = []
@@ -888,39 +896,125 @@ final class PalMacState: ObservableObject {
     }
 
     func refreshPermissionStatuses() {
-        micAuthorized = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        cameraAuthorized = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
-        bluetoothAuthorized = CBManager.authorization == .allowedAlways
-        if let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
-            downloadsAccessible = FileManager.default.isWritableFile(atPath: downloads.path)
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: micPermission = .granted
+        case .denied, .restricted: micPermission = .denied
+        case .notDetermined: micPermission = .notDetermined
+        @unknown default: micPermission = .notDetermined
+        }
+
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: cameraPermission = .granted
+        case .denied, .restricted: cameraPermission = .denied
+        case .notDetermined: cameraPermission = .notDetermined
+        @unknown default: cameraPermission = .notDetermined
+        }
+
+        switch CBManager.authorization {
+        case .allowedAlways: bluetoothPermission = .granted
+        case .denied, .restricted: bluetoothPermission = .denied
+        case .notDetermined: bluetoothPermission = .notDetermined
+        @unknown default: bluetoothPermission = .notDetermined
+        }
+
+        if UserDefaults.standard.bool(forKey: Self.downloadsVerifiedKey),
+           let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+            do {
+                _ = try FileManager.default.contentsOfDirectory(atPath: downloads.path)
+                downloadsPermission = .granted
+            } catch {
+                UserDefaults.standard.set(false, forKey: Self.downloadsVerifiedKey)
+                downloadsPermission = .denied
+            }
+        } else {
+            downloadsPermission = .notDetermined
         }
     }
 
-    func requestSystemPermissions() {
-        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+    func requestMicPermission() {
+        NSApp.activate(ignoringOtherApps: true)
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .notDetermined:
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
                 DispatchQueue.main.async {
-                    self?.micAuthorized = granted
                     self?.refreshPermissionStatuses()
+                    if !granted {
+                        self?.openSystemPrivacyPane("Privacy_Microphone")
+                    }
                 }
             }
+        case .denied, .restricted:
+            openSystemPrivacyPane("Privacy_Microphone")
+        case .authorized:
+            refreshPermissionStatuses()
+        @unknown default:
+            openSystemPrivacyPane("Privacy_Microphone")
         }
-        if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+    }
+
+    func requestCameraPermission() {
+        NSApp.activate(ignoringOtherApps: true)
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
                 DispatchQueue.main.async {
-                    self?.cameraAuthorized = granted
                     self?.refreshPermissionStatuses()
+                    if !granted {
+                        self?.openSystemPrivacyPane("Privacy_Camera")
+                    }
+                }
+            }
+        case .denied, .restricted:
+            openSystemPrivacyPane("Privacy_Camera")
+        case .authorized:
+            refreshPermissionStatuses()
+        @unknown default:
+            openSystemPrivacyPane("Privacy_Camera")
+        }
+    }
+
+    func requestBluetoothPermission() {
+        NSApp.activate(ignoringOtherApps: true)
+        switch CBManager.authorization {
+        case .notDetermined:
+            permissionProbePeripheral = CBPeripheralManager(delegate: nil, queue: .main)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                guard let self else { return }
+                self.refreshPermissionStatuses()
+                if self.bluetoothPermission != .granted {
+                    self.openSystemPrivacyPane("Privacy_Bluetooth")
+                }
+            }
+        case .denied, .restricted:
+            openSystemPrivacyPane("Privacy_Bluetooth")
+        case .allowedAlways:
+            refreshPermissionStatuses()
+        @unknown default:
+            openSystemPrivacyPane("Privacy_Bluetooth")
+        }
+    }
+
+    func requestDownloadsPermission() {
+        NSApp.activate(ignoringOtherApps: true)
+        guard let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
+            openSystemPrivacyPane("Privacy_FilesAndFolders")
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                _ = try FileManager.default.contentsOfDirectory(atPath: downloads.path)
+                DispatchQueue.main.async {
+                    UserDefaults.standard.set(true, forKey: Self.downloadsVerifiedKey)
+                    self?.downloadsPermission = .granted
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    UserDefaults.standard.set(false, forKey: Self.downloadsVerifiedKey)
+                    self?.downloadsPermission = .denied
+                    self?.openSystemPrivacyPane("Privacy_FilesAndFolders")
                 }
             }
         }
-        if CBManager.authorization == .notDetermined {
-            // Initializing CBPeripheralManager triggers the macOS Bluetooth permission prompt.
-            permissionProbePeripheral = CBPeripheralManager(delegate: nil, queue: .main)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                self?.refreshPermissionStatuses()
-            }
-        }
-        refreshPermissionStatuses()
     }
 
     func refreshWiFiSSID() {
@@ -1201,7 +1295,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         setupFloatingPanel()
         setupEdgePanel()
         updateStatusItem(visible: state.showMenuBarIcon)
-        state.requestSystemPermissions()
+        state.refreshPermissionStatuses()
         state.onAlwaysOnTopChanged = { [weak self] onTop in
             let level: NSWindow.Level = onTop ? .floating : .normal
             self?.panel?.level = level
@@ -1404,6 +1498,12 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         let defaults = UserDefaults.standard
         defaults.set(Double(window.frame.origin.x), forKey: Self.settingsOriginXKey)
         defaults.set(Double(window.frame.origin.y), forKey: Self.settingsOriginYKey)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === settingsWindow {
+            state.refreshPermissionStatuses()
+        }
     }
 
     func windowDidMove(_ notification: Notification) {
@@ -1658,72 +1758,72 @@ private struct MacSettingsView: View {
 
                 Divider()
 
-                // 3. Полный список системных разрешений macOS
+                // 3. Системные разрешения macOS (честные статусы + прямой запрос или переход в нужную панель)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("3. Системные разрешения macOS")
                             .font(.subheadline.weight(.medium))
                         Spacer()
-                        Button("Запросить все") {
-                            state.requestSystemPermissions()
+                        Button {
+                            state.refreshPermissionStatuses()
+                        } label: {
+                            Label("Обновить", systemImage: "arrow.clockwise")
                         }
                         .controlSize(.small)
                     }
 
-                    VStack(spacing: 6) {
+                    VStack(spacing: 8) {
                         permissionRow(
+                            icon: "mic.fill",
                             title: "Микрофон",
                             subtitle: "Голосовые и видеозвонки с Muse",
-                            granted: state.micAuthorized,
-                            statusText: state.micAuthorized ? "Разрешено" : "Требуется",
-                            privacyAnchor: "Privacy_Microphone"
+                            status: state.micPermission,
+                            onAction: { state.requestMicPermission() }
                         )
+                        Divider().opacity(0.45)
                         permissionRow(
+                            icon: "video.fill",
                             title: "Камера",
                             subtitle: "Видеопоток во время звонков",
-                            granted: state.cameraAuthorized,
-                            statusText: state.cameraAuthorized ? "Разрешено" : "Требуется",
-                            privacyAnchor: "Privacy_Camera"
+                            status: state.cameraPermission,
+                            onAction: { state.requestCameraPermission() }
                         )
+                        Divider().opacity(0.45)
                         permissionRow(
+                            icon: "dot.radiowaves.left.and.right",
                             title: "Bluetooth",
                             subtitle: "Сопряжение Mac как гаджета Muse",
-                            granted: state.bluetoothAuthorized,
-                            statusText: state.bluetoothAuthorized ? "Разрешено" : "Требуется",
-                            privacyAnchor: "Privacy_Bluetooth"
+                            status: state.bluetoothPermission,
+                            onAction: { state.requestBluetoothPermission() }
                         )
+                        Divider().opacity(0.45)
                         permissionRow(
-                            title: "Локальная сеть",
-                            subtitle: "Связь с устройствами в локальной сети",
-                            granted: nil,
-                            statusText: "Системное",
-                            privacyAnchor: "Privacy_LocalNetwork"
-                        )
-                        permissionRow(
+                            icon: "folder.fill",
                             title: "Папка «Загрузки»",
                             subtitle: "Автосохранение файлов, присланных Muse",
-                            granted: state.downloadsAccessible,
-                            statusText: state.downloadsAccessible ? "Доступно" : "Нет доступа",
-                            privacyAnchor: "Privacy_FilesAndFolders"
+                            status: state.downloadsPermission,
+                            onAction: { state.requestDownloadsPermission() }
                         )
+                        Divider().opacity(0.45)
                         permissionRow(
+                            icon: "network",
+                            title: "Локальная сеть",
+                            subtitle: "Связь с устройствами в локальной сети",
+                            status: .systemManaged,
+                            onAction: { state.openSystemPrivacyPane("Privacy_LocalNetwork") }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "bolt.horizontal.fill",
                             title: "Автоматизация (Команды)",
                             subtitle: "Запуск Apple Shortcuts по команде Muse",
-                            granted: nil,
-                            statusText: "По запросу",
-                            privacyAnchor: "Privacy_Automation"
-                        )
-                        permissionRow(
-                            title: "Буфер обмена",
-                            subtitle: "Копирование текста от ассистента",
-                            granted: true,
-                            statusText: "Доступно",
-                            privacyAnchor: nil
+                            status: .systemManaged,
+                            onAction: { state.openSystemPrivacyPane("Privacy_Automation") }
                         )
                     }
-                    .padding(10)
+                    .padding(12)
                     .background(Color.primary.opacity(0.04))
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
 
                 Divider()
@@ -1763,33 +1863,53 @@ private struct MacSettingsView: View {
     }
 
     private func permissionRow(
+        icon: String,
         title: String,
         subtitle: String,
-        granted: Bool?,
-        statusText: String,
-        privacyAnchor: String?
+        status: MacPermissionStatus,
+        onAction: @escaping () -> Void
     ) -> some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(granted == true ? Color.green : (granted == false ? Color.orange : Color.secondary.opacity(0.6)))
-                .frame(width: 7, height: 7)
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(status == .granted ? .green : (status == .denied ? .orange : .secondary))
+                .frame(width: 24, height: 24)
+                .background(
+                    (status == .granted ? Color.green : (status == .denied ? Color.orange : Color.primary))
+                        .opacity(0.10)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.caption.weight(.medium))
+                    .font(.subheadline.weight(.medium))
                 Text(subtitle)
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
+
             Spacer()
-            Text(statusText)
-                .font(.caption2)
-                .foregroundColor(granted == true ? .green : (granted == false ? .orange : .secondary))
-            if let anchor = privacyAnchor {
-                Button("Настройки") {
-                    state.openSystemPrivacyPane(anchor)
-                }
-                .controlSize(.mini)
-                .fixedSize()
+
+            switch status {
+            case .granted:
+                Label("Разрешено", systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.green)
+            case .notDetermined:
+                Button("Разрешить", action: onAction)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .fixedSize()
+            case .denied:
+                Button("Открыть настройки", action: onAction)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fixedSize()
+            case .systemManaged:
+                Button("Открыть настройки", action: onAction)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fixedSize()
             }
         }
     }

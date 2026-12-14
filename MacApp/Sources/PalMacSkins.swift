@@ -1224,13 +1224,13 @@ struct CharmAvatarCenter: View {
                     .shadow(color: accentColor.opacity(0.35), radius: 8, y: 1)
             }
 
-            // Постоянная цветовая полоска статуса сети вокруг аватара (зелёный — в сети, жёлтый — нет связи)
+            // Постоянная цветовая полоска статуса сети строго СНАРУЖИ фиксированного диаметра аватара (156pt не трогаем)
             Circle()
-                .strokeBorder(
+                .stroke(
                     onlineRingColor.opacity(state.isOnline ? 0.92 : 0.90),
                     lineWidth: 2.5
                 )
-                .frame(width: diameter, height: diameter)
+                .frame(width: diameter + 2.5, height: diameter + 2.5)
                 .animation(.easeInOut(duration: 0.35), value: state.isOnline)
                 .allowsHitTesting(false)
 
@@ -1242,9 +1242,9 @@ struct CharmAvatarCenter: View {
                             gradient: Gradient(colors: [accentColor.opacity(0.0), accentColor.opacity(0.95)]),
                             center: .center
                         ),
-                        style: StrokeStyle(lineWidth: 3.0, lineCap: .round)
+                        style: StrokeStyle(lineWidth: 2.6, lineCap: .round)
                     )
-                    .frame(width: diameter - 4, height: diameter - 4)
+                    .frame(width: diameter + 3.0, height: diameter + 3.0)
                     .rotationEffect(.degrees(spinAngle))
                     .onAppear {
                         spinAngle = 0
@@ -1255,6 +1255,7 @@ struct CharmAvatarCenter: View {
                     .onDisappear {
                         spinAngle = 0
                     }
+                    .allowsHitTesting(false)
             }
         }
         .frame(width: diameter, height: diameter)
