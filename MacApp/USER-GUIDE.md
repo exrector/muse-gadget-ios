@@ -1,4 +1,7 @@
-# Pal Mac Again — User Guide (macOS)
+# Pal Mac Again (Pre-Alpha) — User Guide (macOS)
+
+> [!WARNING]
+> **Pre-Alpha release:** Pal Mac Again is currently in a very early **Pre-Alpha** stage. It is still a raw build under active development—expect bugs, unfinished details, and breaking changes between TestFlight updates.
 
 **Pal Mac Again** is a minimalist, floating circular Muse gadget for macOS. It stays quietly above your windows with zero clutter—focused purely on your live Muse avatar, hands-free voice/video calls, **"Hey Muse"** voice activation, and instant Drag & Drop file exchange.
 
@@ -14,7 +17,7 @@ Available in **5 languages**: English, Русский, Español, 简体中文, a
 
 | Feature | Apple Silicon (macOS 14+) | Intel Mac (macOS 14+) | macOS 12–13 |
 |---|---|---|---|
-| Floating gadget, all 11 skins, calls, file transfer, **"Hey Muse"** | Full support | Full support | Full support |
+| Floating gadget, all 18 skins, calls, file transfer, **"Hey Muse"** | Full support | Full support | Full support |
 | Transparent avatar background (idle) — *Hard Alpha* | Optional (off by default) | Optional (off by default) | Disabled |
 | Transparent avatar background (in calls) — *Hard Alpha* | Optional (off by default) | Disabled | Disabled |
 

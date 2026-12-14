@@ -1,8 +1,11 @@
-# Pal Mac Again — macOS Floating Gadget Client for Muse
+# Pal Mac Again (Pre-Alpha) — macOS Floating Gadget Client for Muse
+
+> [!WARNING]
+> **Статус: Pre-Alpha.** Это очень ранняя, сырая экспериментальная версия приложения. Возможны баги, нестабильность отдельных функций и изменения интерфейса между сборками.
 
 `Pal Mac Again` — нативный минималистичный macOS-клиент Muse в виде круглого плавающего окна (поверх всех окон, без лишнего UI и текстового чата на экране). Весь фокус — на живом аватаре, аудио/видеозвонках и мгновенном обмене файлами через Drag & Drop.
 
-> Ветка разработки: `macos-agent` (внутри общего Xcode-проекта `MuseGadgetLegacy.xcodeproj`, таргет `PalMacAgain`).
+> Основная ветка: `main` (внутри общего Xcode-проекта `MuseGadgetLegacy.xcodeproj`, таргет `PalMacAgain`, 18 скинов, App Sandbox).
 >
 > 📖 **User Guide (English):** [USER-GUIDE.md](USER-GUIDE.md)
 
@@ -18,7 +21,7 @@
 - [EdgeDockHandle.swift](Sources/EdgeDockHandle.swift) — «Маркер экрана»: компактная иконка у любого края экрана при сворачивании (перетаскивается вдоль краёв, раскрывается обратно с 3D-эффектом Genie).
 - [MacWakeWordService.swift](Sources/MacWakeWordService.swift) — локальная голосовая активация **«Hey Muse»** на базе официальной модели `hey_muse.pte` и C-раннера `libMuseWakeWord.a` (ExecuTorch + ESP-NN, собираемого через `Tools/build-wakeword-ios.sh` с поддержкой `macosx`). При обнаружении разворачивает свёрнутый гаджет и сразу начинает звонок.
 - [Info.plist](Info.plist) — описания разрешений (`NSBluetoothAlwaysUsageDescription`, `NSMicrophoneUsageDescription`, `NSCameraUsageDescription`, `NSLocalNetworkUsageDescription`).
-- [PalMacAgain.entitlements](PalMacAgain.entitlements) — права процесса (на этапе разработки `com.apple.security.app-sandbox = false` для прямого доступа к логам и локальным тестам).
+- [PalMacAgain.entitlements](PalMacAgain.entitlements) — права процесса для App Sandbox (`com.apple.security.app-sandbox = true`, сеть, Bluetooth, микрофон, камера, `~/Downloads`, Календарь, Контакты).
 - [Resources/Assets.xcassets](Resources/Assets.xcassets) — логотип `PalLogo` (собака — дефолтная заставка) и `cognitiveMark` (логотип Cognitive Labs — шапка настроек).
 
 ### Общие модули с iOS (`App/Sources/`)

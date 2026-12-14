@@ -5,11 +5,14 @@ Open-source native Swift clients for [Muse Gadgets](https://gadgets.muse.ai/) by
 | App | Platform | Version | Status | Documentation |
 |---|---|---|---|---|
 | **Pal Again** | iPhone, iPad, iPod touch (iOS/iPadOS 15+) | 2.2 | [App Store](https://apps.apple.com/us/app/pal-again/id6830354776) · [TestFlight](https://testflight.apple.com/join/C3nYXZ7W) | [User Guide](Docs/USER-GUIDE.md) · [на русском](Docs/USER-GUIDE.ru.md) |
-| **Pal Mac Again** | macOS 12+ (Apple Silicon & Intel) | 1.0 | Open source · Preparing for TestFlight & Mac App Store | [User Guide (EN)](MacApp/USER-GUIDE.md) · [Техническая документация (RU)](MacApp/README.md) |
+| **Pal Mac Again** *(Pre-Alpha)* | macOS 12+ (Apple Silicon & Intel) | 1.0 Pre-Alpha | **Pre-Alpha** (early experimental build · preparing TestFlight) | [User Guide (EN)](MacApp/USER-GUIDE.md) · [Техническая документация (RU)](MacApp/README.md) |
 
 ---
 
-## Pal Mac Again (macOS)
+## Pal Mac Again (macOS — Pre-Alpha)
+
+> [!WARNING]
+> **Pre-Alpha software:** Pal Mac Again is in a very early, raw **Pre-Alpha** stage. Expect rough edges, bugs, and breaking changes across builds. Intended for early testing and feedback.
 
 **A native floating desktop companion for Muse on macOS (Apple Silicon & Intel).**
 
@@ -112,7 +115,7 @@ Please [report device compatibility](https://github.com/exrector/muse-gadget-ios
 | Document | For |
 |---|---|
 | [User guide (iOS/iPadOS)](Docs/USER-GUIDE.md) ([на русском](Docs/USER-GUIDE.ru.md)) | Setting up and using Pal Again on iPhone & iPad |
-| [User guide (macOS)](MacApp/USER-GUIDE.md) ([на русском](MacApp/README.md)) | Setting up and using Pal Mac Again on macOS |
+| [User guide (macOS — Pre-Alpha)](MacApp/USER-GUIDE.md) ([на русском](MacApp/README.md)) | Setting up and using Pal Mac Again (Pre-Alpha) on macOS |
 | [Building and installing](Docs/BUILDING.md) | Getting the app onto your device |
 | [Command reference](Docs/COMMANDS.md) | Supported commands, parameters and errors |
 | [Changelog](CHANGELOG.md) | Version changes |
