@@ -590,11 +590,29 @@ final class MuseVideoLayerView: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        layer?.cornerRadius = min(bounds.width, bounds.height) * 0.5
+        let side = min(bounds.width, bounds.height)
+        layer?.cornerRadius = side * 0.5
         layer?.masksToBounds = true
         layer?.backgroundColor = NSColor.white.cgColor
-        renderer?.layer.videoGravity = .resizeAspectFill
-        renderer?.layer.frame = bounds
+        renderer?.layer.videoGravity = .resizeAspect
+        if let videoSize, videoSize.width > 0, videoSize.height > 0 {
+            let aspect = videoSize.width / videoSize.height
+            let targetWidth = aspect < 1.0 ? min(bounds.width, bounds.height * aspect * 1.42) : bounds.width
+            let targetHeight = targetWidth / aspect
+            let x = (bounds.width - targetWidth) * 0.5
+            let y: CGFloat
+            if let subject {
+                // В CoreAnimation/AppKit на Mac ось Y идёт снизу вверх.
+                let subjectCenterFromBottom = (1.0 - subject.midY) * targetHeight
+                let desiredY = bounds.height * 0.5 - subjectCenterFromBottom
+                y = min(0, max(bounds.height - targetHeight, desiredY))
+            } else {
+                y = (bounds.height - targetHeight) * 0.5
+            }
+            renderer?.layer.frame = CGRect(x: x, y: y, width: targetWidth, height: targetHeight)
+        } else {
+            renderer?.layer.frame = bounds
+        }
         CATransaction.commit()
     }
 }
