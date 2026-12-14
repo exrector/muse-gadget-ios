@@ -9,17 +9,17 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .circuitGlass: return "Плата под стеклом"
-        case .segmentedGlass: return "Сегменты Liquid Glass"
-        case .stopwatch: return "Классический хронометр"
+        case .circuitGlass: return "Transparent Edition"
+        case .segmentedGlass: return "Liquid Glass"
+        case .stopwatch: return "Apple Watch"
         }
     }
 
     var icon: String {
         switch self {
-        case .circuitGlass: return "cpu"
+        case .circuitGlass: return "circle.dashed.inset.filled"
         case .segmentedGlass: return "circle.grid.cross"
-        case .stopwatch: return "stopwatch"
+        case .stopwatch: return "applewatch"
         }
     }
 }
@@ -128,7 +128,37 @@ struct CharmSkinHostView: View {
     }
 }
 
-// MARK: - Skin 1: Circuit Board under Apple Liquid Glass (Precision Knurled Dial)
+// MARK: - Shared Tactile & Glass Helpers
+
+private struct TactileButtonStyle: ButtonStyle {
+    var pressedScale: CGFloat = 0.94
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
+            .brightness(configuration.isPressed ? -0.04 : 0.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func nativeLiquidGlass<S: Shape>(in shape: S, tint: Color? = nil) -> some View {
+        if #available(macOS 26.0, *) {
+            if let tint {
+                self.glassEffect(.regular.tint(tint), in: shape)
+            } else {
+                self.glassEffect(.regular, in: shape)
+            }
+        } else {
+            self
+                .background(shape.fill(.ultraThinMaterial))
+                .overlay(shape.fill(tint ?? Color.clear))
+        }
+    }
+}
+
+// MARK: - Skin 1: Transparent Edition — Smoked Glass
 
 private struct CircuitGlassDialView: View {
     @ObservedObject var state: PalMacState
@@ -137,230 +167,268 @@ private struct CircuitGlassDialView: View {
     let onOpenSettings: () -> Void
     let onHide: () -> Void
 
-    private let accent = Color(red: 0.00, green: 0.72, blue: 0.80)
+    @State private var activityPulse = false
 
-    private var ringColor: Color {
+    private var statusRingColor: Color {
         if isDropTargeted { return .white }
-        if state.isInCall { return .green }
-        if case .advertising = state.pairingState { return .orange }
-        if case .connected = state.pairingState { return .blue }
-        if state.isPaired { return accent }
-        return .orange
+        if state.isInCall {
+            switch state.avatarState {
+            case .speaking: return Color(red: 0.95, green: 0.62, blue: 0.24)
+            case .listening: return Color(red: 0.34, green: 0.78, blue: 0.96)
+            case .thinking: return Color(red: 0.72, green: 0.66, blue: 0.96)
+            case .idle: return Color.white.opacity(0.65)
+            }
+        }
+        if state.isConnectingOrSyncing { return Color.white.opacity(0.75) }
+        if !state.isPaired { return Color.orange.opacity(0.75) }
+        return Color.white.opacity(0.35)
     }
 
     var body: some View {
         ZStack {
-            // Outer knurled metallic ring
+            // Outer smoked glass bezel adapting to desktop wallpaper
             Circle()
                 .fill(.ultraThinMaterial)
-                .frame(width: 230, height: 230)
+                .frame(width: 228, height: 228)
                 .overlay(
                     Circle()
-                        .fill(Color.black.opacity(0.45))
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.black.opacity(0.28),
+                                    Color.black.opacity(0.42)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
+                        )
                 )
                 .overlay(
-                    ForEach(0..<90, id: \.self) { tick in
-                        Rectangle()
-                            .fill(Color.white.opacity(tick % 5 == 0 ? 0.42 : 0.18))
-                            .frame(width: 1, height: 4.5)
-                            .offset(y: -112.5)
-                            .rotationEffect(.degrees(Double(tick) * 4.0))
-                    }
+                    // Delicate multi-layered internal structure barely visible under smoked glass
+                    SmokedGlassInternalCanvas()
+                        .frame(width: 222, height: 222)
+                        .clipShape(Circle())
                 )
                 .overlay(
+                    // Soft optical reflection across the smoked bezel
                     Circle()
                         .strokeBorder(
                             LinearGradient(
-                                colors: [Color.white.opacity(0.60), Color.white.opacity(0.14)],
+                                colors: [
+                                    Color.white.opacity(0.22),
+                                    Color.white.opacity(0.03),
+                                    Color.white.opacity(0.10)
+                                ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
-                            lineWidth: 1.4
+                            lineWidth: 34
+                        )
+                        .frame(width: 226, height: 226)
+                )
+                .overlay(
+                    // Natural inner-edge bezel darkening
+                    Circle()
+                        .stroke(Color.black.opacity(0.42), lineWidth: 5)
+                        .blur(radius: 3.5)
+                        .frame(width: 160, height: 160)
+                )
+                .overlay(
+                    // Thin precision outer glass bevel highlight
+                    Circle()
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.48), Color.white.opacity(0.10), Color.white.opacity(0.20)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.0
                         )
                 )
-                .shadow(color: .black.opacity(0.32), radius: 14, y: 7)
+                .shadow(color: .black.opacity(0.26), radius: 14, y: 7)
+                .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
 
-            // Procedural PCB / Microchip layer visible under frosted glass ring
-            CircuitBoardRingCanvas()
-                .frame(width: 218, height: 218)
-                .clipShape(Circle())
-                .opacity(0.88)
-
-            // Liquid Glass crystal cover over the PCB ring
-            Circle()
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.34), Color.white.opacity(0.06), Color.white.opacity(0.22)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 28
-                )
-                .frame(width: 218, height: 218)
-
-            // Inner translucent glass screen
+            // Central display with thin, refined glass rim
             ZStack {
                 Circle()
                     .fill(.ultraThinMaterial)
                     .opacity(0.55)
-                    .frame(width: 158, height: 158)
-                    .overlay(
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [ringColor.opacity(0.20), Color.black.opacity(0.22)],
-                                    center: .center,
-                                    startRadius: 8,
-                                    endRadius: 80
-                                )
-                            )
-                    )
-
-                // 24 precision dial dots
-                ForEach(0..<24, id: \.self) { dot in
-                    let major = dot % 6 == 0
-                    Circle()
-                        .fill(Color.white.opacity(major ? 0.72 : 0.30))
-                        .frame(width: major ? 3.5 : 1.8, height: major ? 3.5 : 1.8)
-                        .offset(y: -70)
-                        .rotationEffect(.degrees(Double(dot) * 15.0))
-                }
-
-                // Specular diagonal glass reflection
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.26), Color.clear, Color.clear],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 158, height: 158)
-
-                Circle()
-                    .strokeBorder(ringColor.opacity(isDropTargeted ? 0.98 : 0.82), lineWidth: isDropTargeted ? 3.0 : 1.8)
-                    .frame(width: 158, height: 158)
+                    .frame(width: 154, height: 154)
 
                 CharmAvatarCenter(
                     state: state,
                     isDropTargeted: isDropTargeted,
-                    diameter: 154,
-                    iconSize: 42,
-                    accentColor: ringColor
+                    diameter: 152,
+                    iconSize: 40,
+                    accentColor: statusRingColor
                 )
 
-                if isHovered || isDropTargeted || state.isInCall || !state.isPaired {
+                // Subtle top specular reflection over glass
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.14), Color.clear, Color.clear],
+                            startPoint: .topLeading,
+                            endPoint: .center
+                        )
+                    )
+                    .frame(width: 154, height: 154)
+                    .allowsHitTesting(false)
+
+                // Delicate animated inner status ring (connection / voice activity)
+                Circle()
+                    .strokeBorder(
+                        statusRingColor.opacity(
+                            isDropTargeted ? 0.95 : (state.isInCall ? (activityPulse ? 0.85 : 0.45) : 0.42)
+                        ),
+                        lineWidth: isDropTargeted ? 2.2 : (state.isInCall ? 1.5 : 1.0)
+                    )
+                    .frame(width: 155, height: 155)
+                    .animation(.easeInOut(duration: 1.2), value: activityPulse)
+                    .allowsHitTesting(false)
+
+                if isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
                     Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundColor(.white)
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(.white.opacity(0.95))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 3.5)
-                        .background(Color.black.opacity(0.52))
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.28), lineWidth: 0.7))
-                        .offset(y: 44)
+                        .background(Capsule().fill(.ultraThinMaterial).overlay(Capsule().fill(Color.black.opacity(0.42))))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.6))
+                        .offset(y: 46)
                 }
             }
 
-            // 4 integrated glass bezel buttons around the PCB ring (radius 94)
-            dialButton(icon: "gearshape.fill", tint: .white, active: false, action: onOpenSettings)
-                .offset(x: -81, y: -47)
-                .help("Настройки и Bluetooth")
+            // 4 circular glass buttons embedded directly in the smoked bezel (radius 95)
+            SmokedBezelButton(
+                icon: "gearshape",
+                activeTint: nil,
+                action: onOpenSettings
+            )
+            .offset(x: -82, y: -47.5)
+            .help("Настройки и Bluetooth")
 
-            dialButton(
-                icon: state.isMuted ? "mic.slash.fill" : "mic.fill",
-                tint: state.isMuted ? .orange : .white,
-                active: state.isMuted,
+            SmokedBezelButton(
+                icon: state.isMuted ? "mic.slash" : "mic",
+                activeTint: state.isMuted ? Color.orange : nil,
                 action: { state.toggleMute() }
             )
-            .offset(x: 81, y: -47)
+            .offset(x: 82, y: -47.5)
             .help(state.isMuted ? "Включить микрофон" : "Выключить микрофон")
 
-            dialButton(
-                icon: state.isInCall ? "phone.down.fill" : "phone.fill",
-                tint: state.isInCall ? .red : Color(red: 0.20, green: 0.88, blue: 0.60),
-                active: state.isInCall,
+            SmokedBezelButton(
+                icon: state.isInCall ? "phone.down.fill" : "phone",
+                activeTint: state.isInCall ? Color.red : nil,
                 action: state.toggleCall
             )
-            .offset(x: 81, y: 47)
+            .offset(x: 82, y: 47.5)
             .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
 
-            dialButton(icon: "power", tint: .white.opacity(0.85), active: false, action: onHide)
-                .offset(y: 94)
-                .help("Скрыть окно")
+            SmokedBezelButton(
+                icon: "eye.slash",
+                activeTint: nil,
+                action: onHide
+            )
+            .offset(y: 95)
+            .help("Свернуть к краю экрана")
         }
-    }
-
-    private func dialButton(icon: String, tint: Color, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Circle()
-                .fill(.ultraThinMaterial)
-                .frame(width: 24, height: 24)
-                .overlay(
-                    Circle()
-                        .fill(active ? tint.opacity(0.28) : Color.black.opacity(0.35))
-                )
-                .overlay(
-                    Circle()
-                        .strokeBorder(Color.white.opacity(0.45), lineWidth: 0.9)
-                )
-                .overlay(
-                    Image(systemName: icon)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(tint)
-                )
-                .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.35).repeatForever(autoreverses: true)) {
+                activityPulse = true
+            }
         }
-        .buttonStyle(.plain)
     }
 }
 
-private struct CircuitBoardRingCanvas: View {
+private struct SmokedBezelButton: View {
+    let icon: String
+    let activeTint: Color?
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Circle()
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        Circle()
+                            .fill(
+                                activeTint.map { $0.opacity(hovering ? 0.85 : 0.72) }
+                                    ?? Color.white.opacity(hovering ? 0.16 : 0.08)
+                            )
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(hovering ? 0.55 : 0.34),
+                                        Color.white.opacity(0.08)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.85
+                            )
+                    )
+                    .frame(width: 26, height: 26)
+                    .shadow(color: Color.black.opacity(0.24), radius: 3, y: 1)
+
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.white.opacity(activeTint != nil ? 0.98 : (hovering ? 0.96 : 0.80)))
+            }
+            .scaleEffect(hovering ? 1.07 : 1.0)
+            .animation(.easeOut(duration: 0.15), value: hovering)
+        }
+        .buttonStyle(TactileButtonStyle(pressedScale: 0.91))
+        .onHover { hovering = $0 }
+    }
+}
+
+/// Деликатная многослойная внутренняя структура под дымчатым стеклом без киберпанка.
+private struct SmokedGlassInternalCanvas: View {
     var body: some View {
         Canvas { ctx, size in
             let c = CGPoint(x: size.width / 2, y: size.height / 2)
-            let rOuter = size.width / 2 - 4
+            let rOuter = size.width / 2 - 3
 
-            // Dark PCB base
-            ctx.fill(Path(ellipseIn: CGRect(origin: .zero, size: size)), with: .color(Color(white: 0.12).opacity(0.85)))
-
-            // Concentric copper/silver PCB traces
-            for radius in stride(from: rOuter - 8, through: rOuter - 24, by: -6) {
-                let rect = CGRect(x: c.x - radius, y: c.y - radius, width: radius * 2, height: radius * 2)
-                ctx.stroke(Path(ellipseIn: rect), with: .color(Color.white.opacity(0.14)), lineWidth: 0.8)
+            // Thin concentric machined rings
+            for (idx, dr) in [6.0, 12.5, 19.0, 26.5, 32.0].enumerated() {
+                let r = rOuter - dr
+                let rect = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
+                let alpha = idx == 2 ? 0.11 : 0.06
+                ctx.stroke(Path(ellipseIn: rect), with: .color(Color.white.opacity(alpha)), lineWidth: 0.65)
             }
 
-            // Radial traces, micro-chips & solder pads
-            for i in 0..<18 {
-                let angle = Double(i) * (2.0 * .pi / 18.0)
-                let r1 = rOuter - 25
-                let r2 = rOuter - (i % 2 == 0 ? 7 : 13)
-                var trace = Path()
-                trace.move(to: CGPoint(x: c.x + cos(angle) * r1, y: c.y + sin(angle) * r1))
-                trace.addLine(to: CGPoint(x: c.x + cos(angle) * r2, y: c.y + sin(angle) * r2))
-                ctx.stroke(trace, with: .color(Color.cyan.opacity(i % 3 == 0 ? 0.35 : 0.16)), lineWidth: 1.0)
+            // Subtle radial micro-architecture & internal structural ribs
+            for i in 0..<24 {
+                let angle = Double(i) * (2.0 * .pi / 24.0)
+                let major = i % 3 == 0
+                let r1 = rOuter - 31
+                let r2 = rOuter - (major ? 7 : 15)
+                var rib = Path()
+                rib.move(to: CGPoint(x: c.x + cos(angle) * r1, y: c.y + sin(angle) * r1))
+                rib.addLine(to: CGPoint(x: c.x + cos(angle) * r2, y: c.y + sin(angle) * r2))
+                ctx.stroke(rib, with: .color(Color.white.opacity(major ? 0.09 : 0.045)), lineWidth: 0.65)
 
-                // Solder via pad
-                let padCenter = CGPoint(x: c.x + cos(angle) * r2, y: c.y + sin(angle) * r2)
-                ctx.fill(
-                    Path(ellipseIn: CGRect(x: padCenter.x - 2, y: padCenter.y - 2, width: 4, height: 4)),
-                    with: .color(Color.white.opacity(0.35))
-                )
-
-                // Micro-IC blocks every 3rd sector
-                if i % 3 == 0 {
-                    let chipR = rOuter - 15
-                    let chipCenter = CGPoint(x: c.x + cos(angle + 0.16) * chipR, y: c.y + sin(angle + 0.16) * chipR)
-                    let chipRect = CGRect(x: chipCenter.x - 5, y: chipCenter.y - 3.5, width: 10, height: 7)
-                    ctx.fill(Path(roundedRect: chipRect, cornerRadius: 1.5), with: .color(Color(white: 0.22)))
-                    ctx.stroke(Path(roundedRect: chipRect, cornerRadius: 1.5), with: .color(Color.white.opacity(0.28)), lineWidth: 0.6)
+                if major {
+                    // Barely visible micro-component silhouette beneath glass
+                    let compR = rOuter - 19
+                    let px = c.x + cos(angle + 0.13) * compR
+                    let py = c.y + sin(angle + 0.13) * compR
+                    let rect = CGRect(x: px - 4.5, y: py - 2.5, width: 9, height: 5)
+                    ctx.fill(Path(roundedRect: rect, cornerRadius: 1.2), with: .color(Color.black.opacity(0.24)))
+                    ctx.stroke(Path(roundedRect: rect, cornerRadius: 1.2), with: .color(Color.white.opacity(0.08)), lineWidth: 0.5)
                 }
             }
         }
     }
 }
 
-// MARK: - Skin 2: Segmented Apple Liquid Glass
+// MARK: - Skin 2: Liquid Glass — Segmented Ring (macOS 26 aesthetic)
 
 private struct SegmentedLiquidGlassView: View {
     @ObservedObject var state: PalMacState
@@ -369,194 +437,222 @@ private struct SegmentedLiquidGlassView: View {
     let onOpenSettings: () -> Void
     let onHide: () -> Void
 
-    private let accent = Color(red: 0.00, green: 0.68, blue: 0.76)
-    private let callOrange = Color(red: 0.96, green: 0.46, blue: 0.08)
-
-    private var ringColor: Color {
+    private var ringAccent: Color {
         if isDropTargeted { return .white }
-        if state.isInCall { return .green }
-        if case .advertising = state.pairingState { return .orange }
-        if state.isPaired { return accent }
-        return .orange
+        if state.isInCall { return Color.green }
+        if state.isConnectingOrSyncing { return Color.white.opacity(0.75) }
+        return Color.white.opacity(0.45)
     }
 
     var body: some View {
         ZStack {
-            // 4 Liquid Glass arc segments around the center
-            // Top (-128° ... -52°): Settings
-            segmentButton(
-                startAngle: -128,
-                endAngle: -52,
+            // 4 rounded Liquid Glass arc segments with uniform minimal gaps (6°)
+            // Top (-132° ... -48°): Settings
+            LiquidGlassSegmentButton(
+                startAngle: -132,
+                endAngle: -48,
                 midAngle: -90,
-                icon: "gearshape.fill",
-                tint: .clear,
-                iconColor: .primary,
+                icon: "gearshape",
+                activeTint: nil,
                 action: onOpenSettings
             )
             .help("Настройки и Bluetooth")
 
-            // Right (-38° ... +38°): Live Call (accent orange -> red in call)
-            segmentButton(
-                startAngle: -38,
-                endAngle: 38,
+            // Right (-42° ... +42°): Live Call — monochrome when idle, accent only when active
+            LiquidGlassSegmentButton(
+                startAngle: -42,
+                endAngle: 42,
                 midAngle: 0,
-                icon: state.isInCall ? "phone.down.fill" : "phone.fill",
-                tint: state.isInCall ? .red : callOrange,
-                iconColor: .white,
+                icon: state.isInCall ? "phone.down.fill" : "phone",
+                activeTint: state.isInCall ? Color.red : nil,
                 action: state.toggleCall
             )
             .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
 
-            // Bottom (52° ... 128°): Microphone Mute
-            segmentButton(
-                startAngle: 52,
-                endAngle: 128,
+            // Bottom (48° ... 132°): Microphone Mute — accent only when muted
+            LiquidGlassSegmentButton(
+                startAngle: 48,
+                endAngle: 132,
                 midAngle: 90,
-                icon: state.isMuted ? "mic.slash.fill" : "mic.fill",
-                tint: state.isMuted ? .orange : .clear,
-                iconColor: state.isMuted ? .white : .primary,
+                icon: state.isMuted ? "mic.slash.fill" : "mic",
+                activeTint: state.isMuted ? Color.orange : nil,
                 action: { state.toggleMute() }
             )
             .help(state.isMuted ? "Включить микрофон" : "Выключить микрофон")
 
-            // Left (142° ... 218°): Hide / Menu
-            segmentButton(
-                startAngle: 142,
-                endAngle: 218,
+            // Left (138° ... 222°): Minimize to edge
+            LiquidGlassSegmentButton(
+                startAngle: 138,
+                endAngle: 222,
                 midAngle: 180,
                 icon: "eye.slash",
-                tint: .clear,
-                iconColor: .primary,
+                activeTint: nil,
                 action: onHide
             )
-            .help("Скрыть шар")
+            .help("Свернуть к краю экрана")
 
-            // Center translucent Liquid Glass sphere
+            // Central screen with thin glass rim and subtle inner highlight
             ZStack {
                 Circle()
-                    .fill(.ultraThinMaterial)
-                    .opacity(0.55)
+                    .fill(.clear)
                     .frame(width: 152, height: 152)
-                    .overlay(
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [ringColor.opacity(0.22), Color.black.opacity(0.12)],
-                                    center: .center,
-                                    startRadius: 8,
-                                    endRadius: 76
-                                )
-                            )
-                    )
-                    .overlay(
-                        // Liquid Glass top specular gloss
-                        Circle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.40), Color.white.opacity(0.05), Color.clear],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                    )
-                    .overlay(
-                        Circle()
-                            .strokeBorder(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.75), ringColor.opacity(0.75)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: isDropTargeted ? 3.2 : 2.0
-                            )
-                    )
-                    .shadow(color: .black.opacity(0.20), radius: 10, y: 5)
+                    .nativeLiquidGlass(in: Circle())
+                    .shadow(color: Color.black.opacity(0.16), radius: 10, y: 5)
 
                 CharmAvatarCenter(
                     state: state,
                     isDropTargeted: isDropTargeted,
-                    diameter: 150,
+                    diameter: 148,
                     iconSize: 40,
-                    accentColor: Color.orange
+                    accentColor: ringAccent
                 )
 
-                if isHovered || isDropTargeted || state.isInCall || !state.isPaired {
+                // Subtle inner top glass highlight
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.18), Color.clear, Color.clear],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    )
+                    .frame(width: 150, height: 150)
+                    .allowsHitTesting(false)
+
+                // Thin glass edge rim
+                Circle()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.65), Color.white.opacity(0.18)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: isDropTargeted ? 2.2 : 1.1
+                    )
+                    .frame(width: 152, height: 152)
+                    .allowsHitTesting(false)
+
+                if isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
                     Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
-                        .font(.caption2.weight(.semibold))
+                        .font(.caption2.weight(.medium))
                         .foregroundColor(.white)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 3.5)
-                        .background(Color.black.opacity(0.45))
-                        .clipShape(Capsule())
-                        .offset(y: 44)
+                        .background(Capsule().fill(.ultraThinMaterial).overlay(Capsule().fill(Color.black.opacity(0.42))))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 0.6))
+                        .offset(y: 45)
                 }
             }
         }
     }
+}
 
-    private func segmentButton(
-        startAngle: Double,
-        endAngle: Double,
-        midAngle: Double,
-        icon: String,
-        tint: Color,
-        iconColor: Color,
-        action: @escaping () -> Void
-    ) -> some View {
-        let shape = RingArcSegment(
+private struct LiquidGlassSegmentButton: View {
+    let startAngle: Double
+    let endAngle: Double
+    let midAngle: Double
+    let icon: String
+    let activeTint: Color?
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRingArcSegment(
             startAngle: .degrees(startAngle),
             endAngle: .degrees(endAngle),
-            innerRadius: 82,
-            outerRadius: 114
+            innerRadius: 81,
+            outerRadius: 112,
+            cornerRadius: 7
         )
         let rad = midAngle * .pi / 180.0
-        let iconRadius = 98.0
+        let iconRadius = 96.5
+
         return Button(action: action) {
             ZStack {
                 shape
-                    .fill(.ultraThinMaterial)
-                    .overlay(shape.fill(tint == .clear ? Color.white.opacity(0.14) : tint.opacity(0.84)))
+                    .fill(.clear)
+                    .nativeLiquidGlass(in: shape, tint: activeTint?.opacity(hovering ? 0.80 : 0.72))
+                    .overlay(
+                        shape.fill(
+                            activeTint == nil
+                                ? Color.white.opacity(hovering ? 0.16 : 0.06)
+                                : Color.clear
+                        )
+                    )
                     .overlay(
                         shape.stroke(
                             LinearGradient(
-                                colors: [Color.white.opacity(0.75), Color.white.opacity(0.18)],
+                                colors: [
+                                    Color.white.opacity(hovering ? 0.75 : 0.52),
+                                    Color.white.opacity(0.12),
+                                    Color.white.opacity(0.24)
+                                ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
-                            lineWidth: 1.1
+                            lineWidth: 0.95
                         )
                     )
-                    .shadow(color: (tint == .clear ? Color.black : tint).opacity(0.22), radius: 6, y: 3)
+                    .shadow(color: Color.black.opacity(0.14), radius: 5, y: 2.5)
 
                 Image(systemName: icon)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundColor(iconColor)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(activeTint != nil ? AnyShapeStyle(Color.white) : AnyShapeStyle(Color.primary.opacity(hovering ? 0.96 : 0.82)))
                     .offset(x: cos(rad) * iconRadius, y: sin(rad) * iconRadius)
             }
             .frame(width: 240, height: 240)
             .contentShape(shape)
+            .scaleEffect(hovering ? 1.025 : 1.0)
+            .animation(.spring(response: 0.24, dampingFraction: 0.76), value: hovering)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TactileButtonStyle(pressedScale: 0.96))
+        .onHover { hovering = $0 }
     }
 }
 
-private struct RingArcSegment: Shape {
+/// Сегмент кольца с плавно скруглёнными углами для эстетики Apple Liquid Glass.
+private struct RoundedRingArcSegment: Shape {
     let startAngle: Angle
     let endAngle: Angle
     let innerRadius: CGFloat
     let outerRadius: CGFloat
+    let cornerRadius: CGFloat
 
     func path(in rect: CGRect) -> Path {
-        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let c = CGPoint(x: rect.midX, y: rect.midY)
+        let rOut = outerRadius
+        let rIn = innerRadius
+        let cr = min(cornerRadius, (rOut - rIn) * 0.42)
+
+        let a1 = CGFloat(startAngle.radians)
+        let a2 = CGFloat(endAngle.radians)
+        let dOut = cr / max(1, rOut)
+        let dIn = cr / max(1, rIn)
+
+        func pt(_ r: CGFloat, _ a: CGFloat) -> CGPoint {
+            CGPoint(x: c.x + cos(a) * r, y: c.y + sin(a) * r)
+        }
+
         var p = Path()
-        p.addArc(center: center, radius: outerRadius, startAngle: startAngle, endAngle: endAngle, clockwise: false)
-        p.addArc(center: center, radius: innerRadius, startAngle: endAngle, endAngle: startAngle, clockwise: true)
+        // Outer arc from a1+dOut to a2-dOut
+        p.move(to: pt(rOut - cr, a1))
+        p.addQuadCurve(to: pt(rOut, a1 + dOut), control: pt(rOut, a1))
+        p.addArc(center: c, radius: rOut, startAngle: .radians(Double(a1 + dOut)), endAngle: .radians(Double(a2 - dOut)), clockwise: false)
+        // Outer-end rounded corner -> radial line inward
+        p.addQuadCurve(to: pt(rOut - cr, a2), control: pt(rOut, a2))
+        p.addLine(to: pt(rIn + cr, a2))
+        // Inner-end rounded corner -> inner arc back
+        p.addQuadCurve(to: pt(rIn, a2 - dIn), control: pt(rIn, a2))
+        p.addArc(center: c, radius: rIn, startAngle: .radians(Double(a2 - dIn)), endAngle: .radians(Double(a1 + dIn)), clockwise: true)
+        // Inner-start rounded corner -> close back to start
+        p.addQuadCurve(to: pt(rIn + cr, a1), control: pt(rIn, a1))
         p.closeSubpath()
         return p
     }
 }
 
-// MARK: - Skin 3: Classic Metallic Stopwatch
+// MARK: - Skin 3: Apple Watch — Minimalist Titanium & Glass Case
 
 private struct StopwatchCharmView: View {
     @ObservedObject var state: PalMacState
@@ -564,156 +660,246 @@ private struct StopwatchCharmView: View {
     let isDropTargeted: Bool
     let onOpenSettings: () -> Void
 
-    private let accent = Color(red: 0.00, green: 0.64, blue: 0.72)
-    private let stopwatchYellow = Color(red: 0.98, green: 0.76, blue: 0.14)
-    private let stopwatchBlue = Color(red: 0.12, green: 0.56, blue: 0.98)
-
-    private var ringColor: Color {
+    private var activeRimColor: Color {
         if isDropTargeted { return .white }
-        if state.isInCall { return .green }
-        if case .advertising = state.pairingState { return .orange }
-        if case .connected = state.pairingState { return .blue }
-        if state.isPaired { return accent }
-        return .orange
+        if state.isInCall { return Color.green.opacity(0.85) }
+        if state.isConnectingOrSyncing { return Color.white.opacity(0.70) }
+        return Color.white.opacity(0.32)
     }
 
     var body: some View {
         ZStack {
-            // Top crown
-            Button {
-                if state.isInCall { state.toggleMute() } else { onOpenSettings() }
-            } label: {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color(white: 0.42), Color(white: 0.16), Color(white: 0.28)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: 32, height: 18)
-                        .overlay(
-                            HStack(spacing: 3) {
-                                ForEach(0..<7, id: \.self) { _ in
-                                    Capsule()
-                                        .fill(Color.black.opacity(0.45))
-                                        .frame(width: 1.4, height: 11)
-                                        .overlay(
-                                            Capsule()
-                                                .fill(Color.white.opacity(0.22))
-                                                .frame(width: 0.7, height: 11)
-                                                .offset(x: 0.7)
-                                        )
-                                }
-                            }
-                            .offset(y: -1)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(Color.white.opacity(0.45), lineWidth: 0.9)
-                        )
-                    if state.isInCall {
-                        Image(systemName: state.isMuted ? "mic.slash.fill" : "mic.fill")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundColor(state.isMuted ? .orange : .white)
-                            .padding(3)
-                            .background(Color.black.opacity(0.55))
-                            .clipShape(Circle())
-                            .offset(y: -2)
-                    }
+            // Top Digital Crown in brushed titanium / graphite
+            WatchCrownButton(
+                isInCall: state.isInCall,
+                isMuted: state.isMuted,
+                action: {
+                    if state.isInCall { state.toggleMute() } else { onOpenSettings() }
                 }
-            }
-            .buttonStyle(.plain)
-            .offset(y: -104)
+            )
+            .offset(y: -99)
+            .help(state.isInCall ? (state.isMuted ? "Включить микрофон" : "Выключить микрофон") : "Настройки и Bluetooth")
 
-            // Blue Settings pusher
-            Button(action: onOpenSettings) {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(LinearGradient(colors: [stopwatchBlue, stopwatchBlue.opacity(0.78)], startPoint: .top, endPoint: .bottom))
-                    .frame(width: 32, height: 24)
-                    .overlay(Image(systemName: "gearshape.fill").font(.system(size: 10.5, weight: .semibold)).foregroundColor(.white).offset(y: -3))
-                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.white.opacity(0.55), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .rotationEffect(.degrees(-42))
-            .offset(x: -70, y: -77)
+            // Integrated left titanium side button (Settings) — monochrome material palette
+            WatchSideButton(
+                icon: "gearshape",
+                activeTint: nil,
+                rotation: -40,
+                action: onOpenSettings
+            )
+            .offset(x: -66, y: -74)
+            .help("Настройки и Bluetooth")
 
-            // Yellow Call pusher
-            Button(action: state.toggleCall) {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: state.isInCall ? [Color.red, Color.red.opacity(0.78)] : [stopwatchYellow, stopwatchYellow.opacity(0.80)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .frame(width: 32, height: 24)
-                    .overlay(
-                        Image(systemName: state.isInCall ? "phone.down.fill" : "phone.fill")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(state.isInCall ? .white : Color.black.opacity(0.82))
-                            .offset(y: -3)
-                    )
-                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Color.white.opacity(0.60), lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .rotationEffect(.degrees(42))
-            .offset(x: 70, y: -77)
+            // Integrated right titanium side button (Call) — monochrome idle, subtle red when active
+            WatchSideButton(
+                icon: state.isInCall ? "phone.down.fill" : "phone",
+                activeTint: state.isInCall ? Color.red : nil,
+                rotation: 40,
+                action: state.toggleCall
+            )
+            .offset(x: 66, y: -74)
+            .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
 
+            // Slim titanium case + slightly domed crystal glass over central display
             ZStack {
+                // Soft contact & ambient shadow for floating feel over desktop
+                Circle()
+                    .fill(Color.black.opacity(0.001))
+                    .frame(width: 192, height: 192)
+                    .shadow(color: Color.black.opacity(0.28), radius: 14, y: 8)
+                    .shadow(color: Color.black.opacity(0.14), radius: 3, y: 2)
+
+                // Dark translucent glass backdrop
                 Circle()
                     .fill(.ultraThinMaterial)
-                    .opacity(0.42)
-                    .frame(width: 178, height: 178)
-                    .overlay(
-                        Circle().fill(RadialGradient(colors: [ringColor.opacity(0.16), Color.black.opacity(0.08)], center: .center, startRadius: 8, endRadius: 88))
-                    )
-
-                Circle()
-                    .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75)
-                    .frame(width: 164, height: 164)
-
-                Circle()
-                    .strokeBorder(ringColor.opacity(isDropTargeted ? 0.98 : 0.85), lineWidth: isDropTargeted ? 3.2 : 2.0)
-                    .frame(width: 176, height: 176)
-
-                Circle()
-                    .strokeBorder(
-                        LinearGradient(colors: [Color(white: 0.42), Color(white: 0.16), Color(white: 0.28)], startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 10
-                    )
-                    .frame(width: 196, height: 196)
-                    .overlay(
-                        Circle().strokeBorder(LinearGradient(colors: [Color.white.opacity(0.55), Color.white.opacity(0.10)], startPoint: .top, endPoint: .bottom), lineWidth: 1.0)
-                    )
-                    .overlay(Circle().strokeBorder(Color.black.opacity(0.45), lineWidth: 0.8).padding(9.5))
-                    .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
+                    .frame(width: 180, height: 180)
+                    .overlay(Circle().fill(Color.black.opacity(0.18)))
 
                 CharmAvatarCenter(
                     state: state,
                     isDropTargeted: isDropTargeted,
-                    diameter: 174,
-                    iconSize: 46,
-                    accentColor: Color.orange
+                    diameter: 178,
+                    iconSize: 44,
+                    accentColor: activeRimColor
                 )
+
+                // Subtle domed sapphire crystal effect (soft curvature gradient + top arc highlight)
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                Color.white.opacity(0.06),
+                                Color.clear,
+                                Color.black.opacity(0.18)
+                            ],
+                            center: .center,
+                            startRadius: 36,
+                            endRadius: 90
+                        )
+                    )
+                    .frame(width: 180, height: 180)
+                    .allowsHitTesting(false)
+
+                Circle()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.24), Color.white.opacity(0.03), Color.clear],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    )
+                    .frame(width: 176, height: 176)
+                    .allowsHitTesting(false)
+
+                // Thin polished titanium rim (6pt) with fine specular bevel
+                Circle()
+                    .strokeBorder(
+                        AngularGradient(
+                            gradient: Gradient(colors: [
+                                Color(white: 0.72),
+                                Color(white: 0.34),
+                                Color(white: 0.20),
+                                Color(white: 0.56),
+                                Color(white: 0.24),
+                                Color(white: 0.72)
+                            ]),
+                            center: .center,
+                            angle: .degrees(-45)
+                        ),
+                        lineWidth: 6.5
+                    )
+                    .frame(width: 192, height: 192)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.68), Color.white.opacity(0.10), Color.white.opacity(0.26)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.85
+                            )
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(activeRimColor.opacity(state.isInCall || isDropTargeted ? 0.85 : 0.30), lineWidth: 0.9)
+                            .padding(6.2)
+                    )
+                    .allowsHitTesting(false)
 
                 if isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
                     Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
-                        .font(.caption2.weight(.semibold))
+                        .font(.caption2.weight(.medium))
                         .foregroundColor(.white)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.48))
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(Color.white.opacity(0.28), lineWidth: 0.8))
-                        .offset(y: 54)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3.5)
+                        .background(Capsule().fill(.ultraThinMaterial).overlay(Capsule().fill(Color.black.opacity(0.45))))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 0.6))
+                        .offset(y: 52)
                 }
             }
-            .frame(width: 196, height: 196)
+            .frame(width: 192, height: 192)
         }
         .offset(y: 8)
+    }
+}
+
+private struct WatchCrownButton: View {
+    let isInCall: Bool
+    let isMuted: Bool
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(white: 0.62), Color(white: 0.28), Color(white: 0.48)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(width: 28, height: 14)
+                    .overlay(
+                        HStack(spacing: 2.6) {
+                            ForEach(0..<7, id: \.self) { _ in
+                                Capsule()
+                                    .fill(Color.black.opacity(0.36))
+                                    .frame(width: 1.0, height: 8.5)
+                                    .overlay(
+                                        Capsule()
+                                            .fill(Color.white.opacity(0.26))
+                                            .frame(width: 0.5, height: 8.5)
+                                            .offset(x: 0.6)
+                                    )
+                            }
+                        }
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .stroke(Color.white.opacity(hovering ? 0.62 : 0.36), lineWidth: 0.8)
+                    )
+                    .shadow(color: .black.opacity(0.24), radius: 3, y: 1.5)
+
+                if isInCall {
+                    Image(systemName: isMuted ? "mic.slash.fill" : "mic.fill")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundColor(isMuted ? .orange : .white)
+                        .padding(3)
+                        .background(Circle().fill(Color(white: 0.14).opacity(0.88)))
+                        .offset(y: -1)
+                }
+            }
+            .scaleEffect(hovering ? 1.06 : 1.0)
+            .animation(.easeOut(duration: 0.15), value: hovering)
+        }
+        .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct WatchSideButton: View {
+    let icon: String
+    let activeTint: Color?
+    let rotation: Double
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(
+                        activeTint.map {
+                            LinearGradient(colors: [$0.opacity(0.92), $0.opacity(0.72)], startPoint: .top, endPoint: .bottom)
+                        } ?? LinearGradient(
+                            colors: [Color(white: hovering ? 0.56 : 0.48), Color(white: hovering ? 0.28 : 0.22)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(width: 30, height: 19)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(Color.white.opacity(hovering ? 0.62 : 0.38), lineWidth: 0.8)
+                    )
+                    .shadow(color: Color.black.opacity(0.24), radius: 3, y: 1.5)
+
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundColor(.white.opacity(0.92))
+                    .offset(y: -2)
+            }
+            .scaleEffect(hovering ? 1.06 : 1.0)
+            .animation(.easeOut(duration: 0.15), value: hovering)
+        }
+        .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
+        .rotationEffect(.degrees(rotation))
+        .onHover { hovering = $0 }
     }
 }
 
