@@ -14,6 +14,10 @@ Open-source native Swift clients for [Muse Gadgets](https://gadgets.muse.ai/) by
 > [!WARNING]
 > **Pre-Alpha software:** Pal Mac Again is in a very early, raw **Pre-Alpha** stage. Expect rough edges, bugs, and breaking changes across builds. Intended for early testing and feedback.
 
+<p align="center">
+  <img src="Docs/images/macos-pal-again.png" width="760" alt="Pal Again for macOS (Pre-Alpha) — floating avatar and settings">
+</p>
+
 **A native floating desktop companion for Muse on macOS (Apple Silicon & Intel).**
 
 - **18 switchable procedural skins:** Apple Watch, Liquid Glass, Transparent Edition, Ceramic, Eclipse, Unibody (Silver / Space Black / Starlight), Petal, Aperture, Floating, plus 7 sci-fi/retro themes (Ancient Dial, Personality Core, Arc Reactor, Companion Ball, Wasteland Terminal, Federation Communicator, Medical Tricorder) with a fixed-diameter avatar dial.
