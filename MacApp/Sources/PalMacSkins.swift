@@ -1,5 +1,11 @@
 import SwiftUI
 
+enum PalMacLayout {
+    static let panelSize = NSSize(width: 296, height: 306)
+    /// Фиксированный диаметр внутреннего экрана аватара — одинаковый для всех скинов.
+    static let avatarDiameter: CGFloat = 156
+}
+
 enum PalMacSkin: String, CaseIterable, Identifiable {
     case circuitGlass = "circuit_glass"
     case segmentedGlass = "segmented_glass"
@@ -186,10 +192,10 @@ private struct CircuitGlassDialView: View {
 
     var body: some View {
         ZStack {
-            // Outer smoked glass bezel adapting to desktop wallpaper
+            // Outer smoked glass bezel adapting to desktop wallpaper (surrounding fixed 156pt avatar)
             Circle()
                 .fill(.ultraThinMaterial)
-                .frame(width: 228, height: 228)
+                .frame(width: 232, height: 232)
                 .overlay(
                     Circle()
                         .fill(
@@ -209,14 +215,14 @@ private struct CircuitGlassDialView: View {
                         Rectangle()
                             .fill(Color.white.opacity(tick % 2 == 0 ? 0.24 : 0.08))
                             .frame(width: 0.9, height: 3.2)
-                            .offset(y: -112.4)
+                            .offset(y: -114.4)
                             .rotationEffect(.degrees(Double(tick) * 3.0))
                     }
                 )
                 .overlay(
                     // Realistic layered electronics & PCB visible beneath smoked glass
                     SmokedGlassInternalCanvas()
-                        .frame(width: 222, height: 222)
+                        .frame(width: 226, height: 226)
                         .clipShape(Circle())
                 )
                 .overlay(
@@ -232,16 +238,16 @@ private struct CircuitGlassDialView: View {
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
-                            lineWidth: 34
+                            lineWidth: 35
                         )
-                        .frame(width: 226, height: 226)
+                        .frame(width: 230, height: 230)
                 )
                 .overlay(
                     // Natural inner-edge bezel darkening
                     Circle()
                         .stroke(Color.black.opacity(0.42), lineWidth: 5)
                         .blur(radius: 3.5)
-                        .frame(width: 160, height: 160)
+                        .frame(width: PalMacLayout.avatarDiameter + 4, height: PalMacLayout.avatarDiameter + 4)
                 )
                 .overlay(
                     // Thin precision outer glass bevel highlight
@@ -258,17 +264,17 @@ private struct CircuitGlassDialView: View {
                 .shadow(color: .black.opacity(0.26), radius: 14, y: 7)
                 .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
 
-            // Central display with thin, refined glass rim
+            // Central display with fixed diameter (156pt) and refined glass rim
             ZStack {
                 Circle()
                     .fill(.ultraThinMaterial)
                     .opacity(0.55)
-                    .frame(width: 154, height: 154)
+                    .frame(width: PalMacLayout.avatarDiameter, height: PalMacLayout.avatarDiameter)
 
                 CharmAvatarCenter(
                     state: state,
                     isDropTargeted: isDropTargeted,
-                    diameter: 152,
+                    diameter: PalMacLayout.avatarDiameter,
                     iconSize: 40,
                     accentColor: statusRingColor
                 )
@@ -282,7 +288,7 @@ private struct CircuitGlassDialView: View {
                             endPoint: .center
                         )
                     )
-                    .frame(width: 154, height: 154)
+                    .frame(width: PalMacLayout.avatarDiameter, height: PalMacLayout.avatarDiameter)
                     .allowsHitTesting(false)
 
                 // Delicate animated inner status ring (connection / voice activity)
@@ -293,7 +299,7 @@ private struct CircuitGlassDialView: View {
                         ),
                         lineWidth: isDropTargeted ? 2.2 : (state.isInCall ? 1.5 : 1.0)
                     )
-                    .frame(width: 155, height: 155)
+                    .frame(width: PalMacLayout.avatarDiameter + 1, height: PalMacLayout.avatarDiameter + 1)
                     .animation(.easeInOut(duration: 1.2), value: activityPulse)
                     .allowsHitTesting(false)
 
@@ -594,18 +600,18 @@ private struct SegmentedLiquidGlassView: View {
             )
             .help("Свернуть к краю экрана")
 
-            // Central screen with thin glass rim and subtle inner highlight
+            // Central screen with fixed diameter (156pt), thin glass rim and subtle inner highlight
             ZStack {
                 Circle()
                     .fill(.clear)
-                    .frame(width: 152, height: 152)
+                    .frame(width: PalMacLayout.avatarDiameter + 2, height: PalMacLayout.avatarDiameter + 2)
                     .nativeLiquidGlass(in: Circle())
                     .shadow(color: Color.black.opacity(0.16), radius: 10, y: 5)
 
                 CharmAvatarCenter(
                     state: state,
                     isDropTargeted: isDropTargeted,
-                    diameter: 148,
+                    diameter: PalMacLayout.avatarDiameter,
                     iconSize: 40,
                     accentColor: ringAccent
                 )
@@ -619,7 +625,7 @@ private struct SegmentedLiquidGlassView: View {
                             endPoint: .center
                         )
                     )
-                    .frame(width: 150, height: 150)
+                    .frame(width: PalMacLayout.avatarDiameter, height: PalMacLayout.avatarDiameter)
                     .allowsHitTesting(false)
 
                 // Thin glass edge rim
@@ -632,7 +638,7 @@ private struct SegmentedLiquidGlassView: View {
                         ),
                         lineWidth: isDropTargeted ? 2.2 : 1.1
                     )
-                    .frame(width: 152, height: 152)
+                    .frame(width: PalMacLayout.avatarDiameter + 2, height: PalMacLayout.avatarDiameter + 2)
                     .allowsHitTesting(false)
 
                 if isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
@@ -664,12 +670,12 @@ private struct LiquidGlassSegmentButton: View {
         let shape = RoundedRingArcSegment(
             startAngle: .degrees(startAngle),
             endAngle: .degrees(endAngle),
-            innerRadius: 81,
-            outerRadius: 112,
+            innerRadius: PalMacLayout.avatarDiameter * 0.5 + 6,
+            outerRadius: PalMacLayout.avatarDiameter * 0.5 + 37,
             cornerRadius: 7
         )
         let rad = midAngle * .pi / 180.0
-        let iconRadius = 96.5
+        let iconRadius = PalMacLayout.avatarDiameter * 0.5 + 21.5
 
         return Button(action: action) {
             ZStack {
@@ -780,7 +786,7 @@ private struct StopwatchCharmView: View {
                     if state.isInCall { state.toggleMute() } else { onOpenSettings() }
                 }
             )
-            .offset(y: -111)
+            .offset(y: -(PalMacLayout.avatarDiameter * 0.5 + 21))
             .help(state.isInCall ? (state.isMuted ? "Включить микрофон" : "Выключить микрофон") : "Настройки и Bluetooth")
 
             // Integrated left titanium side button (Settings) — monochrome material palette
@@ -790,7 +796,7 @@ private struct StopwatchCharmView: View {
                 rotation: -40,
                 action: onOpenSettings
             )
-            .offset(x: -74, y: -83)
+            .offset(x: -66, y: -74)
             .help("Настройки и Bluetooth")
 
             // Integrated right titanium side button (Call) — monochrome idle, subtle red when active
@@ -800,29 +806,31 @@ private struct StopwatchCharmView: View {
                 rotation: 40,
                 action: state.toggleCall
             )
-            .offset(x: 74, y: -83)
+            .offset(x: 66, y: -74)
             .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
 
-            // Larger titanium case (214pt) with thicker sculpted bezel wall (13pt) + domed crystal glass
+            // Sculpted titanium bezel (15pt wall) around fixed 156pt avatar display -> 186pt outer case
+            let bezelWall: CGFloat = 15.0
+            let caseDiameter = PalMacLayout.avatarDiameter + bezelWall * 2.0
             ZStack {
                 // Soft contact & ambient shadow for floating feel over desktop
                 Circle()
                     .fill(Color.black.opacity(0.001))
-                    .frame(width: 214, height: 214)
+                    .frame(width: caseDiameter, height: caseDiameter)
                     .shadow(color: Color.black.opacity(0.28), radius: 14, y: 8)
                     .shadow(color: Color.black.opacity(0.14), radius: 3, y: 2)
 
                 // Dark translucent glass backdrop
                 Circle()
                     .fill(.ultraThinMaterial)
-                    .frame(width: 188, height: 188)
+                    .frame(width: PalMacLayout.avatarDiameter, height: PalMacLayout.avatarDiameter)
                     .overlay(Circle().fill(Color.black.opacity(0.18)))
 
                 CharmAvatarCenter(
                     state: state,
                     isDropTargeted: isDropTargeted,
-                    diameter: 186,
-                    iconSize: 44,
+                    diameter: PalMacLayout.avatarDiameter,
+                    iconSize: 40,
                     accentColor: activeRimColor
                 )
 
@@ -836,11 +844,11 @@ private struct StopwatchCharmView: View {
                                 Color.black.opacity(0.18)
                             ],
                             center: .center,
-                            startRadius: 40,
-                            endRadius: 94
+                            startRadius: 34,
+                            endRadius: PalMacLayout.avatarDiameter * 0.5
                         )
                     )
-                    .frame(width: 188, height: 188)
+                    .frame(width: PalMacLayout.avatarDiameter, height: PalMacLayout.avatarDiameter)
                     .allowsHitTesting(false)
 
                 Circle()
@@ -851,10 +859,10 @@ private struct StopwatchCharmView: View {
                             endPoint: .center
                         )
                     )
-                    .frame(width: 184, height: 184)
+                    .frame(width: PalMacLayout.avatarDiameter - 2, height: PalMacLayout.avatarDiameter - 2)
                     .allowsHitTesting(false)
 
-                // Thick sculpted titanium bezel wall (13pt) with dual specular bevels
+                // Thick sculpted titanium bezel wall (15pt) with dual specular bevels
                 Circle()
                     .strokeBorder(
                         AngularGradient(
@@ -869,9 +877,9 @@ private struct StopwatchCharmView: View {
                             center: .center,
                             angle: .degrees(-45)
                         ),
-                        lineWidth: 13.0
+                        lineWidth: bezelWall
                     )
-                    .frame(width: 214, height: 214)
+                    .frame(width: caseDiameter, height: caseDiameter)
                     .overlay(
                         Circle()
                             .strokeBorder(
@@ -886,7 +894,7 @@ private struct StopwatchCharmView: View {
                     .overlay(
                         Circle()
                             .strokeBorder(activeRimColor.opacity(state.isInCall || isDropTargeted ? 0.85 : 0.35), lineWidth: 1.0)
-                            .padding(12.6)
+                            .padding(bezelWall - 0.5)
                     )
                     .allowsHitTesting(false)
 
@@ -898,10 +906,10 @@ private struct StopwatchCharmView: View {
                         .padding(.vertical, 3.5)
                         .background(Capsule().fill(.ultraThinMaterial).overlay(Capsule().fill(Color.black.opacity(0.45))))
                         .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 0.6))
-                        .offset(y: 54)
+                        .offset(y: 46)
                 }
             }
-            .frame(width: 214, height: 214)
+            .frame(width: caseDiameter, height: caseDiameter)
         }
         .offset(y: 8)
     }
