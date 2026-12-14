@@ -106,7 +106,7 @@ final class MacWakeWordService: ObservableObject {
                     model: nil,
                     model_len: 0,
                     sample_rate_hz: 16_000,
-                    sensitivity: WW_SENSITIVITY_HIGH,
+                    sensitivity: WW_SENSITIVITY_DEFAULT,
                     vad: WW_VAD_ENERGY
                 )
                 self.runner = withUnsafePointer(to: &config) { ww_runner_create($0) }

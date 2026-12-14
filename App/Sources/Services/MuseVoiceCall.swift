@@ -1475,6 +1475,12 @@ final class MuseVoiceCall: ObservableObject {
         if engine.inputNode.isVoiceProcessingEnabled != wantVoiceProcessing {
             try? engine.inputNode.setVoiceProcessingEnabled(wantVoiceProcessing)
             #if !os(iOS)
+            if #available(macOS 14.0, *), wantVoiceProcessing {
+                engine.inputNode.voiceProcessingOtherAudioDuckingConfiguration = .init(
+                    enableAdvancedDucking: false,
+                    duckingLevel: .min
+                )
+            }
             engine.disconnectNodeOutput(sourceNode)
             engine.connect(sourceNode, to: engine.mainMixerNode, format: playbackFormat48k)
             engine.disconnectNodeOutput(engine.mainMixerNode)
@@ -1706,6 +1712,12 @@ final class MuseVoiceCall: ObservableObject {
             engine.stop()
             engineRunning = false
         }
+        #if !os(iOS)
+        if engine.inputNode.isVoiceProcessingEnabled {
+            try? engine.inputNode.setVoiceProcessingEnabled(false)
+        }
+        engine.reset()
+        #endif
         #if os(iOS)
         MuseAudioSessionCoordinator.shared.release(id: audioLeaseID, deactivateIfLast: !usingCallKit)
         #endif
