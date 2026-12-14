@@ -25,7 +25,8 @@
 - [EdgeDockHandle.swift](Sources/EdgeDockHandle.swift) — «Маркер экрана»: компактная иконка у любого края экрана при сворачивании (перетаскивается вдоль краёв, раскрывается обратно с 3D-эффектом Genie).
 - [MacWakeWordService.swift](Sources/MacWakeWordService.swift) — локальная голосовая активация **«Hey Muse»** на базе официальной модели `hey_muse.pte` и C-раннера `libMuseWakeWord.a` (ExecuTorch + ESP-NN, собираемого через `Tools/build-wakeword-ios.sh` с поддержкой `macosx`). При обнаружении разворачивает свёрнутый гаджет и сразу начинает звонок.
 - [Info.plist](Info.plist) — описания разрешений (`NSBluetoothAlwaysUsageDescription`, `NSMicrophoneUsageDescription`, `NSCameraUsageDescription`, `NSLocalNetworkUsageDescription`).
-- [PalMacAgain.entitlements](PalMacAgain.entitlements) — права процесса для App Sandbox (`com.apple.security.app-sandbox = true`, сеть, Bluetooth, микрофон, камера, `~/Downloads`, Календарь, Контакты).
+- [PalMacAgain.entitlements](PalMacAgain.entitlements) — права процесса для App Sandbox (`com.apple.security.app-sandbox = true`, сеть, Bluetooth, микрофон, камера, `~/Downloads`, Security-Scoped Bookmarks для выбранных папок, Календарь, Контакты).
+- [PalMacAgain.Direct.entitlements](PalMacAgain.Direct.entitlements) — права для **Direct / Power Edition** (`com.apple.security.app-sandbox = false`, без песочницы): разблокирует `system.run` (терминал `/bin/zsh` с окном подтверждения), `shortcuts.list` / `shortcuts.run` (CLI), `audio.volume` и `media.control`. Сборка `.dmg`: `./Tools/build-mac-direct-dmg.sh`.
 - [Resources/Assets.xcassets](Resources/Assets.xcassets) — логотип `PalLogo` (собака — дефолтная заставка) и `cognitiveMark` (логотип Cognitive Labs — шапка настроек).
 
 ### Общие модули с iOS (`App/Sources/`)

@@ -5,26 +5,24 @@ Open-source native Swift clients for [Muse Gadgets](https://gadgets.muse.ai/) by
 | App | Platform | Version | Status | Documentation |
 |---|---|---|---|---|
 | **Pal Again** | iPhone, iPad, iPod touch (iOS/iPadOS 15+) | 2.2 | [App Store](https://apps.apple.com/us/app/pal-again/id6830354776) · [TestFlight](https://testflight.apple.com/join/C3nYXZ7W) | [User Guide](Docs/USER-GUIDE.md) · [на русском](Docs/USER-GUIDE.ru.md) |
-| **Pal Mac Again** *(Pre-Alpha)* | macOS 12+ (Apple Silicon & Intel) | 1.0 Pre-Alpha | **Pre-Alpha** (early experimental build · preparing TestFlight) | [User Guide (EN)](MacApp/USER-GUIDE.md) · [Техническая документация (RU)](MacApp/README.md) |
+| **Pal Again for macOS** *(Pre-Alpha)* | macOS 12+ (Apple Silicon & Intel) | 1.0 Pre-Alpha | **Pre-Alpha** · [TestFlight](https://testflight.apple.com/join/C3nYXZ7W) · [GitHub Direct DMG](https://github.com/exrector/muse-gadget-ios/releases/tag/macos-v1.0.0-prealpha.1) | [User Guide (EN)](MacApp/USER-GUIDE.md) · [Техническая документация (RU)](MacApp/README.md) |
 
 ---
 
-## Pal Mac Again (macOS — Pre-Alpha)
+## Pal Again for macOS (Pre-Alpha)
 
 > [!WARNING]
-> **Pre-Alpha software:** Pal Mac Again is in a very early, raw **Pre-Alpha** stage. Expect rough edges, bugs, and breaking changes across builds. Intended for early testing and feedback.
+> **Pre-Alpha software:** Pal Again for macOS is in a very early, raw **Pre-Alpha** stage. Expect rough edges, bugs, and breaking changes across builds. Intended for early testing and feedback.
 
 <p align="center">
   <img src="Docs/images/macos-pal-again.png" width="760" alt="Pal Again for macOS (Pre-Alpha) — floating avatar and settings">
 </p>
 
-**A native floating desktop companion for Muse on macOS (Apple Silicon & Intel).**
+**A native floating desktop companion for Muse on macOS (Apple Silicon & Intel), available in two editions from the same codebase:**
 
-- **18 switchable procedural skins:** Apple Watch, Liquid Glass, Transparent Edition, Ceramic, Eclipse, Unibody (Silver / Space Black / Starlight), Petal, Aperture, Floating, plus 7 sci-fi/retro themes (Ancient Dial, Personality Core, Arc Reactor, Companion Ball, Wasteland Terminal, Federation Communicator, Medical Tricorder) with a fixed-diameter avatar dial.
-- **Screen Marker docking:** single-click the avatar to dock it to any screen edge as a minimal SF Symbol marker; drag along screen edges and click to expand back. Calls stay alive while minimized.
-- **Live voice & video calls + on-device "Hey Muse":** real-time audio/video calls with full-duplex interruption, mic/speaker controls, and local `Hey Muse` wake-word activation.
-- **Drag & Drop file transfer:** drop images or files (up to 2 MB) onto the orb to send to Muse; incoming files from Muse save automatically to `~/Downloads`.
-- **Native macOS capabilities:** Screen Capture, Calendar & Reminders (EventKit), Contacts, Notifications, Clipboard, URL open, Launch at Login, in-app 5-language switcher (`en`, `ru`, `es`, `zh-Hans`, `ja`), App Sandbox ready.
+- **TestFlight / Mac App Store Edition (App Sandbox):** safe sandboxed build with 18 procedural skins, live voice/video calls, on-device **"Hey Muse"**, Screen Marker docking, Drag & Drop file transfer (2 MB), `call.status` & `device.health` feedback, `downloads.list`, user-selected folder access (`fs.roots`, `fs.list`, `fs.read`, `fs.write`), Apple Shortcuts (`shortcuts://`), Screen Capture (ScreenCaptureKit), Calendar, Reminders, Contacts, and Notifications.
+- **Direct / Power Edition ([GitHub Releases `.dmg`](https://github.com/exrector/muse-gadget-ios/releases/tag/macos-v1.0.0-prealpha.1), no App Sandbox):** everything above **plus** **`system.run`** (macOS `/bin/zsh` terminal execution with an on-screen approval dialog), full CLI `shortcuts.list` / `shortcuts.run`, `audio.volume`, and `media.control`.
+  - *Note (Pre-Alpha):* the Direct `.dmg` is currently ad-hoc signed (not notarized with Developer ID yet). After dragging `Pal Again.app` to `/Applications`, run `xattr -cr "/Applications/Pal Again.app"` once in Terminal if macOS Gatekeeper blocks launch, or build from source via `Tools/build-mac-direct-dmg.sh`.
 
 See [`MacApp/USER-GUIDE.md`](MacApp/USER-GUIDE.md) and [`MacApp/README.md`](MacApp/README.md) for setup, skins, permissions and build instructions.
 

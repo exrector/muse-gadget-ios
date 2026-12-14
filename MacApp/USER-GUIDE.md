@@ -13,11 +13,16 @@ Available in **5 languages**: English, Русский, Español, 简体中文, a
 
 ---
 
-## 1. System Requirements
+## 1. System Requirements & Editions
 
 - **macOS 12.0 (Monterey)** or later (optimized for **macOS 26** with native Liquid Glass).
 - **Apple Silicon (M1 / M2 / M3 / M4)** or **Intel Mac**.
 - An active **Muse** account and an SDK token (`mgst_...`) from `gadgets.muse.ai`.
+
+**Two editions are built from the same source code:**
+1. **TestFlight / Mac App Store Edition (App Sandbox):** full floating companion with 18 skins, calls, **"Hey Muse"**, `call.status` & `device.health`, `downloads.list`, user-selected folder access (`fs.roots/list/read/write` via Settings → *+ Add folder…*), Apple Shortcuts (`shortcuts://`), Screen Capture, Calendar, Reminders, Contacts, and Notifications.
+2. **GitHub Direct / Power Edition (`.dmg`, no App Sandbox):** includes everything above **plus** **`system.run`** (terminal `/bin/zsh` execution with an on-screen approval prompt), CLI `shortcuts.list` / `shortcuts.run`, `audio.volume`, and `media.control`.
+   - *First launch of Pre-Alpha Direct `.dmg`:* drag `Pal Again.app` to `/Applications`, then run `xattr -cr "/Applications/Pal Again.app"` once in Terminal if Gatekeeper warns about an unnotarized Pre-Alpha build.
 
 | Feature | Apple Silicon (macOS 14+) | Intel Mac (macOS 14+) | macOS 12–13 |
 |---|---|---|---|
