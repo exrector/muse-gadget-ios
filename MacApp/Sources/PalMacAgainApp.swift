@@ -471,72 +471,68 @@ private struct CircularCharmView: View {
             .offset(x: 74, y: -74)
             .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
 
-            // Airy, light, dimensional glass-metal stopwatch bezel + avatar screen
+            // Physical metallic stopwatch bezel ring + airy translucent interior with accent rings
             ZStack {
+                // Airy, nearly transparent glass interior so desktop/apps softly show through
                 Circle()
                     .fill(.ultraThinMaterial)
-                    .frame(width: 196, height: 196)
-                    .overlay(
-                        Circle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.32), Color.white.opacity(0.04), Color.black.opacity(0.10)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                    )
-                    .overlay(
-                        Circle()
-                            .stroke(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.70), Color.white.opacity(0.16)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                ),
-                                lineWidth: 1.4
-                            )
-                    )
-                    .shadow(color: .black.opacity(0.22), radius: 14, y: 7)
-                    .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
-
-                Circle()
-                    .fill(.thinMaterial)
-                    .frame(width: 176, height: 176)
+                    .opacity(0.42)
+                    .frame(width: 178, height: 178)
                     .overlay(
                         Circle()
                             .fill(
                                 RadialGradient(
-                                    colors: [ringColor.opacity(0.28), Color.black.opacity(0.45)],
+                                    colors: [ringColor.opacity(0.16), Color.black.opacity(0.08)],
                                     center: .center,
                                     startRadius: 8,
                                     endRadius: 88
                                 )
                             )
                     )
+
+                // Subtle inner precision ring holding the dial look
+                Circle()
+                    .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75)
+                    .frame(width: 164, height: 164)
+
+                // Accent status ring
+                Circle()
+                    .strokeBorder(ringColor.opacity(isDropTargeted ? 0.98 : 0.85), lineWidth: isDropTargeted ? 3.2 : 2.0)
+                    .frame(width: 176, height: 176)
+
+                // Distinct physical metallic bezel ring
+                Circle()
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color(white: 0.42), Color(white: 0.16), Color(white: 0.28)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 10
+                    )
+                    .frame(width: 196, height: 196)
                     .overlay(
-                        // Subtle top glass specular highlight
                         Circle()
-                            .trim(from: 0.54, to: 0.96)
-                            .stroke(
+                            .strokeBorder(
                                 LinearGradient(
-                                    colors: [Color.white.opacity(0.42), Color.clear],
+                                    colors: [Color.white.opacity(0.55), Color.white.opacity(0.10)],
                                     startPoint: .top,
                                     endPoint: .bottom
                                 ),
-                                lineWidth: 1.5
+                                lineWidth: 1.0
                             )
-                            .padding(2)
                     )
                     .overlay(
                         Circle()
-                            .strokeBorder(ringColor.opacity(isDropTargeted ? 0.98 : 0.80), lineWidth: isDropTargeted ? 3.2 : 1.8)
+                            .strokeBorder(Color.black.opacity(0.45), lineWidth: 0.8)
+                            .padding(9.5)
                     )
+                    .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
 
                 Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : (state.isInCall ? "waveform" : "sparkles"))
                     .font(.system(size: 46, weight: .light))
                     .foregroundColor(.white.opacity(0.95))
-                    .shadow(color: ringColor.opacity(0.35), radius: 8)
+                    .shadow(color: Color.black.opacity(0.40), radius: 6, y: 2)
 
                 if isHovered || isDropTargeted || state.isInCall || !state.isPaired {
                     Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
@@ -544,14 +540,13 @@ private struct CircularCharmView: View {
                         .foregroundColor(.white)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(.ultraThinMaterial)
-                        .background(Color.black.opacity(0.28))
+                        .background(Color.black.opacity(0.48))
                         .clipShape(Capsule())
                         .overlay(
                             Capsule()
                                 .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
                         )
-                        .offset(y: 56)
+                        .offset(y: 54)
                 }
             }
             .frame(width: 196, height: 196)
