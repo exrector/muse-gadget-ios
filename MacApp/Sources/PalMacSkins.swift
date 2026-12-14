@@ -6,6 +6,54 @@ enum PalMacLayout {
     static let avatarDiameter: CGFloat = 156
 }
 
+/// Единая модель функциональной кнопки гаджета — один источник истины для всех скинов.
+/// Каждый скин сам подстраивает свою геометрию (сегменты, кнопки безеля, пушеры корпуса)
+/// под количество и состав этих кнопок.
+struct PalMacDialAction: Identifiable {
+    let id: String
+    let icon: String
+    let help: String
+    let activeTint: Color?
+    let action: () -> Void
+
+    static func standardActions(
+        state: PalMacState,
+        onOpenSettings: @escaping () -> Void,
+        onHide: @escaping () -> Void
+    ) -> [PalMacDialAction] {
+        [
+            PalMacDialAction(
+                id: "settings",
+                icon: "gearshape",
+                help: "Настройки и Bluetooth",
+                activeTint: nil,
+                action: onOpenSettings
+            ),
+            PalMacDialAction(
+                id: "call",
+                icon: state.isInCall ? "phone.down.fill" : "phone",
+                help: state.isInCall ? "Завершить разговор" : "Начать разговор",
+                activeTint: state.isInCall ? .red : nil,
+                action: state.toggleCall
+            ),
+            PalMacDialAction(
+                id: "mute",
+                icon: state.isMuted ? "mic.slash.fill" : "mic",
+                help: state.isMuted ? "Включить микрофон" : "Выключить микрофон",
+                activeTint: state.isMuted ? .orange : nil,
+                action: { state.toggleMute() }
+            ),
+            PalMacDialAction(
+                id: "hide",
+                icon: "eye.slash",
+                help: "Свернуть к краю экрана",
+                activeTint: nil,
+                action: onHide
+            ),
+        ]
+    }
+}
+
 enum PalMacSkin: String, CaseIterable, Identifiable {
     case circuitGlass = "circuit_glass"
     case segmentedGlass = "segmented_glass"
@@ -41,30 +89,36 @@ struct CharmSkinHostView: View {
     @State private var isDropTargeted = false
 
     var body: some View {
+        let actions = PalMacDialAction.standardActions(
+            state: state,
+            onOpenSettings: onOpenSettings,
+            onHide: onHide
+        )
         Group {
             switch state.selectedSkin {
             case .circuitGlass:
                 CircuitGlassDialView(
                     state: state,
+                    actions: actions,
                     isHovered: isHovered,
-                    isDropTargeted: isDropTargeted,
-                    onOpenSettings: onOpenSettings,
-                    onHide: onHide
+                    isDropTargeted: isDropTargeted
                 )
             case .segmentedGlass:
                 SegmentedLiquidGlassView(
                     state: state,
+                    actions: actions,
                     isHovered: isHovered,
-                    isDropTargeted: isDropTargeted,
-                    onOpenSettings: onOpenSettings,
-                    onHide: onHide
+                    isDropTargeted: isDropTargeted
                 )
             case .stopwatch:
                 StopwatchCharmView(
                     state: state,
+                    actions: actions,
                     isHovered: isHovered,
                     isDropTargeted: isDropTargeted,
-                    onOpenSettings: onOpenSettings
+                    onCrownTap: {
+                        if state.isInCall { state.toggleMute() } else { onOpenSettings() }
+                    }
                 )
             }
         }
@@ -168,10 +222,9 @@ private extension View {
 
 private struct CircuitGlassDialView: View {
     @ObservedObject var state: PalMacState
+    let actions: [PalMacDialAction]
     let isHovered: Bool
     let isDropTargeted: Bool
-    let onOpenSettings: () -> Void
-    let onHide: () -> Void
 
     @State private var activityPulse = false
 
@@ -315,38 +368,22 @@ private struct CircuitGlassDialView: View {
                 }
             }
 
-            // 4 circular glass buttons centered inside the dark smoked ring (radius 91)
-            SmokedBezelButton(
-                icon: "gearshape",
-                activeTint: nil,
-                action: onOpenSettings
-            )
-            .offset(x: -78.8, y: -45.5)
-            .help("Настройки и Bluetooth")
-
-            SmokedBezelButton(
-                icon: state.isMuted ? "mic.slash" : "mic",
-                activeTint: state.isMuted ? Color.orange : nil,
-                action: { state.toggleMute() }
-            )
-            .offset(x: 78.8, y: -45.5)
-            .help(state.isMuted ? "Включить микрофон" : "Выключить микрофон")
-
-            SmokedBezelButton(
-                icon: state.isInCall ? "phone.down.fill" : "phone",
-                activeTint: state.isInCall ? Color.red : nil,
-                action: state.toggleCall
-            )
-            .offset(x: 78.8, y: 45.5)
-            .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
-
-            SmokedBezelButton(
-                icon: "eye.slash",
-                activeTint: nil,
-                action: onHide
-            )
-            .offset(y: 91)
-            .help("Свернуть к краю экрана")
+            // Functional buttons dynamically distributed around the dark smoked ring (radius 95)
+            let count = max(1, actions.count)
+            let buttonRadius: CGFloat = PalMacLayout.avatarDiameter * 0.5 + 17.0
+            ForEach(Array(actions.enumerated()), id: \.element.id) { index, item in
+                let deg: Double = (count == 4)
+                    ? [-150.0, 30.0, -30.0, 90.0][index]
+                    : (-90.0 + (360.0 / Double(count)) * Double(index))
+                let rad = deg * .pi / 180.0
+                SmokedBezelButton(
+                    icon: item.icon,
+                    activeTint: item.activeTint,
+                    action: item.action
+                )
+                .offset(x: cos(rad) * buttonRadius, y: sin(rad) * buttonRadius)
+                .help(item.help)
+            }
         }
         .onAppear {
             withAnimation(.easeInOut(duration: 1.35).repeatForever(autoreverses: true)) {
@@ -541,10 +578,9 @@ private struct SmokedGlassInternalCanvas: View {
 
 private struct SegmentedLiquidGlassView: View {
     @ObservedObject var state: PalMacState
+    let actions: [PalMacDialAction]
     let isHovered: Bool
     let isDropTargeted: Bool
-    let onOpenSettings: () -> Void
-    let onHide: () -> Void
 
     private var ringAccent: Color {
         if isDropTargeted { return .white }
@@ -554,51 +590,25 @@ private struct SegmentedLiquidGlassView: View {
     }
 
     var body: some View {
-        ZStack {
-            // 4 rounded Liquid Glass arc segments with uniform minimal gaps (6°)
-            // Top (-132° ... -48°): Settings
-            LiquidGlassSegmentButton(
-                startAngle: -132,
-                endAngle: -48,
-                midAngle: -90,
-                icon: "gearshape",
-                activeTint: nil,
-                action: onOpenSettings
-            )
-            .help("Настройки и Bluetooth")
+        let count = max(1, actions.count)
+        let gapDegrees: Double = 6.0
+        let stepDegrees = 360.0 / Double(count)
+        let halfSpan = max(12.0, (stepDegrees - gapDegrees) * 0.5)
 
-            // Right (-42° ... +42°): Live Call — monochrome when idle, accent only when active
-            LiquidGlassSegmentButton(
-                startAngle: -42,
-                endAngle: 42,
-                midAngle: 0,
-                icon: state.isInCall ? "phone.down.fill" : "phone",
-                activeTint: state.isInCall ? Color.red : nil,
-                action: state.toggleCall
-            )
-            .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
-
-            // Bottom (48° ... 132°): Microphone Mute — accent only when muted
-            LiquidGlassSegmentButton(
-                startAngle: 48,
-                endAngle: 132,
-                midAngle: 90,
-                icon: state.isMuted ? "mic.slash.fill" : "mic",
-                activeTint: state.isMuted ? Color.orange : nil,
-                action: { state.toggleMute() }
-            )
-            .help(state.isMuted ? "Включить микрофон" : "Выключить микрофон")
-
-            // Left (138° ... 222°): Minimize to edge
-            LiquidGlassSegmentButton(
-                startAngle: 138,
-                endAngle: 222,
-                midAngle: 180,
-                icon: "eye.slash",
-                activeTint: nil,
-                action: onHide
-            )
-            .help("Свернуть к краю экрана")
+        return ZStack {
+            // Dynamic Liquid Glass arc segments automatically adapting to actions.count
+            ForEach(Array(actions.enumerated()), id: \.element.id) { index, item in
+                let midAngle = -90.0 + stepDegrees * Double(index)
+                LiquidGlassSegmentButton(
+                    startAngle: midAngle - halfSpan,
+                    endAngle: midAngle + halfSpan,
+                    midAngle: midAngle,
+                    icon: item.icon,
+                    activeTint: item.activeTint,
+                    action: item.action
+                )
+                .help(item.help)
+            }
 
             // Central screen with fixed diameter (156pt), thin glass rim and subtle inner highlight
             ZStack {
@@ -765,9 +775,10 @@ private struct RoundedRingArcSegment: Shape {
 
 private struct StopwatchCharmView: View {
     @ObservedObject var state: PalMacState
+    let actions: [PalMacDialAction]
     let isHovered: Bool
     let isDropTargeted: Bool
-    let onOpenSettings: () -> Void
+    let onCrownTap: () -> Void
 
     private var activeRimColor: Color {
         if isDropTargeted { return .white }
@@ -777,41 +788,38 @@ private struct StopwatchCharmView: View {
     }
 
     var body: some View {
-        ZStack {
+        let bezelWall: CGFloat = 15.0
+        let caseDiameter = PalMacLayout.avatarDiameter + bezelWall * 2.0
+        let pusherRadius = caseDiameter * 0.5 + 6.0
+        let count = max(1, actions.count)
+
+        return ZStack {
             // Top Digital Crown in brushed titanium / graphite
             WatchCrownButton(
                 isInCall: state.isInCall,
                 isMuted: state.isMuted,
-                action: {
-                    if state.isInCall { state.toggleMute() } else { onOpenSettings() }
-                }
+                action: onCrownTap
             )
-            .offset(y: -(PalMacLayout.avatarDiameter * 0.5 + 21))
+            .offset(y: -(caseDiameter * 0.5 + 7.0))
             .help(state.isInCall ? (state.isMuted ? "Включить микрофон" : "Выключить микрофон") : "Настройки и Bluetooth")
 
-            // Integrated left titanium side button (Settings) — monochrome material palette
-            WatchSideButton(
-                icon: "gearshape",
-                activeTint: nil,
-                rotation: -40,
-                action: onOpenSettings
-            )
-            .offset(x: -66, y: -74)
-            .help("Настройки и Bluetooth")
-
-            // Integrated right titanium side button (Call) — monochrome idle, subtle red when active
-            WatchSideButton(
-                icon: state.isInCall ? "phone.down.fill" : "phone",
-                activeTint: state.isInCall ? Color.red : nil,
-                rotation: 40,
-                action: state.toggleCall
-            )
-            .offset(x: 66, y: -74)
-            .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
+            // Side titanium pushers dynamically positioned around the case for every action
+            ForEach(Array(actions.enumerated()), id: \.element.id) { index, item in
+                let deg: Double = (count == 4)
+                    ? [-135.0, -45.0, 45.0, 135.0][index]
+                    : (-135.0 + (360.0 / Double(count)) * Double(index))
+                let rad = deg * .pi / 180.0
+                WatchSideButton(
+                    icon: item.icon,
+                    activeTint: item.activeTint,
+                    rotation: deg + 90.0,
+                    action: item.action
+                )
+                .offset(x: cos(rad) * pusherRadius, y: sin(rad) * pusherRadius)
+                .help(item.help)
+            }
 
             // Sculpted titanium bezel (15pt wall) around fixed 156pt avatar display -> 186pt outer case
-            let bezelWall: CGFloat = 15.0
-            let caseDiameter = PalMacLayout.avatarDiameter + bezelWall * 2.0
             ZStack {
                 // Soft contact & ambient shadow for floating feel over desktop
                 Circle()
