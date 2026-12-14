@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import CoreBluetooth
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -53,6 +55,12 @@ final class PalMacState: ObservableObject {
     @Published var statusBadge: String
     @Published var lastDroppedFile: String?
     @Published var lastSavedDownloadURL: URL?
+    @Published var micAuthorized = false
+    @Published var cameraAuthorized = false
+    @Published var bluetoothAuthorized = false
+    @Published var downloadsAccessible = false
+
+    private var permissionProbePeripheral: CBPeripheralManager?
 
     let identity: DeviceIdentity
     let credentials = CredentialStore()
@@ -92,6 +100,7 @@ final class PalMacState: ObservableObject {
         self.isPaired = (savedCreds != nil)
         self.pairedUsername = savedCreds?.username
         self.statusBadge = Self.badgeText(pairing: pairing.state, isInCall: false, isPaired: savedCreds != nil, hasToken: savedToken?.isEmpty == false)
+        refreshPermissionStatuses()
 
         pairing.onStateChange = { [weak self] newState in
             guard let self else { return }
@@ -164,6 +173,42 @@ final class PalMacState: ObservableObject {
         if let text = NSPasteboard.general.string(forType: .string) {
             sdkTokenInput = text.trimmingCharacters(in: .whitespacesAndNewlines)
         }
+    }
+
+    func refreshPermissionStatuses() {
+        micAuthorized = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        cameraAuthorized = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+        bluetoothAuthorized = CBManager.authorization == .allowedAlways
+        if let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+            downloadsAccessible = FileManager.default.isWritableFile(atPath: downloads.path)
+        }
+    }
+
+    func requestSystemPermissions() {
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                DispatchQueue.main.async {
+                    self?.micAuthorized = granted
+                    self?.refreshPermissionStatuses()
+                }
+            }
+        }
+        if AVCaptureDevice.authorizationStatus(for: .video) == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                DispatchQueue.main.async {
+                    self?.cameraAuthorized = granted
+                    self?.refreshPermissionStatuses()
+                }
+            }
+        }
+        if CBManager.authorization == .notDetermined {
+            // Initializing CBPeripheralManager triggers the macOS Bluetooth permission prompt.
+            permissionProbePeripheral = CBPeripheralManager(delegate: nil, queue: .main)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.refreshPermissionStatuses()
+            }
+        }
+        refreshPermissionStatuses()
     }
 
     func refreshWiFiSSID() {
@@ -325,6 +370,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
         setupEditMenuForShortcuts()
         setupFloatingPanel()
         updateStatusItem(visible: state.showMenuBarIcon)
+        state.requestSystemPermissions()
         state.onAlwaysOnTopChanged = { [weak self] onTop in
             self?.panel?.level = onTop ? .floating : .normal
         }
@@ -418,9 +464,10 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openSettings() {
         state.refreshWiFiSSID()
+        state.refreshPermissionStatuses()
         if settingsWindow == nil {
             let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 440, height: 535),
+                contentRect: NSRect(x: 0, y: 0, width: 440, height: 590),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false
@@ -560,6 +607,26 @@ private struct MacSettingsView: View {
 
             Divider()
 
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("3. Системные разрешения macOS")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                    Button("Запросить") {
+                        state.requestSystemPermissions()
+                    }
+                    .controlSize(.small)
+                }
+                HStack(spacing: 12) {
+                    permBadge("Микрофон", ok: state.micAuthorized)
+                    permBadge("Камера", ok: state.cameraAuthorized)
+                    permBadge("Bluetooth", ok: state.bluetoothAuthorized)
+                    permBadge("Загрузки", ok: state.downloadsAccessible)
+                }
+            }
+
+            Divider()
+
             HStack {
                 Toggle("Поверх всех окон", isOn: $state.isAlwaysOnTop)
                 Spacer()
@@ -585,6 +652,17 @@ private struct MacSettingsView: View {
             }
         }
         .padding(18)
-        .frame(width: 440, height: 535)
+        .frame(width: 440, height: 590)
+    }
+
+    private func permBadge(_ title: String, ok: Bool) -> some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(ok ? Color.green : Color.orange)
+                .frame(width: 7, height: 7)
+            Text(title)
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
     }
 }
