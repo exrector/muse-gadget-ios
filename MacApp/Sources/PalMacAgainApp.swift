@@ -367,7 +367,7 @@ private struct CircularCharmView: View {
 
     var body: some View {
         ZStack {
-            // Top crown: mute during active call, subtle stopwatch crown when idle
+            // Top crown: subtle glass-metal stopwatch crown (mute in call)
             Button {
                 if state.isInCall {
                     state.isMuted.toggle()
@@ -376,37 +376,42 @@ private struct CircularCharmView: View {
                 }
             } label: {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color(white: 0.42), Color(white: 0.22)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                        .frame(width: 26, height: 14)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .frame(width: 26, height: 13)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(Color.white.opacity(0.22), lineWidth: 0.8)
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(
+                                    LinearGradient(
+                                        colors: [Color.white.opacity(0.35), Color.white.opacity(0.05)],
+                                        startPoint: .top,
+                                        endPoint: .bottom
+                                    )
+                                )
                         )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(Color.white.opacity(0.45), lineWidth: 0.8)
+                        )
+                        .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
                     if state.isInCall {
                         Image(systemName: state.isMuted ? "mic.slash.fill" : "mic.fill")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundColor(state.isMuted ? .orange : .white)
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(state.isMuted ? .orange : .primary)
                     }
                 }
             }
             .buttonStyle(.plain)
-            .offset(y: -105)
+            .offset(y: -106)
             .help(state.isInCall ? (state.isMuted ? "Включить микрофон" : "Выключить микрофон") : "Настройки")
 
             // Top-left pusher (-42°): Blue button -> Settings & Bluetooth
             Button(action: onOpenSettings) {
                 VStack(spacing: 0) {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [stopwatchBlue, stopwatchBlue.opacity(0.75)],
+                                colors: [stopwatchBlue.opacity(0.92), stopwatchBlue.opacity(0.72)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
@@ -414,16 +419,17 @@ private struct CircularCharmView: View {
                         .frame(width: 30, height: 18)
                         .overlay(
                             Image(systemName: "gearshape.fill")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(.white)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(Color.white.opacity(0.30), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(Color.white.opacity(0.55), lineWidth: 0.9)
                         )
-                    Rectangle()
-                        .fill(Color(white: 0.26))
-                        .frame(width: 12, height: 8)
+                        .shadow(color: stopwatchBlue.opacity(0.32), radius: 5, y: 2)
+                    Capsule()
+                        .fill(Color.white.opacity(0.32))
+                        .frame(width: 10, height: 7)
                 }
             }
             .buttonStyle(.plain)
@@ -434,12 +440,12 @@ private struct CircularCharmView: View {
             // Top-right pusher (+42°): Yellow button -> Start/End Live Call
             Button(action: state.toggleCall) {
                 VStack(spacing: 0) {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(
                             LinearGradient(
                                 colors: state.isInCall
-                                    ? [Color.red, Color.red.opacity(0.78)]
-                                    : [stopwatchYellow, stopwatchYellow.opacity(0.82)],
+                                    ? [Color.red.opacity(0.95), Color.red.opacity(0.75)]
+                                    : [stopwatchYellow, stopwatchYellow.opacity(0.78)],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
@@ -447,16 +453,17 @@ private struct CircularCharmView: View {
                         .frame(width: 30, height: 18)
                         .overlay(
                             Image(systemName: state.isInCall ? "phone.down.fill" : "phone.fill")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundColor(state.isInCall ? .white : Color.black.opacity(0.82))
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(state.isInCall ? .white : Color.black.opacity(0.78))
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(Color.white.opacity(0.35), lineWidth: 1)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(Color.white.opacity(0.60), lineWidth: 0.9)
                         )
-                    Rectangle()
-                        .fill(Color(white: 0.26))
-                        .frame(width: 12, height: 8)
+                        .shadow(color: (state.isInCall ? Color.red : stopwatchYellow).opacity(0.35), radius: 5, y: 2)
+                    Capsule()
+                        .fill(Color.white.opacity(0.32))
+                        .frame(width: 10, height: 7)
                 }
             }
             .buttonStyle(.plain)
@@ -464,41 +471,72 @@ private struct CircularCharmView: View {
             .offset(x: 74, y: -74)
             .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
 
-            // Centered bezel + avatar screen + status ring
+            // Airy, light, dimensional glass-metal stopwatch bezel + avatar screen
             ZStack {
                 Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [Color(white: 0.26), Color(white: 0.11)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
+                    .fill(.ultraThinMaterial)
                     .frame(width: 196, height: 196)
                     .overlay(
                         Circle()
-                            .stroke(Color.white.opacity(0.18), lineWidth: 1.2)
+                            .fill(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.32), Color.white.opacity(0.04), Color.black.opacity(0.10)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
                     )
-                    .shadow(color: .black.opacity(0.42), radius: 10, y: 5)
+                    .overlay(
+                        Circle()
+                            .stroke(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.70), Color.white.opacity(0.16)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 1.4
+                            )
+                    )
+                    .shadow(color: .black.opacity(0.22), radius: 14, y: 7)
+                    .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
 
                 Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [ringColor.opacity(0.30), Color.black.opacity(0.85)],
-                            center: .center,
-                            startRadius: 10,
-                            endRadius: 88
-                        )
-                    )
+                    .fill(.thinMaterial)
                     .frame(width: 176, height: 176)
                     .overlay(
                         Circle()
-                            .strokeBorder(ringColor.opacity(isDropTargeted ? 0.98 : 0.82), lineWidth: isDropTargeted ? 3.5 : 2.2)
+                            .fill(
+                                RadialGradient(
+                                    colors: [ringColor.opacity(0.28), Color.black.opacity(0.45)],
+                                    center: .center,
+                                    startRadius: 8,
+                                    endRadius: 88
+                                )
+                            )
+                    )
+                    .overlay(
+                        // Subtle top glass specular highlight
+                        Circle()
+                            .trim(from: 0.54, to: 0.96)
+                            .stroke(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(0.42), Color.clear],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: 1.5
+                            )
+                            .padding(2)
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(ringColor.opacity(isDropTargeted ? 0.98 : 0.80), lineWidth: isDropTargeted ? 3.2 : 1.8)
                     )
 
                 Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : (state.isInCall ? "waveform" : "sparkles"))
-                    .font(.system(size: 48, weight: .light))
-                    .foregroundColor(.white.opacity(0.92))
+                    .font(.system(size: 46, weight: .light))
+                    .foregroundColor(.white.opacity(0.95))
+                    .shadow(color: ringColor.opacity(0.35), radius: 8)
 
                 if isHovered || isDropTargeted || state.isInCall || !state.isPaired {
                     Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
@@ -506,8 +544,13 @@ private struct CircularCharmView: View {
                         .foregroundColor(.white)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.62))
+                        .background(.ultraThinMaterial)
+                        .background(Color.black.opacity(0.28))
                         .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
+                        )
                         .offset(y: 56)
                 }
             }
