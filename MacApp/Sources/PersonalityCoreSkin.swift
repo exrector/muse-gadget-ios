@@ -11,6 +11,7 @@ struct PersonalityCoreCharmView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var gazeOffset: CGSize = .zero
+    @State private var hoveredSegment: Int?
     @State private var startupOpenProgress: CGFloat = 0.0
     @State private var manualShutterClosed = false
 
@@ -233,34 +234,55 @@ struct PersonalityCoreCharmView: View {
             }
             .offset(x: activeGaze.width, y: activeGaze.height)
 
-            // 6. Panel-Integrated Curved Ceramic Buttons around circumference (including shutter toggle)
+            // 6. Curved Ceramic Hull Segments around the optical lens (Aperture Science panels)
             let coreButtons = buildCoreButtons()
-            let buttonRadius: CGFloat = 104
+            let segCount = max(1, coreButtons.count)
+            let stepDeg = 360.0 / Double(segCount)
+            let gapDeg: Double = 6.5
+            let halfSpan = max(12.0, (stepDeg - gapDeg) * 0.5)
             ForEach(Array(coreButtons.enumerated()), id: \.element.id) { index, btn in
-                let deg = PalMacLayout.quadrantButtonAngle(
-                    index: index,
-                    count: coreButtons.count,
-                    startDegrees: -120,
-                    endDegrees: 24
-                )
-                let rad = deg * .pi / 180.0
-                CorePanelButton(
+                let midDeg = -90.0 + stepDeg * Double(index)
+                CoreCeramicSegmentButton(
+                    startAngle: midDeg - halfSpan,
+                    endAngle: midDeg + halfSpan,
+                    midAngle: midDeg,
+                    innerRadius: PalMacLayout.avatarDiameter * 0.5 + 9,
+                    outerRadius: sphereDiameter * 0.5 - 3,
+                    canvasSize: sphereDiameter,
                     icon: btn.icon,
                     iconColor: btn.iconColor,
                     activeTint: btn.activeTint,
-                    rotation: deg + 90,
+                    hovering: hoveredSegment == index,
                     action: btn.action
                 )
-                .offset(x: cos(rad) * buttonRadius, y: sin(rad) * buttonRadius)
                 .help(btn.help)
             }
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
         .continuousHoverCompat(
             onMove: { pt in
+                let cx = canvasSize.width * 0.5
+                let cy = canvasSize.height * 0.5
+                let dxPx = pt.x - cx
+                let dyPx = pt.y - cy
+                let r = hypot(dxPx, dyPx)
+                let innerR = PalMacLayout.avatarDiameter * 0.5 + 7
+                let outerR = sphereDiameter * 0.5 + 2
+                let segCount = max(1, buildCoreButtons().count)
+                if r >= innerR && r <= outerR {
+                    let step = 360.0 / Double(segCount)
+                    let deg = atan2(Double(dyPx), Double(dxPx)) * 180.0 / .pi
+                    var shifted = (deg - (-90.0 - step * 0.5)).truncatingRemainder(dividingBy: 360.0)
+                    if shifted < 0 { shifted += 360.0 }
+                    let idx = Int(shifted / step) % segCount
+                    if hoveredSegment != idx { hoveredSegment = idx }
+                } else if hoveredSegment != nil {
+                    hoveredSegment = nil
+                }
+
                 guard !reduceMotion else { return }
-                let dx = (pt.x - canvasSize.width * 0.5) / (canvasSize.width * 0.5)
-                let dy = (pt.y - canvasSize.height * 0.5) / (canvasSize.height * 0.5)
+                let dx = dxPx / cx
+                let dy = dyPx / cy
                 withAnimation(.easeOut(duration: 0.18)) {
                     gazeOffset = CGSize(
                         width: max(-4.5, min(4.5, dx * 4.5)),
@@ -269,6 +291,7 @@ struct PersonalityCoreCharmView: View {
                 }
             },
             onEnded: {
+                hoveredSegment = nil
                 withAnimation(.easeOut(duration: 0.30)) {
                     gazeOffset = .zero
                 }
@@ -498,52 +521,71 @@ private struct CoreMechanicalEyelids: View {
     }
 }
 
-private struct CorePanelButton: View {
+private struct CoreCeramicSegmentButton: View {
+    let startAngle: Double
+    let endAngle: Double
+    let midAngle: Double
+    let innerRadius: CGFloat
+    let outerRadius: CGFloat
+    let canvasSize: CGFloat
     let icon: String
     let iconColor: Color?
     let activeTint: Color?
-    let rotation: Double
+    let hovering: Bool
     let action: () -> Void
 
-    @State private var hovering = false
-
     var body: some View {
+        let shape = RoundedRingArcSegment(
+            startAngle: .degrees(startAngle),
+            endAngle: .degrees(endAngle),
+            innerRadius: innerRadius,
+            outerRadius: outerRadius,
+            cornerRadius: 7.5
+        )
+        let rad = midAngle * .pi / 180.0
+        let midR = (innerRadius + outerRadius) * 0.5
+
         Button(action: action) {
             ZStack {
-                Capsule(style: .continuous)
+                shape
                     .fill(
                         LinearGradient(
                             colors: [
-                                hovering ? Color(white: 0.96) : Color(white: 0.88),
-                                hovering ? Color(white: 0.78) : Color(white: 0.70),
+                                hovering ? Color(red: 0.99, green: 0.99, blue: 0.98) : Color(red: 0.94, green: 0.94, blue: 0.93),
+                                hovering ? Color(red: 0.87, green: 0.88, blue: 0.87) : Color(red: 0.81, green: 0.82, blue: 0.81),
                             ],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
                     )
-                    .frame(width: 24, height: 18)
                     .overlay(
-                        Capsule(style: .continuous)
-                            .fill(activeTint?.opacity(hovering ? 0.26 : 0.14) ?? Color.clear)
+                        shape.fill(activeTint?.opacity(hovering ? 0.22 : 0.12) ?? Color.clear)
                     )
                     .overlay(
-                        Capsule(style: .continuous)
-                            .strokeBorder(
-                                (activeTint ?? Color(white: 0.35)).opacity(hovering ? 0.85 : 0.45),
-                                lineWidth: 1.0
-                            )
+                        shape.stroke(
+                            LinearGradient(
+                                colors: [
+                                    (activeTint ?? Color.white).opacity(hovering ? 0.85 : 0.65),
+                                    Color.black.opacity(0.28),
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: hovering ? 1.25 : 0.9
+                        )
                     )
-                    .shadow(color: .black.opacity(0.32), radius: 2, y: 1)
+                    .shadow(color: .black.opacity(hovering ? 0.28 : 0.18), radius: hovering ? 4 : 2.5, y: 1.5)
 
                 Image(systemName: icon)
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundColor(iconColor ?? Color(white: 0.18))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(iconColor ?? Color(white: hovering ? 0.12 : 0.24))
+                    .offset(x: cos(rad) * midR, y: sin(rad) * midR)
             }
-            .scaleEffect(hovering ? 1.07 : 1.0)
-            .animation(.easeOut(duration: 0.14), value: hovering)
+            .frame(width: canvasSize, height: canvasSize)
+            .contentShape(shape)
+            .scaleEffect(hovering ? 1.022 : 1.0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.76), value: hovering)
         }
-        .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
-        .rotationEffect(.degrees(rotation))
-        .onHover { hovering = $0 }
+        .buttonStyle(TactileButtonStyle(pressedScale: 0.96))
     }
 }

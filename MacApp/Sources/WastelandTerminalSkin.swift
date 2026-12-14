@@ -124,7 +124,7 @@ struct WastelandTerminalCharmView: View {
                                     )
                             )
 
-                        // CRT Screen Surface with Metal Shader / Procedural Scanlines
+                        // CRT Screen Surface (procedural scanlines overlay so AppKit NSViewRepresentable avatar renders cleanly)
                         ZStack {
                             palette.backgroundTint
 
@@ -132,21 +132,35 @@ struct WastelandTerminalCharmView: View {
                                 crtScreenContent(time: time, audioLevel: audioLevel)
                                     .frame(width: 226, height: 166)
                                     .clipped()
+                                    .scaleEffect(x: 1.0, y: max(0.02, crtPower))
+                                    .opacity(Double(crtPower))
                             } else {
                                 Color.black
                             }
+
+                            // Non-destructive CRT phosphor scanlines & subtle vignette overlay
+                            if crtOn {
+                                Canvas { ctx, size in
+                                    var y: CGFloat = 0
+                                    while y < size.height {
+                                        ctx.fill(
+                                            Path(CGRect(x: 0, y: y, width: size.width, height: 1.0)),
+                                            with: .color(Color.black.opacity(0.16))
+                                        )
+                                        y += 3.0
+                                    }
+                                    if !reduceMotion {
+                                        let barY = CGFloat((time * 42.0).truncatingRemainder(dividingBy: Double(size.height + 28))) - 14
+                                        ctx.fill(
+                                            Path(CGRect(x: 0, y: barY, width: size.width, height: 12)),
+                                            with: .color(palette.phosphor.opacity(0.07))
+                                        )
+                                    }
+                                }
+                                .allowsHitTesting(false)
+                            }
                         }
                         .frame(width: 226, height: 166)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .modifier(
-                            WastelandCRTModifier(
-                                palette: palette,
-                                monochromeMix: monochromeMix,
-                                powerAmount: crtPower,
-                                time: time,
-                                reduceMotion: reduceMotion
-                            )
-                        )
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                         // Convex CRT Glass Reflection & Corner Vignette Overlay
@@ -283,7 +297,7 @@ struct WastelandTerminalCharmView: View {
 
     private var statusTabView: some View {
         HStack(spacing: 8) {
-            // Live Muse Avatar inside CRT viewport (circular or rounded square frame)
+            // Live Muse Avatar inside circular CRT porthole
             ZStack {
                 CharmAvatarCenter(
                     state: state,
@@ -292,13 +306,19 @@ struct WastelandTerminalCharmView: View {
                     iconSize: 28,
                     accentColor: palette.phosphor
                 )
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(palette.phosphor.opacity(0.70), lineWidth: 1.0)
+                    Circle()
+                        .fill(palette.phosphor.opacity((state.isInCall && state.voiceCall.isVideoCall && state.wastelandColorVideo) ? 0.0 : 0.14))
+                        .blendMode(.color)
+                        .allowsHitTesting(false)
+                )
+                .overlay(
+                    Circle()
+                        .stroke(palette.phosphor.opacity(0.80), lineWidth: 1.4)
+                        .allowsHitTesting(false)
                 )
             }
-            .frame(width: 106, height: 106)
+            .frame(width: 108, height: 108)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("UNIT: \(state.identity.displayName.prefix(12))")

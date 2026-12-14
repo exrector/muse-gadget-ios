@@ -72,23 +72,8 @@ struct MedicalTricorderCharmView: View {
                         .padding(.horizontal, 12)
 
                         if topHoodOpen {
-                            // Vintage Convex Display Housing (156pt Muse Avatar + diagnostic scan sweep)
+                            // Centered circular Muse Avatar (no square frame) + diagnostic scan sweep
                             ZStack {
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(Color(white: 0.05))
-                                    .frame(width: 170, height: 162)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                            .strokeBorder(
-                                                LinearGradient(
-                                                    colors: [Color(white: 0.78), Color(white: 0.25)],
-                                                    startPoint: .topLeading,
-                                                    endPoint: .bottomTrailing
-                                                ),
-                                                lineWidth: 2.0
-                                            )
-                                    )
-
                                 CharmAvatarCenter(
                                     state: state,
                                     isDropTargeted: isDropTargeted,
@@ -118,7 +103,7 @@ struct MedicalTricorderCharmView: View {
                                 Circle()
                                     .fill(
                                         LinearGradient(
-                                            colors: [Color.white.opacity(0.20), Color.clear, Color.black.opacity(0.24)],
+                                            colors: [Color.white.opacity(0.18), Color.clear, Color.black.opacity(0.20)],
                                             startPoint: .topLeading,
                                             endPoint: .bottomTrailing
                                         )
@@ -138,6 +123,9 @@ struct MedicalTricorderCharmView: View {
                                         .allowsHitTesting(false)
                                 }
                             }
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.top, 2)
+                            .padding(.bottom, 4)
                             .transition(.opacity.combined(with: .scale(scale: 0.94)))
                         } else {
                             // Closed textured Kydex hood lid
@@ -153,7 +141,7 @@ struct MedicalTricorderCharmView: View {
                     }
                     .padding(.vertical, 6)
                 }
-                .frame(width: bodyW, height: topHoodOpen ? 186 : 56)
+                .frame(width: bodyW, height: topHoodOpen ? 196 : 56)
 
                 // SECTION 2: Middle Diagnostic Control Plate & Scanner Dock Cradle
                 ZStack {
