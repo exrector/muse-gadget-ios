@@ -5,17 +5,19 @@ enum PalMacLayout {
     /// Фиксированный диаметр внутреннего экрана аватара — одинаковый для всех скинов.
     static let avatarDiameter: CGFloat = 156
 
-    /// Располагает отдельные кнопки (в безеле или снаружи корпуса) в секторе с 12 до 15 часов
-    /// (по умолчанию от -90° до 0° — ровно 12, 13, 14, 15 часов для 4 кнопок).
+    /// Располагает отдельные кнопки (в безеле или снаружи корпуса) в верхней правой дуге
+    /// (для ≤4 кнопок: 12–15 часов; для 5–6 кнопок: чуть шире, 11:30–15:30, чтобы сохранялся комфортный зазор).
     static func quadrantButtonAngle(
         index: Int,
         count: Int,
-        startDegrees: Double = -90.0,
-        endDegrees: Double = 0.0
+        startDegrees: Double? = nil,
+        endDegrees: Double? = nil
     ) -> Double {
-        guard count > 1 else { return (startDegrees + endDegrees) * 0.5 }
+        let start = startDegrees ?? (count > 4 ? -105.0 : -90.0)
+        let end = endDegrees ?? (count > 4 ? 15.0 : 0.0)
+        guard count > 1 else { return (start + end) * 0.5 }
         let t = Double(index) / Double(count - 1)
-        return startDegrees + (endDegrees - startDegrees) * t
+        return start + (end - start) * t
     }
 }
 
@@ -55,6 +57,20 @@ struct PalMacDialAction: Identifiable {
                 help: state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"),
                 activeTint: state.isMuted ? .orange : nil,
                 action: { state.toggleMute() }
+            ),
+            PalMacDialAction(
+                id: "speaker",
+                icon: state.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2",
+                help: state.isSpeakerMuted ? PalL10n.text("mac.menu.unmute_speaker") : PalL10n.text("mac.menu.mute_speaker"),
+                activeTint: state.isSpeakerMuted ? .orange : nil,
+                action: { state.toggleSpeakerMute() }
+            ),
+            PalMacDialAction(
+                id: "wakeword",
+                icon: "waveform",
+                help: state.wakeWordEnabled ? PalL10n.text("mac.action.hey_muse_off") : PalL10n.text("mac.action.hey_muse_on"),
+                activeTint: state.wakeWordEnabled ? .green : nil,
+                action: { state.wakeWordEnabled.toggle() }
             ),
             PalMacDialAction(
                 id: "hide",
@@ -897,13 +913,13 @@ private struct StopwatchCharmView: View {
             .offset(y: -(caseDiameter * 0.5 + 7.0))
             .help(state.isInCall ? (state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute")) : PalL10n.text("mac.action.settings"))
 
-            // Side titanium pushers concentrated in the 12–15 o'clock quadrant right beside the top crown
+            // Side titanium pushers concentrated along the right arc beside the top crown
             ForEach(Array(actions.enumerated()), id: \.element.id) { index, item in
                 let deg = PalMacLayout.quadrantButtonAngle(
                     index: index,
                     count: count,
                     startDegrees: -66.0,
-                    endDegrees: 8.0
+                    endDegrees: count > 4 ? 54.0 : 8.0
                 )
                 let rad = deg * .pi / 180.0
                 WatchSideButton(

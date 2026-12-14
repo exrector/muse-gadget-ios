@@ -644,3 +644,5 @@
 "mac.settings.files_section" = "ファイル送受信（ドラッグ＆ドロップ）";
 "mac.settings.files_guide" = "丸いアバター画面にファイルをドラッグすると変換なしで Muse に送信できます（最大 2 MB、Muse プロトコル上限）。Muse から届くファイルは自動的にダウンロードフォルダに保存されます。";
 "mac.settings.hey_muse" = "音声ウェイクワード「Hey Muse」";
+"mac.action.hey_muse_on" = "「Hey Muse」を有効にする";
+"mac.action.hey_muse_off" = "「Hey Muse」を無効にする";

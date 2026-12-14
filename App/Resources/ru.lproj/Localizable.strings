@@ -646,3 +646,5 @@
 "mac.settings.files_section" = "Обмен файлами (Drag & Drop)";
 "mac.settings.files_guide" = "Перетащите любой файл на круглый экран аватара, чтобы отправить его в Muse без конвертации (максимум 2 МБ — ограничение протокола Muse). Входящие файлы от Muse автоматически сохраняются в папку «Загрузки».";
 "mac.settings.hey_muse" = "Голосовая команда «Hey Muse»";
+"mac.action.hey_muse_on" = "Включить «Hey Muse»";
+"mac.action.hey_muse_off" = "Выключить «Hey Muse»";
