@@ -339,6 +339,7 @@ final class PalMacState: ObservableObject {
         runtime.onStateChange = { [weak self] newState in
             guard let self else { return }
             self.runtimeState = newState
+            self.appendLog("[VMState] \(newState)")
             self.refreshBadge()
             if newState == .registered {
                 self.syncAvatarFromVM()
@@ -486,21 +487,20 @@ final class PalMacState: ObservableObject {
     private static let logFileLock = NSLock()
     private static let osLog = Logger(subsystem: "com.exrector.PalMacAgain", category: "app")
 
+    private static let mirrorLogURL = URL(fileURLWithPath: "/tmp/pal-mac-again.log")
+
     private func appendLog(_ line: String) {
         let stamped = "[\(Self.logTimeFormatter.string(from: Date()))] \(line)"
         Self.osLog.notice("\(stamped, privacy: .public)")
         Self.logFileLock.lock()
         if let data = (stamped + "\n").data(using: .utf8) {
-            let url = Self.logFileURL
-            if let handle = try? FileHandle(forWritingTo: url) {
-                _ = try? handle.seekToEnd()
-                try? handle.write(contentsOf: data)
-                try? handle.close()
-            } else {
-                do {
-                    try data.write(to: url, options: .atomic)
-                } catch {
-                    Self.osLog.error("Log write failed: \(error.localizedDescription, privacy: .public)")
+            for url in [Self.logFileURL, Self.mirrorLogURL] {
+                if let handle = try? FileHandle(forWritingTo: url) {
+                    _ = try? handle.seekToEnd()
+                    try? handle.write(contentsOf: data)
+                    try? handle.close()
+                } else {
+                    try? data.write(to: url, options: .atomic)
                 }
             }
         }
