@@ -781,32 +781,32 @@ final class PalMacState: ObservableObject {
         hasToken: Bool
     ) -> String {
         switch callPhase {
-        case .connecting: return "Звонок…"
-        case .listening: return "Слушает"
-        case .thinking: return "Думает…"
-        case .speaking: return "Говорит"
+        case .connecting: return PalL10n.text("mac.status.calling")
+        case .listening: return PalL10n.text("mac.status.listening")
+        case .thinking: return PalL10n.text("mac.status.thinking")
+        case .speaking: return PalL10n.text("mac.status.speaking")
         case .idle, .ended: break
         }
         switch pairing {
-        case .advertising: return "Поиск Muse (MG-mac)"
-        case .connected: return "BLE подключён"
-        case .encrypted: return "Шифрование OK"
-        case .provisioning: return "Сохранение пары…"
-        case .failed: return "Ошибка Bluetooth"
+        case .advertising: return PalL10n.text("mac.status.ble_searching")
+        case .connected: return PalL10n.text("mac.status.ble_connected")
+        case .encrypted: return PalL10n.text("mac.status.ble_encrypted")
+        case .provisioning: return PalL10n.text("mac.status.ble_provisioning")
+        case .failed: return PalL10n.text("mac.status.ble_error")
         default: break
         }
         if isPaired {
             switch runtime {
-            case .fetchingVM: return "Поиск VM…"
-            case .connecting: return "Подключение…"
-            case .handshaking: return "Noise-рукопожатие…"
-            case .registering: return "Регистрация…"
-            case .registered: return "В сети · Muse"
-            case .failed: return "Ошибка связи"
-            case .idle: return "Готов"
+            case .fetchingVM: return PalL10n.text("mac.status.vm_fetching")
+            case .connecting: return PalL10n.text("mac.status.vm_connecting")
+            case .handshaking: return PalL10n.text("mac.status.vm_handshaking")
+            case .registering: return PalL10n.text("mac.status.vm_registering")
+            case .registered: return PalL10n.text("mac.status.online_muse")
+            case .failed: return PalL10n.text("mac.status.connection_error")
+            case .idle: return PalL10n.text("mac.status.ready")
             }
         }
-        return hasToken ? "Не спарен" : "Нужен токен"
+        return hasToken ? PalL10n.text("mac.status.unpaired") : PalL10n.text("mac.status.needs_token")
     }
 
     func reconnectRuntime() {
@@ -1073,7 +1073,7 @@ final class PalMacState: ObservableObject {
         panel.allowedContentTypes = [.image]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.title = "Выберите рисунок для свёрнутого ярлычка"
+        panel.title = PalL10n.text("mac.picker.edge_icon_title")
         NSApp.activate(ignoringOtherApps: true)
         if panel.runModal() == .OK, let url = panel.url {
             customEdgeIconPath = url.path
@@ -1108,7 +1108,7 @@ final class PalMacState: ObservableObject {
         for url in urls.prefix(3) {
             let filename = url.lastPathComponent
             lastDroppedFile = filename
-            statusBadge = "Отправка: \(filename)"
+            statusBadge = PalL10n.format("mac.drop.sending", filename)
             appendLog("[Drop] Отправка файла в Muse: \(filename)")
             guard let data = try? Data(contentsOf: url), !data.isEmpty else {
                 appendLog("[Drop] Не удалось прочитать файл \(filename)")
@@ -1117,7 +1117,7 @@ final class PalMacState: ObservableObject {
             }
             guard data.count <= MuseDocumentPath.maxBytes else {
                 appendLog("[Drop] Файл \(filename) больше 1 МБ (\(data.count) байт)")
-                statusBadge = "Файл > 1 МБ"
+                statusBadge = PalL10n.text("mac.drop.too_large")
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.refreshBadge() }
                 continue
             }
@@ -1135,10 +1135,10 @@ final class PalMacState: ObservableObject {
                                 self?.appendLog("[Drop] Ошибка уведомления чата: \(err.localizedDescription)")
                             }
                         }
-                        self.statusBadge = "Отправлено: \(filename)"
+                        self.statusBadge = PalL10n.format("mac.drop.sent", filename)
                     case .failure(let err):
                         self.appendLog("[Drop] Ошибка загрузки на VM: \(err.localizedDescription)")
-                        self.statusBadge = "Ошибка отправки"
+                        self.statusBadge = PalL10n.text("mac.drop.error")
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
                         self?.refreshBadge()
@@ -1162,7 +1162,7 @@ final class PalMacState: ObservableObject {
                     let savedURL = try self.saveReceivedFileToDownloads(name: name, data: data)
                     self.appendLog("[Downloads] Сохранён файл от Muse: \(savedURL.path)")
                     DispatchQueue.main.async {
-                        self.statusBadge = "Скачано: \(savedURL.lastPathComponent)"
+                        self.statusBadge = PalL10n.format("mac.drop.downloaded", savedURL.lastPathComponent)
                         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in self?.refreshBadge() }
                     }
                     completion(true, ["saved": true, "path": savedURL.path, "bytes": data.count])
@@ -1311,7 +1311,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         let appItem = NSMenuItem()
         mainMenu.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Выйти", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: PalL10n.text("mac.menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
 
         let editItem = NSMenuItem()
@@ -1343,14 +1343,14 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             button.image = NSImage(systemSymbolName: "circle.inset.filled", accessibilityDescription: "Pal Mac Again")
         }
         let menu = NSMenu()
-        menu.addItem(withTitle: "Показать / скрыть шар", action: #selector(togglePanel), keyEquivalent: "p")
-        let topItem = NSMenuItem(title: "Поверх всех окон", action: #selector(toggleAlwaysOnTop), keyEquivalent: "")
+        menu.addItem(withTitle: PalL10n.text("mac.menu.toggle_orb"), action: #selector(togglePanel), keyEquivalent: "p")
+        let topItem = NSMenuItem(title: PalL10n.text("mac.menu.always_on_top"), action: #selector(toggleAlwaysOnTop), keyEquivalent: "")
         topItem.state = state.isAlwaysOnTop ? .on : .off
         menu.addItem(topItem)
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Настройки и Bluetooth…", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(withTitle: PalL10n.text("mac.action.settings_ellipsis"), action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Выйти", action: #selector(quitApp), keyEquivalent: "q")
+        menu.addItem(withTitle: PalL10n.text("mac.menu.quit"), action: #selector(quitApp), keyEquivalent: "q")
         item.menu = menu
         statusItem = item
     }
@@ -1575,7 +1575,7 @@ private struct MacSettingsView: View {
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
-                        Text("Гаджет: \(state.identity.displayName)")
+                        Text(PalL10n.format("mac.settings.gadget_name", state.identity.displayName))
                             .font(.subheadline.weight(.medium))
                         Text("Node ID: \(state.identity.nodeID) · BLE: \(state.identity.bluetoothName)")
                             .font(.caption2.monospaced())
@@ -1588,7 +1588,7 @@ private struct MacSettingsView: View {
                         Circle()
                             .fill(state.isOnline ? Color.green : Color.yellow)
                             .frame(width: 8, height: 8)
-                        Text(state.isOnline ? "В сети" : (state.isPaired ? "Нет связи" : "Не спарен"))
+                        Text(state.isOnline ? PalL10n.text("mac.status.online") : (state.isPaired ? PalL10n.text("mac.status.offline") : PalL10n.text("mac.status.unpaired")))
                             .font(.caption.weight(.semibold))
                             .foregroundColor(state.isOnline ? .green : .orange)
                     }
@@ -1603,7 +1603,7 @@ private struct MacSettingsView: View {
                 // Внешний вид и маркер экрана
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("Оформление (скин)")
+                        Text(PalL10n.text("mac.settings.skin"))
                             .font(.subheadline.weight(.medium))
                         Spacer()
                         Picker("", selection: $state.selectedSkin) {
@@ -1618,9 +1618,9 @@ private struct MacSettingsView: View {
 
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Маркер экрана")
+                            Text(PalL10n.text("mac.settings.marker"))
                                 .font(.subheadline.weight(.medium))
-                            Text("Иконка у края экрана при сворачивании")
+                            Text(PalL10n.text("mac.settings.marker_subtitle"))
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                         }
@@ -1640,28 +1640,28 @@ private struct MacSettingsView: View {
                         }
 
                         if state.edgeDockIconStyle == .custom {
-                            Button("Выбрать…") {
+                            Button(PalL10n.text("mac.settings.choose")) {
                                 state.pickCustomEdgeIcon()
                             }
                             .controlSize(.small)
                         }
                     }
 
-                    rightToggle("Поверх всех окон", isOn: $state.isAlwaysOnTop)
-                    rightToggle("Иконка в строке меню", isOn: $state.showMenuBarIcon)
+                    rightToggle(PalL10n.text("mac.menu.always_on_top"), isOn: $state.isAlwaysOnTop)
+                    rightToggle(PalL10n.text("mac.settings.menubar_icon"), isOn: $state.showMenuBarIcon)
                 }
 
                 Divider()
 
                 // Звонки
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Звонки (Audio / Video)")
+                    Text(PalL10n.text("mac.settings.calls_section"))
                         .font(.subheadline.weight(.medium))
-                    rightToggle("Видеозвонки с аватаром", isOn: $state.videoCallsWithAvatar)
-                    rightToggle("Можно перебивать (Full Duplex)", isOn: $state.fullDuplexCalls)
-                    rightToggle("Muse приветствует первым", isOn: $state.museGreetsFirst)
+                    rightToggle(PalL10n.text("mac.settings.video_calls"), isOn: $state.videoCallsWithAvatar)
+                    rightToggle(PalL10n.text("mac.settings.full_duplex"), isOn: $state.fullDuplexCalls)
+                    rightToggle(PalL10n.text("mac.settings.muse_greets"), isOn: $state.museGreetsFirst)
                     HStack {
-                        Text("Автозавершение при тишине")
+                        Text(PalL10n.text("mac.settings.idle_timeout"))
                             .font(.subheadline)
                         Spacer()
                         Picker("", selection: $state.callIdleTimeout) {
@@ -1679,23 +1679,23 @@ private struct MacSettingsView: View {
 
                 // 1. SDK-токен (неактивен, если гаджет уже спарен)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("1. SDK-токен (mgst_...)")
+                    Text(PalL10n.text("mac.settings.token_section"))
                         .font(.subheadline.weight(.medium))
                     HStack(spacing: 8) {
                         SecureField("mgst_...", text: $state.sdkTokenInput)
                             .textFieldStyle(.roundedBorder)
                             .disabled(state.isPaired)
-                        Button("Вставить") { state.pasteTokenFromClipboard() }
+                        Button(PalL10n.text("mac.settings.paste")) { state.pasteTokenFromClipboard() }
                             .fixedSize()
                             .disabled(state.isPaired)
-                        Button("Сохранить") { state.saveToken() }
+                        Button(PalL10n.text("mac.settings.save")) { state.saveToken() }
                             .fixedSize()
                             .disabled(state.isPaired || state.sdkTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     Text(
                         state.isPaired
-                            ? "Гаджет уже активен и привязан. Чтобы сменить токен, сначала удалите пару."
-                            : (state.hasStoredToken ? "Токен сохранён в Keychain" : "Введите SDK-токен из gadgets.muse.ai")
+                            ? PalL10n.text("mac.settings.token_locked")
+                            : (state.hasStoredToken ? PalL10n.text("mac.settings.token_saved") : PalL10n.text("mac.settings.token_hint"))
                     )
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -1705,31 +1705,31 @@ private struct MacSettingsView: View {
 
                 // 2. Wi-Fi сеть и Bluetooth (полные кнопки без обрезки)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("2. Wi-Fi сеть и Bluetooth")
+                    Text(PalL10n.text("mac.settings.wifi_ble_section"))
                         .font(.subheadline.weight(.medium))
                     HStack {
-                        TextField("Имя Wi-Fi сети (SSID)", text: $state.wifiSSIDInput)
+                        TextField(PalL10n.text("mac.settings.wifi_placeholder"), text: $state.wifiSSIDInput)
                             .textFieldStyle(.roundedBorder)
                         Button {
                             state.refreshWiFiSSID()
                         } label: {
                             Image(systemName: "arrow.clockwise")
                         }
-                        .help("Определить текущую Wi-Fi сеть")
+                        .help(PalL10n.text("mac.settings.wifi_refresh_help"))
                     }
-                    Text("Mac уже в сети: если он по кабелю или SSID скрыт, оставьте «Current Wi-Fi».")
+                    Text(PalL10n.text("mac.settings.wifi_hint"))
                         .font(.caption2)
                         .foregroundColor(.secondary)
 
                     VStack(spacing: 6) {
                         HStack(spacing: 8) {
-                            Button("Открыть окно паринга (MG-mac)") {
+                            Button(PalL10n.text("mac.settings.open_pairing")) {
                                 state.startBluetoothPairing()
                             }
                             .frame(maxWidth: .infinity)
                             .disabled(!state.hasStoredToken || state.isPaired)
 
-                            Button("Остановить паринг") {
+                            Button(PalL10n.text("mac.settings.stop_pairing")) {
                                 state.stopBluetoothPairing()
                             }
                             .frame(maxWidth: .infinity)
@@ -1738,12 +1738,12 @@ private struct MacSettingsView: View {
 
                         if state.isPaired {
                             HStack(spacing: 8) {
-                                Button("Переподключить") {
+                                Button(PalL10n.text("mac.settings.reconnect")) {
                                     state.reconnectRuntime()
                                 }
                                 .frame(maxWidth: .infinity)
 
-                                Button("Удалить пару", role: .destructive) {
+                                Button(PalL10n.text("mac.settings.forget_pairing"), role: .destructive) {
                                     state.forgetPairing()
                                 }
                                 .frame(maxWidth: .infinity)
@@ -1761,13 +1761,13 @@ private struct MacSettingsView: View {
                 // 3. Системные разрешения macOS (честные статусы + прямой запрос или переход в нужную панель)
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
-                        Text("3. Системные разрешения macOS")
+                        Text(PalL10n.text("mac.settings.permissions_section"))
                             .font(.subheadline.weight(.medium))
                         Spacer()
                         Button {
                             state.refreshPermissionStatuses()
                         } label: {
-                            Label("Обновить", systemImage: "arrow.clockwise")
+                            Label(PalL10n.text("mac.settings.refresh"), systemImage: "arrow.clockwise")
                         }
                         .controlSize(.small)
                     }
@@ -1775,48 +1775,48 @@ private struct MacSettingsView: View {
                     VStack(spacing: 8) {
                         permissionRow(
                             icon: "mic.fill",
-                            title: "Микрофон",
-                            subtitle: "Голосовые и видеозвонки с Muse",
+                            title: PalL10n.text("mac.perm.mic"),
+                            subtitle: PalL10n.text("mac.perm.mic_sub"),
                             status: state.micPermission,
                             onAction: { state.requestMicPermission() }
                         )
                         Divider().opacity(0.45)
                         permissionRow(
                             icon: "video.fill",
-                            title: "Камера",
-                            subtitle: "Видеопоток во время звонков",
+                            title: PalL10n.text("mac.perm.camera"),
+                            subtitle: PalL10n.text("mac.perm.camera_sub"),
                             status: state.cameraPermission,
                             onAction: { state.requestCameraPermission() }
                         )
                         Divider().opacity(0.45)
                         permissionRow(
                             icon: "dot.radiowaves.left.and.right",
-                            title: "Bluetooth",
-                            subtitle: "Сопряжение Mac как гаджета Muse",
+                            title: PalL10n.text("mac.perm.bluetooth"),
+                            subtitle: PalL10n.text("mac.perm.bluetooth_sub"),
                             status: state.bluetoothPermission,
                             onAction: { state.requestBluetoothPermission() }
                         )
                         Divider().opacity(0.45)
                         permissionRow(
                             icon: "folder.fill",
-                            title: "Папка «Загрузки»",
-                            subtitle: "Автосохранение файлов, присланных Muse",
+                            title: PalL10n.text("mac.perm.downloads"),
+                            subtitle: PalL10n.text("mac.perm.downloads_sub"),
                             status: state.downloadsPermission,
                             onAction: { state.requestDownloadsPermission() }
                         )
                         Divider().opacity(0.45)
                         permissionRow(
                             icon: "network",
-                            title: "Локальная сеть",
-                            subtitle: "Связь с устройствами в локальной сети",
+                            title: PalL10n.text("mac.perm.local_network"),
+                            subtitle: PalL10n.text("mac.perm.local_network_sub"),
                             status: .systemManaged,
                             onAction: { state.openSystemPrivacyPane("Privacy_LocalNetwork") }
                         )
                         Divider().opacity(0.45)
                         permissionRow(
                             icon: "bolt.horizontal.fill",
-                            title: "Автоматизация (Команды)",
-                            subtitle: "Запуск Apple Shortcuts по команде Muse",
+                            title: PalL10n.text("mac.perm.automation"),
+                            subtitle: PalL10n.text("mac.perm.automation_sub"),
                             status: .systemManaged,
                             onAction: { state.openSystemPrivacyPane("Privacy_Automation") }
                         )
@@ -1830,15 +1830,15 @@ private struct MacSettingsView: View {
 
                 // 4. Диагностика и логи (без текстового окна)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("4. Диагностика и логи")
+                    Text(PalL10n.text("mac.settings.logs_section"))
                         .font(.subheadline.weight(.medium))
-                    rightToggle("Запись логов", isOn: $state.loggingEnabled)
+                    rightToggle(PalL10n.text("mac.settings.logging_toggle"), isOn: $state.loggingEnabled)
                     HStack {
-                        Text("Отправка файла диагностики при проблемах со связью или звонками")
+                        Text(PalL10n.text("mac.settings.logs_hint"))
                             .font(.caption2)
                             .foregroundColor(.secondary)
                         Spacer()
-                        Button("Отправить логи") {
+                        Button(PalL10n.text("mac.settings.share_logs")) {
                             state.shareLogs()
                         }
                         .fixedSize()
@@ -1892,21 +1892,21 @@ private struct MacSettingsView: View {
 
             switch status {
             case .granted:
-                Label("Разрешено", systemImage: "checkmark.circle.fill")
+                Label(PalL10n.text("mac.perm.granted"), systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.medium))
                     .foregroundColor(.green)
             case .notDetermined:
-                Button("Разрешить", action: onAction)
+                Button(PalL10n.text("mac.perm.allow"), action: onAction)
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
                     .fixedSize()
             case .denied:
-                Button("Открыть настройки", action: onAction)
+                Button(PalL10n.text("mac.perm.open_settings"), action: onAction)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .fixedSize()
             case .systemManaged:
-                Button("Открыть настройки", action: onAction)
+                Button(PalL10n.text("mac.perm.open_settings"), action: onAction)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .fixedSize()

@@ -11,13 +11,6 @@ import UIKit
 #endif
 
 #if !os(iOS)
-private enum PalL10n {
-    static func text(_ key: String) -> String { key }
-    static func format(_ key: String, _ args: CVarArg...) -> String {
-        String(format: key, arguments: args)
-    }
-}
-
 private enum MuseDiagnostics {
     static func label(_ value: Any) -> String { String(describing: value) }
 }

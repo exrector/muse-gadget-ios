@@ -38,28 +38,28 @@ struct PalMacDialAction: Identifiable {
             PalMacDialAction(
                 id: "settings",
                 icon: "gearshape",
-                help: "Настройки и Bluetooth",
+                help: PalL10n.text("mac.action.settings"),
                 activeTint: nil,
                 action: onOpenSettings
             ),
             PalMacDialAction(
                 id: "call",
                 icon: state.isInCall ? "phone.down.fill" : "phone",
-                help: state.isInCall ? "Завершить разговор" : "Начать разговор",
+                help: state.isInCall ? PalL10n.text("mac.action.end_call") : PalL10n.text("mac.action.start_call"),
                 activeTint: state.isInCall ? .red : nil,
                 action: state.toggleCall
             ),
             PalMacDialAction(
                 id: "mute",
                 icon: state.isMuted ? "mic.slash.fill" : "mic",
-                help: state.isMuted ? "Включить микрофон" : "Выключить микрофон",
+                help: state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"),
                 activeTint: state.isMuted ? .orange : nil,
                 action: { state.toggleMute() }
             ),
             PalMacDialAction(
                 id: "hide",
                 icon: "eye.slash",
-                help: "Свернуть к краю экрана",
+                help: PalL10n.text("mac.action.hide_to_edge"),
                 activeTint: nil,
                 action: onHide
             ),
@@ -238,29 +238,29 @@ struct CharmSkinHostView: View {
             state.acceptDroppedProviders(providers)
         }
         .contextMenu {
-            Button(state.isInCall ? "Завершить звонок" : "Начать звонок") {
+            Button(state.isInCall ? PalL10n.text("mac.action.end_call") : PalL10n.text("mac.action.start_call")) {
                 state.toggleCall()
             }
             if state.isInCall {
-                Button(state.isMuted ? "Включить микрофон" : "Выключить микрофон") {
+                Button(state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute")) {
                     state.toggleMute()
                 }
-                Button(state.isSpeakerMuted ? "Включить динамик" : "Выключить динамик") {
+                Button(state.isSpeakerMuted ? PalL10n.text("mac.menu.unmute_speaker") : PalL10n.text("mac.menu.mute_speaker")) {
                     state.toggleSpeakerMute()
                 }
                 if state.voiceCall.isVideoCall {
-                    Button(state.isVideoHidden ? "Показать видео" : "Скрыть видео (только аудио)") {
+                    Button(state.isVideoHidden ? PalL10n.text("mac.menu.show_video") : PalL10n.text("mac.menu.hide_video")) {
                         state.toggleVideoHidden()
                     }
                 }
             }
             if let lastFile = state.lastSavedDownloadURL {
                 Divider()
-                Button("Показать в Загрузках: \(lastFile.lastPathComponent)") {
+                Button(PalL10n.format("mac.menu.show_in_downloads", lastFile.lastPathComponent)) {
                     state.openLastSavedDownload()
                 }
             }
-            Menu("Скин (оформление)") {
+            Menu(PalL10n.text("mac.menu.skin")) {
                 ForEach(PalMacSkin.allCases) { skin in
                     Button {
                         state.selectedSkin = skin
@@ -274,12 +274,12 @@ struct CharmSkinHostView: View {
                 }
             }
             Divider()
-            Toggle("Поверх всех окон", isOn: $state.isAlwaysOnTop)
-            Button(state.showMenuBarIcon ? "Скрыть иконку из строки меню" : "Показать иконку в строке меню", action: onToggleMenuBar)
-            Button("Настройки и Bluetooth…", action: onOpenSettings)
+            Toggle(PalL10n.text("mac.menu.always_on_top"), isOn: $state.isAlwaysOnTop)
+            Button(state.showMenuBarIcon ? PalL10n.text("mac.menu.hide_menubar_icon") : PalL10n.text("mac.menu.show_menubar_icon"), action: onToggleMenuBar)
+            Button(PalL10n.text("mac.action.settings_ellipsis"), action: onOpenSettings)
             Divider()
-            Button("Скрыть", action: onHide)
-            Button("Выйти из Pal Mac Again", action: onQuit)
+            Button(PalL10n.text("mac.menu.hide"), action: onHide)
+            Button(PalL10n.text("mac.menu.quit_app"), action: onQuit)
         }
     }
 }
@@ -453,7 +453,7 @@ private struct CircuitGlassDialView: View {
                     .allowsHitTesting(false)
 
                 if isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
-                    Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
+                    Text(isDropTargeted ? PalL10n.text("mac.drop.send_to_muse") : state.statusBadge)
                         .font(.caption2.weight(.medium))
                         .foregroundColor(.white.opacity(0.95))
                         .padding(.horizontal, 9)
@@ -746,7 +746,7 @@ private struct SegmentedLiquidGlassView: View {
                     .allowsHitTesting(false)
 
                 if isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
-                    Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
+                    Text(isDropTargeted ? PalL10n.text("mac.drop.send_to_muse") : state.statusBadge)
                         .font(.caption2.weight(.medium))
                         .foregroundColor(.white)
                         .padding(.horizontal, 9)
@@ -895,7 +895,7 @@ private struct StopwatchCharmView: View {
                 action: onCrownTap
             )
             .offset(y: -(caseDiameter * 0.5 + 7.0))
-            .help(state.isInCall ? (state.isMuted ? "Включить микрофон" : "Выключить микрофон") : "Настройки и Bluetooth")
+            .help(state.isInCall ? (state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute")) : PalL10n.text("mac.action.settings"))
 
             // Side titanium pushers concentrated in the 12–15 o'clock quadrant right beside the top crown
             ForEach(Array(actions.enumerated()), id: \.element.id) { index, item in
@@ -1023,7 +1023,7 @@ private struct StopwatchCharmView: View {
                     .allowsHitTesting(false)
 
                 if isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
-                    Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
+                    Text(isDropTargeted ? PalL10n.text("mac.drop.send_to_muse") : state.statusBadge)
                         .font(.caption2.weight(.medium))
                         .foregroundColor(.white)
                         .padding(.horizontal, 9)

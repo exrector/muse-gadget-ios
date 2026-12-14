@@ -10,7 +10,7 @@ private struct SkinStatusPill: View {
 
     var body: some View {
         if isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
-            Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
+            Text(isDropTargeted ? PalL10n.text("mac.drop.send_to_muse") : state.statusBadge)
                 .font(.caption2.weight(.medium))
                 .foregroundColor(.white)
                 .padding(.horizontal, 9)

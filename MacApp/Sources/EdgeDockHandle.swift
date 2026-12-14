@@ -25,10 +25,10 @@ enum EdgeDockIconStyle: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .paw: return "Лапка"
-        case .logo: return "Логотип"
-        case .spark: return "Искра"
-        case .custom: return "Свой файл"
+        case .paw: return PalL10n.text("mac.edge.paw")
+        case .logo: return PalL10n.text("mac.edge.logo")
+        case .spark: return PalL10n.text("mac.edge.spark")
+        case .custom: return PalL10n.text("mac.edge.custom")
         }
     }
 }
@@ -194,7 +194,7 @@ struct EdgeDockHandleView: View {
                 pulse = true
             }
         }
-        .help("Нажмите, чтобы развернуть Pal Mac Again; перетащите вдоль края экрана")
+        .help(PalL10n.text("mac.edge.help"))
     }
 
     @ViewBuilder
