@@ -638,3 +638,4 @@
 "mac.status.vm_fetching" = "Finding VM…";
 "mac.status.vm_handshaking" = "Noise handshake…";
 "mac.status.vm_registering" = "Registering…";
+"mac.settings.remove_avatar_bg" = "Transparent avatar background (idle)";

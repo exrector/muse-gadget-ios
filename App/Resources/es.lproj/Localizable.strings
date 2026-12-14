@@ -636,3 +636,4 @@
 "mac.status.vm_fetching" = "Buscando VM…";
 "mac.status.vm_handshaking" = "Negociación Noise…";
 "mac.status.vm_registering" = "Registrando…";
+"mac.settings.remove_avatar_bg" = "Fondo transparente del avatar (reposo)";

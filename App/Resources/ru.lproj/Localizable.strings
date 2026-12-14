@@ -638,3 +638,4 @@
 "mac.status.vm_fetching" = "Поиск VM…";
 "mac.status.vm_handshaking" = "Noise-рукопожатие…";
 "mac.status.vm_registering" = "Регистрация…";
+"mac.settings.remove_avatar_bg" = "Убрать фон аватара (в статике)";

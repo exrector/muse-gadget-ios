@@ -1185,36 +1185,17 @@ struct CharmAvatarCenter: View {
                 MacAvatarPlayer(
                     files: state.avatarFiles,
                     name: state.avatarAnimationName,
-                    version: state.avatarVersion
+                    version: state.avatarVersion,
+                    removeBackground: state.removeAvatarBackground
                 )
                 .frame(width: diameter, height: diameter)
                 .clipShape(Circle())
-                .overlay(
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.18), Color.clear, Color.black.opacity(0.16)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                )
-            } else if let avatar = state.avatarImage {
+            } else if let avatar = (state.removeAvatarBackground ? (state.avatarCutoutImage ?? state.avatarImage) : state.avatarImage) {
                 Image(nsImage: avatar)
                     .resizable()
                     .scaledToFill()
                     .frame(width: diameter, height: diameter)
                     .clipShape(Circle())
-                    .overlay(
-                        Circle()
-                            .fill(
-                                LinearGradient(
-                                    colors: [Color.white.opacity(0.22), Color.clear, Color.black.opacity(0.18)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                    )
             } else {
                 Image("PalLogo")
                     .resizable()

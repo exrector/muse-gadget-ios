@@ -303,6 +303,7 @@ final class PalMacState: ObservableObject {
     private static let gadgetGreetingKey = "PalMacAgain.gadgetChatGreetingPending"
     private static let loggingEnabledKey = "PalMacAgain.loggingEnabled"
     private static let downloadsVerifiedKey = "PalMacAgain.downloadsVerified"
+    private static let removeAvatarBgKey = "PalMacAgain.removeAvatarBackground"
 
     @Published var gadgetChatSessionID: String
     @Published var isInCall = false
@@ -384,6 +385,14 @@ final class PalMacState: ObservableObject {
             UserDefaults.standard.set(loggingEnabled, forKey: Self.loggingEnabledKey)
         }
     }
+    @Published var removeAvatarBackground: Bool {
+        didSet {
+            UserDefaults.standard.set(removeAvatarBackground, forKey: Self.removeAvatarBgKey)
+            if removeAvatarBackground, let img = avatarImage, avatarCutoutImage == nil {
+                generateAvatarCutout(from: img)
+            }
+        }
+    }
     @Published var pairingState: PairingCoordinator.State
     @Published var runtimeState: MuseRuntimeState = .idle
     @Published var pairingLogs: [String] = []
@@ -393,7 +402,16 @@ final class PalMacState: ObservableObject {
     @Published var isPaired: Bool
     @Published var pairedUsername: String?
     @Published var statusBadge: String
-    @Published var avatarImage: NSImage?
+    @Published var avatarImage: NSImage? {
+        didSet {
+            if let img = avatarImage, removeAvatarBackground {
+                generateAvatarCutout(from: img)
+            } else if avatarImage == nil {
+                avatarCutoutImage = nil
+            }
+        }
+    }
+    @Published var avatarCutoutImage: NSImage?
     @Published var avatarFiles: [String: URL] = [:]
     @Published var avatarVersion = UUID()
     @Published var avatarOneShot: String?
@@ -437,9 +455,13 @@ final class PalMacState: ObservableObject {
         if defaults.object(forKey: Self.loggingEnabledKey) == nil {
             defaults.set(true, forKey: Self.loggingEnabledKey)
         }
+        if defaults.object(forKey: Self.removeAvatarBgKey) == nil {
+            defaults.set(true, forKey: Self.removeAvatarBgKey)
+        }
         self.showMenuBarIcon = defaults.bool(forKey: Self.showMenuBarKey)
         self.isAlwaysOnTop = defaults.bool(forKey: Self.alwaysOnTopKey)
         self.loggingEnabled = defaults.bool(forKey: Self.loggingEnabledKey)
+        self.removeAvatarBackground = defaults.bool(forKey: Self.removeAvatarBgKey)
         self.edgeDockEdge = EdgeDockEdge(rawValue: defaults.string(forKey: Self.edgeDockEdgeKey) ?? "") ?? .right
         let savedFrac = defaults.object(forKey: Self.edgeDockFractionKey) as? Double ?? 0.68
         self.edgeDockOffsetFraction = min(max(savedFrac, 0.05), 0.95)
@@ -847,6 +869,15 @@ final class PalMacState: ObservableObject {
             apply()
         } else {
             DispatchQueue.main.async(execute: apply)
+        }
+    }
+
+    private func generateAvatarCutout(from image: NSImage) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let cutout = MacAvatarBackgroundRemover.removeBackground(from: image)
+            DispatchQueue.main.async {
+                self?.avatarCutoutImage = cutout
+            }
         }
     }
 
@@ -1647,6 +1678,7 @@ private struct MacSettingsView: View {
                         }
                     }
 
+                    rightToggle(PalL10n.text("mac.settings.remove_avatar_bg"), isOn: $state.removeAvatarBackground)
                     rightToggle(PalL10n.text("mac.menu.always_on_top"), isOn: $state.isAlwaysOnTop)
                     rightToggle(PalL10n.text("mac.settings.menubar_icon"), isOn: $state.showMenuBarIcon)
                 }

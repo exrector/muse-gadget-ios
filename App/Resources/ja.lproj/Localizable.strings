@@ -636,3 +636,4 @@
 "mac.status.vm_fetching" = "VM を検索中…";
 "mac.status.vm_handshaking" = "Noise ハンドシェイク…";
 "mac.status.vm_registering" = "登録中…";
+"mac.settings.remove_avatar_bg" = "アバターの背景を透過（待機時）";

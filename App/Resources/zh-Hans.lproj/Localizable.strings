@@ -636,3 +636,4 @@
 "mac.status.vm_fetching" = "正在查找 VM…";
 "mac.status.vm_handshaking" = "Noise 握手…";
 "mac.status.vm_registering" = "正在注册…";
+"mac.settings.remove_avatar_bg" = "移除虚拟形象背景（静态）";
