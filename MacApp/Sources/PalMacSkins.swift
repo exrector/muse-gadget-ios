@@ -204,7 +204,17 @@ private struct CircuitGlassDialView: View {
                         )
                 )
                 .overlay(
-                    // Delicate multi-layered internal structure barely visible under smoked glass
+                    // Fine precision knurling along outer rim
+                    ForEach(0..<120, id: \.self) { tick in
+                        Rectangle()
+                            .fill(Color.white.opacity(tick % 2 == 0 ? 0.24 : 0.08))
+                            .frame(width: 0.9, height: 3.2)
+                            .offset(y: -112.4)
+                            .rotationEffect(.degrees(Double(tick) * 3.0))
+                    }
+                )
+                .overlay(
+                    // Realistic layered electronics & PCB visible beneath smoked glass
                     SmokedGlassInternalCanvas()
                         .frame(width: 222, height: 222)
                         .clipShape(Circle())
@@ -388,41 +398,134 @@ private struct SmokedBezelButton: View {
     }
 }
 
-/// Деликатная многослойная внутренняя структура под дымчатым стеклом без киберпанка.
+/// Реалистичная внутренняя электроника под дымчатым стеклом в эстетике Muse Charm:
+/// многослойная графитовая плата, асимметричные дорожки с 45°-изгибами, QFN-чипы,
+/// SMD-элементы, переходные отверстия (vias) и крепёжные винты корпуса.
 private struct SmokedGlassInternalCanvas: View {
     var body: some View {
         Canvas { ctx, size in
             let c = CGPoint(x: size.width / 2, y: size.height / 2)
-            let rOuter = size.width / 2 - 3
+            let rOuter = size.width / 2 - 4.0
+            let rInner: CGFloat = 78.0
 
-            // Thin concentric machined rings
-            for (idx, dr) in [6.0, 12.5, 19.0, 26.5, 32.0].enumerated() {
-                let r = rOuter - dr
-                let rect = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
-                let alpha = idx == 2 ? 0.11 : 0.06
-                ctx.stroke(Path(ellipseIn: rect), with: .color(Color.white.opacity(alpha)), lineWidth: 0.65)
+            func polar(_ r: CGFloat, _ deg: Double) -> CGPoint {
+                let rad = deg * .pi / 180.0
+                return CGPoint(x: c.x + cos(rad) * r, y: c.y + sin(rad) * r)
             }
 
-            // Subtle radial micro-architecture & internal structural ribs
-            for i in 0..<24 {
-                let angle = Double(i) * (2.0 * .pi / 24.0)
-                let major = i % 3 == 0
-                let r1 = rOuter - 31
-                let r2 = rOuter - (major ? 7 : 15)
-                var rib = Path()
-                rib.move(to: CGPoint(x: c.x + cos(angle) * r1, y: c.y + sin(angle) * r1))
-                rib.addLine(to: CGPoint(x: c.x + cos(angle) * r2, y: c.y + sin(angle) * r2))
-                ctx.stroke(rib, with: .color(Color.white.opacity(major ? 0.09 : 0.045)), lineWidth: 0.65)
+            // 1. Dark graphite matte PCB ring substrate
+            var ringPath = Path()
+            ringPath.addEllipse(in: CGRect(x: c.x - rOuter, y: c.y - rOuter, width: rOuter * 2, height: rOuter * 2))
+            ringPath.addEllipse(in: CGRect(x: c.x - rInner, y: c.y - rInner, width: rInner * 2, height: rInner * 2))
+            ctx.fill(ringPath, with: .color(Color(white: 0.08).opacity(0.62)), style: FillStyle(eoFill: true))
 
-                if major {
-                    // Barely visible micro-component silhouette beneath glass
-                    let compR = rOuter - 19
-                    let px = c.x + cos(angle + 0.13) * compR
-                    let py = c.y + sin(angle + 0.13) * compR
-                    let rect = CGRect(x: px - 4.5, y: py - 2.5, width: 9, height: 5)
-                    ctx.fill(Path(roundedRect: rect, cornerRadius: 1.2), with: .color(Color.black.opacity(0.24)))
-                    ctx.stroke(Path(roundedRect: rect, cornerRadius: 1.2), with: .color(Color.white.opacity(0.08)), lineWidth: 0.5)
+            // 2. Subtle stepped copper/aluminum bus arcs (asymmetric, not full concentric circles)
+            let busArcs: [(r: CGFloat, a1: Double, a2: Double, alpha: Double)] = [
+                (rOuter - 8, -110, -35, 0.14),
+                (rOuter - 11, -105, -42, 0.10),
+                (rOuter - 9, 10, 82, 0.13),
+                (rOuter - 12.5, 18, 76, 0.09),
+                (rOuter - 10, 128, 198, 0.14),
+                (rOuter - 13.5, 134, 190, 0.09),
+                (rOuter - 24, -75, 12, 0.11),
+                (rOuter - 27, 155, 240, 0.11),
+            ]
+            for arc in busArcs {
+                var p = Path()
+                p.addArc(center: c, radius: arc.r, startAngle: .degrees(arc.a1), endAngle: .degrees(arc.a2), clockwise: false)
+                ctx.stroke(p, with: .color(Color.white.opacity(arc.alpha)), lineWidth: 1.0)
+            }
+
+            // 3. Asymmetric routed PCB traces with 45° bends
+            let routedTraces: [[(CGFloat, Double)]] = [
+                [(rInner + 4, -84), (rInner + 12, -84), (rInner + 18, -76), (rOuter - 8, -76)],
+                [(rInner + 4, -80), (rInner + 10, -80), (rInner + 16, -72), (rOuter - 11, -72)],
+                [(rInner + 5, -18), (rInner + 14, -18), (rInner + 21, -10), (rOuter - 9, -10)],
+                [(rInner + 5, 48), (rInner + 13, 48), (rInner + 20, 58), (rOuter - 9, 58)],
+                [(rInner + 5, 52), (rInner + 11, 52), (rInner + 18, 62), (rOuter - 12.5, 62)],
+                [(rInner + 4, 146), (rInner + 13, 146), (rInner + 20, 155), (rOuter - 10, 155)],
+                [(rInner + 4, 150), (rInner + 11, 150), (rInner + 18, 159), (rOuter - 13.5, 159)],
+                [(rInner + 5, -142), (rInner + 15, -142), (rInner + 22, -133), (rOuter - 10, -133)],
+            ]
+            for pts in routedTraces {
+                var p = Path()
+                for (idx, pt) in pts.enumerated() {
+                    let point = polar(pt.0, pt.1)
+                    if idx == 0 { p.move(to: point) } else { p.addLine(to: point) }
                 }
+                ctx.stroke(p, with: .color(Color.white.opacity(0.15)), style: StrokeStyle(lineWidth: 0.9, lineCap: .round, lineJoin: .round))
+                if let last = pts.last {
+                    let v = polar(last.0, last.1)
+                    ctx.fill(Path(ellipseIn: CGRect(x: v.x - 2.1, y: v.y - 2.1, width: 4.2, height: 4.2)), with: .color(Color.white.opacity(0.28)))
+                    ctx.fill(Path(ellipseIn: CGRect(x: v.x - 0.9, y: v.y - 0.9, width: 1.8, height: 1.8)), with: .color(Color.black.opacity(0.75)))
+                }
+            }
+
+            // 4. QFN / IC packages rotated tangentially around the bezel ring
+            let chips: [(r: CGFloat, deg: Double, w: CGFloat, h: CGFloat, pins: Int)] = [
+                (rOuter - 16.5, -56, 15, 11, 4),
+                (rOuter - 16.0, 22, 13, 9, 3),
+                (rOuter - 16.5, 126, 16, 11, 4),
+                (rOuter - 15.5, 206, 14, 10, 3),
+                (rOuter - 16.0, -124, 12, 9, 3),
+            ]
+            for chip in chips {
+                let center = polar(chip.r, chip.deg)
+                ctx.drawLayer { layerCtx in
+                    layerCtx.translateBy(x: center.x, y: center.y)
+                    layerCtx.rotate(by: .degrees(chip.deg + 90))
+                    let body = CGRect(x: -chip.w / 2, y: -chip.h / 2, width: chip.w, height: chip.h)
+                    // Metallic IC pins along top & bottom edges
+                    let step = chip.w / CGFloat(chip.pins + 1)
+                    for pIdx in 1...chip.pins {
+                        let px = -chip.w / 2 + step * CGFloat(pIdx) - 0.8
+                        layerCtx.fill(Path(CGRect(x: px, y: -chip.h / 2 - 1.8, width: 1.6, height: 2.0)), with: .color(Color.white.opacity(0.32)))
+                        layerCtx.fill(Path(CGRect(x: px, y: chip.h / 2 - 0.2, width: 1.6, height: 2.0)), with: .color(Color.white.opacity(0.32)))
+                    }
+                    // Matte dark silicon package
+                    layerCtx.fill(Path(roundedRect: body, cornerRadius: 1.6), with: .color(Color(white: 0.14).opacity(0.92)))
+                    layerCtx.stroke(Path(roundedRect: body, cornerRadius: 1.6), with: .color(Color.white.opacity(0.22)), lineWidth: 0.65)
+                    // Pin-1 laser dot
+                    layerCtx.fill(Path(ellipseIn: CGRect(x: -chip.w / 2 + 2.2, y: -chip.h / 2 + 2.0, width: 1.8, height: 1.8)), with: .color(Color.white.opacity(0.32)))
+                }
+            }
+
+            // 5. SMD resistors & capacitors (tiny metallic end-caps + dark body)
+            let smds: [(r: CGFloat, deg: Double)] = [
+                (rOuter - 11, -94), (rOuter - 16, -91), (rOuter - 21, -88),
+                (rOuter - 12, -16), (rOuter - 18, -12), (rOuter - 22, 6),
+                (rOuter - 13, 66), (rOuter - 19, 71), (rOuter - 14, 162),
+                (rOuter - 20, 168), (rOuter - 12, 174), (rOuter - 16, -158),
+            ]
+            for smd in smds {
+                let pt = polar(smd.r, smd.deg)
+                ctx.drawLayer { layerCtx in
+                    layerCtx.translateBy(x: pt.x, y: pt.y)
+                    layerCtx.rotate(by: .degrees(smd.deg + 90))
+                    // Two silver solder pads
+                    layerCtx.fill(Path(CGRect(x: -3.2, y: -1.4, width: 1.5, height: 2.8)), with: .color(Color.white.opacity(0.36)))
+                    layerCtx.fill(Path(CGRect(x: 1.7, y: -1.4, width: 1.5, height: 2.8)), with: .color(Color.white.opacity(0.36)))
+                    // Ceramic/carbon body
+                    layerCtx.fill(Path(CGRect(x: -1.7, y: -1.2, width: 3.4, height: 2.4)), with: .color(Color(white: 0.24).opacity(0.9)))
+                }
+            }
+
+            // 6. Micro chassis screws (machined circular screw heads around the housing, away from the 4 buttons)
+            let screwAngles: [Double] = [-90, -14, 148, 212]
+            for deg in screwAngles {
+                let sc = polar(rOuter - 15.5, deg)
+                let outer = CGRect(x: sc.x - 4.5, y: sc.y - 4.5, width: 9.0, height: 9.0)
+                ctx.fill(Path(ellipseIn: outer), with: .color(Color(white: 0.18).opacity(0.88)))
+                ctx.stroke(Path(ellipseIn: outer), with: .color(Color.white.opacity(0.28)), lineWidth: 0.7)
+                let head = CGRect(x: sc.x - 2.8, y: sc.y - 2.8, width: 5.6, height: 5.6)
+                ctx.fill(Path(ellipseIn: head), with: .color(Color(white: 0.30).opacity(0.85)))
+                // Cross/Torx slot
+                var slot = Path()
+                slot.move(to: CGPoint(x: sc.x - 1.5, y: sc.y))
+                slot.addLine(to: CGPoint(x: sc.x + 1.5, y: sc.y))
+                slot.move(to: CGPoint(x: sc.x, y: sc.y - 1.5))
+                slot.addLine(to: CGPoint(x: sc.x, y: sc.y + 1.5))
+                ctx.stroke(slot, with: .color(Color.black.opacity(0.65)), lineWidth: 0.8)
             }
         }
     }
