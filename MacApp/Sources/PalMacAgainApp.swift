@@ -1200,15 +1200,13 @@ final class PalMacState: ObservableObject {
             }
 
             let extType = UTType(filenameExtension: url.pathExtension)
-            let isImage = extType?.conforms(to: .image) ?? false
             let mimeType = extType?.preferredMIMEType ?? "application/octet-stream"
-            appendLog("[Drop] Отправка as-is: \(filename) (\(mimeType), \(data.count) байт, isImage=\(isImage))")
+            appendLog("[Drop] Отправка по SDK /chat/stream: \(filename) (\(mimeType), \(data.count) байт)")
 
             runtime.sendMediaAttachment(
                 data: data,
                 filename: filename,
                 mimeType: mimeType,
-                isImage: isImage,
                 sessionID: gadgetChatSessionID
             ) { [weak self] result in
                 DispatchQueue.main.async {

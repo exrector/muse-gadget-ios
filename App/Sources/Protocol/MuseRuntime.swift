@@ -872,27 +872,33 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             data: data,
             filename: filename,
             mimeType: mimeType,
-            isImage: false,
             message: "",
             sessionID: sessionID,
             completion: completion
         )
     }
 
-    /// Единый канал отправки любого файла (изображения или документа) в Muse без конвертации.
+    /// Официальный список MIME-типов изображений из `link_client.py` (`IMAGE_MIME_TYPES`).
+    static let officialImageMIMETypes: Set<String> = [
+        "image/jpeg", "image/png", "image/gif", "image/webp"
+    ]
+
+    /// Единый канал отправки любого файла в Muse по официальному протоколу SDK (`POST /chat/stream`, `items`)
+    /// без какой-либо конвертации.
     func sendMediaAttachment(
         data: Data,
         filename: String,
         mimeType: String,
-        isImage: Bool,
         message: String = "",
         sessionID: String? = nil,
         completion: @escaping (Result<[String: Any], Error>) -> Void
     ) {
+        let normalizedMime = mimeType.lowercased()
+        let itemType = Self.officialImageMIMETypes.contains(normalizedMime) ? "image" : "file"
         postMedia(
             item: [
-                "type": isImage ? "image" : "file",
-                "mime_type": mimeType,
+                "type": itemType,
+                "mime_type": normalizedMime,
                 "filename": filename,
                 "data_base64": data.base64EncodedString()
             ],
