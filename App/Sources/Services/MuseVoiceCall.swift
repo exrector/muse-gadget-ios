@@ -607,9 +607,11 @@ final class MuseVoiceCall: ObservableObject {
         heard = ""
         reply = ""
         phase = .connecting
+        trace("start thread=\(requestedThread ?? "main")")
         #if os(iOS)
         AVAudioSession.sharedInstance().requestRecordPermission { granted in
             DispatchQueue.main.async {
+                self.trace("mic_perm=\(granted)")
                 guard granted else {
                     self.phase = .ended(PalL10n.text("Нет доступа к микрофону. Разрешите его в настройках iOS."))
                     return
@@ -620,6 +622,7 @@ final class MuseVoiceCall: ObservableObject {
         #else
         AVCaptureDevice.requestAccess(for: .audio) { granted in
             DispatchQueue.main.async {
+                self.trace("mic_perm=\(granted)")
                 guard granted else {
                     self.phase = .ended("Нет доступа к микрофону. Разрешите его в настройках macOS.")
                     return
@@ -804,10 +807,13 @@ final class MuseVoiceCall: ObservableObject {
             }
         )
         #else
+        trace("mac_start_audio")
         do {
             try startAudio()
+            trace("mac_audio_ok -> transport(video=\(isVideoCall))")
             startTransport(expectedCallID: newCallID)
         } catch {
+            trace("mac_audio_failed=\(MuseDiagnostics.label(error))")
             stopAudio()
             phase = .ended("Не удалось включить микрофон и динамик")
         }

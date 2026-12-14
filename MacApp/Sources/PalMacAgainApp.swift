@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Combine
 import CoreBluetooth
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -15,6 +16,7 @@ extension DeviceIdentity {
 final class MacCommandRegistry: MuseCommandDispatching {
     weak var vmImages: MuseVMImageService?
     weak var voiceCall: MuseVoiceCall?
+    var gadgetChatIDProvider: (() -> String)?
 
     var commandSpecs: [String: Any] {
         [
@@ -70,8 +72,9 @@ final class MacCommandRegistry: MuseCommandDispatching {
             onWorkerFinished()
             completion(true, ["status": "ok", "platform": "macos"])
         case "call.start":
+            let thread = gadgetChatIDProvider?()
             DispatchQueue.main.async { [weak voiceCall] in
-                voiceCall?.start()
+                voiceCall?.start(threadID: thread)
             }
             onWorkerFinished()
             completion(true, ["started": true])
@@ -146,7 +149,10 @@ final class PalMacState: ObservableObject {
     private static let edgeDockFractionKey = "PalMacAgain.edgeDockFraction"
     private static let edgeDockIconKey = "PalMacAgain.edgeDockIcon"
     private static let customEdgeIconPathKey = "PalMacAgain.customEdgeIconPath"
+    private static let gadgetChatKey = "PalMacAgain.gadgetChatSessionID"
+    private static let gadgetGreetingKey = "PalMacAgain.gadgetChatGreetingPending"
 
+    @Published var gadgetChatSessionID: String
     @Published var isInCall = false
     @Published var isMuted = false
     @Published var isCallVideoVisible = false
@@ -289,6 +295,16 @@ final class PalMacState: ObservableObject {
         let createdRuntime = MuseRuntime(identity: loadedIdentity, commands: commands, credentialStore: credentials)
         self.runtime = createdRuntime
         self.voiceCall = MuseVoiceCall(runtime: createdRuntime)
+        let initialChatID: String
+        if let existingChat = defaults.string(forKey: Self.gadgetChatKey), !existingChat.isEmpty {
+            initialChatID = existingChat
+        } else {
+            initialChatID = UUID().uuidString.lowercased()
+            defaults.set(initialChatID, forKey: Self.gadgetChatKey)
+            defaults.set(true, forKey: Self.gadgetGreetingKey)
+        }
+        self.gadgetChatSessionID = initialChatID
+        createdRuntime.setChatSession(initialChatID)
         self.pairingState = pairing.state
         self.wifiSSIDInput = CurrentWiFi.pairingSSID()
 
@@ -326,6 +342,7 @@ final class PalMacState: ObservableObject {
             self.refreshBadge()
             if newState == .registered {
                 self.syncAvatarFromVM()
+                self.sendGadgetGreetingIfNeeded()
             }
         }
         runtime.onLog = { [weak self] line in
@@ -351,6 +368,7 @@ final class PalMacState: ObservableObject {
         }
         commands.vmImages = vmImages
         commands.voiceCall = voiceCall
+        commands.gadgetChatIDProvider = { [weak self] in self?.gadgetChatSessionID ?? "" }
 
         voiceCall.onTrace = { [weak self] line in
             self?.appendLog("[Call] " + line)
@@ -466,9 +484,11 @@ final class PalMacState: ObservableObject {
     }()
 
     private static let logFileLock = NSLock()
+    private static let osLog = Logger(subsystem: "com.exrector.PalMacAgain", category: "app")
 
     private func appendLog(_ line: String) {
         let stamped = "[\(Self.logTimeFormatter.string(from: Date()))] \(line)"
+        Self.osLog.notice("\(stamped, privacy: .public)")
         Self.logFileLock.lock()
         if let data = (stamped + "\n").data(using: .utf8) {
             let url = Self.logFileURL
@@ -477,7 +497,11 @@ final class PalMacState: ObservableObject {
                 try? handle.write(contentsOf: data)
                 try? handle.close()
             } else {
-                try? data.write(to: url, options: .atomic)
+                do {
+                    try data.write(to: url, options: .atomic)
+                } catch {
+                    Self.osLog.error("Log write failed: \(error.localizedDescription, privacy: .public)")
+                }
             }
         }
         Self.logFileLock.unlock()
@@ -555,6 +579,26 @@ final class PalMacState: ObservableObject {
     func reconnectRuntime() {
         guard let creds = credentials.loadDeviceCredentials() else { return }
         runtime.start(credentials: creds)
+    }
+
+    private func sendGadgetGreetingIfNeeded() {
+        guard UserDefaults.standard.bool(forKey: Self.gadgetGreetingKey) else { return }
+        let chatID = gadgetChatSessionID
+        let text = "Это чат гаджета \(identity.displayName) (Pal Again). Здесь его переписка и звонки."
+        appendLog("[Chat] Отправка приветствия для создания бокового чата (\(chatID))")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.runtimeState == .registered else { return }
+            self.runtime.sendChat(text, sessionID: chatID) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success(let info):
+                    UserDefaults.standard.set(false, forKey: Self.gadgetGreetingKey)
+                    self.appendLog("[Chat] Боковой чат создан: \(info)")
+                case .failure(let error):
+                    self.appendLog("[Chat] Ошибка создания бокового чата: \(error.localizedDescription)")
+                }
+            }
+        }
     }
 
     private func reloadAvatarFromStore() {
@@ -655,6 +699,11 @@ final class PalMacState: ObservableObject {
     func forgetPairing() {
         runtime.stop()
         try? pairing.forgetPairing()
+        let newChat = UUID().uuidString.lowercased()
+        UserDefaults.standard.set(newChat, forKey: Self.gadgetChatKey)
+        UserDefaults.standard.set(true, forKey: Self.gadgetGreetingKey)
+        gadgetChatSessionID = newChat
+        runtime.setChatSession(newChat)
         isPaired = false
         pairedUsername = nil
         avatarImage = nil
@@ -664,9 +713,11 @@ final class PalMacState: ObservableObject {
 
     func toggleCall() {
         if voiceCall.phase.isActive {
+            appendLog("[CallUI] Пользователь нажал завершить звонок")
             voiceCall.hangUp()
         } else {
-            voiceCall.start()
+            appendLog("[CallUI] Пользователь нажал начать звонок (thread=\(gadgetChatSessionID))")
+            voiceCall.start(threadID: gadgetChatSessionID)
         }
     }
 
