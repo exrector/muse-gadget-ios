@@ -835,9 +835,14 @@ final class PalMacState: ObservableObject {
         let initialChatID: String
         if let existingChat = defaults.string(forKey: Self.gadgetChatKey), !existingChat.isEmpty {
             initialChatID = existingChat
+            Self.saveChatSessionIDToKeychain(existingChat)
+        } else if let keychainChat = Self.loadChatSessionIDFromKeychain(), !keychainChat.isEmpty {
+            initialChatID = keychainChat
+            defaults.set(keychainChat, forKey: Self.gadgetChatKey)
         } else {
             initialChatID = UUID().uuidString.lowercased()
             defaults.set(initialChatID, forKey: Self.gadgetChatKey)
+            Self.saveChatSessionIDToKeychain(initialChatID)
             defaults.set(true, forKey: Self.gadgetGreetingKey)
         }
         self.gadgetChatSessionID = initialChatID
@@ -889,6 +894,9 @@ final class PalMacState: ObservableObject {
         }
         runtime.connectivity.onEvent = { [weak self] line in
             self?.appendLog("[Net] " + line)
+            if line == "chat_http_404" {
+                self?.handleMissingGadgetChat()
+            }
         }
         runtime.onUnpaired = { [weak self] in
             self?.forgetPairing()
@@ -1114,7 +1122,15 @@ final class PalMacState: ObservableObject {
     private static let logFileLock = NSLock()
     private static let osLog = Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "macos")
 
-    private static let mirrorLogURL = URL(fileURLWithPath: "/tmp/pal-mac-again.log")
+    private static let mirrorLogURL: URL = {
+        #if DEBUG
+        if MacNativeCapabilities.isSandboxed,
+           let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+            return downloads.appendingPathComponent("pal-mac-again-debug.log")
+        }
+        #endif
+        return URL(fileURLWithPath: "/tmp/pal-mac-again.log")
+    }()
 
     private func appendLog(_ line: String) {
         guard loggingEnabled else { return }
@@ -1122,7 +1138,11 @@ final class PalMacState: ObservableObject {
         Self.osLog.notice("\(stamped, privacy: .public)")
         Self.logFileLock.lock()
         if let data = (stamped + "\n").data(using: .utf8) {
+            #if DEBUG
+            let targets = [Self.logFileURL, Self.mirrorLogURL]
+            #else
             let targets = MacNativeCapabilities.isSandboxed ? [Self.logFileURL] : [Self.logFileURL, Self.mirrorLogURL]
+            #endif
             for url in targets {
                 if let handle = try? FileHandle(forWritingTo: url) {
                     _ = try? handle.seekToEnd()
@@ -1239,19 +1259,73 @@ final class PalMacState: ObservableObject {
         runtime.start(credentials: creds)
     }
 
+    private var lastChatRepairAttemptAt: Date = .distantPast
+    private var isCreatingGadgetChat = false
+
+    private static let chatSessionKeychainService = "com.exrector.PalAgain.macOS"
+    private static let chatSessionKeychainAccount = "gadgetChatSessionID"
+
+    private static func saveChatSessionIDToKeychain(_ id: String) {
+        let data = Data(id.utf8)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: chatSessionKeychainService,
+            kSecAttrAccount as String: chatSessionKeychainAccount,
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    private static func loadChatSessionIDFromKeychain() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: chatSessionKeychainService,
+            kSecAttrAccount as String: chatSessionKeychainAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var out: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess,
+              let data = out as? Data,
+              let str = String(data: data, encoding: .utf8),
+              !str.isEmpty else { return nil }
+        return str
+    }
+
+    private func handleMissingGadgetChat() {
+        guard !isCreatingGadgetChat else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastChatRepairAttemptAt) >= 30 else { return }
+        lastChatRepairAttemptAt = now
+        appendLog("[Chat] Сервер вернул 404 для чата \(gadgetChatSessionID) — создаём боковой чат заново")
+        UserDefaults.standard.set(true, forKey: Self.gadgetGreetingKey)
+        sendGadgetGreetingIfNeeded()
+    }
+
     private func sendGadgetGreetingIfNeeded() {
+        guard !isCreatingGadgetChat else { return }
         guard UserDefaults.standard.bool(forKey: Self.gadgetGreetingKey) else { return }
+        isCreatingGadgetChat = true
         let chatID = gadgetChatSessionID
         let text = "Это чат гаджета \(identity.displayName) (Pal Again). Здесь его переписка и звонки."
         appendLog("[Chat] Отправка приветствия для создания бокового чата (\(chatID))")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-            guard let self, self.runtimeState == .registered else { return }
+            guard let self else { return }
+            guard self.runtimeState == .registered else {
+                self.isCreatingGadgetChat = false
+                return
+            }
             self.runtime.sendChat(text, sessionID: chatID) { [weak self] result in
                 guard let self else { return }
+                self.isCreatingGadgetChat = false
                 switch result {
                 case .success(let info):
                     UserDefaults.standard.set(false, forKey: Self.gadgetGreetingKey)
+                    Self.saveChatSessionIDToKeychain(chatID)
                     self.appendLog("[Chat] Боковой чат создан: \(info)")
+                    self.runtime.setChatSession(chatID)
                 case .failure(let error):
                     self.appendLog("[Chat] Ошибка создания бокового чата: \(error.localizedDescription)")
                 }
@@ -1571,6 +1645,7 @@ final class PalMacState: ObservableObject {
         try? pairing.forgetPairing()
         let newChat = UUID().uuidString.lowercased()
         UserDefaults.standard.set(newChat, forKey: Self.gadgetChatKey)
+        Self.saveChatSessionIDToKeychain(newChat)
         UserDefaults.standard.set(true, forKey: Self.gadgetGreetingKey)
         gadgetChatSessionID = newChat
         runtime.setChatSession(newChat)
