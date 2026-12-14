@@ -396,16 +396,8 @@ private struct CircuitGlassDialView: View {
 
     private var statusRingColor: Color {
         if isDropTargeted { return .white }
-        if state.isInCall {
-            switch state.avatarState {
-            case .speaking: return Color(red: 0.95, green: 0.62, blue: 0.24)
-            case .listening: return Color(red: 0.34, green: 0.78, blue: 0.96)
-            case .thinking: return Color(red: 0.72, green: 0.66, blue: 0.96)
-            case .idle: return Color.white.opacity(0.65)
-            }
-        }
+        if state.isOnline { return Color(red: 0.18, green: 0.84, blue: 0.44) }
         if state.isConnectingOrSyncing { return Color.white.opacity(0.75) }
-        if !state.isPaired { return Color.orange.opacity(0.75) }
         return Color.white.opacity(0.35)
     }
 
@@ -574,7 +566,7 @@ private struct SmokedBezelButton: View {
                     .overlay(
                         Circle()
                             .fill(
-                                activeTint.map { $0.opacity(hovering ? 0.85 : 0.72) }
+                                activeTint.map { $0.opacity(hovering ? 0.26 : 0.18) }
                                     ?? Color.white.opacity(hovering ? 0.16 : 0.08)
                             )
                     )
@@ -583,13 +575,13 @@ private struct SmokedBezelButton: View {
                             .strokeBorder(
                                 LinearGradient(
                                     colors: [
-                                        Color.white.opacity(hovering ? 0.55 : 0.34),
-                                        Color.white.opacity(0.08)
+                                        (activeTint ?? Color.white).opacity(hovering ? 0.70 : 0.45),
+                                        Color.white.opacity(0.10)
                                     ],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 ),
-                                lineWidth: 0.85
+                                lineWidth: 0.9
                             )
                     )
                     .frame(width: 26, height: 26)
@@ -597,11 +589,7 @@ private struct SmokedBezelButton: View {
 
                 Image(systemName: icon)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(
-                        activeTint != nil
-                            ? Color.white.opacity(0.98)
-                            : (iconColor ?? Color.white.opacity(hovering ? 0.96 : 0.80))
-                    )
+                    .foregroundColor(iconColor ?? Color.white.opacity(hovering ? 0.96 : 0.80))
             }
             .scaleEffect(hovering ? 1.07 : 1.0)
             .animation(.easeOut(duration: 0.15), value: hovering)
@@ -873,26 +861,25 @@ private struct LiquidGlassSegmentButton: View {
             ZStack {
                 shape
                     .fill(.clear)
-                    .nativeLiquidGlass(in: shape, tint: activeTint?.opacity(hovering ? 0.80 : 0.72))
+                    .nativeLiquidGlass(in: shape, tint: activeTint?.opacity(hovering ? 0.24 : 0.16))
                     .overlay(
                         shape.fill(
-                            activeTint == nil
-                                ? Color.white.opacity(hovering ? 0.16 : 0.06)
-                                : Color.clear
+                            activeTint?.opacity(hovering ? 0.14 : 0.08)
+                                ?? Color.white.opacity(hovering ? 0.16 : 0.06)
                         )
                     )
                     .overlay(
                         shape.stroke(
                             LinearGradient(
                                 colors: [
-                                    Color.white.opacity(hovering ? 0.75 : 0.52),
-                                    Color.white.opacity(0.12),
+                                    (activeTint ?? Color.white).opacity(hovering ? 0.78 : 0.55),
+                                    Color.white.opacity(0.14),
                                     Color.white.opacity(0.24)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
-                            lineWidth: 0.95
+                            lineWidth: activeTint != nil ? 1.15 : 0.95
                         )
                     )
                     .shadow(color: Color.black.opacity(0.14), radius: 5, y: 2.5)
@@ -900,9 +887,7 @@ private struct LiquidGlassSegmentButton: View {
                 Image(systemName: icon)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(
-                        activeTint != nil
-                            ? AnyShapeStyle(Color.white)
-                            : (iconColor.map { AnyShapeStyle($0) } ?? AnyShapeStyle(Color.primary.opacity(hovering ? 0.96 : 0.82)))
+                        iconColor.map { AnyShapeStyle($0) } ?? AnyShapeStyle(Color.primary.opacity(hovering ? 0.96 : 0.82))
                     )
                     .offset(x: cos(rad) * iconRadius, y: sin(rad) * iconRadius)
             }
@@ -1202,24 +1187,26 @@ private struct WatchSideButton: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(
-                        activeTint.map {
-                            LinearGradient(colors: [$0.opacity(0.92), $0.opacity(0.72)], startPoint: .top, endPoint: .bottom)
-                        } ?? LinearGradient(
-                            colors: [Color(white: hovering ? 0.56 : 0.48), Color(white: hovering ? 0.28 : 0.22)],
+                        LinearGradient(
+                            colors: [Color(white: hovering ? 0.50 : 0.42), Color(white: hovering ? 0.24 : 0.18)],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(activeTint?.opacity(0.22) ?? Color.clear)
+                    )
                     .frame(width: 24, height: 18)
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(Color.white.opacity(hovering ? 0.62 : 0.38), lineWidth: 0.8)
+                            .stroke((activeTint ?? Color.white).opacity(hovering ? 0.72 : 0.45), lineWidth: 0.9)
                     )
                     .shadow(color: Color.black.opacity(0.24), radius: 3, y: 1.5)
 
                 Image(systemName: icon)
                     .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundColor(activeTint != nil ? .white : (iconColor ?? .white.opacity(0.92)))
+                    .foregroundColor(iconColor ?? .white.opacity(0.92))
                     .offset(y: -2)
             }
             .scaleEffect(hovering ? 1.06 : 1.0)

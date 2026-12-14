@@ -38,16 +38,8 @@ private func radialOffset(degrees: Double, radius: CGFloat) -> CGSize {
 
 private func assistantRingColor(state: PalMacState, isDropTargeted: Bool, idleColor: Color) -> Color {
     if isDropTargeted { return .white }
-    if state.isInCall {
-        switch state.avatarState {
-        case .speaking: return Color(red: 0.95, green: 0.60, blue: 0.22)
-        case .listening: return Color(red: 0.30, green: 0.78, blue: 0.96)
-        case .thinking: return Color(red: 0.68, green: 0.60, blue: 0.96)
-        case .idle: return Color.green.opacity(0.82)
-        }
-    }
+    if state.isOnline { return Color(red: 0.18, green: 0.84, blue: 0.44) }
     if state.isConnectingOrSyncing { return Color.white.opacity(0.80) }
-    if !state.isPaired { return Color.orange.opacity(0.80) }
     return idleColor
 }
 
@@ -830,7 +822,7 @@ private struct GlassPetalButton: View {
                     .fill(Color.clear)
                     .nativeLiquidGlass(
                         in: shape,
-                        tint: activeTint?.opacity(hovering ? 0.42 : 0.30)
+                        tint: activeTint?.opacity(hovering ? 0.24 : 0.16)
                     )
                     // Domed petal specular surface
                     .overlay(
@@ -867,7 +859,7 @@ private struct GlassPetalButton: View {
 
                 Image(systemName: icon)
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundColor(activeTint != nil ? .white : (iconColor ?? .primary.opacity(hovering ? 0.96 : 0.80)))
+                    .foregroundColor(iconColor ?? .primary.opacity(hovering ? 0.96 : 0.80))
                     .offset(x: cos(midRadians) * midR, y: sin(midRadians) * midR)
             }
             .frame(width: 244, height: 244)
@@ -1198,7 +1190,7 @@ private struct FloatingGlassOrbButton: View {
                     .frame(width: 30, height: 30)
                     .nativeLiquidGlass(
                         in: Circle(),
-                        tint: activeTint?.opacity(hovering ? 0.44 : 0.32)
+                        tint: activeTint?.opacity(hovering ? 0.24 : 0.16)
                     )
                     // Delicate top-left spatial specular highlight
                     .overlay(
@@ -1239,7 +1231,7 @@ private struct FloatingGlassOrbButton: View {
 
                 Image(systemName: icon)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(activeTint != nil ? .white : (iconColor ?? .primary.opacity(hovering ? 0.98 : 0.82)))
+                    .foregroundColor(iconColor ?? .primary.opacity(hovering ? 0.98 : 0.82))
             }
             .scaleEffect(hovering ? 1.14 : 1.0)
             .animation(.spring(response: 0.24, dampingFraction: 0.70), value: hovering)
