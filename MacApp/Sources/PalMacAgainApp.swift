@@ -1,5 +1,12 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+enum MuseAppVersion {
+    static var pairingFirmware: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+    }
+}
 
 @main
 struct PalMacAgainEntry {
@@ -13,49 +20,180 @@ struct PalMacAgainEntry {
 }
 
 final class PalMacState: ObservableObject {
+    private static let showMenuBarKey = "PalMacAgain.showMenuBarIcon"
+    private static let alwaysOnTopKey = "PalMacAgain.alwaysOnTop"
+
     @Published var isInCall = false
     @Published var isMuted = false
-    @Published var alwaysOnTop = true
-    @Published var statusText: String
+    @Published var isAlwaysOnTop: Bool {
+        didSet {
+            UserDefaults.standard.set(isAlwaysOnTop, forKey: Self.alwaysOnTopKey)
+            onAlwaysOnTopChanged?(isAlwaysOnTop)
+        }
+    }
+    @Published var showMenuBarIcon: Bool {
+        didSet {
+            UserDefaults.standard.set(showMenuBarIcon, forKey: Self.showMenuBarKey)
+            onShowMenuBarChanged?(showMenuBarIcon)
+        }
+    }
+    @Published var pairingState: PairingCoordinator.State
+    @Published var pairingLogs: [String] = []
     @Published var sdkTokenInput = ""
     @Published var hasStoredToken: Bool
+    @Published var isPaired: Bool
+    @Published var pairedUsername: String?
+    @Published var statusBadge: String
+    @Published var lastDroppedFile: String?
+    @Published var lastSavedDownloadURL: URL?
 
     let identity: DeviceIdentity
-    private let credentials = CredentialStore()
+    let credentials = CredentialStore()
+    let pairing: PairingCoordinator
+
+    var onAlwaysOnTopChanged: ((Bool) -> Void)?
+    var onShowMenuBarChanged: ((Bool) -> Void)?
 
     init() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: Self.showMenuBarKey) == nil {
+            defaults.set(true, forKey: Self.showMenuBarKey)
+        }
+        if defaults.object(forKey: Self.alwaysOnTopKey) == nil {
+            defaults.set(true, forKey: Self.alwaysOnTopKey)
+        }
+        self.showMenuBarIcon = defaults.bool(forKey: Self.showMenuBarKey)
+        self.isAlwaysOnTop = defaults.bool(forKey: Self.alwaysOnTopKey)
+
         let store = DeviceIdentityStore(
-            defaults: .standard,
+            defaults: defaults,
             backupFileURL: DeviceIdentityStore.defaultBackupURL(),
             loadKeychainData: { CredentialStore().loadDeviceIdentityData() },
             saveKeychainData: { try CredentialStore().saveDeviceIdentityData($0) }
         )
-        let loaded = store.loadOrCreate()
-        self.identity = loaded
+        let loadedIdentity = store.loadOrCreate()
+        self.identity = loadedIdentity
+        self.pairing = PairingCoordinator(identity: loadedIdentity, credentials: credentials)
+        self.pairingState = pairing.state
+
         let savedToken = credentials.loadSDKToken()
         self.hasStoredToken = (savedToken?.isEmpty == false)
-        self.statusText = (savedToken?.isEmpty == false)
-            ? "Готов · MG-mac (\(loaded.suffix.uppercased()))"
-            : "Нужен SDK-токен"
+        let savedCreds = credentials.loadDeviceCredentials()
+        self.isPaired = (savedCreds != nil)
+        self.pairedUsername = savedCreds?.username
+        self.statusBadge = Self.badgeText(pairing: pairing.state, isInCall: false, isPaired: savedCreds != nil, hasToken: savedToken?.isEmpty == false)
+
+        pairing.onStateChange = { [weak self] newState in
+            guard let self else { return }
+            self.pairingState = newState
+            let creds = self.credentials.loadDeviceCredentials()
+            self.isPaired = (creds != nil)
+            self.pairedUsername = creds?.username
+            self.statusBadge = Self.badgeText(
+                pairing: newState,
+                isInCall: self.isInCall,
+                isPaired: self.isPaired,
+                hasToken: self.hasStoredToken
+            )
+        }
+        pairing.onLog = { [weak self] line in
+            guard let self else { return }
+            self.pairingLogs.append(line)
+            if self.pairingLogs.count > 40 {
+                self.pairingLogs.removeFirst(self.pairingLogs.count - 40)
+            }
+        }
+        pairing.onCredentialsStored = { [weak self] creds in
+            guard let self else { return }
+            self.isPaired = true
+            self.pairedUsername = creds.username
+        }
     }
 
-    func toggleCall() {
-        isInCall.toggle()
-        if !isInCall { isMuted = false }
-        statusText = isInCall ? "Разговор с Muse…" : (hasStoredToken ? "Готов · MG-mac" : "Нужен SDK-токен")
+    private static func badgeText(
+        pairing: PairingCoordinator.State,
+        isInCall: Bool,
+        isPaired: Bool,
+        hasToken: Bool
+    ) -> String {
+        if isInCall { return "В эфире" }
+        switch pairing {
+        case .advertising: return "Поиск Muse (MG-mac)"
+        case .connected: return "BLE подключён"
+        case .encrypted: return "Шифрование OK"
+        case .provisioning: return "Сохранение пары…"
+        case .failed: return "Ошибка Bluetooth"
+        default:
+            if isPaired { return "Готов" }
+            return hasToken ? "Не спарен" : "Нужен токен"
+        }
     }
 
     func saveToken() {
         let trimmed = sdkTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        try? credentials.saveSDKToken(trimmed)
-        sdkTokenInput = ""
-        hasStoredToken = true
-        statusText = "Токен сохранён · MG-mac"
+        do {
+            try pairing.saveSDKToken(trimmed)
+            sdkTokenInput = ""
+            hasStoredToken = true
+            statusBadge = Self.badgeText(pairing: pairingState, isInCall: isInCall, isPaired: isPaired, hasToken: true)
+        } catch {
+            pairingLogs.append("Токен отклонён: нужен формат mgst_...")
+        }
+    }
+
+    func startBluetoothPairing() {
+        pairing.start()
+    }
+
+    func stopBluetoothPairing() {
+        pairing.stop()
+    }
+
+    func forgetPairing() {
+        try? pairing.forgetPairing()
+        isPaired = false
+        pairedUsername = nil
+        isInCall = false
+        statusBadge = Self.badgeText(pairing: pairingState, isInCall: false, isPaired: false, hasToken: hasStoredToken)
+    }
+
+    func toggleCall() {
+        isInCall.toggle()
+        if !isInCall { isMuted = false }
+        statusBadge = Self.badgeText(pairing: pairingState, isInCall: isInCall, isPaired: isPaired, hasToken: hasStoredToken)
+    }
+
+    func handleDroppedFile(urls: [URL]) {
+        guard let first = urls.first else { return }
+        lastDroppedFile = first.lastPathComponent
+        statusBadge = "Файл: \(first.lastPathComponent)"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self else { return }
+            self.statusBadge = Self.badgeText(pairing: self.pairingState, isInCall: self.isInCall, isPaired: self.isPaired, hasToken: self.hasStoredToken)
+        }
+    }
+
+    func saveReceivedFileToDownloads(name: String, data: Data) throws -> URL {
+        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let safeName = (name as NSString).lastPathComponent
+        var target = downloads.appendingPathComponent(safeName)
+        if FileManager.default.fileExists(atPath: target.path) {
+            let stem = target.deletingPathExtension().lastPathComponent
+            let ext = target.pathExtension
+            let stamp = Int(Date().timeIntervalSince1970)
+            target = downloads.appendingPathComponent(ext.isEmpty ? "\(stem)-\(stamp)" : "\(stem)-\(stamp).\(ext)")
+        }
+        try data.write(to: target, options: .atomic)
+        DispatchQueue.main.async { [weak self] in
+            self?.lastSavedDownloadURL = target
+        }
+        return target
     }
 }
 
-final class FloatingGadgetPanel: NSPanel {
+final class FloatingCharmPanel: NSPanel {
     init(contentRect: NSRect) {
         super.init(
             contentRect: contentRect,
@@ -78,43 +216,60 @@ final class FloatingGadgetPanel: NSPanel {
 
 final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
     private let state = PalMacState()
-    private var panel: FloatingGadgetPanel?
+    private var panel: FloatingCharmPanel?
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        setupStatusItem()
         setupFloatingPanel()
+        updateStatusItem(visible: state.showMenuBarIcon)
+        state.onAlwaysOnTopChanged = { [weak self] onTop in
+            self?.panel?.level = onTop ? .floating : .normal
+        }
+        state.onShowMenuBarChanged = { [weak self] visible in
+            self?.updateStatusItem(visible: visible)
+        }
     }
 
-    private func setupStatusItem() {
+    private func updateStatusItem(visible: Bool) {
+        if !visible {
+            if let statusItem {
+                NSStatusBar.system.removeStatusItem(statusItem)
+                self.statusItem = nil
+            }
+            return
+        }
+        guard statusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            button.image = NSImage(systemSymbolName: "waveform.circle.fill", accessibilityDescription: "Pal Mac Again")
+            button.image = NSImage(systemSymbolName: "circle.inset.filled", accessibilityDescription: "Pal Mac Again")
         }
         let menu = NSMenu()
-        menu.addItem(withTitle: "Показать / скрыть окно", action: #selector(togglePanel), keyEquivalent: "p")
-        menu.addItem(withTitle: "Поверх всех окон", action: #selector(toggleAlwaysOnTop), keyEquivalent: "")
+        menu.addItem(withTitle: "Показать / скрыть шар", action: #selector(togglePanel), keyEquivalent: "p")
+        let topItem = NSMenuItem(title: "Поверх всех окон", action: #selector(toggleAlwaysOnTop), keyEquivalent: "")
+        topItem.state = state.isAlwaysOnTop ? .on : .off
+        menu.addItem(topItem)
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Настройки и токен…", action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(withTitle: "Настройки и Bluetooth…", action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Выйти из Pal Mac Again", action: #selector(quitApp), keyEquivalent: "q")
+        menu.addItem(withTitle: "Выйти", action: #selector(quitApp), keyEquivalent: "q")
         item.menu = menu
         statusItem = item
     }
 
     private func setupFloatingPanel() {
-        let size = NSSize(width: 196, height: 236)
+        let size = NSSize(width: 212, height: 212)
         let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        let origin = NSPoint(x: visible.maxX - size.width - 24, y: visible.minY + 24)
-        let rect = NSRect(origin: origin, size: size)
-
-        let panel = FloatingGadgetPanel(contentRect: rect)
+        let origin = NSPoint(x: visible.maxX - size.width - 28, y: visible.minY + 28)
+        let panel = FloatingCharmPanel(contentRect: NSRect(origin: origin, size: size))
+        panel.level = state.isAlwaysOnTop ? .floating : .normal
         panel.contentView = NSHostingView(
-            rootView: FloatingGadgetView(
+            rootView: CircularCharmView(
                 state: state,
                 onOpenSettings: { [weak self] in self?.openSettings() },
-                onHide: { [weak panel] in panel?.orderOut(nil) }
+                onToggleMenuBar: { [weak self] in self?.state.showMenuBarIcon.toggle() },
+                onHide: { [weak panel] in panel?.orderOut(nil) },
+                onQuit: { NSApp.terminate(nil) }
             )
         )
         panel.orderFrontRegardless()
@@ -131,20 +286,19 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleAlwaysOnTop(_ sender: NSMenuItem) {
-        state.alwaysOnTop.toggle()
-        panel?.level = state.alwaysOnTop ? .floating : .normal
-        sender.state = state.alwaysOnTop ? .on : .off
+        state.isAlwaysOnTop.toggle()
+        sender.state = state.isAlwaysOnTop ? .on : .off
     }
 
     @objc private func openSettings() {
         if settingsWindow == nil {
             let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 380, height: 240),
+                contentRect: NSRect(x: 0, y: 0, width: 420, height: 390),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false
             )
-            win.title = "Pal Mac Again — Настройки"
+            win.title = "Pal Mac Again"
             win.center()
             win.isReleasedWhenClosed = false
             win.contentView = NSHostingView(rootView: MacSettingsView(state: state))
@@ -159,95 +313,151 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-private struct FloatingGadgetView: View {
+private struct CircularCharmView: View {
     @ObservedObject var state: PalMacState
     let onOpenSettings: () -> Void
+    let onToggleMenuBar: () -> Void
     let onHide: () -> Void
+    let onQuit: () -> Void
+
+    @State private var isHovered = false
+    @State private var isDropTargeted = false
 
     private let accent = Color(red: 0.00, green: 0.64, blue: 0.72)
 
+    private var ringColor: Color {
+        if isDropTargeted { return .white }
+        if state.isInCall { return .green }
+        if case .advertising = state.pairingState { return .orange }
+        if case .connected = state.pairingState { return .blue }
+        if state.isPaired { return accent }
+        return .orange
+    }
+
     var body: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Circle()
-                    .fill(state.isInCall ? Color.green : (state.hasStoredToken ? accent : Color.orange))
-                    .frame(width: 8, height: 8)
-                Text("Pal Mac")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(.secondary)
-                Spacer()
-                Button(action: onOpenSettings) {
-                    Image(systemName: "gearshape")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                .buttonStyle(.plain)
-                Button(action: onHide) {
-                    Image(systemName: "xmark")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-                .buttonStyle(.plain)
-            }
+        ZStack {
+            Circle()
+                .fill(.ultraThinMaterial)
 
-            ZStack {
-                Circle()
-                    .fill(
-                        LinearGradient(
-                            colors: [accent.opacity(0.25), accent.opacity(0.08)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
+            // Placeholder live avatar surface (replaced by real avatar video/animation loop)
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [ringColor.opacity(0.32), Color.black.opacity(0.68)],
+                        center: .center,
+                        startRadius: 12,
+                        endRadius: 96
                     )
-                    .frame(width: 96, height: 96)
-                    .overlay(
-                        Circle()
-                            .stroke(state.isInCall ? Color.green : accent.opacity(0.6), lineWidth: state.isInCall ? 2.5 : 1.5)
-                    )
+                )
 
-                Image(systemName: state.isInCall ? "waveform" : "sparkles")
-                    .font(.system(size: 34, weight: .medium))
-                    .foregroundColor(state.isInCall ? .green : accent)
-            }
+            Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : (state.isInCall ? "waveform" : "sparkles"))
+                .font(.system(size: 46, weight: .light))
+                .foregroundColor(.white.opacity(0.92))
 
-            Text(state.statusText)
-                .font(.caption2)
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-
-            HStack(spacing: 10) {
-                if state.isInCall {
-                    Button {
-                        state.isMuted.toggle()
-                    } label: {
-                        Image(systemName: state.isMuted ? "mic.slash.fill" : "mic.fill")
-                            .frame(width: 34, height: 34)
-                            .background(Color.primary.opacity(0.08))
-                            .clipShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Button(action: state.toggleCall) {
-                    Label(state.isInCall ? "Завершить" : "Спросить", systemImage: state.isInCall ? "phone.down.fill" : "phone.fill")
-                        .font(.subheadline.weight(.semibold))
+            // Subtle bottom status pill on hover or during drop/pairing
+            if isHovered || isDropTargeted || state.isInCall || !state.isPaired {
+                VStack {
+                    Spacer()
+                    Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
+                        .font(.caption2.weight(.semibold))
                         .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 34)
-                        .background(state.isInCall ? Color.red : accent)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.55))
                         .clipShape(Capsule())
+                        .padding(.bottom, isHovered ? 46 : 16)
                 }
-                .buttonStyle(.plain)
+            }
+
+            // Minimal hover-only call & settings controls
+            if isHovered {
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button(action: onOpenSettings) {
+                            Image(systemName: "gearshape.fill")
+                                .font(.caption)
+                                .foregroundColor(.white)
+                                .frame(width: 26, height: 26)
+                                .background(Color.black.opacity(0.55))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(18)
+                    }
+                    Spacer()
+                    HStack(spacing: 12) {
+                        if state.isInCall {
+                            Button {
+                                state.isMuted.toggle()
+                            } label: {
+                                Image(systemName: state.isMuted ? "mic.slash.fill" : "mic.fill")
+                                    .font(.caption)
+                                    .foregroundColor(.white)
+                                    .frame(width: 30, height: 30)
+                                    .background(state.isMuted ? Color.orange : Color.black.opacity(0.55))
+                                    .clipShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Button(action: state.toggleCall) {
+                            Image(systemName: state.isInCall ? "phone.down.fill" : "phone.fill")
+                                .font(.subheadline)
+                                .foregroundColor(.white)
+                                .frame(width: 42, height: 30)
+                                .background(state.isInCall ? Color.red : accent)
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.bottom, 12)
+                }
             }
         }
-        .padding(14)
-        .frame(width: 196, height: 236)
-        .background(.ultraThinMaterial)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .frame(width: 196, height: 196)
+        .clipShape(Circle())
         .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(Color.white.opacity(0.22), lineWidth: 1)
+            Circle()
+                .stroke(ringColor.opacity(isDropTargeted ? 0.95 : 0.78), lineWidth: isDropTargeted ? 3.5 : 2.2)
         )
+        .padding(8)
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.16)) { isHovered = hovering }
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+            var urls: [URL] = []
+            let group = DispatchGroup()
+            for provider in providers {
+                if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                    group.enter()
+                    provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                        if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                            urls.append(url)
+                        } else if let url = item as? URL {
+                            urls.append(url)
+                        }
+                        group.leave()
+                    }
+                }
+            }
+            group.notify(queue: .main) {
+                state.handleDroppedFile(urls: urls)
+            }
+            return !providers.isEmpty
+        }
+        .contextMenu {
+            Button(state.isInCall ? "Завершить звонок" : "Начать звонок") {
+                state.toggleCall()
+            }
+            Divider()
+            Toggle("Поверх всех окон", isOn: $state.isAlwaysOnTop)
+            Button(state.showMenuBarIcon ? "Скрыть иконку из строки меню" : "Показать иконку в строке меню", action: onToggleMenuBar)
+            Button("Настройки и Bluetooth…", action: onOpenSettings)
+            Divider()
+            Button("Скрыть шар", action: onHide)
+            Button("Выйти из Pal Mac Again", action: onQuit)
+        }
     }
 }
 
@@ -256,31 +466,95 @@ private struct MacSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Идентификатор устройства")
-                .font(.headline)
-            Text("Node ID: \(state.identity.nodeID) · BLE: MG-mac")
-                .font(.caption.monospaced())
-                .foregroundColor(.secondary)
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Pal Mac Again")
+                        .font(.headline)
+                    Text("Node ID: \(state.identity.nodeID) · BLE: \(state.identity.bluetoothName)")
+                        .font(.caption.monospaced())
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                Text(state.isPaired ? "Спарен" : "Не спарен")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(state.isPaired ? .green : .orange)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background((state.isPaired ? Color.green : Color.orange).opacity(0.15))
+                    .clipShape(Capsule())
+            }
 
             Divider()
 
-            Text("Muse SDK Token")
-                .font(.subheadline.weight(.medium))
-            SecureField("mgst_...", text: $state.sdkTokenInput)
-                .textFieldStyle(.roundedBorder)
-
-            HStack {
-                Text(state.hasStoredToken ? "Токен сохранён в Keychain" : "Токен не задан")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("1. SDK-токен (mgst_...)")
+                    .font(.subheadline.weight(.medium))
+                HStack {
+                    SecureField("mgst_...", text: $state.sdkTokenInput)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Сохранить") { state.saveToken() }
+                        .disabled(state.sdkTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Text(state.hasStoredToken ? "Токен сохранён в Keychain" : "Введите SDK-токен из gadgets.muse.ai")
                     .font(.caption)
                     .foregroundColor(.secondary)
-                Spacer()
-                Button("Сохранить") {
-                    state.saveToken()
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("2. Сопряжение по Bluetooth")
+                    .font(.subheadline.weight(.medium))
+                HStack {
+                    Button("Открыть окно паринга (MG-mac)") {
+                        state.startBluetoothPairing()
+                    }
+                    .disabled(!state.hasStoredToken)
+
+                    Button("Остановить") {
+                        state.stopBluetoothPairing()
+                    }
+
+                    Spacer()
+
+                    if state.isPaired {
+                        Button("Удалить пару", role: .destructive) {
+                            state.forgetPairing()
+                        }
+                    }
                 }
-                .disabled(state.sdkTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Text("Статус BLE: \(state.pairingState.title)")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+
+            Divider()
+
+            HStack {
+                Toggle("Поверх всех окон", isOn: $state.isAlwaysOnTop)
+                Spacer()
+                Toggle("Иконка в строке меню", isOn: $state.showMenuBarIcon)
+            }
+            .font(.subheadline)
+
+            if !state.pairingLogs.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(state.pairingLogs.suffix(6).enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: 64)
+                .padding(6)
+                .background(Color.primary.opacity(0.04))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
             }
         }
         .padding(18)
-        .frame(width: 380, height: 220)
+        .frame(width: 420, height: 390)
     }
 }

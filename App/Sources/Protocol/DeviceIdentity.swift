@@ -18,7 +18,11 @@ struct DeviceIdentity: Codable, Equatable {
 
     var nodeID: String { storedNodeID ?? "homelink-\(suffix)" }
     var deviceID: String { "hatch-link:\(mac)" }
+    #if os(macOS)
+    var bluetoothName: String { "MG-mac" }
+    #else
     var bluetoothName: String { "MuseGadget\(suffix.uppercased())" }
+    #endif
 
     /// The name Muse shows. Since iOS 16 an app is told little more than "iPhone" or "iPad", so two
     /// such devices would look the same without something of their own added.
