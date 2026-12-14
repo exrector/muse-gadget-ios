@@ -151,6 +151,16 @@ final class PalMacState: ObservableObject {
     @Published var isMuted = false
     @Published var isCallVideoVisible = false
     @Published var isMinimizedToEdge = false
+    @Published var genieProgress: CGFloat = 0
+
+    var genieAnchor: UnitPoint {
+        switch edgeDockEdge {
+        case .right: return .trailing
+        case .left: return .leading
+        case .top: return .top
+        case .bottom: return .bottom
+        }
+    }
     @Published var edgeDockEdge: EdgeDockEdge {
         didSet {
             UserDefaults.standard.set(edgeDockEdge.rawValue, forKey: Self.edgeDockEdgeKey)
@@ -321,6 +331,9 @@ final class PalMacState: ObservableObject {
         runtime.onLog = { [weak self] line in
             self?.appendLog("[VM] " + line)
         }
+        runtime.connectivity.onEvent = { [weak self] line in
+            self?.appendLog("[Net] " + line)
+        }
         runtime.onUnpaired = { [weak self] in
             self?.forgetPairing()
         }
@@ -342,6 +355,24 @@ final class PalMacState: ObservableObject {
         voiceCall.onTrace = { [weak self] line in
             self?.appendLog("[Call] " + line)
         }
+        voiceCall.$phase
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] phase in
+                self?.appendLog("[CallPhase] \(phase)")
+            }
+            .store(in: &cancellables)
+        Publishers.CombineLatest3(
+            voiceCall.$isVideoCall,
+            voiceCall.$hasVideo,
+            voiceCall.$videoSize
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] isVideo, hasVideo, size in
+            guard let self, isVideo || hasVideo || size != nil else { return }
+            let sizeText = size.map { "\(Int($0.width))x\(Int($0.height))" } ?? "nil"
+            self.appendLog("[CallVideo] isVideo=\(isVideo) hasVideo=\(hasVideo) size=\(sizeText)")
+        }
+        .store(in: &cancellables)
         Publishers.CombineLatest4(
             voiceCall.$phase,
             voiceCall.$isVoiceAudible,
@@ -417,11 +448,46 @@ final class PalMacState: ObservableObject {
         }
     }
 
+    static let logFileURL: URL = {
+        let base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("Logs/PalMacAgain", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("pal-mac-again.log")
+    }()
+
+    private static let logTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return f
+    }()
+
     private func appendLog(_ line: String) {
-        pairingLogs.append(line)
-        if pairingLogs.count > 40 {
-            pairingLogs.removeFirst(pairingLogs.count - 40)
+        let stamped = "[\(Self.logTimeFormatter.string(from: Date()))] \(line)"
+        pairingLogs.append(stamped)
+        if pairingLogs.count > 250 {
+            pairingLogs.removeFirst(pairingLogs.count - 250)
         }
+        if let data = (stamped + "\n").data(using: .utf8) {
+            let url = Self.logFileURL
+            if let handle = try? FileHandle(forWritingTo: url) {
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+                try? handle.close()
+            } else {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+    }
+
+    func openLogFile() {
+        NSWorkspace.shared.open(Self.logFileURL)
+    }
+
+    func copyLogsToClipboard() {
+        let text = (try? String(contentsOf: Self.logFileURL, encoding: .utf8)) ?? pairingLogs.joined(separator: "\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     private func refreshBadge() {
@@ -859,9 +925,13 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
         edgePanel.alphaValue = 0
         edgePanel.orderFrontRegardless()
 
+        withAnimation(.easeIn(duration: 0.48)) {
+            state.genieProgress = 1.0
+        }
+
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.34
-            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.42, 0.0, 0.2, 1.0)
+            ctx.duration = 0.50
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.48, 0.0, 0.2, 1.0)
             panel.animator().setFrame(targetFrame, display: true)
             panel.animator().alphaValue = 0.0
             edgePanel.animator().alphaValue = 1.0
@@ -869,6 +939,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
             panel.orderOut(nil)
             panel.setFrame(savedFrame, display: false)
             panel.alphaValue = 1.0
+            self?.state.genieProgress = 0.0
             self?.isAnimatingTransition = false
         })
     }
@@ -886,12 +957,17 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate {
         let targetFrame = NSRect(origin: targetOrigin, size: charmSize)
 
         let startFrame = edgePanel.frame
+        state.genieProgress = 1.0
         panel.setFrame(startFrame, display: false)
         panel.alphaValue = 0.0
         panel.orderFrontRegardless()
 
+        withAnimation(.spring(response: 0.54, dampingFraction: 0.72)) {
+            state.genieProgress = 0.0
+        }
+
         NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.38
+            ctx.duration = 0.52
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
             panel.animator().setFrame(targetFrame, display: true)
             panel.animator().alphaValue = 1.0
@@ -1133,6 +1209,12 @@ private struct MacSettingsView: View {
                 Toggle("Иконка в строке меню", isOn: $state.showMenuBarIcon)
             }
             .font(.subheadline)
+
+            HStack(spacing: 8) {
+                Button("Открыть лог-файл") { state.openLogFile() }
+                Button("Копировать логи") { state.copyLogsToClipboard() }
+                Spacer()
+            }
 
             if !state.pairingLogs.isEmpty {
                 ScrollView {

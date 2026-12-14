@@ -63,6 +63,18 @@ struct CharmSkinHostView: View {
             }
         }
         .frame(width: 256, height: 266)
+        .scaleEffect(
+            x: 1 - 0.86 * state.genieProgress,
+            y: 1 - 0.90 * state.genieProgress,
+            anchor: state.genieAnchor
+        )
+        .rotation3DEffect(
+            .degrees(Double(state.genieProgress) * 32),
+            axis: (state.edgeDockEdge == .top || state.edgeDockEdge == .bottom) ? (x: 1, y: 0, z: 0) : (x: 0, y: 1, z: 0),
+            perspective: 0.45
+        )
+        .blur(radius: state.genieProgress * 3.0)
+        .opacity(Double(1 - state.genieProgress * 0.82))
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.16)) { isHovered = hovering }
         }
