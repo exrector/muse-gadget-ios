@@ -868,15 +868,36 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         sessionID: String? = nil,
         completion: @escaping (Result<[String: Any], Error>) -> Void
     ) {
+        sendMediaAttachment(
+            data: data,
+            filename: filename,
+            mimeType: mimeType,
+            isImage: false,
+            message: "",
+            sessionID: sessionID,
+            completion: completion
+        )
+    }
+
+    /// Единый канал отправки любого файла (изображения или документа) в Muse без конвертации.
+    func sendMediaAttachment(
+        data: Data,
+        filename: String,
+        mimeType: String,
+        isImage: Bool,
+        message: String = "",
+        sessionID: String? = nil,
+        completion: @escaping (Result<[String: Any], Error>) -> Void
+    ) {
         postMedia(
             item: [
-                "type": "file",
+                "type": isImage ? "image" : "file",
                 "mime_type": mimeType,
                 "filename": filename,
                 "data_base64": data.base64EncodedString()
             ],
             byteCount: data.count,
-            message: "",
+            message: message,
             sessionID: sessionID,
             completion: completion
         )

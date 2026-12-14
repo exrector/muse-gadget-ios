@@ -1186,20 +1186,6 @@ final class PalMacState: ObservableObject {
             statusBadge = PalL10n.format("mac.drop.sending", filename)
             appendLog("[Drop] Отправка файла в Muse: \(filename)")
 
-            let extType = UTType(filenameExtension: url.pathExtension)
-            let isImage = extType?.conforms(to: .image) ?? false
-
-            if isImage, let image = NSImage(contentsOf: url), let jpeg = Self.encodeJPEGForMuse(image, maxBytes: maxBytes) {
-                appendLog("[Drop] Картинка подготовлена как JPEG (\(jpeg.count) байт), отправка через /chat")
-                let prompt = "Пользователь отправил тебе изображение «\(filename)». Посмотри его и прокомментируй."
-                runtime.sendImage(jpeg: jpeg, message: prompt, sessionID: gadgetChatSessionID) { [weak self] result in
-                    DispatchQueue.main.async {
-                        self?.finishDroppedUpload(filename: filename, result: result)
-                    }
-                }
-                continue
-            }
-
             guard let data = try? Data(contentsOf: url), !data.isEmpty else {
                 appendLog("[Drop] Не удалось прочитать файл \(filename)")
                 statusBadge = PalL10n.text("mac.drop.error")
@@ -1212,12 +1198,17 @@ final class PalMacState: ObservableObject {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.refreshBadge() }
                 continue
             }
+
+            let extType = UTType(filenameExtension: url.pathExtension)
+            let isImage = extType?.conforms(to: .image) ?? false
             let mimeType = extType?.preferredMIMEType ?? "application/octet-stream"
-            appendLog("[Drop] Документ \(filename) (\(mimeType), \(data.count) байт), отправка через /chat")
-            runtime.sendDocument(
+            appendLog("[Drop] Отправка as-is: \(filename) (\(mimeType), \(data.count) байт, isImage=\(isImage))")
+
+            runtime.sendMediaAttachment(
                 data: data,
                 filename: filename,
                 mimeType: mimeType,
+                isImage: isImage,
                 sessionID: gadgetChatSessionID
             ) { [weak self] result in
                 DispatchQueue.main.async {
@@ -1239,48 +1230,6 @@ final class PalMacState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
             self?.refreshBadge()
         }
-    }
-
-    private static func encodeJPEGForMuse(_ image: NSImage, maxBytes: Int) -> Data? {
-        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let srcW = CGFloat(cg.width)
-        let srcH = CGFloat(cg.height)
-        let maxSide: CGFloat = 1600
-        let scale = min(1.0, maxSide / max(srcW, srcH))
-        let dstW = max(1, Int((srcW * scale).rounded()))
-        let dstH = max(1, Int((srcH * scale).rounded()))
-
-        let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: dstW,
-            pixelsHigh: dstH,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        )
-        guard let rep else { return nil }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        NSGraphicsContext.current?.imageInterpolation = .high
-        image.draw(
-            in: NSRect(x: 0, y: 0, width: dstW, height: dstH),
-            from: .zero,
-            operation: .copy,
-            fraction: 1.0
-        )
-        NSGraphicsContext.restoreGraphicsState()
-
-        for quality in [0.82, 0.65, 0.45] {
-            if let data = rep.representation(using: .jpeg, properties: [.compressionFactor: quality]),
-               data.count <= maxBytes {
-                return data
-            }
-        }
-        return nil
     }
 
     private func downloadVMFileToDownloads(path: String, completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) {
