@@ -791,10 +791,18 @@ final class PalMacState: ObservableObject {
     }
 
     private func reloadAvatarFromStore() {
-        avatarFiles = vmImages.avatarVideoFiles()
-        avatarVersion = UUID()
-        if let data = vmImages.currentAvatar(), let image = NSImage(data: data) {
-            avatarImage = image
+        let apply = { [weak self] in
+            guard let self else { return }
+            self.avatarFiles = self.vmImages.avatarVideoFiles()
+            self.avatarVersion = UUID()
+            if let data = self.vmImages.currentAvatar(), let image = NSImage(data: data) {
+                self.avatarImage = image
+            }
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
         }
     }
 
@@ -804,13 +812,15 @@ final class PalMacState: ObservableObject {
         vmImages.syncFromVM()
         vmImages.buildAvatarVideos()
         runtime.readVMFile(path: "workspace/face.jpg", maxBytes: 2 * 1024 * 1024) { [weak self] result in
-            guard let self else { return }
-            self.isSyncingAvatar = false
-            if self.avatarImage == nil, case .success(let data) = result, let image = NSImage(data: data) {
-                self.avatarImage = image
-                self.appendLog("[Avatar] Загружен fallback face.jpg")
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isSyncingAvatar = false
+                if self.avatarImage == nil, case .success(let data) = result, let image = NSImage(data: data) {
+                    self.avatarImage = image
+                    self.appendLog("[Avatar] Загружен fallback face.jpg")
+                }
+                self.reloadAvatarFromStore()
             }
-            self.reloadAvatarFromStore()
         }
     }
 
@@ -983,24 +993,26 @@ final class PalMacState: ObservableObject {
             }
             let docSubpath = "inbox/\(filename)"
             runtime.writeVMDocument(path: docSubpath, data: data) { [weak self] result in
-                guard let self else { return }
-                switch result {
-                case .success:
-                    let vmFullPath = "\(MuseDocumentPath.root)/\(docSubpath)"
-                    self.appendLog("[Drop] Файл загружен на VM: \(vmFullPath)")
-                    let prompt = "Пользователь отправил тебе файл «\(filename)» (сохранён на VM по пути \(vmFullPath), \(data.count) байт). Изучи его содержимое и ответь."
-                    self.runtime.sendChat(prompt, sessionID: self.gadgetChatSessionID) { [weak self] chatResult in
-                        if case .failure(let err) = chatResult {
-                            self?.appendLog("[Drop] Ошибка уведомления чата: \(err.localizedDescription)")
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    switch result {
+                    case .success:
+                        let vmFullPath = "\(MuseDocumentPath.root)/\(docSubpath)"
+                        self.appendLog("[Drop] Файл загружен на VM: \(vmFullPath)")
+                        let prompt = "Пользователь отправил тебе файл «\(filename)» (сохранён на VM по пути \(vmFullPath), \(data.count) байт). Изучи его содержимое и ответь."
+                        self.runtime.sendChat(prompt, sessionID: self.gadgetChatSessionID) { [weak self] chatResult in
+                            if case .failure(let err) = chatResult {
+                                self?.appendLog("[Drop] Ошибка уведомления чата: \(err.localizedDescription)")
+                            }
                         }
+                        self.statusBadge = "Отправлено: \(filename)"
+                    case .failure(let err):
+                        self.appendLog("[Drop] Ошибка загрузки на VM: \(err.localizedDescription)")
+                        self.statusBadge = "Ошибка отправки"
                     }
-                    self.statusBadge = "Отправлено: \(filename)"
-                case .failure(let err):
-                    self.appendLog("[Drop] Ошибка загрузки на VM: \(err.localizedDescription)")
-                    self.statusBadge = "Ошибка отправки"
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-                    self?.refreshBadge()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                        self?.refreshBadge()
+                    }
                 }
             }
         }
