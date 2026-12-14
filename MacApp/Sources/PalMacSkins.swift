@@ -321,6 +321,44 @@ struct TactileButtonStyle: ButtonStyle {
 }
 
 extension View {
+    /// Точный полярный hover для кольцевых сегментов/лепестков (решает баг macOS SwiftUI,
+    /// где `.onHover` использует прямоугольный frame и последний сегмент перехватывает наведение).
+    @ViewBuilder
+    func ringSegmentHover(
+        size: CGFloat,
+        innerRadius: CGFloat,
+        outerRadius: CGFloat,
+        count: Int,
+        hoveredIndex: Binding<Int?>
+    ) -> some View {
+        if #available(macOS 13.0, *) {
+            self.onContinuousHover { phase in
+                switch phase {
+                case .active(let pt):
+                    let dx = pt.x - size * 0.5
+                    let dy = pt.y - size * 0.5
+                    let r = hypot(dx, dy)
+                    guard r >= innerRadius && r <= outerRadius + 6, count > 0 else {
+                        if hoveredIndex.wrappedValue != nil { hoveredIndex.wrappedValue = nil }
+                        return
+                    }
+                    let step = 360.0 / Double(count)
+                    let deg = atan2(Double(dy), Double(dx)) * 180.0 / .pi
+                    var shifted = (deg - (-90.0 - step * 0.5)).truncatingRemainder(dividingBy: 360.0)
+                    if shifted < 0 { shifted += 360.0 }
+                    let idx = Int(shifted / step) % count
+                    if hoveredIndex.wrappedValue != idx {
+                        hoveredIndex.wrappedValue = idx
+                    }
+                case .ended:
+                    if hoveredIndex.wrappedValue != nil { hoveredIndex.wrappedValue = nil }
+                }
+            }
+        } else {
+            self
+        }
+    }
+
     @ViewBuilder
     func nativeLiquidGlass<S: Shape>(in shape: S, tint: Color? = nil) -> some View {
         if #available(macOS 26.0, *) {
@@ -699,6 +737,8 @@ private struct SegmentedLiquidGlassView: View {
     let isHovered: Bool
     let isDropTargeted: Bool
 
+    @State private var hoveredSegment: Int?
+
     private var ringAccent: Color {
         if isDropTargeted { return .white }
         if state.isInCall { return Color.green }
@@ -722,6 +762,7 @@ private struct SegmentedLiquidGlassView: View {
                     midAngle: midAngle,
                     icon: item.icon,
                     activeTint: item.activeTint,
+                    hovering: hoveredSegment == index,
                     action: item.action
                 )
                 .help(item.help)
@@ -780,6 +821,14 @@ private struct SegmentedLiquidGlassView: View {
                 }
             }
         }
+        .frame(width: 240, height: 240)
+        .ringSegmentHover(
+            size: 240,
+            innerRadius: PalMacLayout.avatarDiameter * 0.5 + 4,
+            outerRadius: PalMacLayout.avatarDiameter * 0.5 + 39,
+            count: count,
+            hoveredIndex: $hoveredSegment
+        )
     }
 }
 
@@ -789,9 +838,8 @@ private struct LiquidGlassSegmentButton: View {
     let midAngle: Double
     let icon: String
     let activeTint: Color?
+    let hovering: Bool
     let action: () -> Void
-
-    @State private var hovering = false
 
     var body: some View {
         let shape = RoundedRingArcSegment(
@@ -843,7 +891,6 @@ private struct LiquidGlassSegmentButton: View {
             .animation(.spring(response: 0.24, dampingFraction: 0.76), value: hovering)
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.96))
-        .onHover { hovering = $0 }
     }
 }
 

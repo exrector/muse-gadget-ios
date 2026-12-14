@@ -705,6 +705,8 @@ struct PetalCharmView: View {
     let isHovered: Bool
     let isDropTargeted: Bool
 
+    @State private var hoveredPetal: Int?
+
     var body: some View {
         let count = max(1, actions.count)
         let step = 360.0 / Double(count)
@@ -731,6 +733,7 @@ struct PetalCharmView: View {
                     outerRadius: outerR,
                     icon: item.icon,
                     activeTint: item.activeTint,
+                    hovering: hoveredPetal == index,
                     action: item.action
                 )
                 .help(item.help)
@@ -777,6 +780,14 @@ struct PetalCharmView: View {
                 SkinStatusPill(state: state, isHovered: isHovered, isDropTargeted: isDropTargeted)
             }
         }
+        .frame(width: 244, height: 244)
+        .ringSegmentHover(
+            size: 244,
+            innerRadius: innerR - 2,
+            outerRadius: outerR + 6,
+            count: count,
+            hoveredIndex: $hoveredPetal
+        )
     }
 }
 
@@ -787,9 +798,8 @@ private struct GlassPetalButton: View {
     let outerRadius: CGFloat
     let icon: String
     let activeTint: Color?
+    let hovering: Bool
     let action: () -> Void
-
-    @State private var hovering = false
 
     private var midRadians: Double {
         (startAngle.radians + endAngle.radians) / 2.0
@@ -856,7 +866,6 @@ private struct GlassPetalButton: View {
             .contentShape(shape)
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.96))
-        .onHover { hovering = $0 }
         .animation(.spring(response: 0.24, dampingFraction: 0.74), value: hovering)
     }
 }
