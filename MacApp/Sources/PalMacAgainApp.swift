@@ -1219,133 +1219,138 @@ final class PalMacState: ObservableObject {
         }
     }
 
-    func requestScreenCapturePermission() {
+    func requestScreenCapturePermission(completion: (() -> Void)? = nil) {
         NSApp.activate(ignoringOtherApps: true)
-        if !MacNativeCapabilities.requestScreenCaptureAccess() {
-            openSystemPrivacyPane("Privacy_ScreenCapture")
-        }
+        // CGRequestScreenCaptureAccess сам показывает системный диалог macOS и добавляет приложение в список TCC
+        _ = MacNativeCapabilities.requestScreenCaptureAccess()
         refreshPermissionStatuses()
+        completion?()
     }
 
-    func requestNotificationsPermission() {
+    func requestNotificationsPermission(completion: (() -> Void)? = nil) {
         NSApp.activate(ignoringOtherApps: true)
         if notificationsPermission == .denied {
-            if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+            if completion == nil, let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
                 NSWorkspace.shared.open(url)
             }
+            completion?()
             return
         }
-        MacNativeCapabilities.requestNotifications { [weak self] granted in
+        MacNativeCapabilities.requestNotifications { [weak self] _ in
             self?.refreshPermissionStatuses()
-            if !granted, let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
-                NSWorkspace.shared.open(url)
-            }
+            completion?()
         }
     }
 
-    func requestCalendarPermission() {
+    func requestCalendarPermission(completion: (() -> Void)? = nil) {
         NSApp.activate(ignoringOtherApps: true)
         if calendarPermission == .denied {
-            openSystemPrivacyPane("Privacy_Calendars")
+            if completion == nil { openSystemPrivacyPane("Privacy_Calendars") }
+            completion?()
             return
         }
-        MacNativeCapabilities.requestCalendarAccess { [weak self] granted in
+        MacNativeCapabilities.requestCalendarAccess { [weak self] _ in
             self?.refreshPermissionStatuses()
-            if !granted { self?.openSystemPrivacyPane("Privacy_Calendars") }
+            completion?()
         }
     }
 
-    func requestRemindersPermission() {
+    func requestRemindersPermission(completion: (() -> Void)? = nil) {
         NSApp.activate(ignoringOtherApps: true)
         if remindersPermission == .denied {
-            openSystemPrivacyPane("Privacy_Reminders")
+            if completion == nil { openSystemPrivacyPane("Privacy_Reminders") }
+            completion?()
             return
         }
-        MacNativeCapabilities.requestRemindersAccess { [weak self] granted in
+        MacNativeCapabilities.requestRemindersAccess { [weak self] _ in
             self?.refreshPermissionStatuses()
-            if !granted { self?.openSystemPrivacyPane("Privacy_Reminders") }
+            completion?()
         }
     }
 
-    func requestContactsPermission() {
+    func requestContactsPermission(completion: (() -> Void)? = nil) {
         NSApp.activate(ignoringOtherApps: true)
         if contactsPermission == .denied {
-            openSystemPrivacyPane("Privacy_Contacts")
+            if completion == nil { openSystemPrivacyPane("Privacy_Contacts") }
+            completion?()
             return
         }
-        MacNativeCapabilities.requestContactsAccess { [weak self] granted in
+        MacNativeCapabilities.requestContactsAccess { [weak self] _ in
             self?.refreshPermissionStatuses()
-            if !granted { self?.openSystemPrivacyPane("Privacy_Contacts") }
+            completion?()
         }
     }
 
-    func requestMicPermission() {
+    func requestMicPermission(completion: (() -> Void)? = nil) {
         NSApp.activate(ignoringOtherApps: true)
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
                 DispatchQueue.main.async {
                     self?.refreshPermissionStatuses()
-                    if !granted {
-                        self?.openSystemPrivacyPane("Privacy_Microphone")
-                    }
+                    completion?()
                 }
             }
         case .denied, .restricted:
-            openSystemPrivacyPane("Privacy_Microphone")
+            if completion == nil { openSystemPrivacyPane("Privacy_Microphone") }
+            completion?()
         case .authorized:
             refreshPermissionStatuses()
+            completion?()
         @unknown default:
-            openSystemPrivacyPane("Privacy_Microphone")
+            completion?()
         }
     }
 
-    func requestCameraPermission() {
+    func requestCameraPermission(completion: (() -> Void)? = nil) {
         NSApp.activate(ignoringOtherApps: true)
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .notDetermined:
-            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] _ in
                 DispatchQueue.main.async {
                     self?.refreshPermissionStatuses()
-                    if !granted {
-                        self?.openSystemPrivacyPane("Privacy_Camera")
-                    }
+                    completion?()
                 }
             }
         case .denied, .restricted:
-            openSystemPrivacyPane("Privacy_Camera")
+            if completion == nil { openSystemPrivacyPane("Privacy_Camera") }
+            completion?()
         case .authorized:
             refreshPermissionStatuses()
+            completion?()
         @unknown default:
-            openSystemPrivacyPane("Privacy_Camera")
+            completion?()
         }
     }
 
-    func requestBluetoothPermission() {
+    func requestBluetoothPermission(completion: (() -> Void)? = nil) {
         NSApp.activate(ignoringOtherApps: true)
         switch CBManager.authorization {
         case .notDetermined:
             permissionProbePeripheral = CBPeripheralManager(delegate: nil, queue: .main)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                guard let self else { return }
-                self.refreshPermissionStatuses()
-                if self.bluetoothPermission != .granted {
-                    self.openSystemPrivacyPane("Privacy_Bluetooth")
-                }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.refreshPermissionStatuses()
+                completion?()
             }
         case .denied, .restricted:
-            openSystemPrivacyPane("Privacy_Bluetooth")
+            if completion == nil { openSystemPrivacyPane("Privacy_Bluetooth") }
+            completion?()
         case .allowedAlways:
             refreshPermissionStatuses()
+            completion?()
         @unknown default:
-            openSystemPrivacyPane("Privacy_Bluetooth")
+            completion?()
         }
     }
 
-    func requestDownloadsPermission() {
+    func requestDownloadsPermission(completion: (() -> Void)? = nil) {
         NSApp.activate(ignoringOtherApps: true)
-        guard let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
+        if downloadsPermission == .denied, completion == nil {
             openSystemPrivacyPane("Privacy_FilesAndFolders")
+            return
+        }
+        guard let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
+            completion?()
             return
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
@@ -1354,15 +1359,46 @@ final class PalMacState: ObservableObject {
                 DispatchQueue.main.async {
                     UserDefaults.standard.set(true, forKey: Self.downloadsVerifiedKey)
                     self?.downloadsPermission = .granted
+                    completion?()
                 }
             } catch {
                 DispatchQueue.main.async {
                     UserDefaults.standard.set(false, forKey: Self.downloadsVerifiedKey)
                     self?.downloadsPermission = .denied
-                    self?.openSystemPrivacyPane("Privacy_FilesAndFolders")
+                    completion?()
                 }
             }
         }
+    }
+
+    /// Последовательно запрашивает все ещё не выданные системные разрешения macOS одно за другим,
+    /// не перебивая нативные диалоги окном Системных настроек.
+    func requestAllPendingPermissions() {
+        NSApp.activate(ignoringOtherApps: true)
+        let steps: [(@escaping () -> Void) -> Void] = [
+            { [weak self] next in self?.requestMicPermission(completion: next) },
+            { [weak self] next in self?.requestCameraPermission(completion: next) },
+            { [weak self] next in self?.requestNotificationsPermission(completion: next) },
+            { [weak self] next in self?.requestCalendarPermission(completion: next) },
+            { [weak self] next in self?.requestRemindersPermission(completion: next) },
+            { [weak self] next in self?.requestContactsPermission(completion: next) },
+            { [weak self] next in self?.requestDownloadsPermission(completion: next) },
+            { [weak self] next in self?.requestBluetoothPermission(completion: next) },
+            { [weak self] next in self?.requestScreenCapturePermission(completion: next) },
+        ]
+        func run(_ index: Int) {
+            guard index < steps.count else {
+                refreshPermissionStatuses()
+                return
+            }
+            let step = steps[index]
+            step {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    run(index + 1)
+                }
+            }
+        }
+        run(0)
     }
 
     func refreshWiFiSSID() {
@@ -2243,12 +2279,18 @@ private struct MacSettingsView: View {
                         Text(PalL10n.text("mac.settings.permissions_section"))
                             .font(.subheadline.weight(.medium))
                         Spacer()
+                        Button(PalL10n.text("mac.settings.request_all")) {
+                            state.requestAllPendingPermissions()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                         Button {
                             state.refreshPermissionStatuses()
                         } label: {
-                            Label(PalL10n.text("mac.settings.refresh"), systemImage: "arrow.clockwise")
+                            Image(systemName: "arrow.clockwise")
                         }
                         .controlSize(.small)
+                        .help(PalL10n.text("mac.settings.refresh"))
                     }
 
                     VStack(spacing: 8) {

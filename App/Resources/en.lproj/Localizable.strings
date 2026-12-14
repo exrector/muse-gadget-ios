@@ -659,3 +659,4 @@
 "mac.perm.reminders_sub" = "Read and create macOS reminders";
 "mac.perm.contacts" = "Contacts";
 "mac.perm.contacts_sub" = "Search contacts by name";
+"mac.settings.request_all" = "Allow all";

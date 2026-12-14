@@ -657,3 +657,4 @@
 "mac.perm.reminders_sub" = "查看和创建 macOS 提醒事项";
 "mac.perm.contacts" = "通讯录";
 "mac.perm.contacts_sub" = "按姓名搜索联系人";
+"mac.settings.request_all" = "全部请求";

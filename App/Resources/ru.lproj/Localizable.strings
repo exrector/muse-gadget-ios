@@ -659,3 +659,4 @@
 "mac.perm.reminders_sub" = "Просмотр и создание напоминаний macOS";
 "mac.perm.contacts" = "Контакты";
 "mac.perm.contacts_sub" = "Поиск контактов по имени";
+"mac.settings.request_all" = "Запросить все";

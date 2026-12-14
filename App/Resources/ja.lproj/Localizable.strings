@@ -657,3 +657,4 @@
 "mac.perm.reminders_sub" = "macOS リマインダーの確認と作成";
 "mac.perm.contacts" = "連絡先";
 "mac.perm.contacts_sub" = "名前で連絡先を検索";
+"mac.settings.request_all" = "すべて許可";
