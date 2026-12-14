@@ -597,18 +597,10 @@ final class MuseVideoLayerView: NSView {
         renderer?.layer.videoGravity = .resizeAspect
         if let videoSize, videoSize.width > 0, videoSize.height > 0 {
             let aspect = videoSize.width / videoSize.height
-            let targetWidth = aspect < 1.0 ? min(bounds.width, bounds.height * aspect * 1.42) : bounds.width
+            let targetWidth = aspect < 1.0 ? bounds.width * 0.74 : bounds.width
             let targetHeight = targetWidth / aspect
             let x = (bounds.width - targetWidth) * 0.5
-            let y: CGFloat
-            if let subject {
-                // В CoreAnimation/AppKit на Mac ось Y идёт снизу вверх.
-                let subjectCenterFromBottom = (1.0 - subject.midY) * targetHeight
-                let desiredY = bounds.height * 0.5 - subjectCenterFromBottom
-                y = min(0, max(bounds.height - targetHeight, desiredY))
-            } else {
-                y = (bounds.height - targetHeight) * 0.5
-            }
+            let y = (bounds.height - targetHeight) * 0.5 - 10
             renderer?.layer.frame = CGRect(x: x, y: y, width: targetWidth, height: targetHeight)
         } else {
             renderer?.layer.frame = bounds
