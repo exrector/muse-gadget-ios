@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>Pal Mac Again</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 exrector. Apache License 2.0.</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Pal Mac Again uses Bluetooth to pair this Mac as a Muse gadget.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Pal Mac Again uses the camera for live video calls with Muse.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Pal Mac Again accesses your Calendar so Muse can read and create events when you ask.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Pal Mac Again accesses your Calendar so Muse can read and create events when you ask.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>Pal Mac Again accesses your Reminders so Muse can read and create tasks when you ask.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>Pal Mac Again accesses your Reminders so Muse can read and create tasks when you ask.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>Pal Mac Again searches your Contacts when you ask Muse to look up a person.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Pal Mac Again uses the local network to communicate with nearby devices.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Pal Mac Again uses the microphone for live voice conversations with Muse.</string>
+</dict>
+</plist>

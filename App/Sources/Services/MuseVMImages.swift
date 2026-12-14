@@ -2,18 +2,47 @@ import AVFoundation
 import Foundation
 import ImageIO
 import os
+#if os(iOS)
 import UIKit
+typealias MusePlatformImage = UIImage
+#else
+import AppKit
+typealias MusePlatformImage = NSImage
+#endif
+
+private extension MusePlatformImage {
+    func musePNGData() -> Data? {
+        #if os(iOS)
+        return pngData()
+        #else
+        guard let tiff = tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
+        #endif
+    }
+}
+
+#if !os(iOS)
+struct CommandResult {
+    let success: Bool
+    let value: [String: Any]
+}
+#endif
 
 enum MuseImageScaler {
     /// Decodes through ImageIO so a large file never has to fit in memory at full size.
-    static func scaled(_ data: Data, maxPixelSize: Int) -> UIImage? {
+    static func scaled(_ data: Data, maxPixelSize: Int) -> MusePlatformImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,
                   kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
               ] as CFDictionary) else { return nil }
+        #if os(iOS)
         return UIImage(cgImage: image)
+        #else
+        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        #endif
     }
 }
 
@@ -32,7 +61,11 @@ enum MuseAvatarState: String, CaseIterable {
 enum MuseAvatarVideoBuilder {
     /// The largest the avatar gets on this device. A file is never enlarged past its own size.
     static var maxPixelSize: Int {
+        #if os(iOS)
         UIDevice.current.userInterfaceIdiom == .pad ? 1024 : 256
+        #else
+        1024
+        #endif
     }
 
     enum Failure: Error { case notAnImage, encodingFailed }
@@ -106,7 +139,7 @@ enum MuseAvatarVideoBuilder {
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else { return }
         // Video has no transparency, and these files are drawn for a light background.
-        context.setFillColor(UIColor.white.cgColor)
+        context.setFillColor(CGColor(gray: 1.0, alpha: 1.0))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
         context.draw(frame, in: CGRect(x: 0, y: 0, width: width, height: height))
     }
@@ -197,7 +230,7 @@ final class MuseAvatarStore {
 
     /// Decodes and shrinks the image before anything is written, so a bad file leaves the old avatar.
     func save(imageData: Data) throws -> Data {
-        guard let png = MuseImageScaler.scaled(imageData, maxPixelSize: Self.maxPixelSize)?.pngData() else {
+        guard let png = MuseImageScaler.scaled(imageData, maxPixelSize: Self.maxPixelSize)?.musePNGData() else {
             throw Failure.notAnImage
         }
         do {
@@ -293,7 +326,11 @@ final class MuseAvatarStore {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
         guard let frame = try? generator.copyCGImage(at: .zero, actualTime: nil) else { return nil }
+        #if os(iOS)
         return UIImage(cgImage: frame).pngData()
+        #else
+        return NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:])
+        #endif
     }
 
     /// Builds what `animationsToBuild` lists, reporting as each one finishes. A failure, such as the
@@ -713,7 +750,7 @@ final class MuseVMImageService {
             do {
                 let png = try store.save(imageData: data)
                 Self.post(.museAvatarChanged, png)
-                let size = UIImage(data: png)?.size ?? .zero
+                let size = MusePlatformImage(data: png)?.size ?? .zero
                 completion(CommandResult(success: true, value: [
                     "installed": true,
                     "width": Int(size.width),
@@ -802,32 +839,6 @@ extension Notification.Name {
 
 /// A deliberately narrow user-visible part of the VM filesystem. The daemon accepts home-relative
 /// paths, but Pal Again never exposes that whole namespace to the UI.
-enum MuseDocumentPath {
-    static let root = "pal-again-documents"
-    static let maxBytes = 1_048_576
-
-    static func remotePath(_ raw: String) -> String? {
-        var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if value.hasPrefix(root + "/") { value.removeFirst(root.count + 1) }
-        guard !value.isEmpty, value.utf8.count <= 180, !value.hasPrefix("/"), !value.contains("\0") else {
-            return nil
-        }
-        let parts = value.split(separator: "/", omittingEmptySubsequences: false)
-        guard !parts.isEmpty,
-              parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.hasPrefix(".") }) else {
-            return nil
-        }
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_ ."))
-        guard parts.allSatisfy({ String($0).unicodeScalars.allSatisfy(allowed.contains) }) else { return nil }
-        return root + "/" + parts.joined(separator: "/")
-    }
-
-    static func localName(for remotePath: String) -> String? {
-        let name = (remotePath as NSString).lastPathComponent
-        return remotePath.hasPrefix(root + "/") && !name.isEmpty ? name : nil
-    }
-}
-
 final class MuseDocumentStore {
     private let directory: URL
 

@@ -4,7 +4,14 @@
 
 import AVFoundation
 import CoreMedia
+#if os(iOS)
 import UIKit
+#else
+import AppKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
+import Vision
+#endif
 import VideoToolbox
 
 /// Orders slightly out-of-order UDP RTP packets by 16-bit sequence number before depacketization,
@@ -327,6 +334,45 @@ final class MuseVideoRenderer {
     private var format: CMVideoFormatDescription?
     private var sps: Data?
     private var pps: Data?
+    #if os(macOS)
+    let cutoutLayer: CALayer = {
+        let l = CALayer()
+        l.contentsGravity = .resizeAspect
+        l.backgroundColor = NSColor.clear.cgColor
+        l.isHidden = true
+        return l
+    }()
+    var removeCallBackground: Bool = false {
+        didSet {
+            guard removeCallBackground != oldValue else { return }
+            let enabled = removeCallBackground
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                self.layer.isHidden = enabled
+                self.cutoutLayer.isHidden = !enabled
+                if !enabled {
+                    self.cutoutLayer.contents = nil
+                }
+                CATransaction.commit()
+            }
+        }
+    }
+    private var callDecoder: VTDecompressionSession?
+    private var callDecoderFormat: CMVideoFormatDescription?
+    private let cutoutQueue = DispatchQueue(label: "PalMacAgain.callCutout", qos: .userInteractive)
+    private let cutoutLock = NSLock()
+    private var cutoutBusy = false
+    private var lastCutoutMask: CIImage?
+    private var lastCutoutMaskTime: CFTimeInterval = 0
+    private static let cutoutCIContext: CIContext = {
+        if let device = MTLCreateSystemDefaultDevice() {
+            return CIContext(mtlDevice: device, options: [.useSoftwareRenderer: false])
+        }
+        return CIContext(options: [.useSoftwareRenderer: false])
+    }()
+    #endif
 
     init() {
         layer.videoGravity = .resizeAspect
@@ -351,6 +397,22 @@ final class MuseVideoRenderer {
         if let decoder { VTDecompressionSessionInvalidate(decoder) }
         decoder = nil
         decoderFormat = nil
+        #if os(macOS)
+        if let callDecoder { VTDecompressionSessionInvalidate(callDecoder) }
+        callDecoder = nil
+        callDecoderFormat = nil
+        cutoutLock.lock()
+        cutoutBusy = false
+        lastCutoutMask = nil
+        lastCutoutMaskTime = 0
+        cutoutLock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self?.cutoutLayer.contents = nil
+            CATransaction.commit()
+        }
+        #endif
     }
 
     /// Clears stale queued video frames and resets presentation timing on foreground return
@@ -430,7 +492,111 @@ final class MuseVideoRenderer {
                 self?.lookForSubject(sample, format: activeFormat)
             }
         }
+        #if os(macOS) && arch(arm64)
+        if removeCallBackground {
+            decodeForCallCutout(sample, format: activeFormat)
+        }
+        #endif
     }
+
+    #if os(macOS) && arch(arm64)
+    private func decodeForCallCutout(_ sample: CMSampleBuffer, format: CMVideoFormatDescription) {
+        guard #available(macOS 14.0, *) else { return }
+        cutoutLock.lock()
+        let busy = cutoutBusy
+        cutoutLock.unlock()
+        if busy { return }
+
+        lock.lock()
+        if callDecoder == nil || callDecoderFormat.map({ !CMFormatDescriptionEqual($0, otherFormatDescription: format) }) ?? true {
+            if let callDecoder { VTDecompressionSessionInvalidate(callDecoder) }
+            callDecoder = nil
+            let attributes: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA
+            ]
+            var session: VTDecompressionSession?
+            if VTDecompressionSessionCreate(
+                allocator: kCFAllocatorDefault,
+                formatDescription: format,
+                decoderSpecification: nil,
+                imageBufferAttributes: attributes as CFDictionary,
+                outputCallback: nil,
+                decompressionSessionOut: &session
+            ) == noErr, let session {
+                callDecoder = session
+                callDecoderFormat = format
+            }
+        }
+        let activeSession = callDecoder
+        lock.unlock()
+
+        guard let activeSession else { return }
+        VTDecompressionSessionDecodeFrame(
+            activeSession,
+            sampleBuffer: sample,
+            flags: [._EnableAsynchronousDecompression],
+            infoFlagsOut: nil
+        ) { [weak self] status, _, imageBuffer, _, _ in
+            guard let self, status == noErr, let imageBuffer else { return }
+            self.cutoutLock.lock()
+            if self.cutoutBusy {
+                self.cutoutLock.unlock()
+                return
+            }
+            self.cutoutBusy = true
+            self.cutoutLock.unlock()
+
+            self.cutoutQueue.async { [weak self] in
+                guard let self else { return }
+                defer {
+                    self.cutoutLock.lock()
+                    self.cutoutBusy = false
+                    self.cutoutLock.unlock()
+                }
+                guard self.removeCallBackground else { return }
+                let source = CIImage(cvPixelBuffer: imageBuffer)
+                let now = CACurrentMediaTime()
+
+                self.cutoutLock.lock()
+                var mask = self.lastCutoutMask
+                let needsFreshMask = (mask == nil) || (now - self.lastCutoutMaskTime >= 0.065)
+                self.cutoutLock.unlock()
+
+                if needsFreshMask {
+                    let request = VNGenerateForegroundInstanceMaskRequest()
+                    let handler = VNImageRequestHandler(ciImage: source, options: [:])
+                    if (try? handler.perform([request])) != nil,
+                       let obs = request.results?.first,
+                       let maskBuf = try? obs.generateScaledMaskForImage(forInstances: obs.allInstances, from: handler) {
+                        mask = CIImage(cvPixelBuffer: maskBuf)
+                        self.cutoutLock.lock()
+                        self.lastCutoutMask = mask
+                        self.lastCutoutMaskTime = now
+                        self.cutoutLock.unlock()
+                    }
+                }
+
+                guard let activeMask = mask else { return }
+                let filter = CIFilter.blendWithMask()
+                filter.inputImage = source
+                filter.backgroundImage = CIImage.empty()
+                filter.maskImage = activeMask
+                guard let out = filter.outputImage,
+                      let cgImage = Self.cutoutCIContext.createCGImage(out, from: source.extent) else {
+                    return
+                }
+
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.removeCallBackground else { return }
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    self.cutoutLayer.contents = cgImage
+                    CATransaction.commit()
+                }
+            }
+        }
+    }
+    #endif
 
     /// Decodes at most the initial keyframe(s) until the avatar's bounds are found once, then shuts
     /// down the secondary decoder so mid-call gestures never jump the crop or waste CPU/VPU.
@@ -531,6 +697,7 @@ final class MuseVideoRenderer {
     }
 }
 
+#if os(iOS)
 /// Hosts the renderer's layer in SwiftUI.
 final class MuseVideoLayerView: UIView {
     /// When both are known, the avatar inside the picture is framed to the view, not the picture.
@@ -558,3 +725,94 @@ final class MuseVideoLayerView: UIView {
         CATransaction.commit()
     }
 }
+#else
+/// AppKit-хост для `MuseVideoRenderer.layer` (и `cutoutLayer` при прозрачном фоне) во время видеозвонка.
+final class MuseVideoLayerView: NSView {
+    var subject: CGRect? { didSet { if subject != oldValue { needsLayout = true } } }
+    var videoSize: CGSize? { didSet { if videoSize != oldValue { needsLayout = true } } }
+    var removeBackground: Bool = false {
+        didSet {
+            if removeBackground != oldValue {
+                renderer?.removeCallBackground = removeBackground
+                needsLayout = true
+            }
+        }
+    }
+
+    var renderer: MuseVideoRenderer? {
+        didSet {
+            oldValue?.layer.removeFromSuperlayer()
+            oldValue?.cutoutLayer.removeFromSuperlayer()
+            wantsLayer = true
+            if let renderer {
+                renderer.removeCallBackground = removeBackground
+                layer?.addSublayer(renderer.layer)
+                layer?.addSublayer(renderer.cutoutLayer)
+            }
+            needsLayout = true
+        }
+    }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = true
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let side = min(bounds.width, bounds.height)
+        layer?.cornerRadius = side * 0.5
+        layer?.masksToBounds = true
+        layer?.backgroundColor = removeBackground ? NSColor.clear.cgColor : NSColor.white.cgColor
+        renderer?.layer.videoGravity = .resizeAspect
+        renderer?.layer.isHidden = removeBackground
+        renderer?.cutoutLayer.isHidden = !removeBackground
+
+        let targetFrame: CGRect
+        if let videoSize, videoSize.width > 0, videoSize.height > 0 {
+            let aspect = videoSize.width / videoSize.height
+            if let subject, subject.width > 0.05, subject.height > 0.05 {
+                // Вписываем ширину персонажа в безопасную зону круга (76% диаметра),
+                // чтобы уши/голова любого аватара не заходили за дугу окружности.
+                let desiredWidth = (side * 0.76) / subject.width
+                let minWidth = aspect < 1.0 ? side * 0.76 : side
+                let maxWidth = side * 1.45
+                let targetWidth = min(maxWidth, max(minWidth, desiredWidth))
+                let targetHeight = targetWidth / aspect
+                let x = bounds.width * 0.5 - subject.midX * targetWidth
+
+                // Оптический центр лица/головы (от макушки вниз ~0.55 ширины головы или ~0.38 высоты).
+                let headSpan = min(subject.height * 0.38, subject.width * 0.55)
+                let focusFromTop = (subject.minY + headSpan) * targetHeight
+                // В AppKit координаты Y идут снизу вверх: ставим focusFromTop в центр круга,
+                // и гарантируем верхний отступ над макушкой (>= 10% диаметра).
+                let focusFromBottom = targetHeight - focusFromTop
+                var y = bounds.height * 0.5 - focusFromBottom
+                let crownFromBottom = targetHeight - subject.minY * targetHeight
+                let maxYForCrown = (bounds.height - side * 0.10) - crownFromBottom
+                y = min(y, maxYForCrown)
+                targetFrame = CGRect(x: x, y: y, width: targetWidth, height: targetHeight)
+            } else {
+                let targetWidth = aspect < 1.0 ? side * 0.85 : side
+                let targetHeight = targetWidth / aspect
+                targetFrame = CGRect(
+                    x: (bounds.width - targetWidth) * 0.5,
+                    y: (bounds.height - targetHeight) * 0.5,
+                    width: targetWidth,
+                    height: targetHeight
+                )
+            }
+        } else {
+            targetFrame = bounds
+        }
+        renderer?.layer.frame = targetFrame
+        renderer?.cutoutLayer.frame = targetFrame
+        CATransaction.commit()
+    }
+}
+#endif

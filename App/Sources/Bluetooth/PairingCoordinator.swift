@@ -1,6 +1,10 @@
 import Foundation
 import os
+#if os(iOS)
 import SystemConfiguration.CaptiveNetwork
+#elseif os(macOS)
+import CoreWLAN
+#endif
 
 final class PairingCoordinator: NSObject {
     private static let sdkTokenPattern = try! NSRegularExpression(
@@ -259,6 +263,7 @@ enum CurrentWiFi {
     }
 
     static func ssid() -> String? {
+        #if os(iOS)
         guard let interfaces = CNCopySupportedInterfaces() as? [String] else { return nil }
         for interface in interfaces {
             guard let info = CNCopyCurrentNetworkInfo(interface as CFString) as? [String: Any],
@@ -266,6 +271,11 @@ enum CurrentWiFi {
                   !ssid.isEmpty else { continue }
             return ssid
         }
+        #elseif os(macOS)
+        if let ssid = CWWiFiClient.shared().interface()?.ssid(), !ssid.isEmpty {
+            return ssid
+        }
+        #endif
         return nil
     }
 }

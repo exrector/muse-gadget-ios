@@ -1,0 +1,2943 @@
+import AppKit
+import AVFoundation
+import Combine
+import CoreBluetooth
+import os
+import SwiftUI
+import UniformTypeIdentifiers
+
+extension DeviceIdentity {
+    var displayName: String {
+        let name = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? "Pal Mac Again" : name
+    }
+}
+
+final class MacCommandRegistry: MuseCommandDispatching {
+    weak var vmImages: MuseVMImageService?
+    weak var voiceCall: MuseVoiceCall?
+    var gadgetChatIDProvider: (() -> String)?
+    var onSaveFileToDownloads: ((_ path: String, _ completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) -> Void)?
+    var onSendScreenCapture: ((_ jpegData: Data, _ completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) -> Void)?
+    var onCaptionChanged: ((_ text: String) -> Void)?
+
+    private let speechSynthesizer = AVSpeechSynthesizer()
+
+    var commandSpecs: [String: Any] {
+        var specs: [String: Any] = [
+            "device.health": [
+                "description": "Return macOS gadget health and connection status.",
+                "params": [:],
+            ],
+            "device.status": [
+                "description": "Return this Mac's battery level, charging state, OS version, and frontmost app.",
+                "params": [:],
+            ],
+            "screen.capture": [
+                "description": "Capture a screenshot of the user's Mac screen and send it to this chat so Muse can see what is on screen.",
+                "params": [:],
+            ],
+            "clipboard.get": [
+                "description": "Read the current plain text from the Mac clipboard.",
+                "params": [:],
+            ],
+            "url.open": [
+                "description": "Open an http or https URL in the default browser on this Mac.",
+                "params": [
+                    "url": ["type": "string", "required": true],
+                ],
+            ],
+            "notify.send": [
+                "description": "Show a native macOS notification banner to the user.",
+                "params": [
+                    "title": ["type": "string", "required": false],
+                    "body": ["type": "string", "required": true],
+                    "subtitle": ["type": "string", "required": false],
+                ],
+            ],
+            "calendar.list": [
+                "description": "List upcoming macOS Calendar events for the next N days (default 7).",
+                "params": [
+                    "days": ["type": "integer", "required": false],
+                ],
+            ],
+            "calendar.create": [
+                "description": "Create a new macOS Calendar event (ISO-8601 start_iso and end_iso).",
+                "params": [
+                    "title": ["type": "string", "required": true],
+                    "start_iso": ["type": "string", "required": false],
+                    "end_iso": ["type": "string", "required": false],
+                    "notes": ["type": "string", "required": false],
+                ],
+            ],
+            "reminders.list": [
+                "description": "List incomplete macOS Reminders.",
+                "params": [:],
+            ],
+            "reminders.create": [
+                "description": "Create a new macOS Reminder.",
+                "params": [
+                    "title": ["type": "string", "required": true],
+                    "due_iso": ["type": "string", "required": false],
+                    "notes": ["type": "string", "required": false],
+                ],
+            ],
+            "contacts.search": [
+                "description": "Search macOS Contacts by name.",
+                "params": [
+                    "query": ["type": "string", "required": true],
+                    "limit": ["type": "integer", "required": false],
+                ],
+            ],
+            "call.start": [
+                "description": "Start a live voice or video call with Muse on this Mac.",
+                "params": [:],
+            ],
+            "call.mute": [
+                "description": "Mute the microphone during an active call.",
+                "params": [:],
+            ],
+            "call.unmute": [
+                "description": "Unmute the microphone during an active call.",
+                "params": [:],
+            ],
+            "call.hangup": [
+                "description": "End the active call. Call this when the user asks to hang up; do not speak a second farewell afterward.",
+                "params": [:],
+            ],
+            "clipboard.set": [
+                "description": "Copy text to the Mac clipboard.",
+                "params": [
+                    "text": ["type": "string", "required": true],
+                ],
+            ],
+            "audio.speak": [
+                "description": "Speak a short phrase aloud on this Mac when not in an active call.",
+                "params": [
+                    "text": ["type": "string", "required": true],
+                ],
+            ],
+            "display.set_name": [
+                "description": "Set Muse's display name on this gadget.",
+                "params": [
+                    "name": ["type": "string", "required": true],
+                ],
+            ],
+            "display.set_caption": [
+                "description": "Show a short status caption on the Mac gadget dial.",
+                "params": [
+                    "text": ["type": "string", "required": true],
+                ],
+            ],
+            "display.draw_file": [
+                "description": "Send a file or image from the VM to this Mac; it is automatically saved to the user's Downloads folder.",
+                "params": [
+                    "path": ["type": "string", "required": true],
+                ],
+            ],
+            "display.set_avatar": [
+                "description": "Set this gadget's avatar picture or animation (idle, listening, thinking, speaking, call_speaking) from a file on the VM.",
+                "params": [
+                    "path": ["type": "string", "required": true],
+                    "state": ["type": "string", "required": false],
+                ],
+            ],
+            "display.play_avatar": [
+                "description": "Play one of the avatar's named movements once.",
+                "params": [
+                    "name": ["type": "string", "required": true],
+                ],
+            ],
+            "display.clear_avatar": [
+                "description": "Remove the custom avatar and revert to the default logo.",
+                "params": [:],
+            ],
+        ]
+        if !MacNativeCapabilities.isSandboxed {
+            specs["audio.volume"] = [
+                "description": "Get or set the Mac's output volume (0-100) and mute state.",
+                "params": [
+                    "level": ["type": "integer", "required": false],
+                    "muted": ["type": "boolean", "required": false],
+                ],
+            ]
+            specs["media.control"] = [
+                "description": "Control media playback on this Mac (play_pause, next, previous).",
+                "params": [
+                    "action": ["type": "string", "required": true],
+                ],
+            ]
+            specs["shortcuts.list"] = [
+                "description": "List available Apple Shortcuts on this Mac.",
+                "params": [:],
+            ]
+            specs["shortcuts.run"] = [
+                "description": "Run an Apple Shortcut on this Mac by name.",
+                "params": [
+                    "name": ["type": "string", "required": true],
+                    "input": ["type": "string", "required": false],
+                ],
+            ]
+        }
+        return specs
+    }
+
+    func dispatchCommand(
+        name: String,
+        arguments: [String: Any],
+        timeoutMS: Int?,
+        onWorkerFinished: @escaping () -> Void,
+        completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void
+    ) {
+        let finish: (Bool, [String: Any]) -> Void = { ok, value in
+            completion(ok, value)
+            onWorkerFinished()
+        }
+        switch name {
+        case "device.health":
+            finish(true, ["status": "ok", "platform": "macos"])
+        case "device.status":
+            finish(true, MacNativeCapabilities.deviceStatus())
+        case "screen.capture":
+            MacNativeCapabilities.captureMainScreenJPEG { [weak self] result in
+                switch result {
+                case .success(let jpeg):
+                    guard let onSend = self?.onSendScreenCapture else {
+                        finish(false, ["error": "unavailable"])
+                        return
+                    }
+                    onSend(jpeg) { ok, info in
+                        finish(ok, info)
+                    }
+                case .failure(let err):
+                    finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "clipboard.get":
+            DispatchQueue.main.async {
+                let text = NSPasteboard.general.string(forType: .string) ?? ""
+                let clipped = text.count > 32_768 ? String(text.prefix(32_768)) : text
+                finish(true, ["text": clipped, "length": text.count, "truncated": text.count > 32_768])
+            }
+        case "url.open":
+            let raw = (arguments["url"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let url = URL(string: raw),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else {
+                finish(false, ["error": "invalid_url"])
+                return
+            }
+            DispatchQueue.main.async {
+                let opened = NSWorkspace.shared.open(url)
+                finish(opened, ["opened": opened, "url": raw])
+            }
+        case "notify.send":
+            let title = arguments["title"] as? String ?? "Muse"
+            let body = (arguments["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let subtitle = arguments["subtitle"] as? String
+            guard !body.isEmpty else {
+                finish(false, ["error": "empty_body"])
+                return
+            }
+            MacNativeCapabilities.sendNotification(title: title, body: body, subtitle: subtitle) { ok, info in
+                finish(ok, info)
+            }
+        case "audio.volume":
+            MacNativeCapabilities.handleVolume(arguments: arguments) { ok, info in
+                finish(ok, info)
+            }
+        case "media.control":
+            let action = arguments["action"] as? String ?? "play_pause"
+            MacNativeCapabilities.handleMediaControl(action: action) { ok, info in
+                finish(ok, info)
+            }
+        case "calendar.list":
+            let days = arguments["days"] as? Int ?? 7
+            MacNativeCapabilities.listCalendarEvents(days: days) { ok, info in
+                finish(ok, info)
+            }
+        case "calendar.create":
+            MacNativeCapabilities.createCalendarEvent(arguments: arguments) { ok, info in
+                finish(ok, info)
+            }
+        case "reminders.list":
+            MacNativeCapabilities.listReminders { ok, info in
+                finish(ok, info)
+            }
+        case "reminders.create":
+            MacNativeCapabilities.createReminder(arguments: arguments) { ok, info in
+                finish(ok, info)
+            }
+        case "contacts.search":
+            let query = arguments["query"] as? String ?? ""
+            let limit = arguments["limit"] as? Int ?? 10
+            MacNativeCapabilities.searchContacts(query: query, limit: limit) { ok, info in
+                finish(ok, info)
+            }
+        case "call.start":
+            let thread = gadgetChatIDProvider?()
+            DispatchQueue.main.async { [weak voiceCall] in
+                voiceCall?.start(threadID: thread)
+            }
+            finish(true, ["started": true])
+        case "call.mute":
+            DispatchQueue.main.async { [weak voiceCall] in
+                voiceCall?.isMuted = true
+            }
+            finish(true, ["muted": true])
+        case "call.unmute":
+            DispatchQueue.main.async { [weak voiceCall] in
+                voiceCall?.isMuted = false
+            }
+            finish(true, ["muted": false])
+        case "call.hangup":
+            DispatchQueue.main.async { [weak voiceCall] in
+                _ = voiceCall?.requestRemoteHangUp()
+            }
+            finish(true, ["ended": true])
+        case "clipboard.set":
+            let text = arguments["text"] as? String ?? ""
+            DispatchQueue.main.async {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            finish(true, ["copied": true, "length": text.count])
+        case "shortcuts.list":
+            guard !MacNativeCapabilities.isSandboxed else {
+                finish(false, ["error": "unsupported_in_sandbox"])
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+                proc.arguments = ["list"]
+                let pipe = Pipe()
+                proc.standardOutput = pipe
+                proc.standardError = Pipe()
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    let names = out.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty }
+                    finish(proc.terminationStatus == 0, ["shortcuts": names])
+                } catch {
+                    finish(false, ["error": error.localizedDescription])
+                }
+            }
+        case "shortcuts.run":
+            guard !MacNativeCapabilities.isSandboxed else {
+                finish(false, ["error": "unsupported_in_sandbox"])
+                return
+            }
+            let shortcutName = (arguments["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !shortcutName.isEmpty else {
+                finish(false, ["error": "missing_name"])
+                return
+            }
+            let inputText = arguments["input"] as? String
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+                proc.arguments = ["run", shortcutName]
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                proc.standardOutput = outPipe
+                proc.standardError = errPipe
+                if let inputText, let data = inputText.data(using: .utf8) {
+                    let inPipe = Pipe()
+                    proc.standardInput = inPipe
+                    try? inPipe.fileHandleForWriting.write(contentsOf: data)
+                    try? inPipe.fileHandleForWriting.close()
+                }
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    finish(proc.terminationStatus == 0, ["ran": shortcutName, "output": out])
+                } catch {
+                    finish(false, ["error": error.localizedDescription])
+                }
+            }
+        case "audio.speak":
+            let text = (arguments["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else {
+                finish(false, ["error": "empty_text"])
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                let utterance = AVSpeechUtterance(string: text)
+                self.speechSynthesizer.speak(utterance)
+            }
+            finish(true, ["spoken": true])
+        case "display.set_name":
+            let newName = (arguments["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !newName.isEmpty { MuseAgentName.save(newName) }
+            finish(!newName.isEmpty, ["name": newName])
+        case "display.set_caption":
+            let caption = (arguments["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async { [weak self] in
+                self?.onCaptionChanged?(caption)
+            }
+            finish(true, ["caption": caption])
+        case "display.draw_file":
+            let path = arguments["path"] as? String ?? ""
+            guard let onSaveFileToDownloads else {
+                finish(false, ["error": "unavailable"])
+                return
+            }
+            onSaveFileToDownloads(path) { success, value in
+                finish(success, value)
+            }
+        case "display.set_avatar":
+            guard let vmImages else {
+                finish(false, ["error": "unavailable"])
+                return
+            }
+            vmImages.installAvatar(
+                path: arguments["path"] as? String ?? "",
+                state: arguments["state"] as? String
+            ) { result in
+                finish(result.success, result.value)
+            }
+        case "display.play_avatar":
+            guard let vmImages else {
+                finish(false, ["error": "unavailable"])
+                return
+            }
+            vmImages.playAvatar(name: arguments["name"] as? String ?? "") { result in
+                finish(result.success, result.value)
+            }
+        case "display.clear_avatar":
+            vmImages?.clearAvatar()
+            finish(true, ["cleared": true])
+        default:
+            finish(false, ["error": "unsupported_command"])
+        }
+    }
+}
+
+@main
+struct PalMacAgainEntry {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = PalMacAppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        app.run()
+    }
+}
+
+enum MacHardwareCapabilities {
+    /// Новые Mac на базе Apple Silicon (M1 / M2 / M3 / M4 и новее) с аппаратным Neural Engine.
+    static var isAppleSilicon: Bool {
+        #if arch(arm64)
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    /// Статическое удаление фона (кэшируемое по петле) требует macOS 14+ (Vision Instance Mask).
+    static var supportsIdleCutout: Bool {
+        if #available(macOS 14.0, *) { return true }
+        return false
+    }
+
+    /// Удаление фона в реальном времени во время видеозвонка разрешено только на Apple Silicon + macOS 14+.
+    static var supportsRealtimeCallCutout: Bool {
+        if #available(macOS 14.0, *) { return isAppleSilicon }
+        return false
+    }
+}
+
+enum PalMacLanguage: String, CaseIterable, Identifiable {
+    case system = "system"
+    case en = "en"
+    case ru = "ru"
+    case es = "es"
+    case zhHans = "zh-Hans"
+    case ja = "ja"
+
+    var id: String { rawValue }
+
+    var languageCode: String? {
+        self == .system ? nil : rawValue
+    }
+
+    var title: String {
+        switch self {
+        case .system: return PalL10n.text("mac.lang.system")
+        case .en: return "English"
+        case .ru: return "Русский"
+        case .es: return "Español"
+        case .zhHans: return "简体中文"
+        case .ja: return "日本語"
+        }
+    }
+}
+
+enum MacPermissionStatus: Equatable {
+    case granted
+    case notDetermined
+    case denied
+    case systemManaged
+}
+
+final class PalMacState: ObservableObject {
+    private static let showMenuBarKey = "PalMacAgain.showMenuBarIcon"
+    private static let alwaysOnTopKey = "PalMacAgain.alwaysOnTop"
+    private static let selectedSkinKey = "PalMacAgain.selectedSkin"
+    private static let edgeDockEdgeKey = "PalMacAgain.edgeDockEdge"
+    private static let edgeDockFractionKey = "PalMacAgain.edgeDockFraction"
+    private static let edgeDockIconKey = "PalMacAgain.edgeDockIcon"
+    private static let customEdgeIconPathKey = "PalMacAgain.customEdgeIconPath"
+    private static let gadgetChatKey = "PalMacAgain.gadgetChatSessionID"
+    private static let gadgetGreetingKey = "PalMacAgain.gadgetChatGreetingPending"
+    private static let loggingEnabledKey = "PalMacAgain.loggingEnabled"
+    private static let downloadsVerifiedKey = "PalMacAgain.downloadsVerified"
+    private static let removeAvatarBgKey = "PalMacAgain.removeAvatarBackground"
+    private static let removeCallBgKey = "PalMacAgain.removeCallBackground"
+    private static let wakeWordEnabledKey = "PalMacAgain.wakeWordEnabled"
+    private static let appLanguageKey = "PalMacAgain.appLanguage"
+    private static let skinScaleKey = "PalMacAgain.skinScale"
+    private static let companionBallVariantKey = "PalMacAgain.companionBallVariant"
+    private static let companionBallAutoCloseKey = "PalMacAgain.companionBallAutoClose"
+    private static let wastelandPaletteKey = "PalMacAgain.wastelandPalette"
+    private static let wastelandColorVideoKey = "PalMacAgain.wastelandColorVideo"
+    private static let communicatorSoundsKey = "PalMacAgain.communicatorSoundsEnabled"
+    private static let communicatorAutoOpenKey = "PalMacAgain.communicatorAutoOpenOnCall"
+    private static let tricorderSoundsKey = "PalMacAgain.tricorderSoundsEnabled"
+
+    @Published var gadgetChatSessionID: String
+    @Published var isInCall = false
+    @Published var isMuted = false
+    @Published var isCallVideoVisible = false
+    @Published var isMinimizedToEdge = false
+    @Published var genieProgress: CGFloat = 0
+
+    var genieAnchor: UnitPoint {
+        switch edgeDockEdge {
+        case .right: return .trailing
+        case .left: return .leading
+        case .top: return .top
+        case .bottom: return .bottom
+        }
+    }
+    @Published var edgeDockEdge: EdgeDockEdge {
+        didSet {
+            UserDefaults.standard.set(edgeDockEdge.rawValue, forKey: Self.edgeDockEdgeKey)
+        }
+    }
+    @Published var edgeDockOffsetFraction: Double {
+        didSet {
+            UserDefaults.standard.set(edgeDockOffsetFraction, forKey: Self.edgeDockFractionKey)
+        }
+    }
+    @Published var edgeDockIconStyle: EdgeDockIconStyle {
+        didSet {
+            UserDefaults.standard.set(edgeDockIconStyle.rawValue, forKey: Self.edgeDockIconKey)
+        }
+    }
+    @Published var customEdgeIconPath: String? {
+        didSet {
+            UserDefaults.standard.set(customEdgeIconPath, forKey: Self.customEdgeIconPathKey)
+        }
+    }
+    @Published var videoCallsWithAvatar: Bool {
+        didSet {
+            UserDefaults.standard.set(videoCallsWithAvatar, forKey: MuseVoiceCall.videoCallsKey)
+            runtime.restartConnection()
+        }
+    }
+    @Published var fullDuplexCalls: Bool {
+        didSet {
+            UserDefaults.standard.set(fullDuplexCalls, forKey: MuseVoiceCall.fullDuplexKey)
+        }
+    }
+    @Published var museGreetsFirst: Bool {
+        didSet {
+            UserDefaults.standard.set(museGreetsFirst, forKey: MuseVoiceCall.greetingKey)
+        }
+    }
+    @Published var callIdleTimeout: MuseCallIdleTimeout {
+        didSet {
+            UserDefaults.standard.set(callIdleTimeout.rawValue, forKey: MuseVoiceCall.idleTimeoutKey)
+        }
+    }
+    @Published var wakeWordEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(wakeWordEnabled, forKey: Self.wakeWordEnabledKey)
+            syncWakeWordState()
+        }
+    }
+    @Published var isWakeWordListening = false
+    @Published var isSpeakerMuted = false
+    @Published var isVideoHidden = false
+    @Published var micLevel: Double = 0
+    @Published var speakerLevel: Double = 0
+    @Published var recentChatMessages: [GadgetChatEntry] = []
+    @Published var allowsKeyboardInput = false {
+        didSet {
+            onAllowsKeyInputChanged?(allowsKeyboardInput)
+        }
+    }
+    @Published var appLanguage: PalMacLanguage {
+        didSet {
+            UserDefaults.standard.set(appLanguage.rawValue, forKey: Self.appLanguageKey)
+            PalL10n.setLanguageCode(appLanguage.languageCode)
+            refreshBadge()
+            onLanguageChanged?()
+        }
+    }
+    @Published var selectedSkin: PalMacSkin {
+        didSet {
+            UserDefaults.standard.set(selectedSkin.rawValue, forKey: Self.selectedSkinKey)
+            if selectedSkin != .medicalTricorder {
+                tricorderScannerDetached = false
+                tricorderMainBodyHidden = false
+            }
+            onSkinLayoutChanged?()
+        }
+    }
+    @Published var skinScale: Double {
+        didSet {
+            let clamped = min(max(skinScale, 0.70), 1.35)
+            if clamped != skinScale {
+                skinScale = clamped
+                return
+            }
+            UserDefaults.standard.set(skinScale, forKey: Self.skinScaleKey)
+            onSkinLayoutChanged?()
+        }
+    }
+    @Published var companionBallVariant: CompanionBallVariant {
+        didSet {
+            UserDefaults.standard.set(companionBallVariant.rawValue, forKey: Self.companionBallVariantKey)
+        }
+    }
+    @Published var companionBallAutoClose: Bool {
+        didSet {
+            UserDefaults.standard.set(companionBallAutoClose, forKey: Self.companionBallAutoCloseKey)
+        }
+    }
+    @Published var wastelandPalette: WastelandCRTPalette {
+        didSet {
+            UserDefaults.standard.set(wastelandPalette.rawValue, forKey: Self.wastelandPaletteKey)
+        }
+    }
+    @Published var wastelandColorVideo: Bool {
+        didSet {
+            UserDefaults.standard.set(wastelandColorVideo, forKey: Self.wastelandColorVideoKey)
+        }
+    }
+    @Published var communicatorSoundsEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(communicatorSoundsEnabled, forKey: Self.communicatorSoundsKey)
+        }
+    }
+    @Published var communicatorAutoOpenOnCall: Bool {
+        didSet {
+            UserDefaults.standard.set(communicatorAutoOpenOnCall, forKey: Self.communicatorAutoOpenKey)
+        }
+    }
+    @Published var tricorderScannerDetached: Bool = false {
+        didSet {
+            onScannerDetachedChanged?(tricorderScannerDetached)
+            if !tricorderScannerDetached {
+                tricorderMainBodyHidden = false
+            }
+        }
+    }
+    @Published var tricorderMainBodyHidden: Bool = false {
+        didSet {
+            onMainBodyHiddenChanged?(tricorderMainBodyHidden)
+        }
+    }
+    @Published var tricorderSoundsEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(tricorderSoundsEnabled, forKey: Self.tricorderSoundsKey)
+        }
+    }
+    @Published var isAlwaysOnTop: Bool {
+        didSet {
+            UserDefaults.standard.set(isAlwaysOnTop, forKey: Self.alwaysOnTopKey)
+            onAlwaysOnTopChanged?(isAlwaysOnTop)
+        }
+    }
+    @Published var showMenuBarIcon: Bool {
+        didSet {
+            UserDefaults.standard.set(showMenuBarIcon, forKey: Self.showMenuBarKey)
+            onShowMenuBarChanged?(showMenuBarIcon)
+        }
+    }
+    @Published var loggingEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(loggingEnabled, forKey: Self.loggingEnabledKey)
+        }
+    }
+    @Published var removeAvatarBackground: Bool {
+        didSet {
+            UserDefaults.standard.set(removeAvatarBackground, forKey: Self.removeAvatarBgKey)
+            if effectiveRemoveIdleBackground, let img = avatarImage, avatarCutoutImage == nil {
+                generateAvatarCutout(from: img)
+            }
+        }
+    }
+    @Published var removeCallBackground: Bool {
+        didSet {
+            UserDefaults.standard.set(removeCallBackground, forKey: Self.removeCallBgKey)
+            voiceCall.video.removeCallBackground = effectiveRemoveCallBackground
+        }
+    }
+
+    var effectiveRemoveIdleBackground: Bool {
+        MacHardwareCapabilities.supportsIdleCutout && removeAvatarBackground
+    }
+
+    var effectiveRemoveCallBackground: Bool {
+        MacHardwareCapabilities.supportsRealtimeCallCutout && removeCallBackground
+    }
+    @Published var pairingState: PairingCoordinator.State
+    @Published var runtimeState: MuseRuntimeState = .idle
+    @Published var pairingLogs: [String] = []
+    @Published var sdkTokenInput = ""
+    @Published var wifiSSIDInput: String
+    @Published var hasStoredToken: Bool
+    @Published var isPaired: Bool
+    @Published var pairedUsername: String?
+    @Published var statusBadge: String
+    @Published var avatarImage: NSImage? {
+        didSet {
+            if let img = avatarImage, removeAvatarBackground {
+                generateAvatarCutout(from: img)
+            } else if avatarImage == nil {
+                avatarCutoutImage = nil
+            }
+        }
+    }
+    @Published var avatarCutoutImage: NSImage?
+    @Published var avatarFiles: [String: URL] = [:]
+    @Published var avatarVersion = UUID()
+    @Published var avatarOneShot: String?
+    @Published var avatarState: MuseAvatarState = .idle
+    @Published var avatarsPreparing = 0
+    @Published var isSyncingAvatar = false
+    @Published var lastDroppedFile: String?
+    @Published var lastSavedDownloadURL: URL?
+    @Published var micPermission: MacPermissionStatus = .notDetermined
+    @Published var cameraPermission: MacPermissionStatus = .notDetermined
+    @Published var bluetoothPermission: MacPermissionStatus = .notDetermined
+    @Published var downloadsPermission: MacPermissionStatus = .notDetermined
+    @Published var screenCapturePermission: MacPermissionStatus = .notDetermined
+    @Published var notificationsPermission: MacPermissionStatus = .notDetermined
+    @Published var calendarPermission: MacPermissionStatus = .notDetermined
+    @Published var remindersPermission: MacPermissionStatus = .notDetermined
+    @Published var contactsPermission: MacPermissionStatus = .notDetermined
+    @Published var launchAtLogin: Bool = MacNativeCapabilities.isLaunchAtLoginEnabled {
+        didSet {
+            guard launchAtLogin != MacNativeCapabilities.isLaunchAtLoginEnabled else { return }
+            _ = MacNativeCapabilities.setLaunchAtLogin(launchAtLogin)
+            let actual = MacNativeCapabilities.isLaunchAtLoginEnabled
+            if actual != launchAtLogin {
+                launchAtLogin = actual
+            }
+        }
+    }
+
+    private var permissionProbePeripheral: CBPeripheralManager?
+    private var notificationObservers: [NSObjectProtocol] = []
+    private var cancellables = Set<AnyCancellable>()
+
+    let identity: DeviceIdentity
+    let credentials = CredentialStore()
+    let pairing: PairingCoordinator
+    let commands = MacCommandRegistry()
+    let runtime: MuseRuntime
+    let voiceCall: MuseVoiceCall
+    let vmImages = MuseVMImageService()
+    let wakeWord = MacWakeWordService()
+
+    var avatarAnimationName: String {
+        avatarOneShot ?? avatarState.rawValue
+    }
+
+    var onAlwaysOnTopChanged: ((Bool) -> Void)?
+    var onShowMenuBarChanged: ((Bool) -> Void)?
+    var onWakeWordExpand: (() -> Void)?
+    var onLanguageChanged: (() -> Void)?
+    var onSkinLayoutChanged: (() -> Void)?
+    var onAllowsKeyInputChanged: ((Bool) -> Void)?
+    var onScannerDetachedChanged: ((Bool) -> Void)?
+    var onMainBodyHiddenChanged: ((Bool) -> Void)?
+
+    init() {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: Self.showMenuBarKey) == nil {
+            defaults.set(true, forKey: Self.showMenuBarKey)
+        }
+        if defaults.object(forKey: Self.alwaysOnTopKey) == nil {
+            defaults.set(true, forKey: Self.alwaysOnTopKey)
+        }
+        if defaults.object(forKey: Self.loggingEnabledKey) == nil {
+            defaults.set(true, forKey: Self.loggingEnabledKey)
+        }
+        if defaults.object(forKey: Self.removeAvatarBgKey) == nil {
+            defaults.set(false, forKey: Self.removeAvatarBgKey)
+        }
+        if defaults.object(forKey: Self.removeCallBgKey) == nil {
+            defaults.set(false, forKey: Self.removeCallBgKey)
+        }
+        self.showMenuBarIcon = defaults.bool(forKey: Self.showMenuBarKey)
+        self.isAlwaysOnTop = defaults.bool(forKey: Self.alwaysOnTopKey)
+        self.loggingEnabled = defaults.bool(forKey: Self.loggingEnabledKey)
+        self.removeAvatarBackground = defaults.bool(forKey: Self.removeAvatarBgKey)
+        self.removeCallBackground = defaults.bool(forKey: Self.removeCallBgKey)
+        self.edgeDockEdge = EdgeDockEdge(rawValue: defaults.string(forKey: Self.edgeDockEdgeKey) ?? "") ?? .right
+        let savedFrac = defaults.object(forKey: Self.edgeDockFractionKey) as? Double ?? 0.68
+        self.edgeDockOffsetFraction = min(max(savedFrac, 0.05), 0.95)
+        self.edgeDockIconStyle = EdgeDockIconStyle(rawValue: defaults.string(forKey: Self.edgeDockIconKey) ?? "") ?? .paw
+        self.customEdgeIconPath = defaults.string(forKey: Self.customEdgeIconPathKey)
+        self.videoCallsWithAvatar = defaults.object(forKey: MuseVoiceCall.videoCallsKey) as? Bool ?? true
+        self.fullDuplexCalls = MuseVoiceCall.fullDuplex
+        self.museGreetsFirst = MuseVoiceCall.greets
+        self.callIdleTimeout = MuseVoiceCall.idleTimeoutOption
+        self.wakeWordEnabled = defaults.bool(forKey: Self.wakeWordEnabledKey)
+        let savedScale = defaults.object(forKey: Self.skinScaleKey) as? Double ?? 1.0
+        self.skinScale = min(max(savedScale, 0.70), 1.35)
+        self.companionBallVariant = CompanionBallVariant(rawValue: defaults.string(forKey: Self.companionBallVariantKey) ?? "") ?? .classic
+        self.companionBallAutoClose = defaults.object(forKey: Self.companionBallAutoCloseKey) as? Bool ?? true
+        self.wastelandPalette = WastelandCRTPalette(rawValue: defaults.string(forKey: Self.wastelandPaletteKey) ?? "") ?? .green
+        self.wastelandColorVideo = defaults.bool(forKey: Self.wastelandColorVideoKey)
+        self.communicatorSoundsEnabled = defaults.object(forKey: Self.communicatorSoundsKey) as? Bool ?? true
+        self.communicatorAutoOpenOnCall = defaults.object(forKey: Self.communicatorAutoOpenKey) as? Bool ?? true
+        self.tricorderSoundsEnabled = defaults.object(forKey: Self.tricorderSoundsKey) as? Bool ?? true
+        let savedLangRaw = defaults.string(forKey: Self.appLanguageKey) ?? ""
+        let initialLang = PalMacLanguage(rawValue: savedLangRaw) ?? .system
+        PalL10n.setLanguageCode(initialLang.languageCode)
+        self.appLanguage = initialLang
+        let savedSkinRaw = defaults.string(forKey: Self.selectedSkinKey) ?? ""
+        self.selectedSkin = PalMacSkin(rawValue: savedSkinRaw) ?? .circuitGlass
+
+        let store = DeviceIdentityStore(
+            defaults: defaults,
+            backupFileURL: DeviceIdentityStore.defaultBackupURL(),
+            loadKeychainData: { CredentialStore().loadDeviceIdentityData() },
+            saveKeychainData: { try CredentialStore().saveDeviceIdentityData($0) }
+        )
+        let loadedIdentity = store.loadOrCreate()
+        self.identity = loadedIdentity
+        self.pairing = PairingCoordinator(identity: loadedIdentity, credentials: credentials)
+        let createdRuntime = MuseRuntime(identity: loadedIdentity, commands: commands, credentialStore: credentials)
+        self.runtime = createdRuntime
+        self.voiceCall = MuseVoiceCall(runtime: createdRuntime)
+        self.voiceCall.video.removeCallBackground = MacHardwareCapabilities.supportsRealtimeCallCutout && defaults.bool(forKey: Self.removeCallBgKey)
+        let initialChatID: String
+        if let existingChat = defaults.string(forKey: Self.gadgetChatKey), !existingChat.isEmpty {
+            initialChatID = existingChat
+        } else {
+            initialChatID = UUID().uuidString.lowercased()
+            defaults.set(initialChatID, forKey: Self.gadgetChatKey)
+            defaults.set(true, forKey: Self.gadgetGreetingKey)
+        }
+        self.gadgetChatSessionID = initialChatID
+        createdRuntime.setChatSession(initialChatID)
+        self.pairingState = pairing.state
+        self.wifiSSIDInput = CurrentWiFi.pairingSSID()
+
+        let savedToken = credentials.loadSDKToken()
+        self.hasStoredToken = (savedToken?.isEmpty == false)
+        let savedCreds = credentials.loadDeviceCredentials()
+        self.isPaired = (savedCreds != nil)
+        self.pairedUsername = savedCreds?.username
+        self.statusBadge = Self.badgeText(pairing: pairing.state, runtime: .idle, callPhase: .idle, isPaired: savedCreds != nil, hasToken: savedToken?.isEmpty == false)
+        refreshPermissionStatuses()
+
+        pairing.onStateChange = { [weak self] newState in
+            guard let self else { return }
+            self.pairingState = newState
+            let creds = self.credentials.loadDeviceCredentials()
+            self.isPaired = (creds != nil)
+            self.pairedUsername = creds?.username
+            self.refreshBadge()
+        }
+        pairing.onLog = { [weak self] line in
+            self?.appendLog("[BLE] " + line)
+        }
+        pairing.onCredentialsStored = { [weak self] creds in
+            guard let self else { return }
+            self.isPaired = true
+            self.pairedUsername = creds.username
+            self.appendLog("[VM] Запуск подключения к Muse VM…")
+            self.runtime.start(credentials: creds)
+            self.refreshBadge()
+        }
+
+        runtime.onStateChange = { [weak self] newState in
+            guard let self else { return }
+            self.runtimeState = newState
+            self.appendLog("[VMState] \(newState)")
+            self.refreshBadge()
+            self.syncWakeWordState()
+            if newState == .registered {
+                self.syncAvatarFromVM()
+                self.sendGadgetGreetingIfNeeded()
+            }
+        }
+        runtime.onLog = { [weak self] line in
+            self?.appendLog("[VM] " + line)
+        }
+        runtime.connectivity.onEvent = { [weak self] line in
+            self?.appendLog("[Net] " + line)
+        }
+        runtime.onUnpaired = { [weak self] in
+            self?.forgetPairing()
+        }
+
+        vmImages.readVMFile = { [weak runtime] path, maxBytes, completion in
+            guard let runtime else {
+                completion(.failure(MuseRuntimeError.notConnected))
+                return
+            }
+            runtime.readVMFile(path: path, maxBytes: maxBytes, completion: completion)
+        }
+        vmImages.requestGadgetAPI = { [weak runtime] request in
+            guard let runtime else { throw MuseRuntimeError.notConnected }
+            return try await runtime.request(request)
+        }
+        commands.vmImages = vmImages
+        commands.voiceCall = voiceCall
+        commands.gadgetChatIDProvider = { [weak self] in self?.gadgetChatSessionID ?? "" }
+        commands.onCaptionChanged = { [weak self] caption in
+            guard let self, !caption.isEmpty else { return }
+            self.statusBadge = caption
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+                self?.refreshBadge()
+            }
+        }
+        commands.onSaveFileToDownloads = { [weak self] path, completion in
+            guard let self else { completion(false, ["error": "unavailable"]); return }
+            self.downloadVMFileToDownloads(path: path, completion: completion)
+        }
+        commands.onSendScreenCapture = { [weak self] jpeg, completion in
+            guard let self else { completion(false, ["error": "unavailable"]); return }
+            self.appendLog("[Screen] Отправка скриншота экрана в Muse (\(jpeg.count) байт)")
+            self.runtime.sendMediaAttachment(
+                data: jpeg,
+                filename: "mac-screen.jpg",
+                mimeType: "image/jpeg",
+                sessionID: self.gadgetChatSessionID
+            ) { result in
+                switch result {
+                case .success:
+                    completion(true, ["captured": true, "sent_to_chat": true, "bytes": jpeg.count])
+                case .failure(let err):
+                    completion(false, ["error": err.localizedDescription])
+                }
+            }
+        }
+
+        runtime.onChatRecord = { [weak self] record in
+            self?.handleIncomingChatRecord(record)
+        }
+
+        let wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self, self.isPaired else { return }
+            self.appendLog("[Power] Mac вышел из сна — переподключение VM")
+            self.runtime.restartConnection()
+        }
+        notificationObservers.append(wakeObserver)
+
+        voiceCall.onTrace = { [weak self] line in
+            self?.appendLog("[Call] " + line)
+        }
+        voiceCall.$phase
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] phase in
+                guard let self else { return }
+                self.appendLog("[CallPhase] \(phase)")
+                self.syncWakeWordState()
+            }
+            .store(in: &cancellables)
+
+        wakeWord.$isListening
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] listening in
+                self?.isWakeWordListening = listening
+            }
+            .store(in: &cancellables)
+
+        wakeWord.onLog = { [weak self] line in
+            self?.appendLog("[HeyMuse] \(line)")
+        }
+        wakeWord.onWakeWord = { [weak self] in
+            guard let self, !self.voiceCall.phase.isActive else { return }
+            self.onWakeWordExpand?()
+            self.voiceCall.start(threadID: self.gadgetChatSessionID)
+        }
+        Publishers.CombineLatest3(
+            voiceCall.$isVideoCall,
+            voiceCall.$hasVideo,
+            voiceCall.$videoSize
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] isVideo, hasVideo, size in
+            guard let self, isVideo || hasVideo || size != nil else { return }
+            let sizeText = size.map { "\(Int($0.width))x\(Int($0.height))" } ?? "nil"
+            self.appendLog("[CallVideo] isVideo=\(isVideo) hasVideo=\(hasVideo) size=\(sizeText)")
+        }
+        .store(in: &cancellables)
+        Publishers.CombineLatest4(
+            voiceCall.$phase,
+            voiceCall.$isVoiceAudible,
+            voiceCall.$hasVideo,
+            voiceCall.$isVideoHidden
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] phase, isAudible, hasVideo, isHidden in
+            guard let self else { return }
+            self.isInCall = phase.isActive
+            self.isCallVideoVisible = hasVideo && !isHidden
+            if isAudible || phase == .speaking {
+                self.avatarState = .speaking
+            } else if phase == .listening {
+                self.avatarState = .listening
+            } else if phase == .thinking || phase == .connecting {
+                self.avatarState = .thinking
+            } else {
+                self.avatarState = .idle
+            }
+            self.refreshBadge()
+        }
+        .store(in: &cancellables)
+
+        voiceCall.$isMuted
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] muted in
+                self?.isMuted = muted
+            }
+            .store(in: &cancellables)
+        voiceCall.$isSpeakerMuted
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] muted in
+                self?.isSpeakerMuted = muted
+            }
+            .store(in: &cancellables)
+        voiceCall.$isVideoHidden
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] hidden in
+                self?.isVideoHidden = hidden
+            }
+            .store(in: &cancellables)
+        voiceCall.$inputAudioLevel
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] level in
+                self?.micLevel = level
+            }
+            .store(in: &cancellables)
+        voiceCall.$outputAudioLevel
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] level in
+                self?.speakerLevel = level
+            }
+            .store(in: &cancellables)
+
+        reloadAvatarFromStore()
+
+        let center = NotificationCenter.default
+        notificationObservers.append(
+            center.addObserver(forName: .museAvatarChanged, object: nil, queue: .main) { [weak self] _ in
+                self?.reloadAvatarFromStore()
+            }
+        )
+        notificationObservers.append(
+            center.addObserver(forName: .museAvatarPreparing, object: nil, queue: .main) { [weak self] note in
+                self?.avatarsPreparing = note.object as? Int ?? 0
+            }
+        )
+        notificationObservers.append(
+            center.addObserver(forName: .museAvatarPlay, object: nil, queue: .main) { [weak self] note in
+                guard let request = note.object as? MuseAvatarPlayRequest else { return }
+                self?.avatarOneShot = request.name
+                DispatchQueue.main.asyncAfter(deadline: .now() + max(0.4, request.duration)) {
+                    if self?.avatarOneShot == request.name {
+                        self?.avatarOneShot = nil
+                    }
+                }
+            }
+        )
+
+        if let savedCreds {
+            appendLog("[App] Старт Pal Mac Again (creds OK)")
+            runtime.start(credentials: savedCreds)
+        } else {
+            appendLog("[App] Старт Pal Mac Again (не спарен)")
+        }
+    }
+
+    deinit {
+        notificationObservers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    var isOnline: Bool {
+        isPaired && runtimeState == .registered
+    }
+
+    var isConnectingOrSyncing: Bool {
+        if isSyncingAvatar || avatarsPreparing > 0 { return true }
+        switch runtimeState {
+        case .fetchingVM, .connecting, .handshaking, .registering:
+            return true
+        case .idle, .registered, .failed:
+            return false
+        }
+    }
+
+    static let logFileURL: URL = {
+        let base = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("Logs/PalMacAgain", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("pal-mac-again.log")
+    }()
+
+    private static let logTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return f
+    }()
+
+    private static let logFileLock = NSLock()
+    private static let osLog = Logger(subsystem: "com.exrector.PalMacAgain", category: "app")
+
+    private static let mirrorLogURL = URL(fileURLWithPath: "/tmp/pal-mac-again.log")
+
+    private func appendLog(_ line: String) {
+        guard loggingEnabled else { return }
+        let stamped = "[\(Self.logTimeFormatter.string(from: Date()))] \(line)"
+        Self.osLog.notice("\(stamped, privacy: .public)")
+        Self.logFileLock.lock()
+        if let data = (stamped + "\n").data(using: .utf8) {
+            let targets = MacNativeCapabilities.isSandboxed ? [Self.logFileURL] : [Self.logFileURL, Self.mirrorLogURL]
+            for url in targets {
+                if let handle = try? FileHandle(forWritingTo: url) {
+                    _ = try? handle.seekToEnd()
+                    try? handle.write(contentsOf: data)
+                    try? handle.close()
+                } else {
+                    try? data.write(to: url, options: .atomic)
+                }
+            }
+        }
+        Self.logFileLock.unlock()
+
+        let pushToUI = { [weak self] in
+            guard let self else { return }
+            self.pairingLogs.append(stamped)
+            if self.pairingLogs.count > 250 {
+                self.pairingLogs.removeFirst(self.pairingLogs.count - 250)
+            }
+        }
+        if Thread.isMainThread {
+            pushToUI()
+        } else {
+            DispatchQueue.main.async(execute: pushToUI)
+        }
+    }
+
+    func shareLogs(from view: NSView? = nil) {
+        let url = Self.logFileURL
+        if !FileManager.default.fileExists(atPath: url.path) {
+            let fallback = "[Pal Mac Again] Лог-файл пуст.\n"
+            try? fallback.data(using: .utf8)?.write(to: url, options: .atomic)
+        }
+        if let anchorView = view ?? NSApp.keyWindow?.contentView {
+            let picker = NSSharingServicePicker(items: [url])
+            let rect = NSRect(x: anchorView.bounds.midX, y: anchorView.bounds.minY + 40, width: 1, height: 1)
+            picker.show(relativeTo: rect, of: anchorView, preferredEdge: .minY)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    func openSystemPrivacyPane(_ anchor: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func openLogFile() {
+        NSWorkspace.shared.open(Self.logFileURL)
+    }
+
+    func copyLogsToClipboard() {
+        let text = (try? String(contentsOf: Self.logFileURL, encoding: .utf8)) ?? pairingLogs.joined(separator: "\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func refreshBadge() {
+        statusBadge = Self.badgeText(
+            pairing: pairingState,
+            runtime: runtimeState,
+            callPhase: voiceCall.phase,
+            isPaired: isPaired,
+            hasToken: hasStoredToken
+        )
+    }
+
+    private static func badgeText(
+        pairing: PairingCoordinator.State,
+        runtime: MuseRuntimeState,
+        callPhase: MuseVoiceCall.Phase,
+        isPaired: Bool,
+        hasToken: Bool
+    ) -> String {
+        switch callPhase {
+        case .connecting: return PalL10n.text("mac.status.calling")
+        case .listening: return PalL10n.text("mac.status.listening")
+        case .thinking: return PalL10n.text("mac.status.thinking")
+        case .speaking: return PalL10n.text("mac.status.speaking")
+        case .idle, .ended: break
+        }
+        switch pairing {
+        case .advertising: return PalL10n.text("mac.status.ble_searching")
+        case .connected: return PalL10n.text("mac.status.ble_connected")
+        case .encrypted: return PalL10n.text("mac.status.ble_encrypted")
+        case .provisioning: return PalL10n.text("mac.status.ble_provisioning")
+        case .failed: return PalL10n.text("mac.status.ble_error")
+        default: break
+        }
+        if isPaired {
+            switch runtime {
+            case .fetchingVM: return PalL10n.text("mac.status.vm_fetching")
+            case .connecting: return PalL10n.text("mac.status.vm_connecting")
+            case .handshaking: return PalL10n.text("mac.status.vm_handshaking")
+            case .registering: return PalL10n.text("mac.status.vm_registering")
+            case .registered: return PalL10n.text("mac.status.online_muse")
+            case .failed: return PalL10n.text("mac.status.connection_error")
+            case .idle: return PalL10n.text("mac.status.ready")
+            }
+        }
+        return hasToken ? PalL10n.text("mac.status.unpaired") : PalL10n.text("mac.status.needs_token")
+    }
+
+    private func syncWakeWordState() {
+        wakeWord.update(
+            enabled: wakeWordEnabled,
+            runtimeReady: isOnline,
+            callActive: voiceCall.phase.isActive
+        )
+    }
+
+    func reconnectRuntime() {
+        guard let creds = credentials.loadDeviceCredentials() else { return }
+        runtime.start(credentials: creds)
+    }
+
+    private func sendGadgetGreetingIfNeeded() {
+        guard UserDefaults.standard.bool(forKey: Self.gadgetGreetingKey) else { return }
+        let chatID = gadgetChatSessionID
+        let text = "Это чат гаджета \(identity.displayName) (Pal Again). Здесь его переписка и звонки."
+        appendLog("[Chat] Отправка приветствия для создания бокового чата (\(chatID))")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, self.runtimeState == .registered else { return }
+            self.runtime.sendChat(text, sessionID: chatID) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success(let info):
+                    UserDefaults.standard.set(false, forKey: Self.gadgetGreetingKey)
+                    self.appendLog("[Chat] Боковой чат создан: \(info)")
+                case .failure(let error):
+                    self.appendLog("[Chat] Ошибка создания бокового чата: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func reloadAvatarFromStore() {
+        let apply = { [weak self] in
+            guard let self else { return }
+            self.avatarFiles = self.vmImages.avatarVideoFiles()
+            self.avatarVersion = UUID()
+            if let data = self.vmImages.currentAvatar(), let image = NSImage(data: data) {
+                self.avatarImage = image
+            }
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+
+    private func generateAvatarCutout(from image: NSImage) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let cutout = MacAvatarBackgroundRemover.removeBackground(from: image)
+            DispatchQueue.main.async {
+                self?.avatarCutoutImage = cutout
+            }
+        }
+    }
+
+    private func syncAvatarFromVM() {
+        guard !isSyncingAvatar else { return }
+        isSyncingAvatar = true
+        vmImages.syncFromVM()
+        vmImages.buildAvatarVideos()
+        runtime.readVMFile(path: "workspace/face.jpg", maxBytes: 2 * 1024 * 1024) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.isSyncingAvatar = false
+                if self.avatarImage == nil, case .success(let data) = result, let image = NSImage(data: data) {
+                    self.avatarImage = image
+                    self.appendLog("[Avatar] Загружен fallback face.jpg")
+                }
+                self.reloadAvatarFromStore()
+            }
+        }
+    }
+
+    func saveToken() {
+        let trimmed = sdkTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            try pairing.saveSDKToken(trimmed)
+            sdkTokenInput = ""
+            hasStoredToken = true
+            refreshBadge()
+        } catch {
+            appendLog("Токен отклонён: нужен формат mgst_...")
+        }
+    }
+
+    func startBluetoothPairing() {
+        let cleanSSID = wifiSSIDInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanSSID.isEmpty {
+            CurrentWiFi.saveFallbackSSID(cleanSSID)
+        }
+        pairing.start()
+    }
+
+    func pasteTokenFromClipboard() {
+        if let text = NSPasteboard.general.string(forType: .string) {
+            sdkTokenInput = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    func refreshPermissionStatuses() {
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: micPermission = .granted
+        case .denied, .restricted: micPermission = .denied
+        case .notDetermined: micPermission = .notDetermined
+        @unknown default: micPermission = .notDetermined
+        }
+
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: cameraPermission = .granted
+        case .denied, .restricted: cameraPermission = .denied
+        case .notDetermined: cameraPermission = .notDetermined
+        @unknown default: cameraPermission = .notDetermined
+        }
+
+        switch CBManager.authorization {
+        case .allowedAlways: bluetoothPermission = .granted
+        case .denied, .restricted: bluetoothPermission = .denied
+        case .notDetermined: bluetoothPermission = .notDetermined
+        @unknown default: bluetoothPermission = .notDetermined
+        }
+
+        if UserDefaults.standard.bool(forKey: Self.downloadsVerifiedKey),
+           let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+            do {
+                _ = try FileManager.default.contentsOfDirectory(atPath: downloads.path)
+                downloadsPermission = .granted
+            } catch {
+                UserDefaults.standard.set(false, forKey: Self.downloadsVerifiedKey)
+                downloadsPermission = .denied
+            }
+        } else {
+            downloadsPermission = .notDetermined
+        }
+
+        screenCapturePermission = MacNativeCapabilities.screenCaptureGranted ? .granted : .notDetermined
+        calendarPermission = MacNativeCapabilities.calendarPermissionStatus
+        remindersPermission = MacNativeCapabilities.remindersPermissionStatus
+        contactsPermission = MacNativeCapabilities.contactsPermissionStatus
+        MacNativeCapabilities.notificationStatus { [weak self] st in
+            self?.notificationsPermission = st
+        }
+        if launchAtLogin != MacNativeCapabilities.isLaunchAtLoginEnabled {
+            launchAtLogin = MacNativeCapabilities.isLaunchAtLoginEnabled
+        }
+    }
+
+    func requestScreenCapturePermission(completion: (() -> Void)? = nil) {
+        NSApp.activate(ignoringOtherApps: true)
+        // CGRequestScreenCaptureAccess сам показывает системный диалог macOS и добавляет приложение в список TCC
+        _ = MacNativeCapabilities.requestScreenCaptureAccess()
+        refreshPermissionStatuses()
+        completion?()
+    }
+
+    func requestNotificationsPermission(completion: (() -> Void)? = nil) {
+        NSApp.activate(ignoringOtherApps: true)
+        if notificationsPermission == .denied {
+            if completion == nil, let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
+                NSWorkspace.shared.open(url)
+            }
+            completion?()
+            return
+        }
+        MacNativeCapabilities.requestNotifications { [weak self] _ in
+            self?.refreshPermissionStatuses()
+            completion?()
+        }
+    }
+
+    func requestCalendarPermission(completion: (() -> Void)? = nil) {
+        NSApp.activate(ignoringOtherApps: true)
+        if calendarPermission == .denied {
+            if completion == nil { openSystemPrivacyPane("Privacy_Calendars") }
+            completion?()
+            return
+        }
+        MacNativeCapabilities.requestCalendarAccess { [weak self] _ in
+            self?.refreshPermissionStatuses()
+            completion?()
+        }
+    }
+
+    func requestRemindersPermission(completion: (() -> Void)? = nil) {
+        NSApp.activate(ignoringOtherApps: true)
+        if remindersPermission == .denied {
+            if completion == nil { openSystemPrivacyPane("Privacy_Reminders") }
+            completion?()
+            return
+        }
+        MacNativeCapabilities.requestRemindersAccess { [weak self] _ in
+            self?.refreshPermissionStatuses()
+            completion?()
+        }
+    }
+
+    func requestContactsPermission(completion: (() -> Void)? = nil) {
+        NSApp.activate(ignoringOtherApps: true)
+        if contactsPermission == .denied {
+            if completion == nil { openSystemPrivacyPane("Privacy_Contacts") }
+            completion?()
+            return
+        }
+        MacNativeCapabilities.requestContactsAccess { [weak self] _ in
+            self?.refreshPermissionStatuses()
+            completion?()
+        }
+    }
+
+    func requestMicPermission(completion: (() -> Void)? = nil) {
+        NSApp.activate(ignoringOtherApps: true)
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.refreshPermissionStatuses()
+                    completion?()
+                }
+            }
+        case .denied, .restricted:
+            if completion == nil { openSystemPrivacyPane("Privacy_Microphone") }
+            completion?()
+        case .authorized:
+            refreshPermissionStatuses()
+            completion?()
+        @unknown default:
+            completion?()
+        }
+    }
+
+    func requestCameraPermission(completion: (() -> Void)? = nil) {
+        NSApp.activate(ignoringOtherApps: true)
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] _ in
+                DispatchQueue.main.async {
+                    self?.refreshPermissionStatuses()
+                    completion?()
+                }
+            }
+        case .denied, .restricted:
+            if completion == nil { openSystemPrivacyPane("Privacy_Camera") }
+            completion?()
+        case .authorized:
+            refreshPermissionStatuses()
+            completion?()
+        @unknown default:
+            completion?()
+        }
+    }
+
+    func requestBluetoothPermission(completion: (() -> Void)? = nil) {
+        NSApp.activate(ignoringOtherApps: true)
+        switch CBManager.authorization {
+        case .notDetermined:
+            permissionProbePeripheral = CBPeripheralManager(delegate: nil, queue: .main)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                self?.refreshPermissionStatuses()
+                completion?()
+            }
+        case .denied, .restricted:
+            if completion == nil { openSystemPrivacyPane("Privacy_Bluetooth") }
+            completion?()
+        case .allowedAlways:
+            refreshPermissionStatuses()
+            completion?()
+        @unknown default:
+            completion?()
+        }
+    }
+
+    func requestDownloadsPermission(completion: (() -> Void)? = nil) {
+        NSApp.activate(ignoringOtherApps: true)
+        if downloadsPermission == .denied, completion == nil {
+            openSystemPrivacyPane("Privacy_FilesAndFolders")
+            return
+        }
+        guard let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
+            completion?()
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                _ = try FileManager.default.contentsOfDirectory(atPath: downloads.path)
+                DispatchQueue.main.async {
+                    UserDefaults.standard.set(true, forKey: Self.downloadsVerifiedKey)
+                    self?.downloadsPermission = .granted
+                    completion?()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    UserDefaults.standard.set(false, forKey: Self.downloadsVerifiedKey)
+                    self?.downloadsPermission = .denied
+                    completion?()
+                }
+            }
+        }
+    }
+
+    /// Последовательно запрашивает все ещё не выданные системные разрешения macOS одно за другим,
+    /// не перебивая нативные диалоги окном Системных настроек.
+    func requestAllPendingPermissions() {
+        NSApp.activate(ignoringOtherApps: true)
+        let steps: [(@escaping () -> Void) -> Void] = [
+            { [weak self] next in self?.requestMicPermission(completion: next) },
+            { [weak self] next in self?.requestCameraPermission(completion: next) },
+            { [weak self] next in self?.requestNotificationsPermission(completion: next) },
+            { [weak self] next in self?.requestCalendarPermission(completion: next) },
+            { [weak self] next in self?.requestRemindersPermission(completion: next) },
+            { [weak self] next in self?.requestContactsPermission(completion: next) },
+            { [weak self] next in self?.requestDownloadsPermission(completion: next) },
+            { [weak self] next in self?.requestBluetoothPermission(completion: next) },
+            { [weak self] next in self?.requestScreenCapturePermission(completion: next) },
+        ]
+        func run(_ index: Int) {
+            guard index < steps.count else {
+                refreshPermissionStatuses()
+                return
+            }
+            let step = steps[index]
+            step {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    run(index + 1)
+                }
+            }
+        }
+        run(0)
+    }
+
+    func refreshWiFiSSID() {
+        wifiSSIDInput = CurrentWiFi.pairingSSID()
+    }
+
+    func stopBluetoothPairing() {
+        pairing.stop()
+    }
+
+    func forgetPairing() {
+        runtime.stop()
+        try? pairing.forgetPairing()
+        let newChat = UUID().uuidString.lowercased()
+        UserDefaults.standard.set(newChat, forKey: Self.gadgetChatKey)
+        UserDefaults.standard.set(true, forKey: Self.gadgetGreetingKey)
+        gadgetChatSessionID = newChat
+        runtime.setChatSession(newChat)
+        isPaired = false
+        pairedUsername = nil
+        avatarImage = nil
+        isInCall = false
+        refreshBadge()
+    }
+
+    func toggleCall() {
+        if voiceCall.phase.isActive {
+            appendLog("[CallUI] Пользователь нажал завершить звонок")
+            voiceCall.hangUp()
+        } else {
+            appendLog("[CallUI] Пользователь нажал начать звонок (thread=\(gadgetChatSessionID))")
+            voiceCall.start(threadID: gadgetChatSessionID)
+        }
+    }
+
+    func toggleMute() {
+        voiceCall.isMuted.toggle()
+    }
+
+    func toggleSpeakerMute() {
+        voiceCall.isSpeakerMuted.toggle()
+    }
+
+    func toggleVideoHidden() {
+        voiceCall.isVideoHidden.toggle()
+    }
+
+    func openLastSavedDownload() {
+        if let url = lastSavedDownloadURL {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    func pickCustomEdgeIcon() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.title = PalL10n.text("mac.picker.edge_icon_title")
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url {
+            customEdgeIconPath = url.path
+            edgeDockIconStyle = .custom
+        }
+    }
+
+    func acceptDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
+        var urls: [URL] = []
+        let group = DispatchGroup()
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                group.enter()
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                        urls.append(url)
+                    } else if let url = item as? URL {
+                        urls.append(url)
+                    }
+                    group.leave()
+                }
+            }
+        }
+        group.notify(queue: .main) { [weak self] in
+            self?.handleDroppedFile(urls: urls)
+        }
+        return !providers.isEmpty
+    }
+
+    func handleDroppedFile(urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let maxBytes = 2 * 1024 * 1024
+        for url in urls.prefix(3) {
+            let filename = url.lastPathComponent
+            lastDroppedFile = filename
+            statusBadge = PalL10n.format("mac.drop.sending", filename)
+            appendLog("[Drop] Отправка файла в Muse: \(filename)")
+
+            guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+                appendLog("[Drop] Не удалось прочитать файл \(filename)")
+                statusBadge = PalL10n.text("mac.drop.error")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.refreshBadge() }
+                continue
+            }
+            guard data.count <= maxBytes else {
+                appendLog("[Drop] Файл \(filename) больше 2 МБ (\(data.count) байт)")
+                statusBadge = PalL10n.text("mac.drop.too_large")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.refreshBadge() }
+                continue
+            }
+
+            let extType = UTType(filenameExtension: url.pathExtension)
+            let mimeType = extType?.preferredMIMEType ?? "application/octet-stream"
+            appendLog("[Drop] Отправка по SDK /chat/stream: \(filename) (\(mimeType), \(data.count) байт)")
+
+            runtime.sendMediaAttachment(
+                data: data,
+                filename: filename,
+                mimeType: mimeType,
+                sessionID: gadgetChatSessionID
+            ) { [weak self] result in
+                DispatchQueue.main.async {
+                    self?.finishDroppedUpload(filename: filename, result: result)
+                }
+            }
+        }
+    }
+
+    private func finishDroppedUpload(filename: String, result: Result<[String: Any], Error>) {
+        switch result {
+        case .success:
+            appendLog("[Drop] Файл успешно доставлен в Muse: \(filename)")
+            statusBadge = PalL10n.format("mac.drop.sent", filename)
+        case .failure(let err):
+            appendLog("[Drop] Ошибка отправки \(filename): \(err)")
+            statusBadge = PalL10n.text("mac.drop.error")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            self?.refreshBadge()
+        }
+    }
+
+    private func downloadVMFileToDownloads(path: String, completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) {
+        guard MuseVMImageService.isValidVMPath(path) else {
+            completion(false, ["error": "invalid_path"])
+            return
+        }
+        let name = (path as NSString).lastPathComponent
+        runtime.readVMFile(path: path, maxBytes: 16 * 1024 * 1024) { [weak self] result in
+            guard let self else { completion(false, ["error": "unavailable"]); return }
+            switch result {
+            case .success(let data):
+                do {
+                    let savedURL = try self.saveReceivedFileToDownloads(name: name, data: data)
+                    self.appendLog("[Downloads] Сохранён файл от Muse: \(savedURL.path)")
+                    DispatchQueue.main.async {
+                        self.statusBadge = PalL10n.format("mac.drop.downloaded", savedURL.lastPathComponent)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in self?.refreshBadge() }
+                    }
+                    completion(true, [
+                        "saved": true,
+                        "delivered": true,
+                        "filename": savedURL.lastPathComponent,
+                        "path": savedURL.path,
+                        "bytes": data.count
+                    ])
+                } catch {
+                    completion(false, ["error": "save_failed"])
+                }
+            case .failure(let error):
+                completion(false, ["error": error.localizedDescription])
+            }
+        }
+    }
+
+    private var downloadedVMPaths = Set<String>()
+
+    func sendQuickChat(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, isOnline else { return }
+        let entry = GadgetChatEntry(
+            id: UUID().uuidString,
+            role: "user",
+            text: trimmed,
+            timestamp: Date()
+        )
+        recentChatMessages.append(entry)
+        if recentChatMessages.count > 40 {
+            recentChatMessages.removeFirst(recentChatMessages.count - 40)
+        }
+        runtime.sendChat(trimmed, sessionID: gadgetChatSessionID) { [weak self] result in
+            if case .failure(let err) = result {
+                self?.appendLog("[Chat] Ошибка отправки сообщения: \(err.localizedDescription)")
+            }
+        }
+    }
+
+    private func handleIncomingChatRecord(_ record: [String: Any]) {
+        let role = (record["role"] as? String) ?? (record["sender"] as? String) ?? ""
+        let keys = record.keys.sorted().joined(separator: ",")
+        appendLog("[ChatIn] role=\(role) keys=[\(keys)]")
+        let textCandidate = (record["text"] as? String)
+            ?? (record["content"] as? String)
+            ?? (record["message"] as? String)
+            ?? ""
+        let trimmedText = textCandidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedText.isEmpty && role != "user" {
+            let entry = GadgetChatEntry(
+                id: (record["id"] as? String) ?? UUID().uuidString,
+                role: role.isEmpty ? "assistant" : role,
+                text: trimmedText,
+                timestamp: Date()
+            )
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if !self.recentChatMessages.contains(where: { $0.id == entry.id }) {
+                    self.recentChatMessages.append(entry)
+                    if self.recentChatMessages.count > 40 {
+                        self.recentChatMessages.removeFirst(self.recentChatMessages.count - 40)
+                    }
+                }
+            }
+        }
+        // Не скачиваем обратно собственные сообщения пользователя
+        if role == "user" { return }
+
+        var foundPaths: [String] = []
+        func normalizeVMPath(_ raw: String) -> String? {
+            var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.hasPrefix("sandbox://") { s = String(s.dropFirst("sandbox://".count)) }
+            else if s.hasPrefix("sandbox:") { s = String(s.dropFirst("sandbox:".count)) }
+            while s.hasPrefix("/") { s.removeFirst() }
+            if s.hasPrefix("workspace/"), MuseVMImageService.isValidVMPath(s) {
+                return s
+            }
+            return nil
+        }
+
+        func scanValue(_ value: Any?) {
+            if let str = value as? String {
+                if let p = normalizeVMPath(str) {
+                    foundPaths.append(p)
+                } else if str.contains("workspace/") {
+                    let pattern = #"(?:sandbox:/*|/)?(workspace/[A-Za-z0-9._/\-]+)"#
+                    if let regex = try? NSRegularExpression(pattern: pattern) {
+                        let ns = str as NSString
+                        for match in regex.matches(in: str, range: NSRange(location: 0, length: ns.length)) {
+                            if match.numberOfRanges > 1 {
+                                let candidate = ns.substring(with: match.range(at: 1))
+                                    .trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)]}\"'"))
+                                if MuseVMImageService.isValidVMPath(candidate) {
+                                    foundPaths.append(candidate)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if let dict = value as? [String: Any] {
+                for (_, v) in dict { scanValue(v) }
+            } else if let arr = value as? [Any] {
+                for v in arr { scanValue(v) }
+            }
+        }
+
+        scanValue(record)
+
+        var unique: [String] = []
+        for p in foundPaths where !unique.contains(p) {
+            unique.append(p)
+        }
+        guard !unique.isEmpty else { return }
+        for path in unique {
+            guard !downloadedVMPaths.contains(path) else { continue }
+            downloadedVMPaths.insert(path)
+            appendLog("[Downloads] Найден файл от Muse в чате: \(path) -> скачиваем в Загрузки")
+            downloadVMFileToDownloads(path: path) { [weak self] ok, info in
+                if !ok {
+                    self?.appendLog("[Downloads] Не удалось скачать \(path): \(info)")
+                }
+            }
+        }
+    }
+
+    func saveReceivedFileToDownloads(name: String, data: Data) throws -> URL {
+        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let safeName = (name as NSString).lastPathComponent
+        var target = downloads.appendingPathComponent(safeName)
+        if FileManager.default.fileExists(atPath: target.path) {
+            let stem = target.deletingPathExtension().lastPathComponent
+            let ext = target.pathExtension
+            let stamp = Int(Date().timeIntervalSince1970)
+            target = downloads.appendingPathComponent(ext.isEmpty ? "\(stem)-\(stamp)" : "\(stem)-\(stamp).\(ext)")
+        }
+        try data.write(to: target, options: .atomic)
+        DispatchQueue.main.async { [weak self] in
+            self?.lastSavedDownloadURL = target
+        }
+        return target
+    }
+}
+
+final class FloatingCharmPanel: NSPanel {
+    private static let originXKey = "PalMacAgain.panelOriginX"
+    private static let originYKey = "PalMacAgain.panelOriginY"
+    private var dragStartMouse: NSPoint?
+    private var dragStartOrigin: NSPoint?
+    private var didDrag = false
+
+    static func savedOrigin(for size: NSSize) -> NSPoint? {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: originXKey) != nil,
+              defaults.object(forKey: originYKey) != nil else { return nil }
+        let point = NSPoint(
+            x: defaults.double(forKey: originXKey),
+            y: defaults.double(forKey: originYKey)
+        )
+        let rect = NSRect(origin: point, size: size)
+        guard NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) else {
+            return nil
+        }
+        return point
+    }
+
+    private func persistOrigin() {
+        let defaults = UserDefaults.standard
+        defaults.set(Double(frame.origin.x), forKey: Self.originXKey)
+        defaults.set(Double(frame.origin.y), forKey: Self.originYKey)
+    }
+
+    init(contentRect: NSRect) {
+        super.init(
+            contentRect: contentRect,
+            styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        isFloatingPanel = true
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        isMovableByWindowBackground = false
+        hidesOnDeactivate = false
+    }
+
+    var allowsKeyInput = false
+    override var canBecomeKey: Bool { allowsKeyInput }
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            dragStartMouse = NSEvent.mouseLocation
+            dragStartOrigin = frame.origin
+            didDrag = false
+            super.sendEvent(event)
+        case .leftMouseDragged:
+            if let startMouse = dragStartMouse, let startOrigin = dragStartOrigin {
+                let current = NSEvent.mouseLocation
+                let dx = current.x - startMouse.x
+                let dy = current.y - startMouse.y
+                if abs(dx) > 3 || abs(dy) > 3 {
+                    didDrag = true
+                    setFrameOrigin(NSPoint(x: startOrigin.x + dx, y: startOrigin.y + dy))
+                    return
+                }
+            }
+            super.sendEvent(event)
+        case .leftMouseUp:
+            let wasDrag = didDrag
+            if dragStartMouse != nil && wasDrag {
+                persistOrigin()
+            }
+            dragStartMouse = nil
+            dragStartOrigin = nil
+            didDrag = false
+            if wasDrag { return }
+            super.sendEvent(event)
+        default:
+            super.sendEvent(event)
+        }
+    }
+}
+
+final class MedicalScannerPanel: NSPanel {
+    var onDragEnded: ((NSRect) -> Void)?
+    private var dragStartMouse: NSPoint?
+    private var dragStartOrigin: NSPoint?
+    private var didDrag = false
+
+    init(contentRect: NSRect) {
+        super.init(
+            contentRect: contentRect,
+            styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        isFloatingPanel = true
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        isMovableByWindowBackground = false
+        hidesOnDeactivate = false
+    }
+
+    override var canBecomeKey: Bool { false }
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown:
+            dragStartMouse = NSEvent.mouseLocation
+            dragStartOrigin = frame.origin
+            didDrag = false
+            super.sendEvent(event)
+        case .leftMouseDragged:
+            if let startMouse = dragStartMouse, let startOrigin = dragStartOrigin {
+                let current = NSEvent.mouseLocation
+                let dx = current.x - startMouse.x
+                let dy = current.y - startMouse.y
+                if abs(dx) > 3 || abs(dy) > 3 {
+                    didDrag = true
+                    setFrameOrigin(NSPoint(x: startOrigin.x + dx, y: startOrigin.y + dy))
+                    return
+                }
+            }
+            super.sendEvent(event)
+        case .leftMouseUp:
+            let wasDrag = didDrag
+            dragStartMouse = nil
+            dragStartOrigin = nil
+            didDrag = false
+            if wasDrag {
+                onDragEnded?(frame)
+                return
+            }
+            super.sendEvent(event)
+        default:
+            super.sendEvent(event)
+        }
+    }
+}
+
+final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private static let settingsOriginXKey = "PalMacAgain.settingsOriginX"
+    private static let settingsOriginYKey = "PalMacAgain.settingsOriginY"
+    private let state = PalMacState()
+    private var panel: FloatingCharmPanel?
+    private var scannerPanel: MedicalScannerPanel?
+    private var edgePanel: EdgeDockPanel?
+    private var settingsWindow: NSWindow?
+    private var statusItem: NSStatusItem?
+    private var isAnimatingTransition = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        setupEditMenuForShortcuts()
+        setupFloatingPanel()
+        setupEdgePanel()
+        updateStatusItem(visible: state.showMenuBarIcon)
+        state.refreshPermissionStatuses()
+        state.onAlwaysOnTopChanged = { [weak self] onTop in
+            let level: NSWindow.Level = onTop ? .floating : .normal
+            self?.panel?.level = level
+            self?.scannerPanel?.level = level
+            self?.edgePanel?.level = level
+        }
+        state.onShowMenuBarChanged = { [weak self] visible in
+            self?.updateStatusItem(visible: visible)
+        }
+        state.onWakeWordExpand = { [weak self] in
+            guard let self else { return }
+            if self.state.isMinimizedToEdge {
+                self.expandFromEdge()
+            }
+        }
+        state.onLanguageChanged = { [weak self] in
+            guard let self else { return }
+            self.setupEditMenuForShortcuts()
+            if self.state.showMenuBarIcon {
+                self.updateStatusItem(visible: false)
+                self.updateStatusItem(visible: true)
+            }
+        }
+        state.onSkinLayoutChanged = { [weak self] in
+            self?.resizePanelForCurrentSkin()
+        }
+        state.onAllowsKeyInputChanged = { [weak self] allows in
+            self?.panel?.allowsKeyInput = allows
+            if allows {
+                NSApp.activate(ignoringOtherApps: true)
+                self?.panel?.makeKey()
+            }
+        }
+        state.onScannerDetachedChanged = { [weak self] detached in
+            self?.updateDetachedScannerWindow(detached: detached)
+        }
+        state.onMainBodyHiddenChanged = { [weak self] hidden in
+            self?.updateMainPanelVisibility(hidden: hidden)
+        }
+    }
+
+    private func setupEditMenuForShortcuts() {
+        let mainMenu = NSMenu()
+        let appItem = NSMenuItem()
+        mainMenu.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: PalL10n.text("mac.menu.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+
+        let editItem = NSMenuItem()
+        mainMenu.addItem(editItem)
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addItem(.separator())
+        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editItem.submenu = editMenu
+
+        NSApp.mainMenu = mainMenu
+    }
+
+    private func updateStatusItem(visible: Bool) {
+        if !visible {
+            if let statusItem {
+                NSStatusBar.system.removeStatusItem(statusItem)
+                self.statusItem = nil
+            }
+            return
+        }
+        guard statusItem == nil else { return }
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+            button.image = NSImage(systemSymbolName: "circle.inset.filled", accessibilityDescription: "Pal Mac Again")
+        }
+        let menu = NSMenu()
+        menu.addItem(withTitle: PalL10n.text("mac.menu.toggle_orb"), action: #selector(togglePanel), keyEquivalent: "p")
+        let topItem = NSMenuItem(title: PalL10n.text("mac.menu.always_on_top"), action: #selector(toggleAlwaysOnTop), keyEquivalent: "")
+        topItem.state = state.isAlwaysOnTop ? .on : .off
+        menu.addItem(topItem)
+        menu.addItem(.separator())
+        menu.addItem(withTitle: PalL10n.text("mac.action.settings_ellipsis"), action: #selector(openSettings), keyEquivalent: ",")
+        menu.addItem(.separator())
+        menu.addItem(withTitle: PalL10n.text("mac.menu.quit"), action: #selector(quitApp), keyEquivalent: "q")
+        item.menu = menu
+        statusItem = item
+    }
+
+    private var currentPanelSize: NSSize {
+        let base = state.selectedSkin.baseCanvasSize
+        return NSSize(
+            width: round(base.width * state.skinScale),
+            height: round(base.height * state.skinScale)
+        )
+    }
+
+    private func resizePanelForCurrentSkin() {
+        guard let panel else { return }
+        let newSize = currentPanelSize
+        let oldFrame = panel.frame
+        let centerX = oldFrame.midX
+        let centerY = oldFrame.midY
+        var newOrigin = NSPoint(x: round(centerX - newSize.width * 0.5), y: round(centerY - newSize.height * 0.5))
+        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame {
+            newOrigin.x = min(max(newOrigin.x, visible.minX), max(visible.minX, visible.maxX - newSize.width))
+            newOrigin.y = min(max(newOrigin.y, visible.minY), max(visible.minY, visible.maxY - newSize.height))
+        }
+        panel.setFrame(NSRect(origin: newOrigin, size: newSize), display: true)
+    }
+
+    private func updateMainPanelVisibility(hidden: Bool) {
+        guard let panel else { return }
+        if hidden && state.selectedSkin == .medicalTricorder && state.tricorderScannerDetached {
+            panel.orderOut(nil)
+        } else if !state.isMinimizedToEdge {
+            panel.orderFrontRegardless()
+        }
+    }
+
+    private func updateDetachedScannerWindow(detached: Bool) {
+        if !detached {
+            guard let sp = scannerPanel else { return }
+            if let panel, !state.tricorderMainBodyHidden {
+                // Smooth magnetic snap-back animation toward the Tricorder's scanner bay
+                let targetPoint = NSPoint(
+                    x: panel.frame.maxX - sp.frame.width - 14,
+                    y: panel.frame.midY - sp.frame.height * 0.5
+                )
+                NSAnimationContext.runAnimationGroup({ ctx in
+                    ctx.duration = 0.28
+                    ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    sp.animator().setFrameOrigin(targetPoint)
+                    sp.animator().alphaValue = 0.0
+                }, completionHandler: { [weak self] in
+                    sp.orderOut(nil)
+                    sp.alphaValue = 1.0
+                    self?.scannerPanel = nil
+                })
+            } else {
+                sp.orderOut(nil)
+                scannerPanel = nil
+            }
+            return
+        }
+
+        let scannerSize = NSSize(width: 108, height: 168)
+        let panelFrame = panel?.frame ?? NSRect(x: 400, y: 300, width: 266, height: 448)
+        let startOrigin = NSPoint(
+            x: panelFrame.maxX - scannerSize.width - 14,
+            y: panelFrame.midY - scannerSize.height * 0.5
+        )
+        let popOrigin = NSPoint(
+            x: min((NSScreen.main?.visibleFrame.maxX ?? 1400) - scannerSize.width - 12, panelFrame.maxX + 14),
+            y: panelFrame.midY - scannerSize.height * 0.5
+        )
+
+        if scannerPanel == nil {
+            let sp = MedicalScannerPanel(contentRect: NSRect(origin: startOrigin, size: scannerSize))
+            sp.level = state.isAlwaysOnTop ? .floating : .normal
+            sp.contentView = NSHostingView(
+                rootView: MedicalScannerFloatingView(
+                    state: state,
+                    onDockBack: { [weak self] in
+                        if self?.state.tricorderSoundsEnabled == true {
+                            RetroAudioSynth.shared.playTricorderWarble()
+                        }
+                        self?.state.tricorderScannerDetached = false
+                    },
+                    onToggleMainBody: { [weak self] in
+                        self?.state.tricorderMainBodyHidden.toggle()
+                    }
+                )
+            )
+            sp.onDragEnded = { [weak self] frame in
+                guard let self, let mainPanel = self.panel, !self.state.tricorderMainBodyHidden else { return }
+                let bayCenter = NSPoint(x: mainPanel.frame.maxX - 36, y: mainPanel.frame.midY)
+                let scannerCenter = NSPoint(x: frame.midX, y: frame.midY)
+                if hypot(bayCenter.x - scannerCenter.x, bayCenter.y - scannerCenter.y) < 76 {
+                    if self.state.tricorderSoundsEnabled {
+                        RetroAudioSynth.shared.playTricorderWarble()
+                    }
+                    self.state.tricorderScannerDetached = false
+                }
+            }
+            sp.alphaValue = 0
+            sp.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.28
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                sp.animator().setFrameOrigin(popOrigin)
+                sp.animator().alphaValue = 1.0
+            }
+            scannerPanel = sp
+        } else {
+            scannerPanel?.orderFrontRegardless()
+        }
+    }
+
+    private func setupFloatingPanel() {
+        let size = currentPanelSize
+        let visible = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+        let defaultOrigin = NSPoint(x: visible.maxX - size.width - 28, y: visible.minY + 28)
+        let origin = FloatingCharmPanel.savedOrigin(for: size) ?? defaultOrigin
+        let panel = FloatingCharmPanel(contentRect: NSRect(origin: origin, size: size))
+        panel.level = state.isAlwaysOnTop ? .floating : .normal
+        panel.contentView = NSHostingView(
+            rootView: CharmSkinHostView(
+                state: state,
+                onOpenSettings: { [weak self] in self?.openSettings() },
+                onToggleMenuBar: { [weak self] in self?.state.showMenuBarIcon.toggle() },
+                onHide: { [weak self] in self?.minimizeToEdge() },
+                onQuit: { NSApp.terminate(nil) }
+            )
+        )
+        panel.orderFrontRegardless()
+        self.panel = panel
+    }
+
+    private func setupEdgePanel() {
+        let edge = EdgeDockPanel(
+            edge: state.edgeDockEdge,
+            fraction: state.edgeDockOffsetFraction,
+            rootView: AnyView(EdgeDockHandleView(state: state))
+        )
+        edge.level = state.isAlwaysOnTop ? .floating : .normal
+        edge.onClick = { [weak self] in
+            self?.expandFromEdge()
+        }
+        edge.onPositionChanged = { [weak self] newEdge, newFraction in
+            self?.state.edgeDockEdge = newEdge
+            self?.state.edgeDockOffsetFraction = newFraction
+        }
+        self.edgePanel = edge
+    }
+
+    /// Анимация втягивания в краевую лапу («эффект джинна»).
+    private func minimizeToEdge() {
+        guard let panel, let edgePanel, !isAnimatingTransition, !state.isMinimizedToEdge else { return }
+        isAnimatingTransition = true
+        state.isMinimizedToEdge = true
+
+        let targetOrigin = EdgeDockPanel.origin(
+            for: state.edgeDockEdge,
+            fraction: state.edgeDockOffsetFraction,
+            on: panel.screen ?? NSScreen.main
+        )
+        edgePanel.setFrameOrigin(targetOrigin)
+        let targetFrame = NSRect(origin: targetOrigin, size: EdgeDockPanel.size)
+        let savedFrame = panel.frame
+
+        edgePanel.alphaValue = 0
+        edgePanel.orderFrontRegardless()
+
+        withAnimation(.easeIn(duration: 0.48)) {
+            state.genieProgress = 1.0
+        }
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.50
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.48, 0.0, 0.2, 1.0)
+            panel.animator().setFrame(targetFrame, display: true)
+            panel.animator().alphaValue = 0.0
+            edgePanel.animator().alphaValue = 1.0
+        }, completionHandler: { [weak self] in
+            panel.orderOut(nil)
+            panel.setFrame(savedFrame, display: false)
+            panel.alphaValue = 1.0
+            self?.state.genieProgress = 0.0
+            self?.isAnimatingTransition = false
+        })
+    }
+
+    /// Плавное разворачивание часов из лапы обратно на рабочее место («эффект джинна»).
+    private func expandFromEdge() {
+        guard let panel, let edgePanel, !isAnimatingTransition, state.isMinimizedToEdge else { return }
+        isAnimatingTransition = true
+        state.isMinimizedToEdge = false
+
+        let charmSize = currentPanelSize
+        let visible = (edgePanel.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
+        let defaultOrigin = NSPoint(x: visible.maxX - charmSize.width - 28, y: visible.minY + 28)
+        let targetOrigin = FloatingCharmPanel.savedOrigin(for: charmSize) ?? defaultOrigin
+        let targetFrame = NSRect(origin: targetOrigin, size: charmSize)
+
+        let startFrame = edgePanel.frame
+        state.genieProgress = 1.0
+        panel.setFrame(startFrame, display: false)
+        panel.alphaValue = 0.0
+        panel.orderFrontRegardless()
+
+        withAnimation(.spring(response: 0.54, dampingFraction: 0.72)) {
+            state.genieProgress = 0.0
+        }
+
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.52
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1.0, 0.3, 1.0)
+            panel.animator().setFrame(targetFrame, display: true)
+            panel.animator().alphaValue = 1.0
+            edgePanel.animator().alphaValue = 0.0
+        }, completionHandler: { [weak self] in
+            edgePanel.orderOut(nil)
+            edgePanel.alphaValue = 1.0
+            self?.isAnimatingTransition = false
+        })
+    }
+
+    @objc private func togglePanel() {
+        if state.isMinimizedToEdge {
+            expandFromEdge()
+        } else {
+            minimizeToEdge()
+        }
+    }
+
+    @objc private func toggleAlwaysOnTop(_ sender: NSMenuItem) {
+        state.isAlwaysOnTop.toggle()
+        sender.state = state.isAlwaysOnTop ? .on : .off
+    }
+
+    private static func savedSettingsOrigin(for size: NSSize) -> NSPoint? {
+        let defaults = UserDefaults.standard
+        guard defaults.object(forKey: settingsOriginXKey) != nil,
+              defaults.object(forKey: settingsOriginYKey) != nil else { return nil }
+        let point = NSPoint(
+            x: defaults.double(forKey: settingsOriginXKey),
+            y: defaults.double(forKey: settingsOriginYKey)
+        )
+        let rect = NSRect(origin: point, size: size)
+        guard NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) else {
+            return nil
+        }
+        return point
+    }
+
+    private func persistSettingsOrigin(_ window: NSWindow) {
+        let defaults = UserDefaults.standard
+        defaults.set(Double(window.frame.origin.x), forKey: Self.settingsOriginXKey)
+        defaults.set(Double(window.frame.origin.y), forKey: Self.settingsOriginYKey)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === settingsWindow {
+            state.refreshPermissionStatuses()
+        }
+    }
+
+    func windowDidMove(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === settingsWindow {
+            persistSettingsOrigin(win)
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let win = notification.object as? NSWindow, win === settingsWindow {
+            persistSettingsOrigin(win)
+        }
+    }
+
+    @objc private func openSettings() {
+        state.refreshWiFiSSID()
+        state.refreshPermissionStatuses()
+        if settingsWindow == nil {
+            let size = NSSize(width: 500, height: 640)
+            let win = NSWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = "Pal Mac Again"
+            win.delegate = self
+            if let saved = Self.savedSettingsOrigin(for: size) {
+                win.setFrameOrigin(saved)
+            } else {
+                win.center()
+            }
+            win.isReleasedWhenClosed = false
+            win.contentView = NSHostingView(rootView: MacSettingsView(state: state))
+            settingsWindow = win
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func quitApp() {
+        NSApp.terminate(nil)
+    }
+}
+
+private struct MacSettingsView: View {
+    @ObservedObject var state: PalMacState
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // Фирменная шапка Cognitive Labs по центру наверху (как в iOS Pal Again)
+                HStack(spacing: 6) {
+                    Text(verbatim: "COGNITIVE").kerning(0.5)
+                    Image("cognitiveMark")
+                        .renderingMode(.template)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 30, height: 30)
+                    Text(verbatim: "LABS").kerning(0.5)
+                }
+                .font(.custom("HelveticaNeue-Medium", size: 15))
+                .foregroundColor(.primary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.top, 2)
+                .padding(.bottom, 4)
+                .accessibilityElement()
+                .accessibilityLabel(Text(verbatim: "Cognitive Labs"))
+
+                // Информация о гаджете и статус сети
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Pal Mac Again")
+                            .font(.headline)
+                        Text(PalL10n.format("mac.settings.gadget_name", state.identity.displayName))
+                            .font(.subheadline.weight(.medium))
+                        Text("Node ID: \(state.identity.nodeID) · BLE: \(state.identity.bluetoothName)")
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.secondary)
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(state.isOnline ? Color.green : Color.yellow)
+                            .frame(width: 8, height: 8)
+                        Text(state.isOnline ? PalL10n.text("mac.status.online") : (state.isPaired ? PalL10n.text("mac.status.offline") : PalL10n.text("mac.status.unpaired")))
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(state.isOnline ? .green : .orange)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background((state.isOnline ? Color.green : Color.orange).opacity(0.14))
+                    .clipShape(Capsule())
+                }
+
+                Divider()
+
+                // Внешний вид, язык и маркер экрана
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text(PalL10n.text("mac.settings.language"))
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Picker("", selection: $state.appLanguage) {
+                            ForEach(PalMacLanguage.allCases) { lang in
+                                Text(lang.title).tag(lang)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 210)
+                    }
+
+                    HStack {
+                        Text(PalL10n.text("mac.settings.skin"))
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Picker("", selection: $state.selectedSkin) {
+                            ForEach(PalMacSkin.allCases) { skin in
+                                Label(skin.title, systemImage: skin.icon).tag(skin)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 210)
+                    }
+
+                    HStack {
+                        Text(PalL10n.text("mac.menu.scale"))
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Slider(value: $state.skinScale, in: 0.75...1.30, step: 0.05)
+                            .frame(width: 150)
+                        Text("\(Int(round(state.skinScale * 100)))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                            .frame(width: 42, alignment: .trailing)
+                    }
+
+                    if state.selectedSkin == .companionBall {
+                        HStack {
+                            Text(PalL10n.text("mac.ball.variant"))
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Picker("", selection: $state.companionBallVariant) {
+                                ForEach(CompanionBallVariant.allCases) { v in
+                                    Text(v.title).tag(v)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(width: 170)
+                        }
+                        rightToggle(PalL10n.text("mac.ball.auto_close"), isOn: $state.companionBallAutoClose)
+                    } else if state.selectedSkin == .wastelandTerminal {
+                        HStack {
+                            Text(PalL10n.text("mac.crt.palette"))
+                                .font(.subheadline.weight(.medium))
+                            Spacer()
+                            Picker("", selection: $state.wastelandPalette) {
+                                ForEach(WastelandCRTPalette.allCases) { pal in
+                                    Text(pal.title).tag(pal)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(width: 170)
+                        }
+                        rightToggle(PalL10n.text("mac.crt.color_video"), isOn: $state.wastelandColorVideo)
+                    } else if state.selectedSkin == .federationCommunicator {
+                        rightToggle(PalL10n.text("mac.comm.sounds"), isOn: $state.communicatorSoundsEnabled)
+                        rightToggle(PalL10n.text("mac.comm.auto_open"), isOn: $state.communicatorAutoOpenOnCall)
+                    } else if state.selectedSkin == .medicalTricorder {
+                        rightToggle(PalL10n.text("mac.comm.sounds"), isOn: $state.tricorderSoundsEnabled)
+                    }
+
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(PalL10n.text("mac.settings.marker"))
+                                .font(.subheadline.weight(.medium))
+                            Text(PalL10n.text("mac.settings.marker_subtitle"))
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        Picker("", selection: $state.edgeDockIconStyle) {
+                            ForEach(EdgeDockIconStyle.allCases) { style in
+                                Label(style.title, systemImage: style.sfSymbolName).tag(style)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 170)
+                        .onChange(of: state.edgeDockIconStyle) { newStyle in
+                            if newStyle == .custom && (state.customEdgeIconPath == nil || state.customEdgeIconPath?.isEmpty == true) {
+                                state.pickCustomEdgeIcon()
+                            }
+                        }
+
+                        if state.edgeDockIconStyle == .custom {
+                            Button(PalL10n.text("mac.settings.choose")) {
+                                state.pickCustomEdgeIcon()
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        rightToggle(
+                            PalL10n.text("mac.settings.remove_avatar_bg"),
+                            badge: "Hard Alpha",
+                            isOn: MacHardwareCapabilities.supportsIdleCutout ? $state.removeAvatarBackground : .constant(false)
+                        )
+                        .disabled(!MacHardwareCapabilities.supportsIdleCutout)
+                        Text(
+                            MacHardwareCapabilities.supportsIdleCutout
+                                ? PalL10n.text("mac.settings.hard_alpha_hint")
+                                : PalL10n.text("mac.settings.macos14_only")
+                        )
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        rightToggle(
+                            PalL10n.text("mac.settings.remove_call_bg"),
+                            badge: "Hard Alpha",
+                            isOn: MacHardwareCapabilities.supportsRealtimeCallCutout ? $state.removeCallBackground : .constant(false)
+                        )
+                        .disabled(!MacHardwareCapabilities.supportsRealtimeCallCutout)
+                        if !MacHardwareCapabilities.supportsRealtimeCallCutout {
+                            Text(PalL10n.text("mac.settings.apple_silicon_only"))
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    rightToggle(PalL10n.text("mac.menu.always_on_top"), isOn: $state.isAlwaysOnTop)
+                    rightToggle(PalL10n.text("mac.settings.menubar_icon"), isOn: $state.showMenuBarIcon)
+                    if MacNativeCapabilities.supportsLaunchAtLogin {
+                        rightToggle(PalL10n.text("mac.settings.launch_at_login"), isOn: $state.launchAtLogin)
+                    }
+                }
+
+                Divider()
+
+                // Справка по обмену файлами (лимит 2 МБ)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(PalL10n.text("mac.settings.files_section"))
+                        .font(.subheadline.weight(.medium))
+                    Text(PalL10n.text("mac.settings.files_guide"))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Divider()
+
+                // Звонки
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(PalL10n.text("mac.settings.calls_section"))
+                        .font(.subheadline.weight(.medium))
+                    rightToggle(PalL10n.text("mac.settings.hey_muse"), isOn: $state.wakeWordEnabled)
+                    rightToggle(PalL10n.text("mac.settings.video_calls"), isOn: $state.videoCallsWithAvatar)
+                    rightToggle(PalL10n.text("mac.settings.full_duplex"), isOn: $state.fullDuplexCalls)
+                    rightToggle(PalL10n.text("mac.settings.muse_greets"), isOn: $state.museGreetsFirst)
+                    HStack {
+                        Text(PalL10n.text("mac.settings.idle_timeout"))
+                            .font(.subheadline)
+                        Spacer()
+                        Picker("", selection: $state.callIdleTimeout) {
+                            ForEach(MuseCallIdleTimeout.allCases) { option in
+                                Text(option.localizedTitle).tag(option)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 140)
+                    }
+                }
+
+                Divider()
+
+                // 1. SDK-токен (неактивен, если гаджет уже спарен)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(PalL10n.text("mac.settings.token_section"))
+                        .font(.subheadline.weight(.medium))
+                    HStack(spacing: 8) {
+                        SecureField("mgst_...", text: $state.sdkTokenInput)
+                            .textFieldStyle(.roundedBorder)
+                            .disabled(state.isPaired)
+                        Button(PalL10n.text("mac.settings.paste")) { state.pasteTokenFromClipboard() }
+                            .fixedSize()
+                            .disabled(state.isPaired)
+                        Button(PalL10n.text("mac.settings.save")) { state.saveToken() }
+                            .fixedSize()
+                            .disabled(state.isPaired || state.sdkTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    Text(
+                        state.isPaired
+                            ? PalL10n.text("mac.settings.token_locked")
+                            : (state.hasStoredToken ? PalL10n.text("mac.settings.token_saved") : PalL10n.text("mac.settings.token_hint"))
+                    )
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                }
+
+                Divider()
+
+                // 2. Wi-Fi сеть и Bluetooth (полные кнопки без обрезки)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(PalL10n.text("mac.settings.wifi_ble_section"))
+                        .font(.subheadline.weight(.medium))
+                    HStack {
+                        TextField(PalL10n.text("mac.settings.wifi_placeholder"), text: $state.wifiSSIDInput)
+                            .textFieldStyle(.roundedBorder)
+                        Button {
+                            state.refreshWiFiSSID()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .help(PalL10n.text("mac.settings.wifi_refresh_help"))
+                    }
+                    Text(PalL10n.text("mac.settings.wifi_hint"))
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+
+                    VStack(spacing: 6) {
+                        HStack(spacing: 8) {
+                            Button(PalL10n.text("mac.settings.open_pairing")) {
+                                state.startBluetoothPairing()
+                            }
+                            .frame(maxWidth: .infinity)
+                            .disabled(!state.hasStoredToken || state.isPaired)
+
+                            Button(PalL10n.text("mac.settings.stop_pairing")) {
+                                state.stopBluetoothPairing()
+                            }
+                            .frame(maxWidth: .infinity)
+                            .disabled(state.pairingState == .idle)
+                        }
+
+                        if state.isPaired {
+                            HStack(spacing: 8) {
+                                Button(PalL10n.text("mac.settings.reconnect")) {
+                                    state.reconnectRuntime()
+                                }
+                                .frame(maxWidth: .infinity)
+
+                                Button(PalL10n.text("mac.settings.forget_pairing"), role: .destructive) {
+                                    state.forgetPairing()
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                        }
+                    }
+
+                    Text("BLE: \(state.pairingState.title) · VM: \(state.statusBadge)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+
+                Divider()
+
+                // 3. Системные разрешения macOS (честные статусы + прямой запрос или переход в нужную панель)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(PalL10n.text("mac.settings.permissions_section"))
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Button(PalL10n.text("mac.settings.request_all")) {
+                            state.requestAllPendingPermissions()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        Button {
+                            state.refreshPermissionStatuses()
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        .controlSize(.small)
+                        .help(PalL10n.text("mac.settings.refresh"))
+                    }
+
+                    VStack(spacing: 8) {
+                        permissionRow(
+                            icon: "mic.fill",
+                            title: PalL10n.text("mac.perm.mic"),
+                            subtitle: PalL10n.text("mac.perm.mic_sub"),
+                            status: state.micPermission,
+                            onAction: { state.requestMicPermission() }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "video.fill",
+                            title: PalL10n.text("mac.perm.camera"),
+                            subtitle: PalL10n.text("mac.perm.camera_sub"),
+                            status: state.cameraPermission,
+                            onAction: { state.requestCameraPermission() }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "dot.radiowaves.left.and.right",
+                            title: PalL10n.text("mac.perm.bluetooth"),
+                            subtitle: PalL10n.text("mac.perm.bluetooth_sub"),
+                            status: state.bluetoothPermission,
+                            onAction: { state.requestBluetoothPermission() }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "folder.fill",
+                            title: PalL10n.text("mac.perm.downloads"),
+                            subtitle: PalL10n.text("mac.perm.downloads_sub"),
+                            status: state.downloadsPermission,
+                            onAction: { state.requestDownloadsPermission() }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "network",
+                            title: PalL10n.text("mac.perm.local_network"),
+                            subtitle: PalL10n.text("mac.perm.local_network_sub"),
+                            status: .systemManaged,
+                            onAction: { state.openSystemPrivacyPane("Privacy_LocalNetwork") }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "bolt.horizontal.fill",
+                            title: PalL10n.text("mac.perm.automation"),
+                            subtitle: PalL10n.text("mac.perm.automation_sub"),
+                            status: .systemManaged,
+                            onAction: { state.openSystemPrivacyPane("Privacy_Automation") }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "macwindow",
+                            title: PalL10n.text("mac.perm.screen"),
+                            subtitle: PalL10n.text("mac.perm.screen_sub"),
+                            status: state.screenCapturePermission,
+                            onAction: { state.requestScreenCapturePermission() }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "bell.badge.fill",
+                            title: PalL10n.text("mac.perm.notifications"),
+                            subtitle: PalL10n.text("mac.perm.notifications_sub"),
+                            status: state.notificationsPermission,
+                            onAction: { state.requestNotificationsPermission() }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "calendar",
+                            title: PalL10n.text("mac.perm.calendar"),
+                            subtitle: PalL10n.text("mac.perm.calendar_sub"),
+                            status: state.calendarPermission,
+                            onAction: { state.requestCalendarPermission() }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "checklist",
+                            title: PalL10n.text("mac.perm.reminders"),
+                            subtitle: PalL10n.text("mac.perm.reminders_sub"),
+                            status: state.remindersPermission,
+                            onAction: { state.requestRemindersPermission() }
+                        )
+                        Divider().opacity(0.45)
+                        permissionRow(
+                            icon: "person.crop.circle",
+                            title: PalL10n.text("mac.perm.contacts"),
+                            subtitle: PalL10n.text("mac.perm.contacts_sub"),
+                            status: state.contactsPermission,
+                            onAction: { state.requestContactsPermission() }
+                        )
+                    }
+                    .padding(12)
+                    .background(Color.primary.opacity(0.04))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+
+                Divider()
+
+                // 4. Диагностика и логи (без текстового окна)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(PalL10n.text("mac.settings.logs_section"))
+                        .font(.subheadline.weight(.medium))
+                    rightToggle(PalL10n.text("mac.settings.logging_toggle"), isOn: $state.loggingEnabled)
+                    HStack {
+                        Text(PalL10n.text("mac.settings.logs_hint"))
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Button(PalL10n.text("mac.settings.share_logs")) {
+                            state.shareLogs()
+                        }
+                        .fixedSize()
+                    }
+                }
+            }
+            .padding(18)
+        }
+        .frame(width: 500, height: 640)
+    }
+
+    private func rightToggle(_ title: String, badge: String? = nil, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.subheadline)
+            if let badge {
+                Text(badge)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundColor(.orange)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.orange.opacity(0.15))
+                    .clipShape(Capsule())
+            }
+            Spacer()
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+        }
+    }
+
+    private func permissionRow(
+        icon: String,
+        title: String,
+        subtitle: String,
+        status: MacPermissionStatus,
+        onAction: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(status == .granted ? .green : (status == .denied ? .orange : .secondary))
+                .frame(width: 24, height: 24)
+                .background(
+                    (status == .granted ? Color.green : (status == .denied ? Color.orange : Color.primary))
+                        .opacity(0.10)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+            }
+
+            Spacer()
+
+            switch status {
+            case .granted:
+                Label(PalL10n.text("mac.perm.granted"), systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.green)
+            case .notDetermined:
+                Button(PalL10n.text("mac.perm.allow"), action: onAction)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .fixedSize()
+            case .denied:
+                Button(PalL10n.text("mac.perm.open_settings"), action: onAction)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fixedSize()
+            case .systemManaged:
+                Button(PalL10n.text("mac.perm.open_settings"), action: onAction)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .fixedSize()
+            }
+        }
+    }
+}

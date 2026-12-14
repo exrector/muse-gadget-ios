@@ -805,3 +805,17 @@ extension Notification.Name {
     static let museCaptionChanged = Notification.Name("MuseGadgetLegacy.captionChanged")
 }
 
+extension IOSCommandRegistry: MuseCommandDispatching {
+    func dispatchCommand(
+        name: String,
+        arguments: [String: Any],
+        timeoutMS: Int?,
+        onWorkerFinished: @escaping () -> Void,
+        completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void
+    ) {
+        invoke(name: name, arguments: arguments, timeoutMS: timeoutMS, onWorkerFinished: onWorkerFinished) { result in
+            completion(result.success, result.value)
+        }
+    }
+}
+

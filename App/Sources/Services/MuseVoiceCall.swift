@@ -1,10 +1,20 @@
 import Accelerate
 import AVFoundation
+#if os(iOS)
 import CallKit
+#endif
 import Combine
 import Foundation
 import os.lock
+#if os(iOS)
 import UIKit
+#endif
+
+#if !os(iOS)
+private enum MuseDiagnostics {
+    static func label(_ value: Any) -> String { String(describing: value) }
+}
+#endif
 
 /// A live, hands-free voice call with Muse over the gadget's Noise connection, as the SDK's
 /// realtime voice client runs it: `POST /voice/realtime` with a `hatch.voice.call.start`
@@ -341,6 +351,11 @@ final class MuseVoiceCall: ObservableObject {
     @Published private(set) var isMuseReady = false
     /// Set for a few seconds when Muse's server dropped a sentence (hatch.voice.input_suppressed).
     @Published private(set) var missedSentence = false
+    #if os(macOS)
+    /// Normalized 0...1 real-time microphone and speaker RMS levels for macOS skin visualizers.
+    @Published private(set) var inputAudioLevel: Double = 0
+    @Published private(set) var outputAudioLevel: Double = 0
+    #endif
     private var missedReset: DispatchWorkItem?
     private static let readyFallback: TimeInterval = 20
     /// Content-free timing of each step, for finding where a call loses time: an event name
@@ -364,9 +379,11 @@ final class MuseVoiceCall: ObservableObject {
                     bargeInFrames = 0
                 }
             }
+            #if os(iOS)
             if !syncingMuteFromCallKit {
                 callKit.setMuted(isMuted, callID: callID)
             }
+            #endif
         }
     }
 
@@ -478,6 +495,7 @@ final class MuseVoiceCall: ObservableObject {
     private var backgroundObserver: NSObjectProtocol?
     private var wentBackgroundDuringCall = false
     private var engineSampleRate = 0
+    #if os(iOS)
     private var syncingMuteFromCallKit = false
     private var usingCallKit = false
     private var callKitAudioActivated = false
@@ -502,6 +520,7 @@ final class MuseVoiceCall: ObservableObject {
         }
         return coordinator
     }()
+    #endif
 
     // Shared with the audio thread, under `lock`.
     private let lock = NSLock()
@@ -526,6 +545,12 @@ final class MuseVoiceCall: ObservableObject {
     private var gateFenceQuietSince: TimeInterval?
     private var gatePhaseSpeaking = false
     private var gateFirstFrameQueued = false
+    #if os(macOS)
+    private var gateLastMicRMS: Double = 0
+    private var gateLastMicUptime: TimeInterval = 0
+    private var gateLastOutRMS: Double = 0
+    private var gateLastOutUptime: TimeInterval = 0
+    #endif
     private var bargeInFrames = 0
     private var remoteHangUpFallback: DispatchWorkItem?
     private var gatePlayingUntil: TimeInterval = 0
@@ -586,8 +611,11 @@ final class MuseVoiceCall: ObservableObject {
         heard = ""
         reply = ""
         phase = .connecting
+        trace("start thread=\(requestedThread ?? "main")")
+        #if os(iOS)
         AVAudioSession.sharedInstance().requestRecordPermission { granted in
             DispatchQueue.main.async {
+                self.trace("mic_perm=\(granted)")
                 guard granted else {
                     self.phase = .ended(PalL10n.text("Нет доступа к микрофону. Разрешите его в настройках iOS."))
                     return
@@ -595,12 +623,28 @@ final class MuseVoiceCall: ObservableObject {
                 self.connect()
             }
         }
+        #else
+        AVCaptureDevice.requestAccess(for: .audio) { granted in
+            DispatchQueue.main.async {
+                self.trace("mic_perm=\(granted)")
+                guard granted else {
+                    self.phase = .ended("Нет доступа к микрофону. Разрешите его в настройках macOS.")
+                    return
+                }
+                self.connect()
+            }
+        }
+        #endif
     }
 
     /// Whether this device offers microphone modes such as Voice Isolation (A12 chips and later).
     static var canPickMicrophoneMode: Bool {
+        #if os(iOS)
         guard #available(iOS 15.0, *) else { return false }
         return AVCaptureDevice.activeMicrophoneMode != .standard || supportsMicrophoneModes
+        #else
+        return false
+        #endif
     }
 
     private static var supportsMicrophoneModes: Bool {
@@ -721,9 +765,12 @@ final class MuseVoiceCall: ObservableObject {
         heldReplyAudio.removeAll()
         heldReplyAudioBytes = 0
         isVideoCall = Self.usesMedia
+        #if os(iOS)
         callKitAudioActivated = false
+        #endif
         MuseCallProfiler.shared.start(callID: newCallID, isVideo: isVideoCall, fullDuplex: Self.fullDuplex)
         startProfilerTimer()
+        #if os(iOS)
         do {
             try configureAudioSession()
         } catch {
@@ -763,6 +810,18 @@ final class MuseVoiceCall: ObservableObject {
                 }
             }
         )
+        #else
+        trace("mac_start_audio")
+        do {
+            try startAudio()
+            trace("mac_audio_ok -> transport(video=\(isVideoCall))")
+            startTransport(expectedCallID: newCallID)
+        } catch {
+            trace("mac_audio_failed=\(MuseDiagnostics.label(error))")
+            stopAudio()
+            phase = .ended("Не удалось включить микрофон и динамик")
+        }
+        #endif
     }
 
     private func startTransport(expectedCallID: String) {
@@ -941,7 +1000,9 @@ final class MuseVoiceCall: ObservableObject {
                 self.isMuseReady = !Self.greets
                 self.lastActivity = Date()
                 self.phase = .listening
+                #if os(iOS)
                 if self.usingCallKit { self.callKit.reportConnected(callID: self.callID) }
+                #endif
                 self.timer?.invalidate()
                 self.timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
             }
@@ -978,7 +1039,9 @@ final class MuseVoiceCall: ObservableObject {
                 return
             }
             self.withGate { self.gateStream = stream }
+            #if os(iOS)
             if self.usingCallKit { self.callKit.reportConnected(callID: self.callID) }
+            #endif
             self.timer?.invalidate()
             self.timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
         }
@@ -1029,12 +1092,14 @@ final class MuseVoiceCall: ObservableObject {
         videoSize = nil
         videoSubject = nil
         stopAudio()
+        #if os(iOS)
         if usingCallKit {
             let endedByUser = cause == .userHangup || cause == .callKitEnd
             callKit.endCall(callID: callID, remoteEnded: !endedByUser)
             usingCallKit = false
             callKitAudioActivated = false
         }
+        #endif
         ringBuffer.flush()
         heldReplyAudio.removeAll()
         heldReplyAudioBytes = 0
@@ -1045,6 +1110,16 @@ final class MuseVoiceCall: ObservableObject {
         isAudioInterrupted = false
         isMuseReady = false
         missedSentence = false
+        #if os(macOS)
+        withGate {
+            gateLastMicRMS = 0
+            gateLastMicUptime = 0
+            gateLastOutRMS = 0
+            gateLastOutUptime = 0
+        }
+        inputAudioLevel = 0
+        outputAudioLevel = 0
+        #endif
         trace("ended[\(reason)]")
         MuseCallProfiler.shared.stop(reason: "\(cause.rawValue): \(reason)")
         phase = .ended(reason)
@@ -1091,6 +1166,19 @@ final class MuseVoiceCall: ObservableObject {
             if clock - spoke < 0.5 { lastActivity = now }
         }
         if talking != isVoiceAudible { isVoiceAudible = talking }
+        #if os(macOS)
+        let levelPair: (mic: Double, out: Double) = withGate {
+            let micFresh = (clock - gateLastMicUptime) < 0.25 ? gateLastMicRMS : 0
+            let outFresh = (clock - gateLastOutUptime) < 0.28 ? gateLastOutRMS : 0
+            return (micFresh, outFresh)
+        }
+        let normMic = isMuted ? 0 : min(1.0, max(0.0, (levelPair.mic - 120.0) / 2600.0))
+        let normOut = isSpeakerMuted ? 0 : min(1.0, max(0.0, (levelPair.out - 120.0) / 2800.0))
+        let smoothedMic = inputAudioLevel * 0.45 + normMic * 0.55
+        let smoothedOut = outputAudioLevel * 0.45 + normOut * 0.55
+        inputAudioLevel = smoothedMic < 0.01 ? 0 : smoothedMic
+        outputAudioLevel = smoothedOut < 0.01 ? 0 : smoothedOut
+        #endif
         if !talking, !replyAudioOpen { replyHeard = false }
         if now.timeIntervalSince(lastCounters) >= 5 {
             lastCounters = now
@@ -1292,6 +1380,7 @@ final class MuseVoiceCall: ObservableObject {
 
     // MARK: Audio
 
+    #if os(iOS)
     private func configureAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
         // Plain play-and-record on the loudspeaker at media volume. The voice modes switch an
@@ -1342,8 +1431,10 @@ final class MuseVoiceCall: ObservableObject {
             trace("callkit_audio_start_failed=\(MuseDiagnostics.label(error))")
         }
     }
+    #endif
 
     private func startAudio(activateSession: Bool = true) throws {
+        #if os(iOS)
         try MuseAudioSessionCoordinator.shared.acquire(
             id: audioLeaseID,
             kind: .call,
@@ -1369,13 +1460,26 @@ final class MuseVoiceCall: ObservableObject {
                 self.traceAudioSnapshot(when: "route_\(reasonRaw)")
             }
         }
+        #else
+        isAudioInterrupted = false
+        #endif
         if !engine.attachedNodes.contains(sourceNode) {
             engine.attach(sourceNode)
             engine.connect(sourceNode, to: engine.mainMixerNode, format: playbackFormat48k)
         }
+        #if os(iOS)
         let wantVoiceProcessing = Self.fullDuplex && !Self.isUsingHeadphones()
+        #else
+        let wantVoiceProcessing = Self.fullDuplex
+        #endif
         if engine.inputNode.isVoiceProcessingEnabled != wantVoiceProcessing {
             try? engine.inputNode.setVoiceProcessingEnabled(wantVoiceProcessing)
+            #if !os(iOS)
+            engine.disconnectNodeOutput(sourceNode)
+            engine.connect(sourceNode, to: engine.mainMixerNode, format: playbackFormat48k)
+            engine.disconnectNodeOutput(engine.mainMixerNode)
+            engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
+            #endif
         }
         try startEngine()
         // iOS stops the engine when the audio setup changes (a route switch, say) and does not
@@ -1388,6 +1492,7 @@ final class MuseVoiceCall: ObservableObject {
                 self?.restartEngine(reason: "configuration")
             }
         }
+        #if os(iOS)
         if backgroundObserver == nil {
             backgroundObserver = NotificationCenter.default.addObserver(
                 forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
@@ -1475,6 +1580,7 @@ final class MuseVoiceCall: ObservableObject {
         routeToSpeakerIfBuiltIn()
         let route = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue).joined(separator: "+")
         trace("route=\(route),volume=\(Int(AVAudioSession.sharedInstance().outputVolume * 100))")
+        #endif
         engineRunning = true
         ringBuffer.reset()
         underruns = 0
@@ -1482,7 +1588,13 @@ final class MuseVoiceCall: ObservableObject {
             gateEngineRunning = true
             gatePlayingUntil = 0
             gateMuted = isMuted
+            #if os(iOS)
             gateFullDuplex = Self.fullDuplex
+            #else
+            let vpEnabled = engine.inputNode.isVoiceProcessingEnabled
+            gateFullDuplex = Self.fullDuplex && vpEnabled
+            trace("mac_vp=\(vpEnabled),full_duplex=\(gateFullDuplex)")
+            #endif
             bargeInFrames = 0
             micBuffer.removeAll()
             mediaMicBuffer48k.removeAll()
@@ -1492,6 +1604,7 @@ final class MuseVoiceCall: ObservableObject {
         }
     }
 
+    #if os(iOS)
     /// A gadget on a desk is a speakerphone: an iPhone's loudspeaker is used, not its earpiece,
     /// unless headphones or Bluetooth are on.
     private func routeToSpeakerIfBuiltIn() {
@@ -1500,13 +1613,21 @@ final class MuseVoiceCall: ObservableObject {
         guard outputs.contains(.builtInReceiver) || outputs.isEmpty else { return }
         try? session.overrideOutputAudioPort(.speaker)
     }
+    #endif
 
     /// Installs the microphone tap on the input's current format and starts the engine.
     private func startEngine() throws {
         let input = engine.inputNode
         // The hardware's format right now: after a configuration change the old one no longer
         // matches, and a tap on a mismatched format makes AVAudioEngine raise an exception.
+        #if os(iOS)
         let format = input.inputFormat(forBus: 0)
+        #else
+        let inFmt = input.inputFormat(forBus: 0)
+        let outFmt = input.outputFormat(forBus: 0)
+        let format = (outFmt.sampleRate > 0 && outFmt.channelCount > 0) ? outFmt : inFmt
+        trace("mac_fmt in=\(Int(inFmt.sampleRate))/\(inFmt.channelCount)ch out=\(Int(outFmt.sampleRate))/\(outFmt.channelCount)ch vp=\(input.isVoiceProcessingEnabled)")
+        #endif
         guard format.sampleRate > 0, format.channelCount > 0 else { throw MuseVoiceCallError.microphoneNotReady }
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 2_048, format: format) { [weak self] buffer, _ in
@@ -1514,7 +1635,11 @@ final class MuseVoiceCall: ObservableObject {
         }
         engine.prepare()
         try engine.start()
+        #if os(iOS)
         engineSampleRate = Int(AVAudioSession.sharedInstance().sampleRate.rounded())
+        #else
+        engineSampleRate = Int(format.sampleRate.rounded())
+        #endif
     }
 
     private func restartEngine(reason: String) {
@@ -1529,7 +1654,9 @@ final class MuseVoiceCall: ObservableObject {
         engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
         do {
             try startEngine()
+            #if os(iOS)
             routeToSpeakerIfBuiltIn()
+            #endif
             ringBuffer.flush()
             isVoiceAudible = false
             withGate {
@@ -1579,9 +1706,12 @@ final class MuseVoiceCall: ObservableObject {
             engine.stop()
             engineRunning = false
         }
+        #if os(iOS)
         MuseAudioSessionCoordinator.shared.release(id: audioLeaseID, deactivateIfLast: !usingCallKit)
+        #endif
     }
 
+    #if os(iOS)
     private func handleMediaServicesReset() {
         guard phase.isActive else { return }
         trace("media_services_reset")
@@ -1622,6 +1752,7 @@ final class MuseVoiceCall: ObservableObject {
         ]
         return AVAudioSession.sharedInstance().currentRoute.outputs.contains { headphonePorts.contains($0.portType) }
     }
+    #endif
 
     /// Runs on the audio thread: sends native 48 kHz frames for media calls (zero double-resampling)
     /// or 40 ms 24 kHz frames for realtime voice calls.
@@ -1659,6 +1790,10 @@ final class MuseVoiceCall: ObservableObject {
                 let frame = micBuffer.prefix(MuseVoiceEvents.frameBytes)
                 micBuffer.removeFirst(MuseVoiceEvents.frameBytes)
                 let level = Self.rms(frame)
+                #if os(macOS)
+                gateLastMicRMS = level
+                gateLastMicUptime = now
+                #endif
                 rmsSum += level
                 rmsCount += 1
                 // The first half second sets the floor; after that it drops at once and rises
@@ -1764,6 +1899,10 @@ final class MuseVoiceCall: ObservableObject {
                 let packet = Data(mediaMicBuffer48k.prefix(Self.mediaPacketBytes48k))
                 mediaMicBuffer48k.removeFirst(Self.mediaPacketBytes48k)
                 let level = Self.rms(packet)
+                #if os(macOS)
+                gateLastMicRMS = level
+                gateLastMicUptime = now
+                #endif
                 rmsSum += level
                 rmsCount += 1
                 profMicRMSSum += level
@@ -1885,6 +2024,10 @@ final class MuseVoiceCall: ObservableObject {
                 gateFenceQuietSince = nil
             }
             if audible { audibleIn += 1 } else { quietIn += 1 }
+            #if os(macOS)
+            gateLastOutRMS = rms
+            gateLastOutUptime = nowUptime
+            #endif
             return true
         }
         guard allowed else { return }
@@ -1939,6 +2082,10 @@ final class MuseVoiceCall: ObservableObject {
         guard !withGate({ gateFenced }) else { return }
         withGate {
             if audible { audibleIn += 1 } else { quietIn += 1 }
+            #if os(macOS)
+            gateLastOutRMS = rms
+            gateLastOutUptime = nowUptime
+            #endif
         }
         let snap = ringBuffer.enqueuePCM16(pcm, sampleRate: MuseVoiceEvents.sampleRate, audible: audible, keepSilence: replyAudioOpen)
         if audible {
@@ -1988,11 +2135,18 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     private func traceAudioSnapshot(when: String) {
+        #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         let outPorts = session.currentRoute.outputs.map(\.portType.rawValue).joined(separator: "+")
         let inPorts = session.currentRoute.inputs.map(\.portType.rawValue).joined(separator: "+")
         let sr = Int(session.sampleRate.rounded())
         let ioMS = Int((session.ioBufferDuration * 1_000).rounded())
+        #else
+        let outPorts = "mac_out"
+        let inPorts = "mac_in"
+        let sr = engineSampleRate
+        let ioMS = 20
+        #endif
         let hasEngine = engineRunning && engine.isRunning
         let outSR = hasEngine ? Int(engine.outputNode.outputFormat(forBus: 0).sampleRate.rounded()) : 0
         let inSR = hasEngine ? Int(engine.inputNode.inputFormat(forBus: 0).sampleRate.rounded()) : 0
@@ -2059,9 +2213,14 @@ final class MuseVoiceCall: ObservableObject {
         guard phase.isActive else { return }
         let now = uptime()
         let mainLagMS = max(0, Int((now - firedAt) * 1_000))
+        #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         let sr = Int(session.sampleRate.rounded())
         let ioMS = Int((session.ioBufferDuration * 1_000).rounded())
+        #else
+        let sr = engineSampleRate
+        let ioMS = 20
+        #endif
         let hasEngine = engineRunning && engine.isRunning
         let outSR = hasEngine ? Int(engine.outputNode.outputFormat(forBus: 0).sampleRate.rounded()) : 0
         let inSR = hasEngine ? Int(engine.inputNode.inputFormat(forBus: 0).sampleRate.rounded()) : 0
@@ -2115,10 +2274,15 @@ final class MuseVoiceCall: ObservableObject {
         profPrevCPUMS = cpuNowMS
         let queueLags = withGate { (util: profLastUtilLagMS, media: profLastMediaLagMS) }
 
+        #if os(iOS)
+        let appStateRaw = UIApplication.shared.applicationState.rawValue
+        #else
+        let appStateRaw = 0
+        #endif
         MuseCallProfiler.shared.tick([
             "phase": MuseDiagnostics.label(phase),
             "bg": wentBackgroundDuringCall ? 1 : 0,
-            "app_state": UIApplication.shared.applicationState.rawValue,
+            "app_state": appStateRaw,
             "main_lag_ms": mainLagMS,
             "util_lag_ms": queueLags.util,
             "media_lag_ms": queueLags.media,
@@ -2182,6 +2346,7 @@ final class MuseVoiceCall: ObservableObject {
     }
 }
 
+#if os(iOS)
 /// Coordinates outgoing Muse calls with iOS CallKit so switching apps (for example, to Shortcuts)
 /// keeps the audio session owned by the active system call instead of tearing it down.
 final class MuseCallKitCoordinator: NSObject, CXProviderDelegate {
@@ -2437,6 +2602,7 @@ final class MuseAudioSessionCoordinator {
         }
     }
 }
+#endif
 
 /// High-resolution per-call NDJSON trace writer (`PalAgainDiagnostics/call-trace.ndjson`)
 /// and bounded in-memory RTAI-style timeline inspector with redacted details and opaque correlation IDs.

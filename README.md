@@ -1,6 +1,31 @@
-# Pal Again for iOS and iPadOS
+# Muse Gadgets for Apple — Pal Again & Pal Mac Again
 
-## **FOR OLD, OUTDATED iPhone, iPad, AND iPod touch MODELS**
+Open-source native Swift clients for [Muse Gadgets](https://gadgets.muse.ai/) by **Cognitive Labs** — one repository, shared Noise/BLE/Voice core, two independent Apple apps:
+
+| App | Platform | Version | Status | Documentation |
+|---|---|---|---|---|
+| **Pal Again** | iPhone, iPad, iPod touch (iOS/iPadOS 15+) | 2.2 | [App Store](https://apps.apple.com/us/app/pal-again/id6830354776) · [TestFlight](https://testflight.apple.com/join/C3nYXZ7W) | [User Guide](Docs/USER-GUIDE.md) · [на русском](Docs/USER-GUIDE.ru.md) |
+| **Pal Mac Again** | macOS 12+ (Apple Silicon & Intel) | 1.0 | Open source · Preparing for TestFlight & Mac App Store | [User Guide (EN)](MacApp/USER-GUIDE.md) · [Техническая документация (RU)](MacApp/README.md) |
+
+---
+
+## Pal Mac Again (macOS)
+
+**A native floating desktop companion for Muse on macOS (Apple Silicon & Intel).**
+
+- **18 switchable procedural skins:** Apple Watch, Liquid Glass, Transparent Edition, Ceramic, Eclipse, Unibody (Silver / Space Black / Starlight), Petal, Aperture, Floating, plus 7 sci-fi/retro themes (Ancient Dial, Personality Core, Arc Reactor, Companion Ball, Wasteland Terminal, Federation Communicator, Medical Tricorder) with a fixed-diameter avatar dial.
+- **Screen Marker docking:** single-click the avatar to dock it to any screen edge as a minimal SF Symbol marker; drag along screen edges and click to expand back. Calls stay alive while minimized.
+- **Live voice & video calls + on-device "Hey Muse":** real-time audio/video calls with full-duplex interruption, mic/speaker controls, and local `Hey Muse` wake-word activation.
+- **Drag & Drop file transfer:** drop images or files (up to 2 MB) onto the orb to send to Muse; incoming files from Muse save automatically to `~/Downloads`.
+- **Native macOS capabilities:** Screen Capture, Calendar & Reminders (EventKit), Contacts, Notifications, Clipboard, URL open, Launch at Login, in-app 5-language switcher (`en`, `ru`, `es`, `zh-Hans`, `ja`), App Sandbox ready.
+
+See [`MacApp/USER-GUIDE.md`](MacApp/USER-GUIDE.md) and [`MacApp/README.md`](MacApp/README.md) for setup, skins, permissions and build instructions.
+
+---
+
+## Pal Again for iOS and iPadOS
+
+### **FOR OLD, OUTDATED iPhone, iPad, AND iPod touch MODELS**
 
 **Pal Again turns an unused iPhone, iPad, or iPod touch into a Muse AI gadget — just like the ESP32 and Raspberry Pi devices from [Muse Gadgets](https://gadgets.muse.ai/), without extra hardware. It also works on newer compatible Apple devices.**
 
@@ -86,7 +111,8 @@ Please [report device compatibility](https://github.com/exrector/muse-gadget-ios
 
 | Document | For |
 |---|---|
-| [User guide](Docs/USER-GUIDE.md) ([на русском](Docs/USER-GUIDE.ru.md)) | Setting up and using the gadget |
+| [User guide (iOS/iPadOS)](Docs/USER-GUIDE.md) ([на русском](Docs/USER-GUIDE.ru.md)) | Setting up and using Pal Again on iPhone & iPad |
+| [User guide (macOS)](MacApp/USER-GUIDE.md) ([на русском](MacApp/README.md)) | Setting up and using Pal Mac Again on macOS |
 | [Building and installing](Docs/BUILDING.md) | Getting the app onto your device |
 | [Command reference](Docs/COMMANDS.md) | Supported commands, parameters and errors |
 | [Changelog](CHANGELOG.md) | Version changes |
