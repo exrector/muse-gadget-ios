@@ -367,7 +367,7 @@ private struct CircularCharmView: View {
 
     var body: some View {
         ZStack {
-            // Top crown: subtle glass-metal stopwatch crown (mute in call)
+            // Top crown: integrated seamlessly into the bezel (mute in call)
             Button {
                 if state.isInCall {
                     state.isMuted.toggle()
@@ -376,163 +376,149 @@ private struct CircularCharmView: View {
                 }
             } label: {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .fill(.ultraThinMaterial)
-                        .frame(width: 26, height: 13)
+                        .frame(width: 28, height: 18)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(
-                                    LinearGradient(
-                                        colors: [Color.white.opacity(0.35), Color.white.opacity(0.05)],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(Color.white.opacity(0.32))
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(Color.white.opacity(0.45), lineWidth: 0.8)
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .stroke(Color.white.opacity(0.65), lineWidth: 1)
                         )
-                        .shadow(color: .black.opacity(0.18), radius: 4, y: 2)
                     if state.isInCall {
                         Image(systemName: state.isMuted ? "mic.slash.fill" : "mic.fill")
                             .font(.system(size: 8.5, weight: .bold))
                             .foregroundColor(state.isMuted ? .orange : .primary)
+                            .offset(y: -2)
                     }
                 }
             }
             .buttonStyle(.plain)
-            .offset(y: -106)
+            .offset(y: -99)
             .help(state.isInCall ? (state.isMuted ? "Включить микрофон" : "Выключить микрофон") : "Настройки")
 
-            // Top-left pusher (-42°): Blue button -> Settings & Bluetooth
+            // Top-left pusher (-42°): Blue button flush with the bezel
             Button(action: onOpenSettings) {
-                VStack(spacing: 0) {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [stopwatchBlue.opacity(0.92), stopwatchBlue.opacity(0.72)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [stopwatchBlue, stopwatchBlue.opacity(0.78)],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
-                        .frame(width: 30, height: 18)
-                        .overlay(
-                            Image(systemName: "gearshape.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(.white)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(Color.white.opacity(0.55), lineWidth: 0.9)
-                        )
-                        .shadow(color: stopwatchBlue.opacity(0.32), radius: 5, y: 2)
-                    Capsule()
-                        .fill(Color.white.opacity(0.32))
-                        .frame(width: 10, height: 7)
-                }
+                    )
+                    .frame(width: 32, height: 22)
+                    .overlay(
+                        Image(systemName: "gearshape.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white)
+                            .offset(y: -2)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .stroke(Color.white.opacity(0.60), lineWidth: 1)
+                    )
             }
             .buttonStyle(.plain)
             .rotationEffect(.degrees(-42))
-            .offset(x: -74, y: -74)
+            .offset(x: -66, y: -73)
             .help("Настройки и Bluetooth")
 
-            // Top-right pusher (+42°): Yellow button -> Start/End Live Call
+            // Top-right pusher (+42°): Yellow button flush with the bezel
             Button(action: state.toggleCall) {
-                VStack(spacing: 0) {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: state.isInCall
-                                    ? [Color.red.opacity(0.95), Color.red.opacity(0.75)]
-                                    : [stopwatchYellow, stopwatchYellow.opacity(0.78)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            )
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: state.isInCall
+                                ? [Color.red, Color.red.opacity(0.78)]
+                                : [stopwatchYellow, stopwatchYellow.opacity(0.80)],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
-                        .frame(width: 30, height: 18)
-                        .overlay(
-                            Image(systemName: state.isInCall ? "phone.down.fill" : "phone.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundColor(state.isInCall ? .white : Color.black.opacity(0.78))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(Color.white.opacity(0.60), lineWidth: 0.9)
-                        )
-                        .shadow(color: (state.isInCall ? Color.red : stopwatchYellow).opacity(0.35), radius: 5, y: 2)
-                    Capsule()
-                        .fill(Color.white.opacity(0.32))
-                        .frame(width: 10, height: 7)
-                }
+                    )
+                    .frame(width: 32, height: 22)
+                    .overlay(
+                        Image(systemName: state.isInCall ? "phone.down.fill" : "phone.fill")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(state.isInCall ? .white : Color.black.opacity(0.80))
+                            .offset(y: -2)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .stroke(Color.white.opacity(0.65), lineWidth: 1)
+                    )
             }
             .buttonStyle(.plain)
             .rotationEffect(.degrees(42))
-            .offset(x: 74, y: -74)
+            .offset(x: 66, y: -73)
             .help(state.isInCall ? "Завершить разговор" : "Начать разговор")
 
-            // Physical metallic stopwatch bezel ring + airy translucent interior with accent rings
+            // Physical watch bezel (same light frosted-glass tone as the frame, with 60 tick marks)
             ZStack {
-                // Airy, nearly transparent glass interior so desktop/apps softly show through
+                // Airy translucent interior behind the avatar
                 Circle()
                     .fill(.ultraThinMaterial)
-                    .opacity(0.42)
-                    .frame(width: 178, height: 178)
+                    .opacity(0.35)
+                    .frame(width: 170, height: 170)
                     .overlay(
                         Circle()
                             .fill(
                                 RadialGradient(
-                                    colors: [ringColor.opacity(0.16), Color.black.opacity(0.08)],
+                                    colors: [ringColor.opacity(0.16), Color.black.opacity(0.06)],
                                     center: .center,
                                     startRadius: 8,
-                                    endRadius: 88
+                                    endRadius: 85
                                 )
                             )
                     )
 
-                // Subtle inner precision ring holding the dial look
-                Circle()
-                    .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.75)
-                    .frame(width: 164, height: 164)
-
                 // Accent status ring
                 Circle()
-                    .strokeBorder(ringColor.opacity(isDropTargeted ? 0.98 : 0.85), lineWidth: isDropTargeted ? 3.2 : 2.0)
-                    .frame(width: 176, height: 176)
+                    .strokeBorder(ringColor.opacity(isDropTargeted ? 0.98 : 0.88), lineWidth: isDropTargeted ? 3.2 : 2.0)
+                    .frame(width: 168, height: 168)
 
-                // Distinct physical metallic bezel ring
+                // Light silver-glass bezel ring matching the outer frame
                 Circle()
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [Color(white: 0.42), Color(white: 0.16), Color(white: 0.28)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 10
-                    )
-                    .frame(width: 196, height: 196)
+                    .strokeBorder(.ultraThinMaterial, lineWidth: 15)
+                    .frame(width: 198, height: 198)
                     .overlay(
                         Circle()
                             .strokeBorder(
                                 LinearGradient(
-                                    colors: [Color.white.opacity(0.55), Color.white.opacity(0.10)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
+                                    colors: [Color.white.opacity(0.55), Color.white.opacity(0.18)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
                                 ),
-                                lineWidth: 1.0
+                                lineWidth: 15
                             )
                     )
                     .overlay(
                         Circle()
-                            .strokeBorder(Color.black.opacity(0.45), lineWidth: 0.8)
-                            .padding(9.5)
+                            .strokeBorder(Color.white.opacity(0.70), lineWidth: 1.0)
                     )
-                    .shadow(color: .black.opacity(0.28), radius: 12, y: 6)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8)
+                            .padding(14.5)
+                    )
+                    .shadow(color: .black.opacity(0.20), radius: 12, y: 6)
+
+                // 60 watch bezel tick marks (every 5th tick is a major hour mark)
+                ForEach(0..<60, id: \.self) { tick in
+                    let isMajor = tick % 5 == 0
+                    Capsule()
+                        .fill(Color.primary.opacity(isMajor ? 0.62 : 0.28))
+                        .frame(width: isMajor ? 1.8 : 0.9, height: isMajor ? 7.5 : 4.0)
+                        .offset(y: -91.5)
+                        .rotationEffect(.degrees(Double(tick) * 6.0))
+                }
 
                 Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : (state.isInCall ? "waveform" : "sparkles"))
-                    .font(.system(size: 46, weight: .light))
+                    .font(.system(size: 44, weight: .light))
                     .foregroundColor(.white.opacity(0.95))
-                    .shadow(color: Color.black.opacity(0.40), radius: 6, y: 2)
+                    .shadow(color: Color.black.opacity(0.35), radius: 6, y: 2)
 
                 if isHovered || isDropTargeted || state.isInCall || !state.isPaired {
                     Text(isDropTargeted ? "Отправить в Muse" : state.statusBadge)
@@ -540,16 +526,16 @@ private struct CircularCharmView: View {
                         .foregroundColor(.white)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(Color.black.opacity(0.48))
+                        .background(Color.black.opacity(0.45))
                         .clipShape(Capsule())
                         .overlay(
                             Capsule()
-                                .stroke(Color.white.opacity(0.28), lineWidth: 0.8)
+                                .stroke(Color.white.opacity(0.30), lineWidth: 0.8)
                         )
-                        .offset(y: 54)
+                        .offset(y: 50)
                 }
             }
-            .frame(width: 196, height: 196)
+            .frame(width: 198, height: 198)
         }
         .offset(y: 8)
         .frame(width: 256, height: 266)
