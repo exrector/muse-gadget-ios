@@ -2,6 +2,30 @@ import AppKit
 import AVFoundation
 import Foundation
 
+enum PalWakeWordSensitivity: String, CaseIterable, Identifiable {
+    case low
+    case `default`
+    case high
+
+    var id: String { rawValue }
+
+    var cValue: ww_sensitivity_t {
+        switch self {
+        case .low: return WW_SENSITIVITY_LOW
+        case .default: return WW_SENSITIVITY_DEFAULT
+        case .high: return WW_SENSITIVITY_HIGH
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .low: return "Low (fewer false triggers)"
+        case .default: return "Default"
+        case .high: return "High"
+        }
+    }
+}
+
 /// Локальный сервис голосовой активации «Hey Muse» для macOS на базе официальной
 /// модели `hey_muse.pte` и C-раннера `ww_runner` из Muse Gadget SDK.
 /// Слушает микрофон только когда включён, гаджет в сети и не идёт активный звонок.
@@ -30,6 +54,7 @@ final class MacWakeWordService: ObservableObject {
     private var sleeping = false
     private var preparingRunner = false
     private var hasDetectedWakeWord = false
+    private var sensitivity: PalWakeWordSensitivity = .default
     private var observers: [NSObjectProtocol] = []
 
     init() {
@@ -58,10 +83,20 @@ final class MacWakeWordService: ObservableObject {
         }
     }
 
-    func update(enabled: Bool, runtimeReady: Bool, callActive: Bool) {
+    func update(enabled: Bool, runtimeReady: Bool, callActive: Bool, sensitivity: PalWakeWordSensitivity? = nil) {
+        let sensitivityChanged = (sensitivity != nil && sensitivity != self.sensitivity)
+        if let sensitivity { self.sensitivity = sensitivity }
         self.enabled = enabled
         self.runtimeReady = runtimeReady
         self.callActive = callActive
+        if sensitivityChanged {
+            stopCapture()
+            let oldRunner = self.runner
+            self.runner = nil
+            if let oldRunner {
+                processingQueue.async { ww_runner_destroy(oldRunner) }
+            }
+        }
         refresh()
     }
 
@@ -106,7 +141,7 @@ final class MacWakeWordService: ObservableObject {
                     model: nil,
                     model_len: 0,
                     sample_rate_hz: 16_000,
-                    sensitivity: WW_SENSITIVITY_DEFAULT,
+                    sensitivity: self.sensitivity.cValue,
                     vad: WW_VAD_ENERGY
                 )
                 self.runner = withUnsafePointer(to: &config) { ww_runner_create($0) }

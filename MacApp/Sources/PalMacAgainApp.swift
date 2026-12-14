@@ -656,6 +656,7 @@ final class PalMacState: ObservableObject {
     private static let removeAvatarBgKey = "PalMacAgain.removeAvatarBackground"
     private static let removeCallBgKey = "PalMacAgain.removeCallBackground"
     private static let wakeWordEnabledKey = "PalMacAgain.wakeWordEnabled"
+    private static let wakeWordSensitivityKey = "PalMacAgain.wakeWordSensitivity"
     private static let appLanguageKey = "PalMacAgain.appLanguage"
     private static let skinScaleKey = "PalMacAgain.skinScale"
     private static let companionBallVariantKey = "PalMacAgain.companionBallVariant"
@@ -725,6 +726,12 @@ final class PalMacState: ObservableObject {
     @Published var wakeWordEnabled: Bool {
         didSet {
             UserDefaults.standard.set(wakeWordEnabled, forKey: Self.wakeWordEnabledKey)
+            syncWakeWordState()
+        }
+    }
+    @Published var wakeWordSensitivity: PalWakeWordSensitivity {
+        didSet {
+            UserDefaults.standard.set(wakeWordSensitivity.rawValue, forKey: Self.wakeWordSensitivityKey)
             syncWakeWordState()
         }
     }
@@ -963,6 +970,7 @@ final class PalMacState: ObservableObject {
         self.museGreetsFirst = MuseVoiceCall.greets
         self.callIdleTimeout = MuseVoiceCall.idleTimeoutOption
         self.wakeWordEnabled = defaults.bool(forKey: Self.wakeWordEnabledKey)
+        self.wakeWordSensitivity = PalWakeWordSensitivity(rawValue: defaults.string(forKey: Self.wakeWordSensitivityKey) ?? "") ?? .default
         let savedScale = defaults.object(forKey: Self.skinScaleKey) as? Double ?? 1.0
         self.skinScale = min(max(savedScale, 0.70), 1.35)
         self.companionBallVariant = CompanionBallVariant(rawValue: defaults.string(forKey: Self.companionBallVariantKey) ?? "") ?? .classic
@@ -1431,7 +1439,8 @@ final class PalMacState: ObservableObject {
         wakeWord.update(
             enabled: wakeWordEnabled,
             runtimeReady: isOnline,
-            callActive: voiceCall.phase.isActive
+            callActive: voiceCall.phase.isActive,
+            sensitivity: wakeWordSensitivity
         )
     }
 
@@ -3048,6 +3057,21 @@ private struct MacSettingsView: View {
                     Text(PalL10n.text("mac.settings.calls_section"))
                         .font(.subheadline.weight(.medium))
                     rightToggle(PalL10n.text("mac.settings.hey_muse"), isOn: $state.wakeWordEnabled)
+                    if state.wakeWordEnabled {
+                        HStack {
+                            Text("Hey Muse sensitivity")
+                                .font(.subheadline)
+                            Spacer()
+                            Picker("", selection: $state.wakeWordSensitivity) {
+                                ForEach(PalWakeWordSensitivity.allCases) { s in
+                                    Text(s.title).tag(s)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .frame(width: 190)
+                        }
+                    }
                     rightToggle(PalL10n.text("mac.settings.video_calls"), isOn: $state.videoCallsWithAvatar)
                     rightToggle(PalL10n.text("mac.settings.full_duplex"), isOn: $state.fullDuplexCalls)
                     rightToggle(PalL10n.text("mac.settings.muse_greets"), isOn: $state.museGreetsFirst)
