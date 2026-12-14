@@ -246,14 +246,8 @@ struct EdgeDockHandleView: View {
         case .paw, .scribble, .edgeTab, .sideButton, .peekPerson:
             let sym = state.edgeDockIconStyle.sfSymbolName
             Image(systemName: sym)
-                .font(.system(size: 30, weight: .semibold))
+                .font(.system(size: 32, weight: .semibold))
                 .foregroundStyle(state.isInCall ? Color.orange : Color.primary.opacity(0.92))
-                .padding(8)
-                .background(
-                    Circle()
-                        .fill(.ultraThinMaterial)
-                        .overlay(Circle().strokeBorder(Color.white.opacity(0.35), lineWidth: 0.8))
-                )
         case .logo:
             Image("PalLogo")
                 .resizable()
@@ -262,10 +256,8 @@ struct EdgeDockHandleView: View {
                 .clipShape(Circle())
         case .spark:
             Image(systemName: "sparkles")
-                .font(.system(size: 26, weight: .medium))
-                .foregroundStyle(state.isInCall ? Color.orange : Color.white)
-                .padding(8)
-                .background(Circle().fill(Color.black.opacity(0.75)))
+                .font(.system(size: 30, weight: .medium))
+                .foregroundStyle(state.isInCall ? Color.orange : Color.primary.opacity(0.92))
         case .custom:
             if let path = state.customEdgeIconPath, let img = NSImage(contentsOfFile: path) {
                 Image(nsImage: img)
@@ -274,7 +266,7 @@ struct EdgeDockHandleView: View {
                     .frame(width: 38, height: 38)
             } else {
                 Image(systemName: "pawprint.fill")
-                    .font(.system(size: 30, weight: .semibold))
+                    .font(.system(size: 32, weight: .semibold))
                     .foregroundStyle(Color.primary.opacity(0.92))
             }
         }
