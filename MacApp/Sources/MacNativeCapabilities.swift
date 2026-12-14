@@ -588,4 +588,143 @@ enum MacNativeCapabilities {
             }
         }
     }
+
+    // MARK: - Shortcuts via URL Scheme (App Sandbox compatible)
+
+    static func runShortcutViaURL(name: String, input: String?, completion: @escaping (Bool, [String: Any]) -> Void) {
+        var components = URLComponents()
+        components.scheme = "shortcuts"
+        components.host = "run-shortcut"
+        var queryItems = [URLQueryItem(name: "name", value: name)]
+        if let input, !input.isEmpty {
+            queryItems.append(URLQueryItem(name: "input", value: "text"))
+            queryItems.append(URLQueryItem(name: "text", value: input))
+        }
+        components.queryItems = queryItems
+        guard let url = components.url else {
+            completion(false, ["error": "invalid_shortcut_url"])
+            return
+        }
+        DispatchQueue.main.async {
+            let opened = NSWorkspace.shared.open(url)
+            completion(opened, ["ran": name, "via": "shortcuts_url", "opened": opened])
+        }
+    }
+}
+
+/// Управляет папками, к которым пользователь выдал доступ через NSOpenPanel (Security-Scoped Bookmarks).
+/// Полностью совместимо с macOS App Sandbox и Mac App Store.
+final class MacScopedFolderManager {
+    static let shared = MacScopedFolderManager()
+    private static let bookmarksKey = "PalMacAgain.scopedFolderBookmarks"
+
+    private let lock = NSLock()
+    private var bookmarks: [String: Data] = [:] // standardized path -> bookmark data
+
+    private init() {
+        loadBookmarks()
+    }
+
+    private func loadBookmarks() {
+        guard let saved = UserDefaults.standard.dictionary(forKey: Self.bookmarksKey) as? [String: Data] else { return }
+        lock.lock()
+        bookmarks = saved
+        lock.unlock()
+    }
+
+    private func persistBookmarksLocked() {
+        UserDefaults.standard.set(bookmarks, forKey: Self.bookmarksKey)
+    }
+
+    func grantedFolderPaths() -> [String] {
+        lock.lock()
+        let paths = bookmarks.keys.sorted()
+        lock.unlock()
+        return paths
+    }
+
+    @discardableResult
+    func addFolder(_ url: URL) -> Bool {
+        let standardized = url.standardizedFileURL
+        do {
+            let options: URL.BookmarkCreationOptions = MacNativeCapabilities.isSandboxed ? [.withSecurityScope] : []
+            let data = try standardized.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
+            lock.lock()
+            bookmarks[standardized.path] = data
+            persistBookmarksLocked()
+            lock.unlock()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    func removeFolder(path: String) {
+        lock.lock()
+        bookmarks.removeValue(forKey: path)
+        persistBookmarksLocked()
+        lock.unlock()
+    }
+
+    /// Разрешённые корни: ~/Downloads + все папки, выбранные пользователем.
+    func allAllowedRoots() -> [[String: Any]] {
+        var result: [[String: Any]] = []
+        if let dl = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+            result.append(["path": dl.standardizedFileURL.path, "name": dl.lastPathComponent, "builtin": true])
+        }
+        for path in grantedFolderPaths() {
+            let url = URL(fileURLWithPath: path)
+            result.append(["path": path, "name": url.lastPathComponent, "builtin": false])
+        }
+        return result
+    }
+
+    /// Выполняет блок с активным security-scoped доступом для указанного пути (если он внутри Downloads или выданной папки).
+    func withAccess<T>(to rawPath: String, _ work: (URL) throws -> T) -> Result<T, Error> {
+        let expanded = (rawPath as NSString).expandingTildeInPath
+        let targetURL = URL(fileURLWithPath: expanded).standardizedFileURL
+        let targetPath = targetURL.path
+
+        // 1. Проверяем встроенную папку Downloads
+        if let dl = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first?.standardizedFileURL {
+            let dlPath = dl.path
+            if targetPath == dlPath || targetPath.hasPrefix(dlPath + "/") {
+                do {
+                    return .success(try work(targetURL))
+                } catch {
+                    return .failure(error)
+                }
+            }
+        }
+
+        // 2. Ищем подходящий Security-Scoped Bookmark
+        lock.lock()
+        let match = bookmarks
+            .sorted { $0.key.count > $1.key.count }
+            .first { targetPath == $0.key || targetPath.hasPrefix($0.key + "/") }
+        lock.unlock()
+
+        guard let (rootPath, data) = match else {
+            return .failure(NSError(
+                domain: "PalMacAgain",
+                code: 403,
+                userInfo: [NSLocalizedDescriptionKey: "folder_not_authorized: ask the user to add this folder in Pal Again Settings -> Folder access"]
+            ))
+        }
+
+        do {
+            var stale = false
+            let options: URL.BookmarkResolutionOptions = MacNativeCapabilities.isSandboxed ? [.withSecurityScope] : []
+            let rootURL = try URL(resolvingBookmarkData: data, options: options, relativeTo: nil, bookmarkDataIsStale: &stale)
+            let accessed = rootURL.startAccessingSecurityScopedResource()
+            defer { if accessed { rootURL.stopAccessingSecurityScopedResource() } }
+            if stale {
+                _ = addFolder(rootURL)
+            }
+            _ = rootPath
+            return .success(try work(targetURL))
+        } catch {
+            return .failure(error)
+        }
+    }
 }

@@ -164,6 +164,38 @@ final class MacCommandRegistry: MuseCommandDispatching {
                     "limit": ["type": "integer", "required": false],
                 ],
             ],
+            "fs.roots": [
+                "description": "List macOS folders the user has granted Muse access to (always includes Downloads plus any folders added in Settings).",
+                "params": [:],
+            ],
+            "fs.list": [
+                "description": "List files and subfolders inside a user-authorized macOS folder.",
+                "params": [
+                    "path": ["type": "string", "required": true],
+                    "limit": ["type": "integer", "required": false],
+                ],
+            ],
+            "fs.read": [
+                "description": "Read a UTF-8 text file (up to 64 KB) inside a user-authorized macOS folder.",
+                "params": [
+                    "path": ["type": "string", "required": true],
+                    "max_bytes": ["type": "integer", "required": false],
+                ],
+            ],
+            "fs.write": [
+                "description": "Create or overwrite a UTF-8 text file inside a user-authorized macOS folder.",
+                "params": [
+                    "path": ["type": "string", "required": true],
+                    "content": ["type": "string", "required": true],
+                ],
+            ],
+            "shortcuts.run": [
+                "description": "Run an Apple Shortcut on this Mac by name (works in App Sandbox via shortcuts:// URL scheme).",
+                "params": [
+                    "name": ["type": "string", "required": true],
+                    "input": ["type": "string", "required": false],
+                ],
+            ],
         ]
         if !MacNativeCapabilities.isSandboxed {
             specs["audio.volume"] = [
@@ -182,13 +214,6 @@ final class MacCommandRegistry: MuseCommandDispatching {
             specs["shortcuts.list"] = [
                 "description": "List available Apple Shortcuts on this Mac.",
                 "params": [:],
-            ]
-            specs["shortcuts.run"] = [
-                "description": "Run an Apple Shortcut on this Mac by name.",
-                "params": [
-                    "name": ["type": "string", "required": true],
-                    "input": ["type": "string", "required": false],
-                ],
             ]
             specs["system.run"] = [
                 "description": "Execute a zsh shell command on this Mac (prompts the user for approval unless approved for the session).",
@@ -352,16 +377,18 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 }
             }
         case "shortcuts.run":
-            guard !MacNativeCapabilities.isSandboxed else {
-                finish(false, ["error": "unsupported_in_sandbox"])
-                return
-            }
             let shortcutName = (arguments["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !shortcutName.isEmpty else {
                 finish(false, ["error": "missing_name"])
                 return
             }
             let inputText = arguments["input"] as? String
+            if MacNativeCapabilities.isSandboxed {
+                MacNativeCapabilities.runShortcutViaURL(name: shortcutName, input: inputText) { ok, info in
+                    finish(ok, info)
+                }
+                return
+            }
             DispatchQueue.global(qos: .userInitiated).async {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
@@ -477,6 +504,68 @@ final class MacCommandRegistry: MuseCommandDispatching {
                     ])
                 } catch {
                     finish(false, ["error": error.localizedDescription])
+                }
+            }
+        case "fs.roots":
+            finish(true, ["roots": MacScopedFolderManager.shared.allAllowedRoots()])
+        case "fs.list":
+            let path = (arguments["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty else { finish(false, ["error": "missing_path"]); return }
+            let limit = max(1, min(150, arguments["limit"] as? Int ?? 60))
+            DispatchQueue.global(qos: .userInitiated).async {
+                let res = MacScopedFolderManager.shared.withAccess(to: path) { dirURL -> [String: Any] in
+                    let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey]
+                    let urls = try FileManager.default.contentsOfDirectory(at: dirURL, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
+                    let fmt = ISO8601DateFormatter()
+                    let sorted = urls.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+                    let items: [[String: Any]] = sorted.prefix(limit).map { u in
+                        let rv = try? u.resourceValues(forKeys: Set(keys))
+                        var entry: [String: Any] = [
+                            "name": u.lastPathComponent,
+                            "path": u.path,
+                            "is_directory": rv?.isDirectory ?? false,
+                        ]
+                        if let sz = rv?.fileSize { entry["size_bytes"] = sz }
+                        if let m = rv?.contentModificationDate { entry["modified"] = fmt.string(from: m) }
+                        return entry
+                    }
+                    return ["path": dirURL.path, "total_count": urls.count, "shown_count": items.count, "entries": items]
+                }
+                switch res {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "fs.read":
+            let path = (arguments["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty else { finish(false, ["error": "missing_path"]); return }
+            let maxBytes = max(256, min(65_536, arguments["max_bytes"] as? Int ?? 65_536))
+            DispatchQueue.global(qos: .userInitiated).async {
+                let res = MacScopedFolderManager.shared.withAccess(to: path) { fileURL -> [String: Any] in
+                    let data = try Data(contentsOf: fileURL)
+                    let truncated = data.count > maxBytes
+                    let slice = truncated ? data.prefix(maxBytes) : data
+                    let text = String(data: slice, encoding: .utf8) ?? String(decoding: slice, as: UTF8.self)
+                    return ["path": fileURL.path, "bytes": data.count, "truncated": truncated, "content": text]
+                }
+                switch res {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "fs.write":
+            let path = (arguments["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let content = arguments["content"] as? String ?? ""
+            guard !path.isEmpty else { finish(false, ["error": "missing_path"]); return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let res = MacScopedFolderManager.shared.withAccess(to: path) { fileURL -> [String: Any] in
+                    let data = Data(content.utf8)
+                    try data.write(to: fileURL, options: .atomic)
+                    return ["path": fileURL.path, "bytes": data.count, "written": true]
+                }
+                switch res {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
                 }
             }
         default:
@@ -795,6 +884,7 @@ final class PalMacState: ObservableObject {
     @Published var isSyncingAvatar = false
     @Published var lastDroppedFile: String?
     @Published var lastSavedDownloadURL: URL?
+    @Published var grantedFolders: [String] = MacScopedFolderManager.shared.grantedFolderPaths()
     @Published var micPermission: MacPermissionStatus = .notDetermined
     @Published var cameraPermission: MacPermissionStatus = .notDetermined
     @Published var bluetoothPermission: MacPermissionStatus = .notDetermined
@@ -1833,6 +1923,28 @@ final class PalMacState: ObservableObject {
         }
     }
 
+    func addGrantedFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Разрешить доступ"
+        panel.message = "Выберите папку, к которой Muse получит доступ (чтение и запись файлов)."
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, let url = panel.url {
+            if MacScopedFolderManager.shared.addFolder(url) {
+                grantedFolders = MacScopedFolderManager.shared.grantedFolderPaths()
+                appendLog("[FS] Пользователь выдал доступ к папке: \(url.path)")
+            }
+        }
+    }
+
+    func removeGrantedFolder(_ path: String) {
+        MacScopedFolderManager.shared.removeFolder(path: path)
+        grantedFolders = MacScopedFolderManager.shared.grantedFolderPaths()
+        appendLog("[FS] Доступ к папке отозван: \(path)")
+    }
+
     func pickCustomEdgeIcon() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.image]
@@ -2865,13 +2977,52 @@ private struct MacSettingsView: View {
                 Divider()
 
                 // Справка по обмену файлами (лимит 2 МБ)
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     Text(PalL10n.text("mac.settings.files_section"))
                         .font(.subheadline.weight(.medium))
                     Text(PalL10n.text("mac.settings.files_guide"))
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    HStack {
+                        Text("Доступ к папкам (fs.*)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Button("+ Добавить папку…") { state.addGrantedFolder() }
+                            .controlSize(.small)
+                    }
+                    .padding(.top, 4)
+
+                    if state.grantedFolders.isEmpty {
+                        Text("По умолчанию доступна только папка Загрузки. Добавьте любые папки (например, Documents или PROJECTS), чтобы Muse мог читать и создавать в них файлы.")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(state.grantedFolders, id: \.self) { folder in
+                                HStack(spacing: 6) {
+                                    Image(systemName: "folder.fill")
+                                        .font(.caption)
+                                        .foregroundColor(.accentColor)
+                                    Text((folder as NSString).abbreviatingWithTildeInPath)
+                                        .font(.caption.monospaced())
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer()
+                                    Button {
+                                        state.removeGrantedFolder(folder)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundColor(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 Divider()
