@@ -625,7 +625,11 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private static let healthySession: TimeInterval = 30
     private static let maxInlineRequestBytes = 64 * 1024
     private static let maxControlMessageBytes = 256 * 1024
+    #if os(macOS)
+    private static let maxMediaBytes = 10 * 1024 * 1024
+    #else
     private static let maxMediaBytes = 2 * 1024 * 1024
+    #endif
 
     static let liveVoiceCallsKey = "liveVoiceCalls"
 

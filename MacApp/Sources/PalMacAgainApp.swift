@@ -176,9 +176,10 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 ],
             ],
             "fs.read": [
-                "description": "Read a UTF-8 text file (up to 64 KB) inside a user-authorized macOS folder.",
+                "description": "Read a UTF-8 text file (up to 64 KB per call, supports byte offset for chunked reading of large files) inside a user-authorized macOS folder.",
                 "params": [
                     "path": ["type": "string", "required": true],
+                    "offset": ["type": "integer", "required": false],
                     "max_bytes": ["type": "integer", "required": false],
                 ],
             ],
@@ -540,14 +541,24 @@ final class MacCommandRegistry: MuseCommandDispatching {
         case "fs.read":
             let path = (arguments["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !path.isEmpty else { finish(false, ["error": "missing_path"]); return }
+            let offset = max(0, arguments["offset"] as? Int ?? 0)
             let maxBytes = max(256, min(65_536, arguments["max_bytes"] as? Int ?? 65_536))
             DispatchQueue.global(qos: .userInitiated).async {
                 let res = MacScopedFolderManager.shared.withAccess(to: path) { fileURL -> [String: Any] in
                     let data = try Data(contentsOf: fileURL)
-                    let truncated = data.count > maxBytes
-                    let slice = truncated ? data.prefix(maxBytes) : data
+                    let total = data.count
+                    let start = min(offset, total)
+                    let end = min(start + maxBytes, total)
+                    let slice = data[start..<end]
                     let text = String(data: slice, encoding: .utf8) ?? String(decoding: slice, as: UTF8.self)
-                    return ["path": fileURL.path, "bytes": data.count, "truncated": truncated, "content": text]
+                    return [
+                        "path": fileURL.path,
+                        "total_bytes": total,
+                        "offset": start,
+                        "read_bytes": slice.count,
+                        "has_more": end < total,
+                        "content": text,
+                    ]
                 }
                 switch res {
                 case .success(let val): finish(true, val)
@@ -2011,7 +2022,7 @@ final class PalMacState: ObservableObject {
 
     func handleDroppedFile(urls: [URL]) {
         guard !urls.isEmpty else { return }
-        let maxBytes = 2 * 1024 * 1024
+        let maxBytes = 10 * 1024 * 1024
         for url in urls.prefix(3) {
             let filename = url.lastPathComponent
             lastDroppedFile = filename
@@ -2020,45 +2031,104 @@ final class PalMacState: ObservableObject {
 
             guard let data = try? Data(contentsOf: url), !data.isEmpty else {
                 appendLog("[Drop] Не удалось прочитать файл \(filename)")
-                statusBadge = PalL10n.text("mac.drop.error")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.refreshBadge() }
-                continue
-            }
-            guard data.count <= maxBytes else {
-                appendLog("[Drop] Файл \(filename) больше 2 МБ (\(data.count) байт)")
-                statusBadge = PalL10n.text("mac.drop.too_large")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in self?.refreshBadge() }
+                showTransientNotice(PalL10n.text("mac.drop.error"))
                 continue
             }
 
             let extType = UTType(filenameExtension: url.pathExtension)
             let mimeType = extType?.preferredMIMEType ?? "application/octet-stream"
-            appendLog("[Drop] Отправка по SDK /chat/stream: \(filename) (\(mimeType), \(data.count) байт)")
+            let isImage = mimeType.hasPrefix("image/")
 
-            runtime.sendMediaAttachment(
-                data: data,
-                filename: filename,
-                mimeType: mimeType,
-                sessionID: gadgetChatSessionID
-            ) { [weak self] result in
-                DispatchQueue.main.async {
-                    self?.finishDroppedUpload(filename: filename, result: result)
+            if data.count > maxBytes {
+                if isImage, let compressed = Self.compressImageForUpload(data: data, maxBytes: 2 * 1024 * 1024) {
+                    let jpgName = ((filename as NSString).deletingPathExtension) + ".jpg"
+                    appendLog("[Drop] Фото \(filename) (\(data.count) байт > 10 МБ) сжато до \(compressed.count) байт -> \(jpgName)")
+                    uploadDroppedPayload(data: compressed, filename: jpgName, mimeType: "image/jpeg", allowImageFallback: false)
+                } else {
+                    appendLog("[Drop] Файл \(filename) больше 10 МБ (\(data.count) байт)")
+                    showTransientNotice(PalL10n.text("mac.drop.too_large"))
                 }
+                continue
+            }
+
+            uploadDroppedPayload(data: data, filename: filename, mimeType: mimeType, allowImageFallback: isImage && data.count > 2 * 1024 * 1024)
+        }
+    }
+
+    private func uploadDroppedPayload(data: Data, filename: String, mimeType: String, allowImageFallback: Bool) {
+        appendLog("[Drop] Отправка по SDK /chat/stream: \(filename) (\(mimeType), \(data.count) байт)")
+        runtime.sendMediaAttachment(
+            data: data,
+            filename: filename,
+            mimeType: mimeType,
+            sessionID: gadgetChatSessionID
+        ) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if case .failure(let err) = result,
+                   allowImageFallback,
+                   let compressed = Self.compressImageForUpload(data: data, maxBytes: 2 * 1024 * 1024) {
+                    let jpgName = ((filename as NSString).deletingPathExtension) + ".jpg"
+                    self.appendLog("[Drop] Сервер отклонил \(filename) (\(err)); повтор со сжатием до \(compressed.count) байт -> \(jpgName)")
+                    self.uploadDroppedPayload(data: compressed, filename: jpgName, mimeType: "image/jpeg", allowImageFallback: false)
+                    return
+                }
+                self.finishDroppedUpload(filename: filename, result: result)
             }
         }
+    }
+
+    private static func compressImageForUpload(data: Data, maxBytes: Int) -> Data? {
+        guard let image = NSImage(data: data),
+              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let srcW = CGFloat(cg.width)
+        let srcH = CGFloat(cg.height)
+        let scale = min(1.0, 1920.0 / max(srcW, srcH))
+        let dstW = max(1, Int((srcW * scale).rounded()))
+        let dstH = max(1, Int((srcH * scale).rounded()))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: dstW, pixelsHigh: dstH,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        image.draw(in: NSRect(x: 0, y: 0, width: dstW, height: dstH), from: .zero, operation: .copy, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+        for q in [0.82, 0.65, 0.45, 0.30] {
+            if let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: q]),
+               jpeg.count <= maxBytes {
+                return jpeg
+            }
+        }
+        return nil
+    }
+
+    private func showTransientNotice(_ message: String) {
+        transientCallErrorWorkItem?.cancel()
+        transientCallError = message
+        let item = DispatchWorkItem { [weak self] in
+            self?.transientCallError = nil
+            self?.refreshBadge()
+        }
+        transientCallErrorWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: item)
     }
 
     private func finishDroppedUpload(filename: String, result: Result<[String: Any], Error>) {
         switch result {
         case .success:
             appendLog("[Drop] Файл успешно доставлен в Muse: \(filename)")
+            MacTelemetryService.shared.record("file_drop", detail: "success")
             statusBadge = PalL10n.format("mac.drop.sent", filename)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                self?.refreshBadge()
+            }
         case .failure(let err):
             appendLog("[Drop] Ошибка отправки \(filename): \(err)")
-            statusBadge = PalL10n.text("mac.drop.error")
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-            self?.refreshBadge()
+            MacTelemetryService.shared.record("file_drop", detail: "failure")
+            showTransientNotice(PalL10n.text("mac.drop.error"))
         }
     }
 
