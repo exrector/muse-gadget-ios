@@ -3555,15 +3555,42 @@ private struct MacSettingsView: View {
                         Text(PalL10n.text("mac.chat.session"))
                             .font(.subheadline.weight(.medium))
                         Spacer()
-                        UniformMacPopUpButton(
+                        UniformMacActionMenu(
+                            title: state.chatSessionMode == .main
+                                ? PalL10n.text("mac.chat.mode.main")
+                                : PalL10n.text("mac.chat.mode.gadget"),
                             items: [
-                                .init(title: PalL10n.text("mac.chat.mode.gadget")),
-                                .init(title: PalL10n.text("mac.chat.mode.main"))
-                            ],
-                            selectedIndex: state.chatSessionMode == .main ? 1 : 0,
-                            onSelect: { idx in
-                                state.setChatSessionMode(idx == 1 ? .main : .gadget)
-                            }
+                                .init(
+                                    title: PalL10n.text("mac.chat.mode.gadget"),
+                                    systemImage: "bubble.left",
+                                    isChecked: state.chatSessionMode == .gadget,
+                                    action: { state.setChatSessionMode(.gadget) }
+                                ),
+                                .init(
+                                    title: PalL10n.text("mac.chat.mode.main"),
+                                    systemImage: "globe",
+                                    isChecked: state.chatSessionMode == .main,
+                                    action: { state.setChatSessionMode(.main) }
+                                ),
+                                .init(
+                                    title: PalL10n.text("mac.chat.sync_now"),
+                                    systemImage: "arrow.clockwise",
+                                    isEnabled: state.isOnline && !state.isSyncingChat,
+                                    isSeparatorBefore: true,
+                                    action: { state.syncChatHistory() }
+                                ),
+                                .init(
+                                    title: PalL10n.text("mac.chat.new_chat"),
+                                    systemImage: "square.and.pencil",
+                                    isEnabled: state.isOnline,
+                                    action: { state.startFreshGadgetChat() }
+                                ),
+                                .init(
+                                    title: PalL10n.text("mac.chat.clear"),
+                                    systemImage: "trash",
+                                    action: { state.clearLocalChatHistory() }
+                                )
+                            ]
                         )
                         .frame(width: 210, height: 24)
                     }
@@ -3583,27 +3610,6 @@ private struct MacSettingsView: View {
                     }
 
                     rightToggle(PalL10n.text("mac.chat.always_on_top"), isOn: $state.chatAlwaysOnTop)
-
-                    HStack(spacing: 8) {
-                        Button(PalL10n.text("mac.chat.sync_now")) {
-                            state.syncChatHistory()
-                        }
-                        .controlSize(.small)
-                        .disabled(!state.isOnline || state.isSyncingChat)
-
-                        Button(PalL10n.text("mac.chat.new_chat")) {
-                            state.startFreshGadgetChat()
-                        }
-                        .controlSize(.small)
-                        .disabled(!state.isOnline)
-
-                        Spacer()
-
-                        Button(PalL10n.text("mac.chat.clear"), role: .destructive) {
-                            state.clearLocalChatHistory()
-                        }
-                        .controlSize(.small)
-                    }
                 }
 
                 Divider()
@@ -4223,6 +4229,8 @@ private struct UniformMacActionMenu: NSViewRepresentable {
         let title: String
         var systemImage: String? = nil
         var isEnabled: Bool = true
+        var isChecked: Bool = false
+        var isSeparatorBefore: Bool = false
         let action: () -> Void
     }
 
@@ -4252,6 +4260,9 @@ private struct UniformMacActionMenu: NSViewRepresentable {
         button.removeAllItems()
         button.addItem(withTitle: title) // 0-й элемент в pullsDown = заголовок кнопки
         for (idx, item) in items.enumerated() {
+            if item.isSeparatorBefore {
+                button.menu?.addItem(.separator())
+            }
             let menuItem = NSMenuItem(
                 title: item.title,
                 action: #selector(Coordinator.trigger(_:)),
@@ -4260,6 +4271,7 @@ private struct UniformMacActionMenu: NSViewRepresentable {
             menuItem.target = coordinator
             menuItem.tag = idx
             menuItem.isEnabled = item.isEnabled
+            menuItem.state = item.isChecked ? .on : .off
             if let symbol = item.systemImage,
                let img = NSImage(systemSymbolName: symbol, accessibilityDescription: item.title) {
                 let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
