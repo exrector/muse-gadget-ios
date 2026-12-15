@@ -695,3 +695,5 @@
 "mac.shell.approval_run" = "运行";
 "mac.shell.approval_session" = "本次会话全部允许";
 "mac.shell.approval_deny" = "拒绝";
+"mac.settings.telemetry_toggle" = "分享匿名使用统计";
+"mac.settings.telemetry_hint" = "完全自愿。仅发送匿名技术事件（皮肤、通话、命令）以改进 Pal Again，绝不发送聊天内容、令牌或文件名。";

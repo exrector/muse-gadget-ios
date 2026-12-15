@@ -697,3 +697,5 @@
 "mac.shell.approval_run" = "Run";
 "mac.shell.approval_session" = "Allow for this session";
 "mac.shell.approval_deny" = "Deny";
+"mac.settings.telemetry_toggle" = "Share anonymous usage statistics";
+"mac.settings.telemetry_hint" = "Opt-in only. Sends anonymous technical events (skin, calls, commands) to help improve Pal Again. Chat text, tokens, and filenames are never sent.";

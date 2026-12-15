@@ -695,3 +695,5 @@
 "mac.shell.approval_run" = "実行";
 "mac.shell.approval_session" = "このセッション中は許可";
 "mac.shell.approval_deny" = "拒否";
+"mac.settings.telemetry_toggle" = "匿名の利用統計を共有";
+"mac.settings.telemetry_hint" = "任意（オプトイン）です。改善のために匿名の技術イベント（スキン、通話、コマンド）のみ送信します。チャット内容・トークン・ファイル名は一切送信されません。";

@@ -234,6 +234,7 @@ final class MacCommandRegistry: MuseCommandDispatching {
         completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void
     ) {
         let finish: (Bool, [String: Any]) -> Void = { ok, value in
+            MacTelemetryService.shared.record("command_finish", detail: "\(name.prefix(96)):\(ok ? "success" : "failure")")
             completion(ok, value)
             onWorkerFinished()
         }
@@ -671,7 +672,13 @@ final class PalMacState: ObservableObject {
     @Published var isInCall = false
     @Published var isMuted = false
     @Published var isCallVideoVisible = false
-    @Published var isMinimizedToEdge = false
+    @Published var isMinimizedToEdge = false {
+        didSet {
+            if oldValue != isMinimizedToEdge {
+                MacTelemetryService.shared.record("edge_dock", detail: isMinimizedToEdge ? "minimized" : "expanded")
+            }
+        }
+    }
     @Published var genieProgress: CGFloat = 0
 
     var genieAnchor: UnitPoint {
@@ -762,6 +769,9 @@ final class PalMacState: ObservableObject {
                 tricorderMainBodyHidden = false
             }
             onSkinLayoutChanged?()
+            if oldValue != selectedSkin {
+                MacTelemetryService.shared.record("skin_change", detail: selectedSkin.rawValue)
+            }
         }
     }
     @Published var skinScale: Double {
@@ -838,6 +848,11 @@ final class PalMacState: ObservableObject {
     @Published var loggingEnabled: Bool {
         didSet {
             UserDefaults.standard.set(loggingEnabled, forKey: Self.loggingEnabledKey)
+        }
+    }
+    @Published var telemetryEnabled: Bool {
+        didSet {
+            MacTelemetryService.shared.enabled = telemetryEnabled
         }
     }
     @Published var removeAvatarBackground: Bool {
@@ -958,6 +973,7 @@ final class PalMacState: ObservableObject {
         self.showMenuBarIcon = defaults.bool(forKey: Self.showMenuBarKey)
         self.isAlwaysOnTop = defaults.bool(forKey: Self.alwaysOnTopKey)
         self.loggingEnabled = defaults.bool(forKey: Self.loggingEnabledKey)
+        self.telemetryEnabled = MacTelemetryService.shared.enabled
         self.removeAvatarBackground = defaults.bool(forKey: Self.removeAvatarBgKey)
         self.removeCallBackground = defaults.bool(forKey: Self.removeCallBgKey)
         self.edgeDockEdge = EdgeDockEdge(rawValue: defaults.string(forKey: Self.edgeDockEdgeKey) ?? "") ?? .right
@@ -1050,6 +1066,7 @@ final class PalMacState: ObservableObject {
             guard let self else { return }
             self.runtimeState = newState
             self.appendLog("[VMState] \(newState)")
+            MacTelemetryService.shared.record("runtime_state", detail: "\(newState)")
             self.refreshBadge()
             self.syncWakeWordState()
             if newState == .registered {
@@ -1173,6 +1190,7 @@ final class PalMacState: ObservableObject {
         }
         wakeWord.onWakeWord = { [weak self] in
             guard let self, !self.voiceCall.phase.isActive else { return }
+            MacTelemetryService.shared.record("wake_word", detail: "detected")
             self.onWakeWordExpand?()
             self.voiceCall.start(threadID: self.gadgetChatSessionID)
         }
@@ -1943,6 +1961,7 @@ final class PalMacState: ObservableObject {
         if panel.runModal() == .OK, let url = panel.url {
             if MacScopedFolderManager.shared.addFolder(url) {
                 grantedFolders = MacScopedFolderManager.shared.grantedFolderPaths()
+                MacTelemetryService.shared.record("folder_access", detail: "added")
                 appendLog("[FS] Пользователь выдал доступ к папке: \(url.path)")
             }
         }
@@ -1951,6 +1970,7 @@ final class PalMacState: ObservableObject {
     func removeGrantedFolder(_ path: String) {
         MacScopedFolderManager.shared.removeFolder(path: path)
         grantedFolders = MacScopedFolderManager.shared.grantedFolderPaths()
+        MacTelemetryService.shared.record("folder_access", detail: "removed")
         appendLog("[FS] Доступ к папке отозван: \(path)")
     }
 
@@ -2214,6 +2234,7 @@ final class PalMacState: ObservableObject {
             target = downloads.appendingPathComponent(ext.isEmpty ? "\(stem)-\(stamp)" : "\(stem)-\(stamp).\(ext)")
         }
         try data.write(to: target, options: .atomic)
+        MacTelemetryService.shared.record("file_download", detail: "saved")
         DispatchQueue.main.async { [weak self] in
             self?.lastSavedDownloadURL = target
         }
@@ -2399,6 +2420,8 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        MacTelemetryService.shared.record("app_launch", detail: MacNativeCapabilities.isSandboxed ? "sandbox" : "direct")
+        MacTelemetryService.shared.record("skin_change", detail: state.selectedSkin.rawValue)
         setupEditMenuForShortcuts()
         setupFloatingPanel()
         setupEdgePanel()
@@ -3294,6 +3317,11 @@ private struct MacSettingsView: View {
                     Text(PalL10n.text("mac.settings.logs_section"))
                         .font(.subheadline.weight(.medium))
                     rightToggle(PalL10n.text("mac.settings.logging_toggle"), isOn: $state.loggingEnabled)
+                    rightToggle(PalL10n.text("mac.settings.telemetry_toggle"), isOn: $state.telemetryEnabled)
+                    Text(PalL10n.text("mac.settings.telemetry_hint"))
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Text(PalL10n.text("mac.settings.logs_hint"))
                             .font(.caption2)

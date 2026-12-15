@@ -11,8 +11,9 @@ const ALLOWED_EVENTS = new Set([
   "gadget_chat", "pairing_state", "runtime_state", "pairing_start", "pairing_stop",
   "permission_request", "permission_result", "command_finish", "chat_send",
   "photo_send", "document_send", "voice_record_start", "voice_record_finish",
-  "voice_send", "request_finish", "call", "history_sync", "reply_detached",
-  "late", "late_reply", "presentation", "chat_pruned",
+  "voice_send", "request_finish", "call", "shortcut", "history_sync", "reply_detached",
+  "late", "late_reply", "presentation", "chat_pruned", "wake_word",
+  "skin_change", "edge_dock", "file_drop", "file_download", "folder_access", "edition",
 ]);
 
 type Breadcrumb = { at: string; event: string; detail?: string };
@@ -22,7 +23,7 @@ type ReportEnvelope = {
   sentAt: string;
   appVersion: string;
   build: string;
-  platform: "ios" | "ipados";
+  platform: "ios" | "ipados" | "macos";
   osVersion: string;
   model: string;
   locale: string;
@@ -42,7 +43,7 @@ type TelemetryBatch = {
   sentAt: string;
   appVersion: string;
   build: string;
-  platform: "ios" | "ipados";
+  platform: "ios" | "ipados" | "macos";
   osVersion: string;
   model: string;
   locale: string;
@@ -80,7 +81,7 @@ function validUUID(value: unknown): value is string {
 function validPlatformMetadata(value: Record<string, unknown>): boolean {
   return boundedString(value.appVersion, 32)
     && boundedString(value.build, 24)
-    && (value.platform === "ios" || value.platform === "ipados")
+    && (value.platform === "ios" || value.platform === "ipados" || value.platform === "macos")
     && boundedString(value.osVersion, 32)
     && boundedString(value.model, 64)
     && boundedString(value.locale, 32)
