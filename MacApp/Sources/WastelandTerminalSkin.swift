@@ -419,13 +419,13 @@ struct WastelandTerminalCharmView: View {
         VStack(alignment: .leading, spacing: 4) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
-                    if state.recentChatMessages.isEmpty {
-                        Text("> NO RECENT PACKETS\n> DROP FILE OR SEND MSG")
+                    if state.visibleChatMessages.isEmpty {
+                        Text("> NO RECENT PACKETS\n> DROP FILE OR OPEN CHAT")
                             .font(.system(size: 8, design: .monospaced))
                             .foregroundColor(palette.dimPhosphor)
                     } else {
-                        ForEach(state.recentChatMessages.suffix(6)) { msg in
-                            Text("\(msg.isUser ? "USR" : "MUS")> \(msg.text)")
+                        ForEach(state.visibleChatMessages.suffix(6)) { msg in
+                            Text("\(msg.author == .user ? "USR" : "MUS")> \(msg.text)")
                                 .font(.system(size: 8, design: .monospaced))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -438,29 +438,16 @@ struct WastelandTerminalCharmView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(height: 92)
+            .frame(height: 88)
 
-            HStack(spacing: 4) {
-                Text(">")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                TextField("MSG...", text: $chatDraft)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundColor(palette.phosphor)
-                    .focused($chatFieldFocused)
-                    .onSubmit(sendTerminalChat)
-                terminalButton("TX", disabled: chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !state.isOnline) {
-                    sendTerminalChat()
+            HStack(spacing: 6) {
+                terminalButton(state.isChatOpen ? "CLOSE CHAT" : "OPEN CHAT", disabled: !state.isPaired) {
+                    state.toggleChatWindow()
                 }
-            }
-            .padding(.horizontal, 5)
-            .padding(.vertical, 3)
-            .overlay(Rectangle().stroke(palette.phosphor.opacity(0.60), lineWidth: 0.8))
-            .onAppear {
-                state.allowsKeyboardInput = true
-            }
-            .onDisappear {
-                state.allowsKeyboardInput = false
+                Spacer()
+                terminalButton("SYNC", disabled: !state.isOnline) {
+                    state.syncChatHistory()
+                }
             }
         }
         .padding(.horizontal, 6)

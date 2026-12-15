@@ -230,17 +230,15 @@ struct MedicalTricorderCharmView: View {
                                 .help(state.isSpeakerMuted ? PalL10n.text("mac.menu.unmute_speaker") : PalL10n.text("mac.menu.mute_speaker"))
 
                                 TricorderCrownButton(
-                                    icon: "bubble.left.fill",
+                                    icon: "keyboard",
                                     tint: .cyan,
-                                    isActive: showQuickChat,
+                                    isActive: state.isChatOpen,
                                     isDisabled: !state.isPaired,
                                     action: {
-                                        withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
-                                            showQuickChat.toggle()
-                                        }
+                                        state.toggleChatWindow()
                                     }
                                 )
-                                .help(PalL10n.text("mac.chat.title"))
+                                .help(state.isChatOpen ? PalL10n.text("mac.action.close_chat") : PalL10n.text("mac.action.open_chat"))
 
                                 TricorderCrownButton(
                                     icon: "gearshape.fill",
@@ -357,15 +355,6 @@ struct MedicalTricorderCharmView: View {
                 .frame(width: bodyW, height: lowerDoorOpen ? 102 : 34)
             }
             .shadow(color: .black.opacity(0.18), radius: 3, y: 1.5)
-
-            if showQuickChat {
-                InlineGadgetChatPanel(
-                    state: state,
-                    accentColor: Color.cyan,
-                    onClose: { withAnimation(.easeOut(duration: 0.18)) { showQuickChat = false } }
-                )
-                .transition(.scale(scale: 0.92).combined(with: .opacity))
-            }
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
     }

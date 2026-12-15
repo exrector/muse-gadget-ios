@@ -188,17 +188,15 @@ struct FederationCommunicatorCharmView: View {
                             .help("Toggle Moiré / Avatar view")
 
                             CommunicatorStudButton(
-                                icon: "bubble.left.fill",
+                                icon: "keyboard",
                                 tint: Color(red: 0.96, green: 0.78, blue: 0.26),
-                                isActive: showQuickChat,
+                                isActive: state.isChatOpen,
                                 isDisabled: !state.isPaired,
                                 action: {
-                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
-                                        showQuickChat.toggle()
-                                    }
+                                    state.toggleChatWindow()
                                 }
                             )
-                            .help(PalL10n.text("mac.chat.title"))
+                            .help(state.isChatOpen ? PalL10n.text("mac.action.close_chat") : PalL10n.text("mac.action.open_chat"))
 
                             CommunicatorStudButton(
                                 icon: "gearshape.fill",
@@ -272,16 +270,6 @@ struct FederationCommunicatorCharmView: View {
             .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
             .offset(y: hingeTopY)
             .help(isLidOpen ? PalL10n.text("mac.comm.close_lid") : PalL10n.text("mac.comm.open_lid"))
-
-            if showQuickChat {
-                InlineGadgetChatPanel(
-                    state: state,
-                    accentColor: Color(red: 0.92, green: 0.74, blue: 0.26),
-                    onClose: { withAnimation(.easeOut(duration: 0.18)) { showQuickChat = false } }
-                )
-                .offset(y: 42)
-                .transition(.scale(scale: 0.92).combined(with: .opacity))
-            }
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
     }

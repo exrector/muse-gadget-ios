@@ -12,7 +12,6 @@ struct AncientDialCharmView: View {
 
     @State private var hoveredKeyIndex: Int?
     @State private var pressedKeyIndex: Int?
-    @State private var showQuickChat = false
     @State private var dialLockCount = 0
     @State private var manualLitKeys: Set<Int> = []
     @State private var isDialingSequence = false
@@ -190,15 +189,6 @@ struct AncientDialCharmView: View {
                         .allowsHitTesting(false)
                 }
             }
-
-            if showQuickChat {
-                InlineGadgetChatPanel(
-                    state: state,
-                    accentColor: Color(red: 0.98, green: 0.54, blue: 0.18),
-                    onClose: { withAnimation(.easeOut(duration: 0.18)) { showQuickChat = false } }
-                )
-                .transition(.scale(scale: 0.92).combined(with: .opacity))
-            }
         }
         .frame(width: canvasSize, height: canvasSize)
         .continuousHoverCompat(
@@ -243,10 +233,10 @@ struct AncientDialCharmView: View {
             )
         case .chat:
             return KeyDescriptor(
-                icon: "bubble.left.and.text.bubble.right.fill",
-                help: PalL10n.text("mac.chat.title"),
+                icon: "keyboard",
+                help: state.isChatOpen ? PalL10n.text("mac.action.close_chat") : PalL10n.text("mac.action.open_chat"),
                 tint: amber,
-                isActive: showQuickChat,
+                isActive: state.isChatOpen,
                 isDisabled: !state.isPaired
             )
         case .call:
@@ -357,9 +347,7 @@ struct AncientDialCharmView: View {
             case .mic: if state.isInCall { state.toggleMute() }
             case .chat:
                 if state.isPaired {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.78)) {
-                        showQuickChat.toggle()
-                    }
+                    state.toggleChatWindow()
                 }
             case .call: if state.isPaired { state.toggleCall() }
             case .camera:

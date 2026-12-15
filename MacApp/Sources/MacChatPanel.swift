@@ -400,6 +400,39 @@ struct MacChatPanelView: View {
         return Color(red: 0.98, green: 0.78, blue: 0.22)
     }
 
+    /// Фирменный цветовой акцент текущего скина — тонкая цветная полосочка и акцент пузырей/кнопки отправки.
+    private var skinAccentColor: Color {
+        switch state.selectedSkin {
+        case .circuitGlass: return Color(red: 0.18, green: 0.80, blue: 0.65)
+        case .segmentedGlass: return Color(red: 0.24, green: 0.62, blue: 1.0)
+        case .stopwatch: return Color(red: 0.96, green: 0.56, blue: 0.16)
+        case .ceramic: return Color(red: 0.72, green: 0.74, blue: 0.80)
+        case .eclipse: return Color(red: 0.56, green: 0.54, blue: 0.96)
+        case .unibodySilver: return Color(red: 0.62, green: 0.68, blue: 0.76)
+        case .unibodySpaceBlack: return Color(red: 0.42, green: 0.50, blue: 0.62)
+        case .unibodyStarlight: return Color(red: 0.86, green: 0.76, blue: 0.58)
+        case .petal: return Color(red: 0.95, green: 0.46, blue: 0.62)
+        case .aperture: return Color(red: 0.34, green: 0.56, blue: 0.98)
+        case .floating: return Color(red: 0.26, green: 0.78, blue: 0.98)
+        case .ancientDial: return Color(red: 0.96, green: 0.46, blue: 0.18)
+        case .personalityCore: return Color(red: 0.22, green: 0.68, blue: 1.0)
+        case .arcReactor: return Color(red: 0.38, green: 0.86, blue: 1.0)
+        case .companionBall:
+            switch state.companionBallVariant {
+            case .classic: return Color(red: 0.90, green: 0.22, blue: 0.22)
+            case .great: return Color(red: 0.20, green: 0.52, blue: 0.94)
+            case .ultra: return Color(red: 0.94, green: 0.74, blue: 0.18)
+            case .premier: return Color(red: 0.88, green: 0.26, blue: 0.26)
+            case .luxury: return Color(red: 0.88, green: 0.70, blue: 0.28)
+            case .master: return Color(red: 0.62, green: 0.30, blue: 0.88)
+            }
+        case .wastelandTerminal:
+            return state.wastelandPalette.phosphor
+        case .federationCommunicator: return Color(red: 0.92, green: 0.74, blue: 0.24)
+        case .medicalTricorder: return Color(red: 0.18, green: 0.84, blue: 0.92)
+        }
+    }
+
     var body: some View {
         ZStack {
             // Чистое матовое стекло без внешних теней (без системного гало glassEffect, которое обрезалось прямоугольником окна)
@@ -423,6 +456,20 @@ struct MacChatPanelView: View {
                 )
 
             VStack(spacing: 0) {
+                // Тонкая фирменная цветная полосочка в гамме текущего скина
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                skinAccentColor.opacity(0.45),
+                                skinAccentColor.opacity(0.95),
+                                skinAccentColor.opacity(0.45)
+                            ],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                    )
+                    .frame(height: 2.5)
                 headerBar
                 Divider().opacity(0.16)
                 messagesArea
@@ -622,6 +669,7 @@ struct MacChatPanelView: View {
                             MacChatBubbleRow(
                                 message: message,
                                 fontSize: state.chatFontSize.pointSize,
+                                accentColor: skinAccentColor,
                                 isCopied: copiedMessageID == message.id,
                                 onCopy: {
                                     NSPasteboard.general.clearContents()
@@ -775,7 +823,7 @@ struct MacChatPanelView: View {
             Button(action: submitDraft) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 25))
-                    .foregroundColor(canSend ? Color(red: 0.16, green: 0.58, blue: 1.0) : .secondary.opacity(0.4))
+                    .foregroundColor(canSend ? skinAccentColor : .secondary.opacity(0.4))
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
@@ -815,6 +863,7 @@ struct MacChatPanelView: View {
 private struct MacChatBubbleRow: View {
     let message: MacChatMessage
     let fontSize: CGFloat
+    let accentColor: Color
     let isCopied: Bool
     let onCopy: () -> Void
 
@@ -836,7 +885,7 @@ private struct MacChatBubbleRow: View {
                     .background(
                         RoundedRectangle(cornerRadius: 15, style: .continuous)
                             .fill(isUser
-                                  ? Color(red: 0.16, green: 0.54, blue: 0.98).opacity(0.86)
+                                  ? accentColor.opacity(0.84)
                                   : Color.primary.opacity(0.09))
                     )
                     .overlay(

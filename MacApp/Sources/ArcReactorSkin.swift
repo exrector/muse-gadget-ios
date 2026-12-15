@@ -433,7 +433,6 @@ private struct ArcCopperCoilModule: View {
             }
         }
         .rotationEffect(.degrees(midAngleDegrees + 90))
-        .offset(pos)
 
         if let item = actionItem {
             Button(action: item.action) {
@@ -442,9 +441,11 @@ private struct ArcCopperCoilModule: View {
                     .animation(.easeOut(duration: 0.14), value: isHovering)
             }
             .buttonStyle(TactileButtonStyle(pressedScale: 0.94))
+            .offset(pos)
             .help(item.help)
         } else {
             coilGraphic
+                .offset(pos)
                 .allowsHitTesting(false)
         }
     }
