@@ -2227,6 +2227,8 @@ final class PalMacState: ObservableObject {
             // Любая скрытая директория/файл (напр. workspace/.hatch-browser/, .cache/, .tmp/) — служебная
             if components.contains(where: { $0.hasPrefix(".") }) { return false }
             let lower = path.lowercased()
+            // Эхо файлов, которые сам пользователь загрузил в чат — не скачиваем обратно в ~/Downloads
+            if lower.hasPrefix("workspace/user/media_library/") { return false }
             if lower.contains("/tmp/") || lower.contains("/temp/") { return false }
             let fileName = (path as NSString).lastPathComponent.lowercased()
             if fileName.hasPrefix("ga-child-tool-") || fileName.hasPrefix("tool-call-") || fileName == "mac-screen.jpg" {
