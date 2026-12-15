@@ -2112,7 +2112,7 @@ final class PalMacState: ObservableObject {
                 Я передал тебе большой файл с Mac без потерь: `\(entry.filename)` (\(sizeMB) МБ, `\(entry.totalBytes)` байт, MIME `\(entry.mimeType)`).
                 `transfer_id`: `\(entry.id)`
                 `sha256`: `\(entry.sha256)`
-                Забери его себе в `workspace/\(entry.filename)` с помощью команды `file.read_chunk(transfer_id="\(entry.id)", offset=0, length=163840)` в цикле, пока `has_more` равно `true`, и проверь SHA-256.
+                Забери его себе в `workspace/user/uploads/\(entry.filename)` с помощью команды `file.read_chunk(transfer_id="\(entry.id)", offset=0, length=163840)` в цикле, пока `has_more` равно `true`, и проверь SHA-256.
                 """
                 DispatchQueue.main.async {
                     guard let self else { return }
@@ -2227,7 +2227,7 @@ final class PalMacState: ObservableObject {
             return
         }
         let name = (path as NSString).lastPathComponent
-        runtime.readVMFile(path: path, maxBytes: 16 * 1024 * 1024) { [weak self] result in
+        runtime.readVMFile(path: path, maxBytes: 128 * 1024 * 1024) { [weak self] result in
             guard let self else { completion(false, ["error": "unavailable"]); return }
             switch result {
             case .success(let data):
@@ -2317,7 +2317,7 @@ final class PalMacState: ObservableObject {
             if components.contains(where: { $0.hasPrefix(".") }) { return false }
             let lower = path.lowercased()
             // Эхо файлов, которые сам пользователь загрузил в чат — не скачиваем обратно в ~/Downloads
-            if lower.hasPrefix("workspace/user/media_library/") { return false }
+            if lower.hasPrefix("workspace/user/media_library/") || lower.hasPrefix("workspace/user/uploads/") { return false }
             if lower.contains("/tmp/") || lower.contains("/temp/") { return false }
             let fileName = (path as NSString).lastPathComponent.lowercased()
             if fileName.hasPrefix("ga-child-tool-") || fileName.hasPrefix("tool-call-") || fileName == "mac-screen.jpg" {

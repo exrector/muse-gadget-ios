@@ -2203,7 +2203,11 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
     }
 
+    #if os(macOS)
+    private static let vmFileChunkBytes = 768 * 1024
+    #else
     private static let vmFileChunkBytes = 256 * 1024
+    #endif
 
     private static let vmPathCharacters: CharacterSet = {
         var allowed = CharacterSet.alphanumerics
