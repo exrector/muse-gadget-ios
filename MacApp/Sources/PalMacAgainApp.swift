@@ -796,6 +796,7 @@ final class PalMacState: ObservableObject {
     @Published var pendingChatAttachments: [URL] = []
     @Published var chatActivity: String? = nil
     @Published var chatIsThinking = false
+    private var chatThinkingTimeoutItem: DispatchWorkItem?
     @Published var isSyncingChat = false
     @Published var chatFontSize: MacChatFontSize {
         didSet { UserDefaults.standard.set(chatFontSize.rawValue, forKey: Self.chatFontSizeKey) }
@@ -2528,6 +2529,21 @@ final class PalMacState: ObservableObject {
         MacChatLocalStore.shared.save(messages: chatMessages, clearedBefore: chatClearedBefore)
     }
 
+    private func setChatThinking(_ thinking: Bool, activity: String? = nil) {
+        chatThinkingTimeoutItem?.cancel()
+        chatThinkingTimeoutItem = nil
+        chatIsThinking = thinking
+        chatActivity = thinking ? activity : nil
+        if thinking {
+            let item = DispatchWorkItem { [weak self] in
+                self?.chatIsThinking = false
+                self?.chatActivity = nil
+            }
+            chatThinkingTimeoutItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30.0, execute: item)
+        }
+    }
+
     func sendTextMessage(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, isPaired else { return }
@@ -2544,8 +2560,7 @@ final class PalMacState: ObservableObject {
         chatMessages.append(msg)
         if chatMessages.count > 200 { chatMessages.removeFirst(chatMessages.count - 200) }
         MacChatLocalStore.shared.save(messages: chatMessages, clearedBefore: chatClearedBefore)
-        chatIsThinking = true
-        chatActivity = nil
+        setChatThinking(true)
         sendQuickChat(trimmed)
     }
 
@@ -2565,7 +2580,7 @@ final class PalMacState: ObservableObject {
         runtime.sendChat(trimmed, sessionID: activeChatSessionID) { [weak self] result in
             DispatchQueue.main.async {
                 if case .failure(let err) = result {
-                    self?.chatIsThinking = false
+                    self?.setChatThinking(false)
                     self?.appendLog("[Chat] Ошибка отправки сообщения: \(err.localizedDescription)")
                 }
             }
@@ -2585,21 +2600,33 @@ final class PalMacState: ObservableObject {
 
         switch eventName {
         case "agent.status":
-            let code = (payload["activity_code"] as? String) ?? ""
+            let code = ((payload["activity_code"] as? String) ?? "").lowercased()
             let detail = ((payload["activity_text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let idle = code.isEmpty || code == "online" || code == "idle"
+            let isExplicitlyThinking = ["thinking", "working", "running", "processing", "searching", "generating"].contains(code)
             DispatchQueue.main.async { [weak self] in
-                self?.chatIsThinking = !idle
-                self?.chatActivity = idle ? nil : (detail.isEmpty ? nil : detail)
+                guard let self else { return }
+                // Обновляем подпись активности только если мы действительно ждём ответ в чате —
+                // фоновые/холостые статусы сервера больше никогда не включают вечное «Muse думает…».
+                if self.chatIsThinking {
+                    if isExplicitlyThinking {
+                        self.setChatThinking(true, activity: detail.isEmpty ? nil : detail)
+                    } else if code.isEmpty || code == "online" || code == "idle" || code == "ready" {
+                        self.setChatThinking(false)
+                    }
+                }
             }
         case "task.status":
-            let status = (payload["status"] as? String) ?? ""
+            let status = ((payload["status"] as? String) ?? "").lowercased()
             let detail = ((payload["activity_text"] as? String) ?? (payload["status_text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let terminal = (payload["is_terminal"] as? Bool == true) || (payload["done"] as? Bool == true)
-                || ["completed", "failed", "cancelled", "canceled", "done", "idle"].contains(status.lowercased())
+                || ["completed", "failed", "cancelled", "canceled", "done", "idle", "ready"].contains(status)
             DispatchQueue.main.async { [weak self] in
-                self?.chatIsThinking = !terminal && !status.isEmpty
-                self?.chatActivity = terminal ? nil : (detail.isEmpty ? nil : detail)
+                guard let self else { return }
+                if terminal {
+                    self.setChatThinking(false)
+                } else if self.chatIsThinking && !detail.isEmpty {
+                    self.setChatThinking(true, activity: detail)
+                }
             }
         case "message.user":
             let messageID = (payload["message_id"] as? String) ?? (payload["id"] as? String) ?? ""
@@ -2644,16 +2671,16 @@ final class PalMacState: ObservableObject {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 if let idx = self.chatMessages.firstIndex(where: { $0.museMessageID == messageID || $0.id == messageID }) {
-                    if let d = delta, !self.chatMessages[idx].isStreaming == false {
+                    if let d = delta, self.chatMessages[idx].isStreaming {
                         self.chatMessages[idx].text += d
+                        self.setChatThinking(true, activity: self.chatActivity)
                     }
                     if let f = finalText, !f.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         self.chatMessages[idx].text = f
                     }
                     if isDone {
                         self.chatMessages[idx].isStreaming = false
-                        self.chatIsThinking = false
-                        self.chatActivity = nil
+                        self.setChatThinking(false)
                         MacChatLocalStore.shared.save(messages: self.chatMessages, clearedBefore: self.chatClearedBefore)
                     }
                 } else {
@@ -2670,9 +2697,10 @@ final class PalMacState: ObservableObject {
                     )
                     self.chatMessages.append(msg)
                     if isDone {
-                        self.chatIsThinking = false
-                        self.chatActivity = nil
+                        self.setChatThinking(false)
                         MacChatLocalStore.shared.save(messages: self.chatMessages, clearedBefore: self.chatClearedBefore)
+                    } else {
+                        self.setChatThinking(true, activity: self.chatActivity)
                     }
                 }
             }
