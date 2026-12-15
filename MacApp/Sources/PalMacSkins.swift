@@ -212,8 +212,9 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .circuitGlass:
             return PalMacChatTheme(
                 accent: Color(red: 0.16, green: 0.86, blue: 0.66),
-                headerTint: Color(red: 0.04, green: 0.16, blue: 0.13).opacity(0.42),
-                surfaceTint: Color(red: 0.04, green: 0.14, blue: 0.11).opacity(0.18)
+                headerTint: Color(red: 0.04, green: 0.16, blue: 0.13).opacity(0.46),
+                surfaceTint: Color(red: 0.04, green: 0.14, blue: 0.11).opacity(0.18),
+                prefersLightHeaderContent: true
             )
         case .segmentedGlass:
             return PalMacChatTheme(
@@ -223,8 +224,9 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .stopwatch:
             return PalMacChatTheme(
                 accent: Color(red: 0.98, green: 0.54, blue: 0.14),
-                headerTint: Color(red: 0.16, green: 0.17, blue: 0.20).opacity(0.42),
-                surfaceTint: Color(red: 0.10, green: 0.11, blue: 0.13).opacity(0.14)
+                headerTint: Color(red: 0.14, green: 0.15, blue: 0.18).opacity(0.56),
+                surfaceTint: Color(red: 0.10, green: 0.11, blue: 0.13).opacity(0.14),
+                prefersLightHeaderContent: true
             )
         case .ceramic:
             return PalMacChatTheme(
@@ -235,8 +237,9 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .eclipse:
             return PalMacChatTheme(
                 accent: Color(red: 0.58, green: 0.54, blue: 0.98),
-                headerTint: Color.black.opacity(0.55),
-                surfaceTint: Color.black.opacity(0.28)
+                headerTint: Color.black.opacity(0.62),
+                surfaceTint: Color.black.opacity(0.28),
+                prefersLightHeaderContent: true
             )
         case .unibodySilver:
             return PalMacChatTheme(
@@ -246,8 +249,9 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .unibodySpaceBlack:
             return PalMacChatTheme(
                 accent: Color(red: 0.44, green: 0.56, blue: 0.72),
-                headerTint: Color.black.opacity(0.48),
-                surfaceTint: Color.black.opacity(0.20)
+                headerTint: Color.black.opacity(0.56),
+                surfaceTint: Color.black.opacity(0.20),
+                prefersLightHeaderContent: true
             )
         case .unibodyStarlight:
             return PalMacChatTheme(
@@ -263,8 +267,9 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .aperture:
             return PalMacChatTheme(
                 accent: Color(red: 0.34, green: 0.58, blue: 1.0),
-                headerTint: Color(red: 0.08, green: 0.10, blue: 0.16).opacity(0.45),
-                surfaceTint: Color.black.opacity(0.16)
+                headerTint: Color(red: 0.08, green: 0.10, blue: 0.16).opacity(0.56),
+                surfaceTint: Color.black.opacity(0.16),
+                prefersLightHeaderContent: true
             )
         case .floating:
             return PalMacChatTheme(
@@ -274,21 +279,24 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .ancientDial:
             return PalMacChatTheme(
                 accent: Color(red: 0.98, green: 0.48, blue: 0.16),
-                headerTint: Color(red: 0.20, green: 0.11, blue: 0.05).opacity(0.58),
+                headerTint: Color(red: 0.20, green: 0.11, blue: 0.05).opacity(0.64),
                 surfaceTint: Color(red: 0.16, green: 0.09, blue: 0.04).opacity(0.24),
-                cornerRadius: 18
+                cornerRadius: 18,
+                prefersLightHeaderContent: true
             )
         case .personalityCore:
             return PalMacChatTheme(
                 accent: Color(red: 0.20, green: 0.70, blue: 1.0),
-                headerTint: Color(red: 0.12, green: 0.16, blue: 0.22).opacity(0.36),
-                surfaceTint: Color.white.opacity(0.08)
+                headerTint: Color(red: 0.12, green: 0.16, blue: 0.22).opacity(0.46),
+                surfaceTint: Color.white.opacity(0.08),
+                prefersLightHeaderContent: true
             )
         case .arcReactor:
             return PalMacChatTheme(
                 accent: Color(red: 0.36, green: 0.88, blue: 1.0),
-                headerTint: Color(red: 0.05, green: 0.14, blue: 0.22).opacity(0.56),
-                surfaceTint: Color(red: 0.04, green: 0.10, blue: 0.16).opacity(0.24)
+                headerTint: Color(red: 0.05, green: 0.14, blue: 0.22).opacity(0.62),
+                surfaceTint: Color(red: 0.04, green: 0.10, blue: 0.16).opacity(0.24),
+                prefersLightHeaderContent: true
             )
         case .companionBall:
             let ballAccent: Color = {
@@ -309,24 +317,27 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .wastelandTerminal:
             return PalMacChatTheme(
                 accent: state.wastelandPalette.phosphor,
-                headerTint: Color.black.opacity(0.68),
+                headerTint: Color.black.opacity(0.72),
                 surfaceTint: Color.black.opacity(0.38),
                 cornerRadius: 14,
-                fontDesign: .monospaced
+                fontDesign: .monospaced,
+                prefersLightHeaderContent: true
             )
         case .federationCommunicator:
             return PalMacChatTheme(
                 accent: Color(red: 0.96, green: 0.76, blue: 0.20),
-                headerTint: Color.black.opacity(0.72),
+                headerTint: Color.black.opacity(0.76),
                 surfaceTint: Color(red: 0.06, green: 0.05, blue: 0.03).opacity(0.32),
-                cornerRadius: 18
+                cornerRadius: 18,
+                prefersLightHeaderContent: true
             )
         case .medicalTricorder:
             return PalMacChatTheme(
                 accent: Color(red: 0.16, green: 0.88, blue: 0.94),
-                headerTint: Color(red: 0.05, green: 0.12, blue: 0.15).opacity(0.60),
+                headerTint: Color(red: 0.05, green: 0.12, blue: 0.15).opacity(0.66),
                 surfaceTint: Color(red: 0.04, green: 0.10, blue: 0.12).opacity(0.24),
-                cornerRadius: 18
+                cornerRadius: 18,
+                prefersLightHeaderContent: true
             )
         }
     }
@@ -340,6 +351,7 @@ struct PalMacChatTheme {
     var cornerRadius: CGFloat = 22
     var fontDesign: Font.Design = .default
     var stripHeight: CGFloat = 3.5
+    var prefersLightHeaderContent: Bool = false
 }
 
 struct CharmSkinHostView: View {

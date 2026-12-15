@@ -515,7 +515,10 @@ struct MacChatPanelView: View {
     // MARK: Top Bar (draggable)
 
     private var headerBar: some View {
-        ZStack {
+        let headerPrimary: Color = theme.prefersLightHeaderContent ? .white : .primary
+        let headerSecondary: Color = theme.prefersLightHeaderContent ? Color.white.opacity(0.74) : .secondary
+
+        return ZStack {
             // За всю свободную область шапки можно свободно перетаскивать окно чата
             ChatWindowDragRegion()
 
@@ -529,18 +532,19 @@ struct MacChatPanelView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(state.agentName)
                         .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(headerPrimary)
                         .lineLimit(1)
                     if let activity = state.chatActivity, !activity.isEmpty {
                         Text(activity)
                             .font(.system(size: 10))
-                            .foregroundColor(.secondary)
+                            .foregroundColor(headerSecondary)
                             .lineLimit(1)
                     } else {
                         Text(state.chatSessionMode == .main
                              ? PalL10n.text("mac.chat.mode.main")
                              : PalL10n.text("mac.chat.mode.gadget"))
                             .font(.system(size: 10))
-                            .foregroundColor(.secondary)
+                            .foregroundColor(headerSecondary)
                             .lineLimit(1)
                     }
                 }
@@ -558,7 +562,7 @@ struct MacChatPanelView: View {
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
-                .foregroundColor(.secondary)
+                .foregroundColor(headerSecondary)
                 .help(PalL10n.text("mac.chat.sync_now"))
 
                 Menu {
@@ -608,7 +612,7 @@ struct MacChatPanelView: View {
                 } label: {
                     Image(systemName: "ellipsis.circle")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(headerSecondary)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -619,7 +623,7 @@ struct MacChatPanelView: View {
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(.secondary)
+                        .foregroundColor(headerSecondary)
                         .frame(width: 20, height: 20)
                 }
                 .buttonStyle(.plain)
