@@ -1407,7 +1407,7 @@ final class MacTimerManager {
             guard let expired else { return }
             DispatchQueue.main.async {
                 NSSound(named: NSSound.Name("Glass"))?.play()
-                MacNativeCapabilities.sendNotification(title: "Pal Again", body: "⏰ \(expired.label)", subtitle: nil) { _ in }
+                MacNativeCapabilities.sendNotification(title: "Pal Again", body: "⏰ \(expired.label)", subtitle: nil) { _, _ in }
                 self.onTimerFired?(expired.label)
             }
         }
