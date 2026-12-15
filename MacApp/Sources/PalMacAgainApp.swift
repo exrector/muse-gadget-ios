@@ -214,6 +214,68 @@ final class MacCommandRegistry: MuseCommandDispatching {
                     "input": ["type": "string", "required": false],
                 ],
             ],
+            "app.list": [
+                "description": "List running desktop applications on this Mac (name, bundle_id, pid, active state).",
+                "params": [:],
+            ],
+            "app.open": [
+                "description": "Open or bring to front an application on this Mac by name or bundle_id (e.g. 'Safari', 'Notes', 'com.apple.Terminal').",
+                "params": [
+                    "name": ["type": "string", "required": true],
+                ],
+            ],
+            "fs.mkdir": [
+                "description": "Create a directory (with intermediate directories) inside an authorized folder.",
+                "params": [
+                    "path": ["type": "string", "required": true],
+                ],
+            ],
+            "fs.move": [
+                "description": "Move or rename a file or folder inside authorized folders.",
+                "params": [
+                    "from": ["type": "string", "required": true],
+                    "to": ["type": "string", "required": true],
+                ],
+            ],
+            "fs.delete": [
+                "description": "Safely move a file or folder inside an authorized folder to macOS Trash.",
+                "params": [
+                    "path": ["type": "string", "required": true],
+                ],
+            ],
+            "fs.search": [
+                "description": "Search for files by filename substring inside an authorized folder.",
+                "params": [
+                    "path": ["type": "string", "required": true],
+                    "query": ["type": "string", "required": true],
+                    "limit": ["type": "integer", "required": false],
+                ],
+            ],
+            "timer.set": [
+                "description": "Set a countdown timer on this Mac (plays sound, shows notification, and notifies Muse in chat when done).",
+                "params": [
+                    "seconds": ["type": "integer", "required": true],
+                    "label": ["type": "string", "required": false],
+                ],
+            ],
+            "timer.list": [
+                "description": "List active countdown timers on this Mac.",
+                "params": [:],
+            ],
+            "timer.cancel": [
+                "description": "Cancel an active timer by id.",
+                "params": [
+                    "id": ["type": "string", "required": true],
+                ],
+            ],
+            "audio.devices": [
+                "description": "List available audio input (microphones) and output (speakers) devices and which ones are active by default.",
+                "params": [:],
+            ],
+            "display.info": [
+                "description": "List connected displays on this Mac with resolution, scale factor, and main display status.",
+                "params": [:],
+            ],
         ]
         if !MacNativeCapabilities.isSandboxed {
             specs["audio.volume"] = [
@@ -238,6 +300,24 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 "params": [
                     "command": ["type": "string", "required": true],
                     "timeout_s": ["type": "number", "required": false],
+                ],
+            ]
+            specs["app.quit"] = [
+                "description": "Gracefully quit a running desktop application by name or bundle_id (Direct Edition only).",
+                "params": [
+                    "name": ["type": "string", "required": true],
+                ],
+            ]
+            specs["window.list"] = [
+                "description": "List visible application windows on screen with app name, title, and size (Direct Edition only).",
+                "params": [
+                    "limit": ["type": "integer", "required": false],
+                ],
+            ]
+            specs["applescript.run"] = [
+                "description": "Execute an AppleScript snippet via osascript after explicit user approval (Direct Edition only).",
+                "params": [
+                    "script": ["type": "string", "required": true],
                 ],
             ]
         }
@@ -621,6 +701,143 @@ final class MacCommandRegistry: MuseCommandDispatching {
             let length = arguments["length"] as? Int ?? MacDroppedTransferStore.defaultChunkBytes
             DispatchQueue.global(qos: .userInitiated).async {
                 switch MacDroppedTransferStore.shared.readChunk(transferID: transferID, offset: offset, length: length) {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "app.list":
+            DispatchQueue.main.async {
+                let apps = MacNativeCapabilities.listRunningApps()
+                finish(true, ["count": apps.count, "apps": apps])
+            }
+        case "app.open":
+            let name = (arguments["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            MacNativeCapabilities.openApp(nameOrBundleID: name) { res in
+                switch res {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "app.quit":
+            let name = (arguments["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            DispatchQueue.main.async {
+                switch MacNativeCapabilities.quitApp(nameOrBundleID: name) {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "fs.mkdir":
+            let path = (arguments["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty else { finish(false, ["error": "missing_path"]); return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let res = MacScopedFolderManager.shared.withAccess(to: path) { dirURL -> [String: Any] in
+                    try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                    return ["created": true, "path": dirURL.path]
+                }
+                switch res {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "fs.move":
+            let fromPath = (arguments["from"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let toPath = (arguments["to"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !fromPath.isEmpty, !toPath.isEmpty else { finish(false, ["error": "missing_from_or_to"]); return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let res = MacScopedFolderManager.shared.withAccess(to: fromPath) { srcURL -> [String: Any] in
+                    let inner = MacScopedFolderManager.shared.withAccess(to: toPath) { dstURL -> [String: Any] in
+                        try FileManager.default.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try FileManager.default.moveItem(at: srcURL, to: dstURL)
+                        return ["moved": true, "from": srcURL.path, "to": dstURL.path]
+                    }
+                    return try inner.get()
+                }
+                switch res {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "fs.delete":
+            let path = (arguments["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty else { finish(false, ["error": "missing_path"]); return }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let res = MacScopedFolderManager.shared.withAccess(to: path) { targetURL -> [String: Any] in
+                    var resulting: NSURL?
+                    try FileManager.default.trashItem(at: targetURL, resultingItemURL: &resulting)
+                    return ["trashed": true, "path": targetURL.path, "trash_path": resulting?.path ?? ""]
+                }
+                switch res {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "fs.search":
+            let path = (arguments["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let query = (arguments["query"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !path.isEmpty, !query.isEmpty else { finish(false, ["error": "missing_path_or_query"]); return }
+            let limit = max(1, min(100, arguments["limit"] as? Int ?? 40))
+            DispatchQueue.global(qos: .userInitiated).async {
+                let res = MacScopedFolderManager.shared.withAccess(to: path) { dirURL -> [String: Any] in
+                    var matches: [[String: Any]] = []
+                    if let enumerator = FileManager.default.enumerator(
+                        at: dirURL,
+                        includingPropertiesForKeys: [.fileSizeKey, .isDirectoryKey],
+                        options: [.skipsHiddenFiles, .skipsPackageDescendants]
+                    ) {
+                        var scanned = 0
+                        for case let fileURL as URL in enumerator {
+                            scanned += 1
+                            if scanned > 4000 { break }
+                            if fileURL.lastPathComponent.lowercased().contains(query) {
+                                let rv = try? fileURL.resourceValues(forKeys: [.fileSizeKey, .isDirectoryKey])
+                                matches.append([
+                                    "name": fileURL.lastPathComponent,
+                                    "path": fileURL.path,
+                                    "is_directory": rv?.isDirectory ?? false,
+                                    "size_bytes": rv?.fileSize ?? 0
+                                ])
+                                if matches.count >= limit { break }
+                            }
+                        }
+                    }
+                    return ["root": dirURL.path, "query": query, "count": matches.count, "matches": matches]
+                }
+                switch res {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "timer.set":
+            let seconds = arguments["seconds"] as? Int ?? 0
+            guard seconds > 0 else { finish(false, ["error": "invalid_seconds"]); return }
+            let label = arguments["label"] as? String ?? "Timer"
+            finish(true, MacTimerManager.shared.setTimer(seconds: seconds, label: label))
+        case "timer.list":
+            let list = MacTimerManager.shared.listTimers()
+            finish(true, ["count": list.count, "timers": list])
+        case "timer.cancel":
+            let id = (arguments["id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !id.isEmpty else { finish(false, ["error": "missing_id"]); return }
+            let ok = MacTimerManager.shared.cancelTimer(id: id)
+            finish(ok, ["cancelled": ok, "id": id])
+        case "audio.devices":
+            finish(true, MacNativeCapabilities.audioDevicesInfo())
+        case "display.info":
+            DispatchQueue.main.async {
+                finish(true, MacNativeCapabilities.displayInfo())
+            }
+        case "window.list":
+            let limit = max(1, min(60, arguments["limit"] as? Int ?? 30))
+            DispatchQueue.main.async {
+                switch MacNativeCapabilities.listVisibleWindows(limit: limit) {
+                case .success(let list): finish(true, ["count": list.count, "windows": list])
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "applescript.run":
+            let script = arguments["script"] as? String ?? ""
+            MacNativeCapabilities.runAppleScript(script) { res in
+                switch res {
                 case .success(let val): finish(true, val)
                 case .failure(let err): finish(false, ["error": err.localizedDescription])
                 }
@@ -1266,6 +1483,10 @@ final class PalMacState: ObservableObject {
 
         runtime.onChatRecord = { [weak self] record in
             self?.handleIncomingChatRecord(record)
+        }
+        MacTimerManager.shared.onTimerFired = { [weak self] label in
+            guard let self, self.isOnline else { return }
+            self.runtime.sendChat("⏰ Таймер «\(label)» завершён.", sessionID: self.activeChatSessionID ?? self.gadgetChatSessionID) { _ in }
         }
 
         let wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(

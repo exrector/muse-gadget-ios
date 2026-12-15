@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Contacts
+import CoreAudio
 import CoreGraphics
 import CryptoKit
 import EventKit
@@ -1092,5 +1093,359 @@ private final class MacCameraSnapSession: NSObject, AVCapturePhotoCaptureDelegat
             }
         }
         return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.35])
+    }
+}
+
+// MARK: - Extended macOS Native Capabilities (App Store Sandbox + GitHub Direct)
+
+extension MacNativeCapabilities {
+    /// Список запущенных пользовательских приложений (`app.list` — работает в App Sandbox).
+    static func listRunningApps() -> [[String: Any]] {
+        NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular }
+            .sorted { ($0.localizedName ?? "") < ($1.localizedName ?? "") }
+            .map { app in
+                [
+                    "name": app.localizedName ?? "",
+                    "bundle_id": app.bundleIdentifier ?? "",
+                    "pid": app.processIdentifier,
+                    "is_active": app.isActive,
+                    "is_hidden": app.isHidden,
+                ]
+            }
+    }
+
+    /// Открыть или активировать приложение по имени или bundle ID (`app.open` — работает в App Sandbox).
+    static func openApp(nameOrBundleID: String, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        let query = nameOrBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            completion(.failure(NSError(domain: "PalMacAgain", code: 400, userInfo: [NSLocalizedDescriptionKey: "missing_app_name"])))
+            return
+        }
+        DispatchQueue.main.async {
+            // 1. Проверяем уже запущенные приложения (активируем мгновенно)
+            let lower = query.lowercased()
+            if let running = NSWorkspace.shared.runningApplications.first(where: {
+                ($0.bundleIdentifier?.lowercased() == lower)
+                    || ($0.localizedName?.lowercased() == lower)
+            }) {
+                running.unhide()
+                let ok = running.activate(options: [.activateIgnoringOtherApps])
+                completion(.success([
+                    "opened": ok,
+                    "already_running": true,
+                    "name": running.localizedName ?? query,
+                    "bundle_id": running.bundleIdentifier ?? ""
+                ]))
+                return
+            }
+
+            // 2. Ищем URL приложения по bundle ID или в стандартных папках Applications
+            var targetURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: query)
+            if targetURL == nil {
+                let candidateNames = query.hasSuffix(".app") ? [query] : ["\(query).app"]
+                let searchDirs = [
+                    "/Applications",
+                    "/System/Applications",
+                    "/System/Applications/Utilities",
+                    (NSHomeDirectory() as NSString).appendingPathComponent("Applications")
+                ]
+                outer: for dir in searchDirs {
+                    for appName in candidateNames {
+                        let path = (dir as NSString).appendingPathComponent(appName)
+                        if FileManager.default.fileExists(atPath: path) {
+                            targetURL = URL(fileURLWithPath: path)
+                            break outer
+                        }
+                    }
+                }
+            }
+
+            guard let appURL = targetURL else {
+                completion(.failure(NSError(domain: "PalMacAgain", code: 404, userInfo: [NSLocalizedDescriptionKey: "app_not_found: \(query)"])))
+                return
+            }
+
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = true
+            NSWorkspace.shared.openApplication(at: appURL, configuration: config) { app, error in
+                if let error {
+                    completion(.failure(error))
+                } else {
+                    completion(.success([
+                        "opened": true,
+                        "name": app?.localizedName ?? appURL.deletingPathExtension().lastPathComponent,
+                        "bundle_id": app?.bundleIdentifier ?? ""
+                    ]))
+                }
+            }
+        }
+    }
+
+    /// Корректно закрыть приложение (`app.quit` — только Direct Edition).
+    static func quitApp(nameOrBundleID: String) -> Result<[String: Any], Error> {
+        guard !isSandboxed else {
+            return .failure(NSError(domain: "PalMacAgain", code: 403, userInfo: [NSLocalizedDescriptionKey: "direct_edition_only"]))
+        }
+        let lower = nameOrBundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else {
+            return .failure(NSError(domain: "PalMacAgain", code: 400, userInfo: [NSLocalizedDescriptionKey: "missing_app_name"]))
+        }
+        guard let target = NSWorkspace.shared.runningApplications.first(where: {
+            $0.activationPolicy == .regular && (
+                ($0.bundleIdentifier?.lowercased() == lower)
+                || ($0.localizedName?.lowercased() == lower)
+            )
+        }) else {
+            return .failure(NSError(domain: "PalMacAgain", code: 404, userInfo: [NSLocalizedDescriptionKey: "app_not_running: \(nameOrBundleID)"]))
+        }
+        let ok = target.terminate()
+        return .success(["terminated": ok, "name": target.localizedName ?? nameOrBundleID, "bundle_id": target.bundleIdentifier ?? ""])
+    }
+
+    /// Информация о подключённых мониторах (`display.info` — работает в App Sandbox).
+    static func displayInfo() -> [String: Any] {
+        let mainScreen = NSScreen.main
+        let screens: [[String: Any]] = NSScreen.screens.enumerated().map { idx, s in
+            [
+                "index": idx,
+                "name": s.localizedName,
+                "is_main": s == mainScreen,
+                "width": Int(s.frame.width),
+                "height": Int(s.frame.height),
+                "visible_width": Int(s.visibleFrame.width),
+                "visible_height": Int(s.visibleFrame.height),
+                "scale": s.backingScaleFactor
+            ]
+        }
+        return ["count": screens.count, "displays": screens]
+    }
+
+    /// Список аудиоустройств ввода/вывода и активные по умолчанию (`audio.devices` — CoreAudio, работает в App Sandbox).
+    static func audioDevicesInfo() -> [String: Any] {
+        var propAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var dataSize: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &propAddress, 0, nil, &dataSize) == noErr else {
+            return ["inputs": [], "outputs": []]
+        }
+        let count = Int(dataSize) / MemoryLayout<AudioDeviceID>.size
+        var deviceIDs = [AudioDeviceID](repeating: 0, count: count)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &propAddress, 0, nil, &dataSize, &deviceIDs) == noErr else {
+            return ["inputs": [], "outputs": []]
+        }
+
+        let defaultInput = defaultAudioDeviceID(isInput: true)
+        let defaultOutput = defaultAudioDeviceID(isInput: false)
+
+        var inputs: [[String: Any]] = []
+        var outputs: [[String: Any]] = []
+
+        for id in deviceIDs {
+            let name = audioDeviceName(id) ?? "Device \(id)"
+            let inCh = audioChannelCount(id, isInput: true)
+            let outCh = audioChannelCount(id, isInput: false)
+            if inCh > 0 {
+                inputs.append(["id": id, "name": name, "channels": inCh, "is_default": id == defaultInput])
+            }
+            if outCh > 0 {
+                outputs.append(["id": id, "name": name, "channels": outCh, "is_default": id == defaultOutput])
+            }
+        }
+        return ["inputs": inputs, "outputs": outputs]
+    }
+
+    private static func defaultAudioDeviceID(isInput: Bool) -> AudioDeviceID {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: isInput ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var devID = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &devID)
+        return devID
+    }
+
+    private static func audioDeviceName(_ id: AudioDeviceID) -> String? {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioObjectPropertyName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var name: CFString = "" as CFString
+        var size = UInt32(MemoryLayout<CFString>.size)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &name) == noErr else { return nil }
+        return name as String
+    }
+
+    private static func audioChannelCount(_ id: AudioDeviceID, isInput: Bool) -> Int {
+        var addr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: isInput ? kAudioDevicePropertyScopeInput : kAudioDevicePropertyScopeOutput,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else { return 0 }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, raw) == noErr else { return 0 }
+        let abl = raw.assumingMemoryBound(to: AudioBufferList.self)
+        let buffers = UnsafeMutableAudioBufferListPointer(abl)
+        return buffers.reduce(0) { $0 + Int($1.mNumberChannels) }
+    }
+
+    /// Список видимых окон на экране (`window.list` — только Direct Edition).
+    static func listVisibleWindows(limit: Int = 30) -> Result<[[String: Any]], Error> {
+        guard !isSandboxed else {
+            return .failure(NSError(domain: "PalMacAgain", code: 403, userInfo: [NSLocalizedDescriptionKey: "direct_edition_only"]))
+        }
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return .success([])
+        }
+        var result: [[String: Any]] = []
+        for win in list {
+            let layer = (win[kCGWindowLayer as String] as? Int) ?? 0
+            guard layer == 0 else { continue }
+            let owner = (win[kCGWindowOwnerName as String] as? String) ?? ""
+            let title = (win[kCGWindowName as String] as? String) ?? ""
+            let bounds = win[kCGWindowBounds as String] as? [String: Any] ?? [:]
+            let w = (bounds["Width"] as? Double) ?? 0
+            let h = (bounds["Height"] as? Double) ?? 0
+            guard w >= 50, h >= 50 else { continue }
+            result.append([
+                "app": owner,
+                "title": title,
+                "width": Int(w),
+                "height": Int(h)
+            ])
+            if result.count >= limit { break }
+        }
+        return .success(result)
+    }
+
+    /// Выполнение AppleScript через `osascript` с подтверждением пользователя (`applescript.run` — только Direct Edition).
+    static func runAppleScript(_ script: String, completion: @escaping (Result<[String: Any], Error>) -> Void) {
+        guard !isSandboxed else {
+            completion(.failure(NSError(domain: "PalMacAgain", code: 403, userInfo: [NSLocalizedDescriptionKey: "direct_edition_only"])))
+            return
+        }
+        let trimmed = script.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            completion(.failure(NSError(domain: "PalMacAgain", code: 400, userInfo: [NSLocalizedDescriptionKey: "empty_script"])))
+            return
+        }
+        DispatchQueue.main.async {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "AppleScript (Muse)"
+            alert.informativeText = String(trimmed.prefix(500))
+            alert.addButton(withTitle: PalL10n.text("mac.system_run.allow_once"))
+            alert.addButton(withTitle: PalL10n.text("mac.system_run.deny"))
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn else {
+                completion(.failure(NSError(domain: "PalMacAgain", code: 403, userInfo: [NSLocalizedDescriptionKey: "user_denied"])))
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                proc.arguments = ["-e", trimmed]
+                let outPipe = Pipe()
+                let errPipe = Pipe()
+                proc.standardOutput = outPipe
+                proc.standardError = errPipe
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    let stdout = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    let stderr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    completion(.success([
+                        "exit_code": proc.terminationStatus,
+                        "stdout": String(stdout.prefix(16_384)),
+                        "stderr": String(stderr.prefix(8_192))
+                    ]))
+                } catch {
+                    completion(.failure(error))
+                }
+            }
+        }
+    }
+}
+
+/// Менеджер локальных таймеров macOS (`timer.set`, `timer.list`, `timer.cancel` — работает в App Sandbox).
+final class MacTimerManager {
+    static let shared = MacTimerManager()
+
+    struct ActiveTimer {
+        let id: String
+        let label: String
+        let firesAt: Date
+        let workItem: DispatchWorkItem
+    }
+
+    private let lock = NSLock()
+    private var timers: [String: ActiveTimer] = [:]
+    var onTimerFired: ((_ label: String) -> Void)?
+
+    private init() {}
+
+    func setTimer(seconds: Int, label: String) -> [String: Any] {
+        let clamped = max(1, min(86_400, seconds))
+        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Timer" : label
+        let id = "tmr-\(UUID().uuidString.prefix(6).lowercased())"
+        let firesAt = Date().addingTimeInterval(TimeInterval(clamped))
+
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let expired = self.timers.removeValue(forKey: id)
+            self.lock.unlock()
+            guard let expired else { return }
+            DispatchQueue.main.async {
+                NSSound(named: NSSound.Name("Glass"))?.play()
+                MacNativeCapabilities.sendNotification(title: "Pal Again", body: "⏰ \(expired.label)", subtitle: nil) { _ in }
+                self.onTimerFired?(expired.label)
+            }
+        }
+
+        lock.lock()
+        timers[id] = ActiveTimer(id: id, label: cleanLabel, firesAt: firesAt, workItem: item)
+        lock.unlock()
+
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + TimeInterval(clamped), execute: item)
+        return [
+            "id": id,
+            "label": cleanLabel,
+            "seconds": clamped,
+            "fires_at": ISO8601DateFormatter().string(from: firesAt)
+        ]
+    }
+
+    func listTimers() -> [[String: Any]] {
+        let now = Date()
+        let fmt = ISO8601DateFormatter()
+        lock.lock()
+        let snapshot = Array(timers.values).sorted { $0.firesAt < $1.firesAt }
+        lock.unlock()
+        return snapshot.map { t in
+            [
+                "id": t.id,
+                "label": t.label,
+                "remaining_seconds": max(0, Int(t.firesAt.timeIntervalSince(now).rounded())),
+                "fires_at": fmt.string(from: t.firesAt)
+            ]
+        }
+    }
+
+    func cancelTimer(id: String) -> Bool {
+        lock.lock()
+        let removed = timers.removeValue(forKey: id)
+        lock.unlock()
+        removed?.workItem.cancel()
+        return removed != nil
     }
 }
