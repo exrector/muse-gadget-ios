@@ -214,7 +214,7 @@ enum MacServerHistoryParser {
 final class FloatingChatPanel: NSPanel {
     /// Должно совпадать с `.padding(cardInset)` в `MacChatPanelView`,
     /// чтобы зона ресайза проходила точно по видимому контуру скруглённой карточки.
-    static let cardInset: CGFloat = 6
+    static let cardInset: CGFloat = 2
     private static let edgeHitMargin: CGFloat = 10
     private static let cornerHitMargin: CGFloat = 24
 
@@ -402,23 +402,23 @@ struct MacChatPanelView: View {
 
     var body: some View {
         ZStack {
-            // Лёгкий корпус Apple Liquid Glass (с фоллбэком .ultraThinMaterial) без лишней тени — только тонкая синхронизированная подсветка контура
+            // Чистое матовое стекло без внешних теней (без системного гало glassEffect, которое обрезалось прямоугольником окна)
             let cardShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-            Color.clear
-                .nativeLiquidGlass(in: cardShape)
+            cardShape
+                .fill(.ultraThinMaterial)
                 .overlay(
                     cardShape
                         .strokeBorder(
                             LinearGradient(
                                 colors: [
-                                    syncedGlowColor.opacity(0.75),
-                                    syncedGlowColor.opacity(0.28),
-                                    syncedGlowColor.opacity(0.65)
+                                    syncedGlowColor.opacity(0.80),
+                                    syncedGlowColor.opacity(0.32),
+                                    syncedGlowColor.opacity(0.70)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
-                            lineWidth: isDropTargeted ? 2.2 : 1.3
+                            lineWidth: isDropTargeted ? 2.2 : 1.4
                         )
                 )
 

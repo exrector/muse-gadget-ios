@@ -64,7 +64,6 @@ struct ArcReactorCharmView: View {
                     )
                 )
                 .frame(width: outerDiameter, height: outerDiameter)
-                .shadow(color: .black.opacity(0.42), radius: 14, y: 7)
                 .shadow(color: .black.opacity(0.18), radius: 3, y: 1.5)
 
             // Outer brushed stainless steel bevel ring + etched Pepper Potts inscription

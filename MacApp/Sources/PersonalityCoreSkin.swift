@@ -74,7 +74,6 @@ struct PersonalityCoreCharmView: View {
         ZStack {
             // 1. Top & Bottom / Side Mechanical Rail Grip Handles (Wheatley signature ears)
             CoreRailHandles(sphereDiameter: sphereDiameter)
-                .shadow(color: .black.opacity(0.32), radius: 8, y: 4)
 
             // 2. Dark Graphite Internal Mechanical Chassis Sphere
             Circle()
@@ -91,7 +90,6 @@ struct PersonalityCoreCharmView: View {
                     )
                 )
                 .frame(width: sphereDiameter - 4, height: sphereDiameter - 4)
-                .shadow(color: .black.opacity(0.38), radius: 14, y: 7)
                 .shadow(color: .black.opacity(0.16), radius: 3, y: 1.5)
 
             // 3. Curved Milky-White Ceramic Outer Armor Plates (4 segments with technological seams)

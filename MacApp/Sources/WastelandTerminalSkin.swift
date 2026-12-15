@@ -62,7 +62,6 @@ struct WastelandTerminalCharmView: View {
                 reduceMotion: reduceMotion
             )
             .frame(width: 382, height: 266)
-            .shadow(color: .black.opacity(0.45), radius: 14, y: 7)
             .shadow(color: .black.opacity(0.18), radius: 3, y: 1.5)
 
             // 2. Main Layout Grid inside Chassis: Left Hardware Column + Center CRT + Right Dial/Switches

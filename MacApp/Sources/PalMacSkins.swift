@@ -674,7 +674,6 @@ private struct CircuitGlassDialView: View {
                             lineWidth: 1.0
                         )
                 )
-                .shadow(color: .black.opacity(0.26), radius: 14, y: 7)
                 .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
 
             // Central display with fixed diameter (156pt) and refined glass rim
@@ -980,7 +979,6 @@ private struct SegmentedLiquidGlassView: View {
                     .fill(.clear)
                     .frame(width: PalMacLayout.avatarDiameter + 2, height: PalMacLayout.avatarDiameter + 2)
                     .nativeLiquidGlass(in: Circle())
-                    .shadow(color: Color.black.opacity(0.16), radius: 10, y: 5)
 
                 CharmAvatarCenter(
                     state: state,
@@ -1186,7 +1184,6 @@ private struct StopwatchCharmView: View {
                 Circle()
                     .fill(Color.black.opacity(0.001))
                     .frame(width: caseDiameter, height: caseDiameter)
-                    .shadow(color: Color.black.opacity(0.28), radius: 14, y: 8)
                     .shadow(color: Color.black.opacity(0.14), radius: 3, y: 2)
 
                 // Dark translucent glass backdrop

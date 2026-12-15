@@ -84,7 +84,6 @@ struct CompanionBallCharmView: View {
                                 )
                                 .shadow(color: variant.coreGlowTint.opacity(0.65), radius: 7)
                         )
-                        .shadow(color: .black.opacity(0.40), radius: 12, y: 6)
 
                     CharmAvatarCenter(
                         state: state,
@@ -117,7 +116,6 @@ struct CompanionBallCharmView: View {
                     axis: (x: 1, y: 0, z: 0),
                     perspective: 0.55
                 )
-                .shadow(color: .black.opacity(0.30), radius: 10, y: 6)
                 .allowsHitTesting(!isOpen)
 
             // 3. Top Painted Die-Cast Hemisphere (slides upward when opened)
@@ -128,7 +126,6 @@ struct CompanionBallCharmView: View {
                     axis: (x: 1, y: 0, z: 0),
                     perspective: 0.55
                 )
-                .shadow(color: .black.opacity(0.28), radius: 9, y: 4)
                 .allowsHitTesting(!isOpen)
 
             // 4. Equatorial Band & Central Latch Button (visible in closed mode; becomes top/bottom latch in open mode)

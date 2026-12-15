@@ -93,7 +93,6 @@ struct AncientDialCharmView: View {
                 outerDiameter: outerDiameter,
                 crystalCollarDiameter: PalMacLayout.avatarDiameter + 14
             )
-            .shadow(color: .black.opacity(0.46), radius: 13, y: 7)
             .shadow(color: .black.opacity(0.20), radius: 3, y: 1.5)
 
             // 2. 38 Wedge-Shaped Constellation Keys (19 Outer + 19 Inner)

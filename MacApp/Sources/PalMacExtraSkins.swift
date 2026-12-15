@@ -134,7 +134,6 @@ struct CeramicCharmView: View {
                         )
                         .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(0.22), radius: 14, y: 7)
                 .shadow(color: .black.opacity(0.08), radius: 3, y: 1.5)
 
             // Recessed circular buttons in the ceramic bezel
@@ -340,7 +339,6 @@ struct EclipseCharmView: View {
                         )
                         .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(0.36), radius: 16, y: 8)
                 .shadow(color: .black.opacity(0.16), radius: 3, y: 1.5)
 
             // Seamless central display blending directly into the Jet Black monolith
@@ -585,7 +583,6 @@ struct UnibodyCharmView: View {
                         )
                         .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(finish.isDark ? 0.34 : 0.22), radius: 14, y: 7)
                 .shadow(color: .black.opacity(0.10), radius: 3, y: 1.5)
 
             // Flush Touch ID-style circular buttons
@@ -748,7 +745,6 @@ struct PetalCharmView: View {
                     .fill(Color.clear)
                     .frame(width: PalMacLayout.avatarDiameter + 4, height: PalMacLayout.avatarDiameter + 4)
                     .nativeLiquidGlass(in: Circle())
-                    .shadow(color: .black.opacity(0.18), radius: 11, y: 5)
 
                 CharmAvatarCenter(
                     state: state,
@@ -933,7 +929,6 @@ struct ApertureCharmView: View {
                         )
                         .allowsHitTesting(false)
                 )
-                .shadow(color: .black.opacity(0.32), radius: 15, y: 7)
                 .shadow(color: .black.opacity(0.14), radius: 3, y: 1.5)
 
             // Stepped concentric optical rings at different depths
@@ -1118,7 +1113,6 @@ struct FloatingCharmView: View {
                     .fill(Color.clear)
                     .frame(width: PalMacLayout.avatarDiameter + 3, height: PalMacLayout.avatarDiameter + 3)
                     .nativeLiquidGlass(in: Circle())
-                    .shadow(color: .black.opacity(isHovered ? 0.22 : 0.16), radius: isHovered ? 16 : 12, y: isHovered ? 8 : 5)
 
                 CharmAvatarCenter(
                     state: state,

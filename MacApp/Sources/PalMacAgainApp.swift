@@ -3458,18 +3458,17 @@ private struct MacSettingsView: View {
                         Text(PalL10n.text("mac.chat.session"))
                             .font(.subheadline.weight(.medium))
                         Spacer()
-                        uniformMenu(
-                            title: state.chatSessionMode == .main
-                                ? PalL10n.text("mac.chat.mode.main")
-                                : PalL10n.text("mac.chat.mode.gadget")
-                        ) {
-                            Button(PalL10n.text("mac.chat.mode.gadget")) {
-                                state.setChatSessionMode(.gadget)
+                        UniformMacPopUpButton(
+                            items: [
+                                .init(title: PalL10n.text("mac.chat.mode.gadget")),
+                                .init(title: PalL10n.text("mac.chat.mode.main"))
+                            ],
+                            selectedIndex: state.chatSessionMode == .main ? 1 : 0,
+                            onSelect: { idx in
+                                state.setChatSessionMode(idx == 1 ? .main : .gadget)
                             }
-                            Button(PalL10n.text("mac.chat.mode.main")) {
-                                state.setChatSessionMode(.main)
-                            }
-                        }
+                        )
+                        .frame(width: 210, height: 24)
                     }
 
                     HStack {
@@ -3518,26 +3517,28 @@ private struct MacSettingsView: View {
                         Text(PalL10n.text("mac.settings.language"))
                             .font(.subheadline.weight(.medium))
                         Spacer()
-                        uniformMenu(title: state.appLanguage.title) {
-                            ForEach(PalMacLanguage.allCases) { lang in
-                                Button(lang.title) { state.appLanguage = lang }
+                        UniformMacPopUpButton(
+                            items: PalMacLanguage.allCases.map { .init(title: $0.title) },
+                            selectedIndex: PalMacLanguage.allCases.firstIndex(of: state.appLanguage) ?? 0,
+                            onSelect: { idx in
+                                state.appLanguage = PalMacLanguage.allCases[idx]
                             }
-                        }
+                        )
+                        .frame(width: 210, height: 24)
                     }
 
                     HStack {
                         Text(PalL10n.text("mac.settings.skin"))
                             .font(.subheadline.weight(.medium))
                         Spacer()
-                        uniformMenu(title: state.selectedSkin.title, systemImage: state.selectedSkin.icon) {
-                            ForEach(PalMacSkin.allCases) { skin in
-                                Button {
-                                    state.selectedSkin = skin
-                                } label: {
-                                    Label(skin.title, systemImage: skin.icon)
-                                }
+                        UniformMacPopUpButton(
+                            items: PalMacSkin.allCases.map { .init(title: $0.title, systemImage: $0.icon) },
+                            selectedIndex: PalMacSkin.allCases.firstIndex(of: state.selectedSkin) ?? 0,
+                            onSelect: { idx in
+                                state.selectedSkin = PalMacSkin.allCases[idx]
                             }
-                        }
+                        )
+                        .frame(width: 210, height: 24)
                     }
 
                     HStack {
@@ -3557,11 +3558,14 @@ private struct MacSettingsView: View {
                             Text(PalL10n.text("mac.ball.variant"))
                                 .font(.subheadline.weight(.medium))
                             Spacer()
-                            uniformMenu(title: state.companionBallVariant.title) {
-                                ForEach(CompanionBallVariant.allCases) { v in
-                                    Button(v.title) { state.companionBallVariant = v }
+                            UniformMacPopUpButton(
+                                items: CompanionBallVariant.allCases.map { .init(title: $0.title) },
+                                selectedIndex: CompanionBallVariant.allCases.firstIndex(of: state.companionBallVariant) ?? 0,
+                                onSelect: { idx in
+                                    state.companionBallVariant = CompanionBallVariant.allCases[idx]
                                 }
-                            }
+                            )
+                            .frame(width: 210, height: 24)
                         }
                         rightToggle(PalL10n.text("mac.ball.auto_close"), isOn: $state.companionBallAutoClose)
                     } else if state.selectedSkin == .wastelandTerminal {
@@ -3569,11 +3573,14 @@ private struct MacSettingsView: View {
                             Text(PalL10n.text("mac.crt.palette"))
                                 .font(.subheadline.weight(.medium))
                             Spacer()
-                            uniformMenu(title: state.wastelandPalette.title) {
-                                ForEach(WastelandCRTPalette.allCases) { pal in
-                                    Button(pal.title) { state.wastelandPalette = pal }
+                            UniformMacPopUpButton(
+                                items: WastelandCRTPalette.allCases.map { .init(title: $0.title) },
+                                selectedIndex: WastelandCRTPalette.allCases.firstIndex(of: state.wastelandPalette) ?? 0,
+                                onSelect: { idx in
+                                    state.wastelandPalette = WastelandCRTPalette.allCases[idx]
                                 }
-                            }
+                            )
+                            .frame(width: 210, height: 24)
                         }
                         rightToggle(PalL10n.text("mac.crt.color_video"), isOn: $state.wastelandColorVideo)
                     } else if state.selectedSkin == .federationCommunicator {
@@ -3592,18 +3599,18 @@ private struct MacSettingsView: View {
                                 .foregroundColor(.secondary)
                         }
                         Spacer()
-                        uniformMenu(title: state.edgeDockIconStyle.title, systemImage: state.edgeDockIconStyle.sfSymbolName) {
-                            ForEach(EdgeDockIconStyle.allCases) { style in
-                                Button {
-                                    state.edgeDockIconStyle = style
-                                    if style == .custom && (state.customEdgeIconPath == nil || state.customEdgeIconPath?.isEmpty == true) {
-                                        state.pickCustomEdgeIcon()
-                                    }
-                                } label: {
-                                    Label(style.title, systemImage: style.sfSymbolName)
+                        UniformMacPopUpButton(
+                            items: EdgeDockIconStyle.allCases.map { .init(title: $0.title, systemImage: $0.sfSymbolName) },
+                            selectedIndex: EdgeDockIconStyle.allCases.firstIndex(of: state.edgeDockIconStyle) ?? 0,
+                            onSelect: { idx in
+                                let style = EdgeDockIconStyle.allCases[idx]
+                                state.edgeDockIconStyle = style
+                                if style == .custom && (state.customEdgeIconPath == nil || state.customEdgeIconPath?.isEmpty == true) {
+                                    state.pickCustomEdgeIcon()
                                 }
                             }
-                        }
+                        )
+                        .frame(width: 210, height: 24)
 
                         if state.edgeDockIconStyle == .custom {
                             Button(PalL10n.text("mac.settings.choose")) {
@@ -3713,11 +3720,14 @@ private struct MacSettingsView: View {
                             Text(PalL10n.text("mac.settings.hey_muse_sensitivity"))
                                 .font(.subheadline)
                             Spacer()
-                            uniformMenu(title: state.wakeWordSensitivity.title) {
-                                ForEach(PalWakeWordSensitivity.allCases) { s in
-                                    Button(s.title) { state.wakeWordSensitivity = s }
+                            UniformMacPopUpButton(
+                                items: PalWakeWordSensitivity.allCases.map { .init(title: $0.title) },
+                                selectedIndex: PalWakeWordSensitivity.allCases.firstIndex(of: state.wakeWordSensitivity) ?? 0,
+                                onSelect: { idx in
+                                    state.wakeWordSensitivity = PalWakeWordSensitivity.allCases[idx]
                                 }
-                            }
+                            )
+                            .frame(width: 210, height: 24)
                         }
                     }
                     rightToggle(PalL10n.text("mac.settings.video_calls"), isOn: $state.videoCallsWithAvatar)
@@ -3727,11 +3737,14 @@ private struct MacSettingsView: View {
                         Text(PalL10n.text("mac.settings.idle_timeout"))
                             .font(.subheadline)
                         Spacer()
-                        uniformMenu(title: state.callIdleTimeout.localizedTitle) {
-                            ForEach(MuseCallIdleTimeout.allCases) { option in
-                                Button(option.localizedTitle) { state.callIdleTimeout = option }
+                        UniformMacPopUpButton(
+                            items: MuseCallIdleTimeout.allCases.map { .init(title: $0.localizedTitle) },
+                            selectedIndex: MuseCallIdleTimeout.allCases.firstIndex(of: state.callIdleTimeout) ?? 0,
+                            onSelect: { idx in
+                                state.callIdleTimeout = MuseCallIdleTimeout.allCases[idx]
                             }
-                        }
+                        )
+                        .frame(width: 210, height: 24)
                     }
                 }
 
@@ -3961,47 +3974,6 @@ private struct MacSettingsView: View {
         .frame(width: 500, height: 640)
     }
 
-    private func uniformMenu<Content: View>(
-        title: String,
-        systemImage: String? = nil,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        Menu {
-            content()
-        } label: {
-            HStack(spacing: 6) {
-                if let systemImage {
-                    Image(systemName: systemImage)
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.secondary)
-                        .frame(width: 14)
-                }
-                Text(title)
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.up.down")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundColor(.secondary)
-            }
-            .padding(.horizontal, 9)
-            .frame(width: 210, height: 24)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.75)
-            )
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .frame(width: 210, height: 24)
-    }
-
     private func rightToggle(_ title: String, badge: String? = nil, isOn: Binding<Bool>) -> some View {
         HStack(spacing: 6) {
             Text(title)
@@ -4072,6 +4044,72 @@ private struct MacSettingsView: View {
                     .controlSize(.small)
                     .fixedSize()
             }
+        }
+    }
+}
+
+/// Нативный `NSPopUpButton` фиксированной ширины для единообразных раскрывающихся меню в Настройках macOS.
+private struct UniformMacPopUpButton: NSViewRepresentable {
+    struct Item: Equatable {
+        let title: String
+        var systemImage: String? = nil
+    }
+
+    let items: [Item]
+    let selectedIndex: Int
+    let onSelect: (Int) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSelect: onSelect)
+    }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: false)
+        button.controlSize = .regular
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.selectionChanged(_:))
+        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        syncItems(button)
+        return button
+    }
+
+    func updateNSView(_ nsView: NSPopUpButton, context: Context) {
+        context.coordinator.onSelect = onSelect
+        let currentTitles = nsView.itemTitles
+        let desiredTitles = items.map(\.title)
+        if currentTitles != desiredTitles {
+            syncItems(nsView)
+        }
+        if selectedIndex >= 0 && selectedIndex < nsView.numberOfItems && nsView.indexOfSelectedItem != selectedIndex {
+            nsView.selectItem(at: selectedIndex)
+        }
+    }
+
+    private func syncItems(_ button: NSPopUpButton) {
+        button.removeAllItems()
+        for item in items {
+            let menuItem = NSMenuItem(title: item.title, action: nil, keyEquivalent: "")
+            if let symbol = item.systemImage,
+               let img = NSImage(systemSymbolName: symbol, accessibilityDescription: item.title) {
+                let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+                menuItem.image = img.withSymbolConfiguration(cfg) ?? img
+            }
+            button.menu?.addItem(menuItem)
+        }
+        if selectedIndex >= 0 && selectedIndex < button.numberOfItems {
+            button.selectItem(at: selectedIndex)
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var onSelect: (Int) -> Void
+        init(onSelect: @escaping (Int) -> Void) { self.onSelect = onSelect }
+
+        @objc func selectionChanged(_ sender: NSPopUpButton) {
+            let idx = sender.indexOfSelectedItem
+            guard idx >= 0 else { return }
+            onSelect(idx)
         }
     }
 }

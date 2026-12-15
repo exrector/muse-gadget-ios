@@ -356,7 +356,6 @@ struct MedicalTricorderCharmView: View {
                 }
                 .frame(width: bodyW, height: lowerDoorOpen ? 102 : 34)
             }
-            .shadow(color: .black.opacity(0.42), radius: 13, y: 7)
             .shadow(color: .black.opacity(0.18), radius: 3, y: 1.5)
 
             if showQuickChat {
@@ -449,7 +448,6 @@ struct MedicalScannerFloatingView: View {
                         time: t,
                         reduceMotion: reduceMotion
                     )
-                    .shadow(color: .black.opacity(0.45), radius: 10, y: 5)
 
                     // Integrated Voice Control Overlay Buttons on Grip Sleeve
                     VStack(spacing: 6) {

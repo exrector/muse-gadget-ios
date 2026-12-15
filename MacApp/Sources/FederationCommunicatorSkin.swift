@@ -54,7 +54,6 @@ struct FederationCommunicatorCharmView: View {
             // 1. Main Black Haircell-Textured Kydex Chassis (lower section)
             ZStack {
                 CommunicatorKydexBody(width: bodyW, height: bodyH)
-                    .shadow(color: .black.opacity(0.45), radius: 13, y: 7)
                     .shadow(color: .black.opacity(0.18), radius: 3, y: 1.5)
 
                 // Brushed Silver Aluminum Midplate inside Upper Bay + Lower Control Well
