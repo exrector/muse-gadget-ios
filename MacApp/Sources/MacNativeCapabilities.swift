@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Contacts
 import CoreGraphics
 import CryptoKit
@@ -466,6 +467,31 @@ enum MacNativeCapabilities {
     }
 
     // MARK: - Device Status (Battery, Active App, OS)
+
+    /// Делает одно фото с веб-камеры Mac (`AVCaptureSession` + `AVCapturePhotoOutput`),
+    /// сжимает в JPEG (≤ 1.8 МБ) и возвращает данные для отправки Muse.
+    static func captureCameraPhotoJPEG(completion: @escaping (Result<Data, Error>) -> Void) {
+        let auth = AVCaptureDevice.authorizationStatus(for: .video)
+        switch auth {
+        case .denied, .restricted:
+            completion(.failure(NSError(domain: "PalMacAgain", code: 403, userInfo: [NSLocalizedDescriptionKey: "camera_permission_denied"])))
+            return
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { granted in
+                if granted {
+                    self.captureCameraPhotoJPEG(completion: completion)
+                } else {
+                    completion(.failure(NSError(domain: "PalMacAgain", code: 403, userInfo: [NSLocalizedDescriptionKey: "camera_permission_denied"])))
+                }
+            }
+            return
+        case .authorized:
+            break
+        @unknown default:
+            break
+        }
+        MacCameraSnapSession.capture(completion: completion)
+    }
 
     static func deviceStatus() -> [String: Any] {
         var result: [String: Any] = [
@@ -949,5 +975,122 @@ final class MacDroppedTransferStore {
         } catch {
             return .failure(error)
         }
+    }
+}
+
+/// Одноразовая безопасная сессия снимка с веб-камеры Mac (`camera.capture`), совместимая с App Sandbox.
+private final class MacCameraSnapSession: NSObject, AVCapturePhotoCaptureDelegate {
+    private static let queue = DispatchQueue(label: "com.exrector.PalAgain.cameraSnap")
+    private static var active: MacCameraSnapSession?
+
+    private let session = AVCaptureSession()
+    private let output = AVCapturePhotoOutput()
+    private var completion: ((Result<Data, Error>) -> Void)?
+    private var finished = false
+
+    static func capture(completion: @escaping (Result<Data, Error>) -> Void) {
+        queue.async {
+            if active != nil {
+                completion(.failure(NSError(domain: "PalMacAgain", code: 409, userInfo: [NSLocalizedDescriptionKey: "camera_busy"])))
+                return
+            }
+            let snap = MacCameraSnapSession(completion: completion)
+            active = snap
+            snap.start()
+        }
+    }
+
+    private init(completion: @escaping (Result<Data, Error>) -> Void) {
+        self.completion = completion
+    }
+
+    private func start() {
+        guard let device = AVCaptureDevice.default(for: .video) else {
+            finish(.failure(NSError(domain: "PalMacAgain", code: 404, userInfo: [NSLocalizedDescriptionKey: "camera_unavailable"])))
+            return
+        }
+        do {
+            let input = try AVCaptureDeviceInput(device: device)
+            session.beginConfiguration()
+            session.sessionPreset = .photo
+            guard session.canAddInput(input), session.canAddOutput(output) else {
+                session.commitConfiguration()
+                finish(.failure(NSError(domain: "PalMacAgain", code: 500, userInfo: [NSLocalizedDescriptionKey: "camera_session_failed"])))
+                return
+            }
+            session.addInput(input)
+            session.addOutput(output)
+            session.commitConfiguration()
+            session.startRunning()
+
+            // Небольшая пауза 0.45 с на автоэкспозицию веб-камеры, чтобы кадр не был чёрным
+            Self.queue.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                guard let self, !self.finished else { return }
+                let settings = AVCapturePhotoSettings()
+                self.output.capturePhoto(with: settings, delegate: self)
+            }
+            // Страховочный таймаут 8 с
+            Self.queue.asyncAfter(deadline: .now() + 8.0) { [weak self] in
+                guard let self, !self.finished else { return }
+                self.finish(.failure(NSError(domain: "PalMacAgain", code: 408, userInfo: [NSLocalizedDescriptionKey: "camera_timeout"])))
+            }
+        } catch {
+            finish(.failure(error))
+        }
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        Self.queue.async { [weak self] in
+            guard let self else { return }
+            if let error {
+                self.finish(.failure(error))
+                return
+            }
+            guard let rawData = photo.fileDataRepresentation(),
+                  let jpeg = Self.compressToJPEG(rawData, maxBytes: 1_800_000) else {
+                self.finish(.failure(NSError(domain: "PalMacAgain", code: 500, userInfo: [NSLocalizedDescriptionKey: "camera_encode_failed"])))
+                return
+            }
+            self.finish(.success(jpeg))
+        }
+    }
+
+    private func finish(_ result: Result<Data, Error>) {
+        guard !finished else { return }
+        finished = true
+        if session.isRunning {
+            session.stopRunning()
+        }
+        let cb = completion
+        completion = nil
+        Self.active = nil
+        cb?(result)
+    }
+
+    private static func compressToJPEG(_ data: Data, maxBytes: Int) -> Data? {
+        guard let img = NSImage(data: data),
+              let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let srcW = CGFloat(cg.width)
+        let srcH = CGFloat(cg.height)
+        let scale = min(1.0, 1600.0 / max(srcW, srcH))
+        let dstW = max(1, Int((srcW * scale).rounded()))
+        let dstH = max(1, Int((srcH * scale).rounded()))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: dstW, pixelsHigh: dstH,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        img.draw(in: NSRect(x: 0, y: 0, width: dstW, height: dstH), from: .zero, operation: .copy, fraction: 1.0)
+        NSGraphicsContext.restoreGraphicsState()
+        for q in [0.82, 0.65, 0.45] {
+            if let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: q]),
+               jpeg.count <= maxBytes {
+                return jpeg
+            }
+        }
+        return rep.representation(using: .jpeg, properties: [.compressionFactor: 0.35])
     }
 }

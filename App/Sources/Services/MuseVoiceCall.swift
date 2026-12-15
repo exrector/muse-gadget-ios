@@ -1716,7 +1716,6 @@ final class MuseVoiceCall: ObservableObject {
         if engine.inputNode.isVoiceProcessingEnabled {
             try? engine.inputNode.setVoiceProcessingEnabled(false)
         }
-        engine.reset()
         #endif
         #if os(iOS)
         MuseAudioSessionCoordinator.shared.release(id: audioLeaseID, deactivateIfLast: !usingCallKit)

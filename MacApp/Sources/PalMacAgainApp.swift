@@ -19,6 +19,7 @@ final class MacCommandRegistry: MuseCommandDispatching {
     var gadgetChatIDProvider: (() -> String)?
     var onSaveFileToDownloads: ((_ path: String, _ completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) -> Void)?
     var onSendScreenCapture: ((_ jpegData: Data, _ completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) -> Void)?
+    var onSendCameraPhoto: ((_ jpegData: Data, _ completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) -> Void)?
     var onCaptionChanged: ((_ text: String) -> Void)?
     var callStatusProvider: (() -> [String: Any])?
     var deviceHealthProvider: (() -> [String: Any])?
@@ -37,6 +38,10 @@ final class MacCommandRegistry: MuseCommandDispatching {
             ],
             "screen.capture": [
                 "description": "Capture a screenshot of the user's Mac screen and send it to this chat so Muse can see what is on screen.",
+                "params": [:],
+            ],
+            "camera.capture": [
+                "description": "Take a single JPEG photo from the Mac's webcam and send it to this chat so Muse can see through the camera.",
                 "params": [:],
             ],
             "clipboard.get": [
@@ -264,6 +269,21 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 switch result {
                 case .success(let jpeg):
                     guard let onSend = self?.onSendScreenCapture else {
+                        finish(false, ["error": "unavailable"])
+                        return
+                    }
+                    onSend(jpeg) { ok, info in
+                        finish(ok, info)
+                    }
+                case .failure(let err):
+                    finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "camera.capture":
+            MacNativeCapabilities.captureCameraPhotoJPEG { [weak self] result in
+                switch result {
+                case .success(let jpeg):
+                    guard let onSend = self?.onSendCameraPhoto else {
                         finish(false, ["error": "unavailable"])
                         return
                     }
@@ -790,9 +810,6 @@ final class PalMacState: ObservableObject {
     @Published var recentChatMessages: [GadgetChatEntry] = []
     @Published var isChatOpen = false
     @Published var chatMessages: [MacChatMessage] = []
-    @Published var chatImageCache: [String: NSImage] = [:]
-    private var chatImageFileURLs: [String: URL] = [:]
-    private var chatImageLoading: Set<String> = []
     @Published var pendingChatAttachments: [URL] = []
     @Published var chatActivity: String? = nil
     @Published var chatIsThinking = false
@@ -1219,11 +1236,28 @@ final class PalMacState: ObservableObject {
                 data: jpeg,
                 filename: "mac-screen.jpg",
                 mimeType: "image/jpeg",
-                sessionID: self.gadgetChatSessionID
+                sessionID: self.activeChatSessionID ?? self.gadgetChatSessionID
             ) { result in
                 switch result {
                 case .success:
                     completion(true, ["captured": true, "sent_to_chat": true, "bytes": jpeg.count])
+                case .failure(let err):
+                    completion(false, ["error": err.localizedDescription])
+                }
+            }
+        }
+        commands.onSendCameraPhoto = { [weak self] jpeg, completion in
+            guard let self else { completion(false, ["error": "unavailable"]); return }
+            self.appendLog("[Camera] Отправка фото с камеры в Muse (\(jpeg.count) байт)")
+            self.runtime.sendMediaAttachment(
+                data: jpeg,
+                filename: "mac-camera.jpg",
+                mimeType: "image/jpeg",
+                sessionID: self.activeChatSessionID ?? self.gadgetChatSessionID
+            ) { result in
+                switch result {
+                case .success:
+                    completion(true, ["captured": true, "sent_to_chat": true, "bytes": jpeg.count, "filename": "mac-camera.jpg"])
                 case .failure(let err):
                     completion(false, ["error": err.localizedDescription])
                 }
@@ -2044,54 +2078,6 @@ final class PalMacState: ObservableObject {
         }
     }
 
-    /// Подгружает картинку из VM (`workspace/...`) для встроенного предпросмотра в компактном чате.
-    func loadChatPreviewImage(vmPath: String) {
-        let normalized = vmPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !normalized.isEmpty,
-              chatImageCache[normalized] == nil,
-              !chatImageLoading.contains(normalized),
-              MuseVMImageService.isValidVMPath(normalized) else { return }
-        chatImageLoading.insert(normalized)
-        runtime.readVMFile(path: normalized, maxBytes: 16 * 1024 * 1024) { [weak self] result in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.chatImageLoading.remove(normalized)
-                guard case .success(let data) = result, let img = NSImage(data: data) else { return }
-                self.chatImageCache[normalized] = img
-                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PalChatPreviews", isDirectory: true)
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let filename = (normalized as NSString).lastPathComponent
-                let fileURL = dir.appendingPathComponent(filename.isEmpty ? "\(UUID().uuidString).jpg" : filename)
-                if (try? data.write(to: fileURL, options: .atomic)) != nil {
-                    self.chatImageFileURLs[normalized] = fileURL
-                }
-            }
-        }
-    }
-
-    func openChatPreviewImage(vmPath: String) {
-        let normalized = vmPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        if let url = chatImageFileURLs[normalized], FileManager.default.fileExists(atPath: url.path) {
-            NSWorkspace.shared.open(url)
-            return
-        }
-        // Если ещё не сохранена на диск — подгружаем и открываем
-        guard MuseVMImageService.isValidVMPath(normalized) else { return }
-        runtime.readVMFile(path: normalized, maxBytes: 16 * 1024 * 1024) { [weak self] result in
-            DispatchQueue.main.async {
-                guard let self, case .success(let data) = result else { return }
-                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PalChatPreviews", isDirectory: true)
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                let filename = (normalized as NSString).lastPathComponent
-                let fileURL = dir.appendingPathComponent(filename.isEmpty ? "\(UUID().uuidString).jpg" : filename)
-                if (try? data.write(to: fileURL, options: .atomic)) != nil {
-                    self.chatImageFileURLs[normalized] = fileURL
-                    NSWorkspace.shared.open(fileURL)
-                }
-            }
-        }
-    }
-
     func addGrantedFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -2756,7 +2742,7 @@ final class PalMacState: ObservableObject {
                 || lower.hasPrefix("workspace/user/files/") { return false }
             if lower.contains("/tmp/") || lower.contains("/temp/") { return false }
             let fileName = (path as NSString).lastPathComponent.lowercased()
-            if fileName.hasPrefix("ga-child-tool-") || fileName.hasPrefix("tool-call-") || fileName == "mac-screen.jpg" {
+            if fileName.hasPrefix("ga-child-tool-") || fileName.hasPrefix("tool-call-") || fileName == "mac-screen.jpg" || fileName == "mac-camera.jpg" {
                 return false
             }
             return true
