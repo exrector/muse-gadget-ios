@@ -790,6 +790,7 @@ final class PalMacState: ObservableObject {
     @Published var recentChatMessages: [GadgetChatEntry] = []
     @Published var isChatOpen = false
     @Published var chatMessages: [MacChatMessage] = []
+    @Published var pendingChatAttachments: [URL] = []
     @Published var chatActivity: String? = nil
     @Published var chatIsThinking = false
     @Published var isSyncingChat = false
@@ -1160,9 +1161,7 @@ final class PalMacState: ObservableObject {
             if newState == .registered {
                 self.syncAvatarFromVM()
                 self.sendGadgetGreetingIfNeeded()
-                if self.chatAutoSync {
-                    self.syncChatHistory()
-                }
+                self.syncChatHistory()
             }
         }
         runtime.onLog = { [weak self] line in
@@ -2085,7 +2084,7 @@ final class PalMacState: ObservableObject {
         }
     }
 
-    func acceptDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
+    private func extractURLs(from providers: [NSItemProvider], completion: @escaping ([URL]) -> Void) {
         var urls: [URL] = []
         let group = DispatchGroup()
         for provider in providers {
@@ -2101,10 +2100,85 @@ final class PalMacState: ObservableObject {
                 }
             }
         }
-        group.notify(queue: .main) { [weak self] in
-            self?.handleDroppedFile(urls: urls)
+        group.notify(queue: .main) {
+            completion(urls)
+        }
+    }
+
+    /// Перетаскивание файла на аватар: всегда требует подтверждения (если чат открыт — прикрепляет в строку ввода; если закрыт — показывает компактное подтверждение).
+    func acceptDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
+        extractURLs(from: providers) { [weak self] urls in
+            guard let self, !urls.isEmpty else { return }
+            if self.isChatOpen {
+                self.stagePendingChatAttachments(urls)
+            } else {
+                self.confirmAndSendDroppedFilesFromOrb(urls)
+            }
         }
         return !providers.isEmpty
+    }
+
+    /// Перетаскивание файла прямо на окно чата: прикрепляет файл в строку ввода для подтверждения перед отправкой.
+    func acceptDroppedProvidersForChat(_ providers: [NSItemProvider]) -> Bool {
+        extractURLs(from: providers) { [weak self] urls in
+            guard let self, !urls.isEmpty else { return }
+            self.stagePendingChatAttachments(urls)
+        }
+        return !providers.isEmpty
+    }
+
+    func stagePendingChatAttachments(_ urls: [URL]) {
+        for url in urls {
+            if !pendingChatAttachments.contains(url) {
+                pendingChatAttachments.append(url)
+            }
+        }
+    }
+
+    func removePendingChatAttachment(_ url: URL) {
+        pendingChatAttachments.removeAll { $0 == url }
+    }
+
+    func pickFilesForChatStaging() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            stagePendingChatAttachments(panel.urls)
+        }
+    }
+
+    func confirmAndSendChat(text: String, attachments: [URL]) {
+        pendingChatAttachments.removeAll()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            sendTextMessage(trimmed)
+        }
+        if !attachments.isEmpty {
+            handleDroppedFile(urls: attachments)
+        }
+    }
+
+    private func confirmAndSendDroppedFilesFromOrb(_ urls: [URL]) {
+        let limited = Array(urls.prefix(3))
+        let names = limited.map { url -> String in
+            let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            let sizeStr = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+            return "• \(url.lastPathComponent) (\(sizeStr))"
+        }.joined(separator: "\n")
+
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = PalL10n.text("mac.chat.attach_file")
+        alert.informativeText = names
+        alert.addButton(withTitle: PalL10n.text("mac.chat.send"))
+        alert.addButton(withTitle: PalL10n.text("Cancel"))
+        NSApp.activate(ignoringOtherApps: true)
+        if alert.runModal() == .alertFirstButtonReturn {
+            handleDroppedFile(urls: limited)
+        }
     }
 
     func handleDroppedFile(urls: [URL]) {
@@ -2602,7 +2676,9 @@ final class PalMacState: ObservableObject {
             if components.contains(where: { $0.hasPrefix(".") }) { return false }
             let lower = path.lowercased()
             // Эхо файлов, которые сам пользователь загрузил в чат — не скачиваем обратно в ~/Downloads
-            if lower.hasPrefix("workspace/user/media_library/") || lower.hasPrefix("workspace/user/uploads/") { return false }
+            if lower.hasPrefix("workspace/user/media_library/")
+                || lower.hasPrefix("workspace/user/uploads/")
+                || lower.hasPrefix("workspace/user/files/") { return false }
             if lower.contains("/tmp/") || lower.contains("/temp/") { return false }
             let fileName = (path as NSString).lastPathComponent.lowercased()
             if fileName.hasPrefix("ga-child-tool-") || fileName.hasPrefix("tool-call-") || fileName == "mac-screen.jpg" {
@@ -3393,7 +3469,6 @@ private struct MacSettingsView: View {
                     }
                     .pickerStyle(.segmented)
 
-                    Toggle(PalL10n.text("mac.chat.auto_sync"), isOn: $state.chatAutoSync)
                     Toggle(PalL10n.text("mac.chat.always_on_top"), isOn: $state.chatAlwaysOnTop)
 
                     HStack(spacing: 8) {

@@ -50,8 +50,7 @@ struct MacChatMessage: Identifiable, Codable, Equatable {
     var sessionID: String? = nil
 }
 
-/// Локальное хранилище истории чата macOS (Application Support/PalAgain/mac-chat-history.json),
-/// совместимое с серверной синхронизацией `/chat/history`.
+/// Локальный кэш сообщений единого чата программы (`Application Support/PalAgain/mac-chat-history.json`).
 final class MacChatLocalStore {
     static let shared = MacChatLocalStore()
     private static let maxStored = 200
@@ -210,9 +209,26 @@ enum MacServerHistoryParser {
     }
 }
 
-// MARK: - Borderless Floating Chat Panel
+// MARK: - Borderless Floating Chat Panel (smooth 8-way resize + drag, no rectangular system shadow)
 
 final class FloatingChatPanel: NSPanel {
+    /// Должно совпадать с `.padding(cardInset)` в `MacChatPanelView`,
+    /// чтобы зона ресайза проходила точно по видимому контуру скруглённой карточки.
+    static let cardInset: CGFloat = 16
+    private static let edgeHitMargin: CGFloat = 10
+
+    private struct ResizeEdges: OptionSet {
+        let rawValue: Int
+        static let left   = ResizeEdges(rawValue: 1 << 0)
+        static let right  = ResizeEdges(rawValue: 1 << 1)
+        static let top    = ResizeEdges(rawValue: 1 << 2)
+        static let bottom = ResizeEdges(rawValue: 1 << 3)
+    }
+
+    private var activeResizeEdges: ResizeEdges = []
+    private var resizeStartMouse: NSPoint = .zero
+    private var resizeStartFrame: NSRect = .zero
+
     init(contentRect: NSRect) {
         super.init(
             contentRect: contentRect,
@@ -222,18 +238,126 @@ final class FloatingChatPanel: NSPanel {
         )
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        // Отключаем системную прямоугольную тень NSWindow — мягкую тень и подсветку рисует сам SwiftUI по скруглённому контуру.
+        hasShadow = false
         level = .floating
         isMovableByWindowBackground = true
         hidesOnDeactivate = false
-        minSize = NSSize(width: 280, height: 320)
-        maxSize = NSSize(width: 680, height: 920)
+        acceptsMouseMovedEvents = true
+        minSize = NSSize(width: 300, height: 340)
+        maxSize = NSSize(width: 760, height: 960)
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         setFrameAutosaveName("PalMacAgain.chatPanelFrame")
     }
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    private func edges(at pointInWindow: NSPoint) -> ResizeEdges {
+        let inset = Self.cardInset
+        let m = Self.edgeHitMargin
+        let card = NSRect(
+            x: inset,
+            y: inset,
+            width: frame.width - inset * 2,
+            height: frame.height - inset * 2
+        )
+        // Не реагируем далеко за пределами видимой карточки
+        guard card.insetBy(dx: -m, dy: -m).contains(pointInWindow) else { return [] }
+
+        var result: ResizeEdges = []
+        if abs(pointInWindow.x - card.minX) <= m { result.insert(.left) }
+        else if abs(pointInWindow.x - card.maxX) <= m { result.insert(.right) }
+
+        if abs(pointInWindow.y - card.minY) <= m { result.insert(.bottom) }
+        else if abs(pointInWindow.y - card.maxY) <= m { result.insert(.top) }
+
+        return result
+    }
+
+    private func updateCursor(for edges: ResizeEdges) {
+        if edges.isEmpty {
+            NSCursor.arrow.set()
+            return
+        }
+        let horiz = edges.contains(.left) || edges.contains(.right)
+        let vert = edges.contains(.top) || edges.contains(.bottom)
+        if horiz && vert {
+            NSCursor.crosshair.set()
+        } else if horiz {
+            NSCursor.resizeLeftRight.set()
+        } else if vert {
+            NSCursor.resizeUpDown.set()
+        }
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .mouseMoved:
+            let hit = edges(at: event.locationInWindow)
+            if !hit.isEmpty {
+                updateCursor(for: hit)
+            }
+            super.sendEvent(event)
+        case .leftMouseDown:
+            let hit = edges(at: event.locationInWindow)
+            if !hit.isEmpty {
+                activeResizeEdges = hit
+                resizeStartMouse = NSEvent.mouseLocation
+                resizeStartFrame = frame
+                return
+            }
+            super.sendEvent(event)
+        case .leftMouseDragged:
+            if !activeResizeEdges.isEmpty {
+                let current = NSEvent.mouseLocation
+                let dx = current.x - resizeStartMouse.x
+                let dy = current.y - resizeStartMouse.y
+                var newFrame = resizeStartFrame
+
+                if activeResizeEdges.contains(.right) {
+                    newFrame.size.width = min(max(resizeStartFrame.width + dx, minSize.width), maxSize.width)
+                }
+                if activeResizeEdges.contains(.left) {
+                    let proposedW = min(max(resizeStartFrame.width - dx, minSize.width), maxSize.width)
+                    newFrame.origin.x = resizeStartFrame.maxX - proposedW
+                    newFrame.size.width = proposedW
+                }
+                if activeResizeEdges.contains(.top) {
+                    newFrame.size.height = min(max(resizeStartFrame.height + dy, minSize.height), maxSize.height)
+                }
+                if activeResizeEdges.contains(.bottom) {
+                    let proposedH = min(max(resizeStartFrame.height - dy, minSize.height), maxSize.height)
+                    newFrame.origin.y = resizeStartFrame.maxY - proposedH
+                    newFrame.size.height = proposedH
+                }
+                setFrame(newFrame, display: true)
+                return
+            }
+            super.sendEvent(event)
+        case .leftMouseUp:
+            if !activeResizeEdges.isEmpty {
+                activeResizeEdges = []
+                NSCursor.arrow.set()
+                return
+            }
+            super.sendEvent(event)
+        default:
+            super.sendEvent(event)
+        }
+    }
+}
+
+/// Прозрачная область перетаскивания окна за шапку чата через нативный `window.performDrag(with:)`.
+private struct ChatWindowDragRegion: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { DragRegionNSView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class DragRegionNSView: NSView {
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+    }
 }
 
 // MARK: - Compact Chat View
@@ -265,12 +389,12 @@ struct MacChatPanelView: View {
 
     var body: some View {
         ZStack {
-            // Лёгкий полупрозрачный корпус без стандартной рамки macOS
+            // Лёгкий полупрозрачный корпус без стандартной рамки macOS и с мягким свечением по скруглённому контуру
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .fill(.ultraThinMaterial)
                 .overlay(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(Color.black.opacity(0.14))
+                        .fill(Color.black.opacity(0.12))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -287,17 +411,34 @@ struct MacChatPanelView: View {
                             lineWidth: isDropTargeted ? 2.4 : 1.5
                         )
                 )
-                .shadow(color: syncedGlowColor.opacity(0.32), radius: 10, x: 0, y: 0)
-                .shadow(color: Color.black.opacity(0.28), radius: 16, x: 0, y: 8)
+                .shadow(color: syncedGlowColor.opacity(0.32), radius: 9, x: 0, y: 0)
+                .shadow(color: Color.black.opacity(0.22), radius: 12, x: 0, y: 5)
 
             VStack(spacing: 0) {
                 headerBar
-                Divider().opacity(0.18)
+                Divider().opacity(0.16)
                 messagesArea
-                Divider().opacity(0.18)
+                if !state.pendingChatAttachments.isEmpty {
+                    Divider().opacity(0.16)
+                    pendingAttachmentsStrip
+                }
+                Divider().opacity(0.16)
                 composerBar
             }
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+
+            // Едва заметный индикатор ресайза в правом нижнем углу
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    Image(systemName: "line.diagonal")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundColor(.secondary.opacity(0.45))
+                        .padding(5)
+                        .allowsHitTesting(false)
+                }
+            }
 
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -317,125 +458,130 @@ struct MacChatPanelView: View {
                     .allowsHitTesting(false)
             }
         }
-        .padding(10) // запас под мягкую подсветку контура
+        .padding(FloatingChatPanel.cardInset)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            state.acceptDroppedProviders(providers)
+            state.acceptDroppedProvidersForChat(providers)
         }
         .onAppear {
-            if state.chatAutoSync {
-                state.syncChatHistory()
-            }
+            state.syncChatHistory()
         }
     }
 
-    // MARK: Top Bar
+    // MARK: Top Bar (draggable)
 
     private var headerBar: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(syncedGlowColor)
-                .frame(width: 8, height: 8)
-                .shadow(color: syncedGlowColor.opacity(0.8), radius: 4)
+        ZStack {
+            // За всю свободную область шапки можно свободно перетаскивать окно чата
+            ChatWindowDragRegion()
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(state.agentName)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .lineLimit(1)
-                if let activity = state.chatActivity, !activity.isEmpty {
-                    Text(activity)
-                        .font(.system(size: 10))
-                        .foregroundColor(.secondary)
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(syncedGlowColor)
+                    .frame(width: 8, height: 8)
+                    .shadow(color: syncedGlowColor.opacity(0.8), radius: 4)
+                    .allowsHitTesting(false)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(state.agentName)
+                        .font(.system(size: 12.5, weight: .semibold))
                         .lineLimit(1)
-                } else {
-                    Text(state.chatSessionMode == .main
-                         ? PalL10n.text("mac.chat.mode.main")
-                         : PalL10n.text("mac.chat.mode.gadget"))
-                        .font(.system(size: 10))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            Button {
-                state.syncChatHistory()
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .rotationEffect(.degrees(state.isSyncingChat ? 360 : 0))
-                    .animation(state.isSyncingChat ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: state.isSyncingChat)
-            }
-            .buttonStyle(.plain)
-            .foregroundColor(.secondary)
-            .help(PalL10n.text("mac.chat.sync_now"))
-
-            Menu {
-                Section {
-                    Button {
-                        state.setChatSessionMode(.gadget)
-                    } label: {
-                        Label(
-                            PalL10n.text("mac.chat.mode.gadget"),
-                            systemImage: state.chatSessionMode == .gadget ? "checkmark" : "bubble.left"
-                        )
-                    }
-                    Button {
-                        state.setChatSessionMode(.main)
-                    } label: {
-                        Label(
-                            PalL10n.text("mac.chat.mode.main"),
-                            systemImage: state.chatSessionMode == .main ? "checkmark" : "globe"
-                        )
+                    if let activity = state.chatActivity, !activity.isEmpty {
+                        Text(activity)
+                            .font(.system(size: 10))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text(state.chatSessionMode == .main
+                             ? PalL10n.text("mac.chat.mode.main")
+                             : PalL10n.text("mac.chat.mode.gadget"))
+                            .font(.system(size: 10))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
                     }
                 }
-                Divider()
-                Menu(PalL10n.text("mac.chat.font_size")) {
-                    ForEach(MacChatFontSize.allCases) { size in
+                .allowsHitTesting(false)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    state.syncChatHistory()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .rotationEffect(.degrees(state.isSyncingChat ? 360 : 0))
+                        .animation(state.isSyncingChat ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: state.isSyncingChat)
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(.secondary)
+                .help(PalL10n.text("mac.chat.sync_now"))
+
+                Menu {
+                    Section {
                         Button {
-                            state.chatFontSize = size
+                            state.setChatSessionMode(.gadget)
                         } label: {
                             Label(
-                                PalL10n.text(size.labelKey),
-                                systemImage: state.chatFontSize == size ? "checkmark" : "textformat.size"
+                                PalL10n.text("mac.chat.mode.gadget"),
+                                systemImage: state.chatSessionMode == .gadget ? "checkmark" : "bubble.left"
+                            )
+                        }
+                        Button {
+                            state.setChatSessionMode(.main)
+                        } label: {
+                            Label(
+                                PalL10n.text("mac.chat.mode.main"),
+                                systemImage: state.chatSessionMode == .main ? "checkmark" : "globe"
                             )
                         }
                     }
-                }
-                Toggle(PalL10n.text("mac.chat.auto_sync"), isOn: $state.chatAutoSync)
-                Toggle(PalL10n.text("mac.chat.always_on_top"), isOn: $state.chatAlwaysOnTop)
-                Divider()
-                Button {
-                    state.startFreshGadgetChat()
+                    Divider()
+                    Menu(PalL10n.text("mac.chat.font_size")) {
+                        ForEach(MacChatFontSize.allCases) { size in
+                            Button {
+                                state.chatFontSize = size
+                            } label: {
+                                Label(
+                                    PalL10n.text(size.labelKey),
+                                    systemImage: state.chatFontSize == size ? "checkmark" : "textformat.size"
+                                )
+                            }
+                        }
+                    }
+                    Toggle(PalL10n.text("mac.chat.always_on_top"), isOn: $state.chatAlwaysOnTop)
+                    Divider()
+                    Button {
+                        state.startFreshGadgetChat()
+                    } label: {
+                        Label(PalL10n.text("mac.chat.new_chat"), systemImage: "square.and.pencil")
+                    }
+                    Button(role: .destructive) {
+                        state.clearLocalChatHistory()
+                    } label: {
+                        Label(PalL10n.text("mac.chat.clear"), systemImage: "trash")
+                    }
                 } label: {
-                    Label(PalL10n.text("mac.chat.new_chat"), systemImage: "square.and.pencil")
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(.secondary)
                 }
-                Button(role: .destructive) {
-                    state.clearLocalChatHistory()
-                } label: {
-                    Label(PalL10n.text("mac.chat.clear"), systemImage: "trash")
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(.secondary)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .frame(width: 22, height: 22)
-            .help(PalL10n.text("mac.chat.settings"))
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 22, height: 22)
+                .help(PalL10n.text("mac.chat.settings"))
 
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(.secondary)
-                    .frame(width: 20, height: 20)
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.plain)
+                .help(PalL10n.text("mac.action.close_chat"))
             }
-            .buttonStyle(.plain)
-            .help(PalL10n.text("mac.action.close_chat"))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .frame(height: 44)
     }
 
     // MARK: Messages Area
@@ -523,12 +669,70 @@ struct MacChatPanelView: View {
         }
     }
 
-    // MARK: Bottom Composer (iOS-style: + file, text input, send)
+    // MARK: Staged Attachments Confirmation Bar (just like iOS)
+
+    private var pendingAttachmentsStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(state.pendingChatAttachments, id: \.self) { url in
+                    HStack(spacing: 6) {
+                        Image(systemName: iconForFile(url))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(Color(red: 0.16, green: 0.58, blue: 1.0))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(url.lastPathComponent)
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Text(formattedFileSize(url))
+                                .font(.system(size: 9.5))
+                                .foregroundColor(.secondary)
+                        }
+                        .frame(maxWidth: 150, alignment: .leading)
+
+                        Button {
+                            state.removePendingChatAttachment(url)
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(Color(red: 0.16, green: 0.58, blue: 1.0).opacity(0.35), lineWidth: 0.8)
+                    )
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+        }
+    }
+
+    private func iconForFile(_ url: URL) -> String {
+        let ext = url.pathExtension.lowercased()
+        if ["png", "jpg", "jpeg", "heic", "webp", "gif"].contains(ext) { return "photo" }
+        if ["mp3", "wav", "m4a", "flac", "aac", "ogg"].contains(ext) { return "waveform" }
+        if ["mp4", "mov", "mkv", "webm"].contains(ext) { return "film" }
+        if ["zip", "gz", "tar", "rar", "7z"].contains(ext) { return "doc.zipper" }
+        return "doc.fill"
+    }
+
+    private func formattedFileSize(_ url: URL) -> String {
+        let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        return ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+    }
+
+    // MARK: Bottom Composer (iOS-style: + file, text input, confirm & send)
 
     private var composerBar: some View {
         HStack(alignment: .bottom, spacing: 8) {
             Button {
-                state.pickFilesToSendToMuse()
+                state.pickFilesForChatStaging()
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 13.5, weight: .semibold))
@@ -551,7 +755,9 @@ struct MacChatPanelView: View {
                         .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.8)
                 )
 
-            let canSend = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && state.isPaired
+            let hasContent = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !state.pendingChatAttachments.isEmpty
+            let canSend = hasContent && state.isPaired
             Button(action: submitDraft) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 25))
@@ -583,9 +789,10 @@ struct MacChatPanelView: View {
 
     private func submitDraft() {
         let trimmed = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        let files = state.pendingChatAttachments
+        guard !trimmed.isEmpty || !files.isEmpty else { return }
         draftText = ""
-        state.sendTextMessage(trimmed)
+        state.confirmAndSendChat(text: trimmed, attachments: files)
     }
 }
 
