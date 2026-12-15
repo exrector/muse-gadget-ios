@@ -3458,16 +3458,18 @@ private struct MacSettingsView: View {
                         Text(PalL10n.text("mac.chat.session"))
                             .font(.subheadline.weight(.medium))
                         Spacer()
-                        Picker("", selection: Binding(
-                            get: { state.chatSessionMode },
-                            set: { state.setChatSessionMode($0) }
-                        )) {
-                            Text(PalL10n.text("mac.chat.mode.gadget")).tag(MacChatSessionMode.gadget)
-                            Text(PalL10n.text("mac.chat.mode.main")).tag(MacChatSessionMode.main)
+                        uniformMenu(
+                            title: state.chatSessionMode == .main
+                                ? PalL10n.text("mac.chat.mode.main")
+                                : PalL10n.text("mac.chat.mode.gadget")
+                        ) {
+                            Button(PalL10n.text("mac.chat.mode.gadget")) {
+                                state.setChatSessionMode(.gadget)
+                            }
+                            Button(PalL10n.text("mac.chat.mode.main")) {
+                                state.setChatSessionMode(.main)
+                            }
                         }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .frame(width: 210)
                     }
 
                     HStack {
@@ -3516,28 +3518,26 @@ private struct MacSettingsView: View {
                         Text(PalL10n.text("mac.settings.language"))
                             .font(.subheadline.weight(.medium))
                         Spacer()
-                        Picker("", selection: $state.appLanguage) {
+                        uniformMenu(title: state.appLanguage.title) {
                             ForEach(PalMacLanguage.allCases) { lang in
-                                Text(lang.title).tag(lang)
+                                Button(lang.title) { state.appLanguage = lang }
                             }
                         }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .frame(width: 210)
                     }
 
                     HStack {
                         Text(PalL10n.text("mac.settings.skin"))
                             .font(.subheadline.weight(.medium))
                         Spacer()
-                        Picker("", selection: $state.selectedSkin) {
+                        uniformMenu(title: state.selectedSkin.title, systemImage: state.selectedSkin.icon) {
                             ForEach(PalMacSkin.allCases) { skin in
-                                Label(skin.title, systemImage: skin.icon).tag(skin)
+                                Button {
+                                    state.selectedSkin = skin
+                                } label: {
+                                    Label(skin.title, systemImage: skin.icon)
+                                }
                             }
                         }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .frame(width: 210)
                     }
 
                     HStack {
@@ -3557,14 +3557,11 @@ private struct MacSettingsView: View {
                             Text(PalL10n.text("mac.ball.variant"))
                                 .font(.subheadline.weight(.medium))
                             Spacer()
-                            Picker("", selection: $state.companionBallVariant) {
+                            uniformMenu(title: state.companionBallVariant.title) {
                                 ForEach(CompanionBallVariant.allCases) { v in
-                                    Text(v.title).tag(v)
+                                    Button(v.title) { state.companionBallVariant = v }
                                 }
                             }
-                            .labelsHidden()
-                            .pickerStyle(.menu)
-                            .frame(width: 210)
                         }
                         rightToggle(PalL10n.text("mac.ball.auto_close"), isOn: $state.companionBallAutoClose)
                     } else if state.selectedSkin == .wastelandTerminal {
@@ -3572,14 +3569,11 @@ private struct MacSettingsView: View {
                             Text(PalL10n.text("mac.crt.palette"))
                                 .font(.subheadline.weight(.medium))
                             Spacer()
-                            Picker("", selection: $state.wastelandPalette) {
+                            uniformMenu(title: state.wastelandPalette.title) {
                                 ForEach(WastelandCRTPalette.allCases) { pal in
-                                    Text(pal.title).tag(pal)
+                                    Button(pal.title) { state.wastelandPalette = pal }
                                 }
                             }
-                            .labelsHidden()
-                            .pickerStyle(.menu)
-                            .frame(width: 210)
                         }
                         rightToggle(PalL10n.text("mac.crt.color_video"), isOn: $state.wastelandColorVideo)
                     } else if state.selectedSkin == .federationCommunicator {
@@ -3598,17 +3592,16 @@ private struct MacSettingsView: View {
                                 .foregroundColor(.secondary)
                         }
                         Spacer()
-                        Picker("", selection: $state.edgeDockIconStyle) {
+                        uniformMenu(title: state.edgeDockIconStyle.title, systemImage: state.edgeDockIconStyle.sfSymbolName) {
                             ForEach(EdgeDockIconStyle.allCases) { style in
-                                Label(style.title, systemImage: style.sfSymbolName).tag(style)
-                            }
-                        }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .frame(width: 210)
-                        .onChange(of: state.edgeDockIconStyle) { newStyle in
-                            if newStyle == .custom && (state.customEdgeIconPath == nil || state.customEdgeIconPath?.isEmpty == true) {
-                                state.pickCustomEdgeIcon()
+                                Button {
+                                    state.edgeDockIconStyle = style
+                                    if style == .custom && (state.customEdgeIconPath == nil || state.customEdgeIconPath?.isEmpty == true) {
+                                        state.pickCustomEdgeIcon()
+                                    }
+                                } label: {
+                                    Label(style.title, systemImage: style.sfSymbolName)
+                                }
                             }
                         }
 
@@ -3720,14 +3713,11 @@ private struct MacSettingsView: View {
                             Text(PalL10n.text("mac.settings.hey_muse_sensitivity"))
                                 .font(.subheadline)
                             Spacer()
-                            Picker("", selection: $state.wakeWordSensitivity) {
+                            uniformMenu(title: state.wakeWordSensitivity.title) {
                                 ForEach(PalWakeWordSensitivity.allCases) { s in
-                                    Text(s.title).tag(s)
+                                    Button(s.title) { state.wakeWordSensitivity = s }
                                 }
                             }
-                            .labelsHidden()
-                            .pickerStyle(.menu)
-                            .frame(width: 210)
                         }
                     }
                     rightToggle(PalL10n.text("mac.settings.video_calls"), isOn: $state.videoCallsWithAvatar)
@@ -3737,14 +3727,11 @@ private struct MacSettingsView: View {
                         Text(PalL10n.text("mac.settings.idle_timeout"))
                             .font(.subheadline)
                         Spacer()
-                        Picker("", selection: $state.callIdleTimeout) {
+                        uniformMenu(title: state.callIdleTimeout.localizedTitle) {
                             ForEach(MuseCallIdleTimeout.allCases) { option in
-                                Text(option.localizedTitle).tag(option)
+                                Button(option.localizedTitle) { state.callIdleTimeout = option }
                             }
                         }
-                        .labelsHidden()
-                        .pickerStyle(.menu)
-                        .frame(width: 210)
                     }
                 }
 
@@ -3972,6 +3959,47 @@ private struct MacSettingsView: View {
             .padding(18)
         }
         .frame(width: 500, height: 640)
+    }
+
+    private func uniformMenu<Content: View>(
+        title: String,
+        systemImage: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        Menu {
+            content()
+        } label: {
+            HStack(spacing: 6) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .frame(width: 14)
+                }
+                Text(title)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundColor(.secondary)
+            }
+            .padding(.horizontal, 9)
+            .frame(width: 210, height: 24)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.75)
+            )
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .frame(width: 210, height: 24)
     }
 
     private func rightToggle(_ title: String, badge: String? = nil, isOn: Binding<Bool>) -> some View {

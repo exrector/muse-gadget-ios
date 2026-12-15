@@ -233,13 +233,12 @@ final class FloatingChatPanel: NSPanel {
     init(contentRect: NSRect) {
         super.init(
             contentRect: contentRect,
-            styleMask: [.borderless, .resizable],
+            styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
         isOpaque = false
         backgroundColor = .clear
-        // Отключаем системную прямоугольную тень NSWindow — мягкую тень и подсветку рисует сам SwiftUI по скруглённому контуру.
         hasShadow = false
         level = .floating
         isMovableByWindowBackground = true
@@ -382,6 +381,7 @@ struct MacChatPanelView: View {
     @State private var draftText: String = ""
     @State private var isDropTargeted: Bool = false
     @State private var copiedMessageID: String?
+    @FocusState private var isComposerFocused: Bool
 
     private var syncedGlowColor: Color {
         if isDropTargeted { return Color(red: 0.16, green: 0.58, blue: 1.0) }
@@ -472,6 +472,9 @@ struct MacChatPanelView: View {
         }
         .onAppear {
             state.syncChatHistory()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                isComposerFocused = true
+            }
         }
     }
 
@@ -520,6 +523,7 @@ struct MacChatPanelView: View {
                         .animation(state.isSyncingChat ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default, value: state.isSyncingChat)
                 }
                 .buttonStyle(.plain)
+                .focusable(false)
                 .foregroundColor(.secondary)
                 .help(PalL10n.text("mac.chat.sync_now"))
 
@@ -574,6 +578,7 @@ struct MacChatPanelView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
+                .focusable(false)
                 .frame(width: 22, height: 22)
                 .help(PalL10n.text("mac.chat.settings"))
 
@@ -584,6 +589,7 @@ struct MacChatPanelView: View {
                         .frame(width: 20, height: 20)
                 }
                 .buttonStyle(.plain)
+                .focusable(false)
                 .help(PalL10n.text("mac.action.close_chat"))
             }
             .padding(.horizontal, 14)
@@ -786,11 +792,13 @@ struct MacChatPanelView: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: state.chatFontSize.pointSize))
                 .lineLimit(1...5)
+                .focused($isComposerFocused)
                 .onSubmit { submitDraft() }
         } else {
             TextField(PalL10n.text("mac.chat.placeholder"), text: $draftText)
                 .textFieldStyle(.plain)
                 .font(.system(size: state.chatFontSize.pointSize))
+                .focused($isComposerFocused)
                 .onSubmit { submitDraft() }
         }
     }
