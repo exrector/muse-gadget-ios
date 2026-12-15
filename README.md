@@ -68,7 +68,11 @@ Turn your device into a screen, microphone, speaker, camera, health, smart-home 
 - **Chat history sync:** iCloud across devices on the same Apple ID; optional encrypted peer-to-peer Wi-Fi chat sync across different Apple IDs (off by default).
 - **Guided five-step setup, Reset App, Light/Dark Mode** and five languages: English, Russian, Spanish, Japanese and Simplified Chinese, including localized permission prompts.
 
-> **Calls depend on your Muse account.** Meta controls availability. If the Muse phone app has no call button, gadget calls will fail (HTTP 404) until Meta restores access. Chat, photos, voice notes and commands continue to work. See [muse-gadget-sdk#310](https://github.com/facebookincubator/muse-gadget-sdk/issues/310).
+> **Calls depend on your Muse account.** Meta controls availability. If the official Muse phone app has no call button (circled below), gadget calls will fail (HTTP 404) until Meta enables calls on your account. Chat, photos, voice notes and commands continue to work. See [muse-gadget-sdk#310](https://github.com/facebookincubator/muse-gadget-sdk/issues/310).
+>
+> <p align="center">
+>   <img src="Docs/images/muse-call-button.jpg" width="440" alt="Call button in the official Muse app — required for live calls to work in Pal Again">
+> </p>
 
 ## A new role for an old device
 
