@@ -488,11 +488,7 @@ final class MacCommandRegistry: MuseCommandDispatching {
         case "downloads.list":
             let limit = max(1, min(100, arguments["limit"] as? Int ?? 50))
             DispatchQueue.global(qos: .userInitiated).async {
-                guard let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
-                    finish(false, ["error": "downloads_unavailable"])
-                    return
-                }
-                do {
+                let res = MacScopedFolderManager.shared.withDownloadsAccess { dir -> [String: Any] in
                     let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey]
                     let urls = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])
                     let fmt = ISO8601DateFormatter()
@@ -511,13 +507,16 @@ final class MacCommandRegistry: MuseCommandDispatching {
                         if let m = rv?.contentModificationDate { entry["modified"] = fmt.string(from: m) }
                         return entry
                     }
-                    finish(true, [
+                    return [
+                        "path": dir.path,
                         "total_count": urls.count,
                         "shown_count": items.count,
                         "files": items,
-                    ])
-                } catch {
-                    finish(false, ["error": error.localizedDescription])
+                    ]
+                }
+                switch res {
+                case .success(let payload): finish(true, payload)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
                 }
             }
         case "fs.roots":
