@@ -204,6 +204,68 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .medicalTricorder: return "cross.case.fill"
         }
     }
+
+    /// Единый контракт оформления компактного чата для скина — один источник истины
+    /// (как `PalMacLayout.avatarDiameter` и `PalMacDialAction`). Любой новый скин обязан вернуть свой `PalMacChatTheme`.
+    func chatTheme(state: PalMacState) -> PalMacChatTheme {
+        switch self {
+        case .circuitGlass:
+            return PalMacChatTheme(accent: Color(red: 0.18, green: 0.80, blue: 0.65), surfaceTint: Color(red: 0.05, green: 0.14, blue: 0.12).opacity(0.14))
+        case .segmentedGlass:
+            return PalMacChatTheme(accent: Color(red: 0.24, green: 0.62, blue: 1.0))
+        case .stopwatch:
+            return PalMacChatTheme(accent: Color(red: 0.96, green: 0.56, blue: 0.16))
+        case .ceramic:
+            return PalMacChatTheme(accent: Color(red: 0.58, green: 0.62, blue: 0.70), surfaceTint: Color.white.opacity(0.08))
+        case .eclipse:
+            return PalMacChatTheme(accent: Color(red: 0.56, green: 0.54, blue: 0.96), surfaceTint: Color.black.opacity(0.18))
+        case .unibodySilver:
+            return PalMacChatTheme(accent: Color(red: 0.54, green: 0.60, blue: 0.68))
+        case .unibodySpaceBlack:
+            return PalMacChatTheme(accent: Color(red: 0.42, green: 0.50, blue: 0.62), surfaceTint: Color.black.opacity(0.14))
+        case .unibodyStarlight:
+            return PalMacChatTheme(accent: Color(red: 0.84, green: 0.72, blue: 0.52), surfaceTint: Color(red: 0.20, green: 0.16, blue: 0.10).opacity(0.08))
+        case .petal:
+            return PalMacChatTheme(accent: Color(red: 0.95, green: 0.46, blue: 0.62))
+        case .aperture:
+            return PalMacChatTheme(accent: Color(red: 0.34, green: 0.56, blue: 0.98), surfaceTint: Color.black.opacity(0.12))
+        case .floating:
+            return PalMacChatTheme(accent: Color(red: 0.26, green: 0.78, blue: 0.98))
+        case .ancientDial:
+            return PalMacChatTheme(accent: Color(red: 0.96, green: 0.46, blue: 0.18), surfaceTint: Color(red: 0.18, green: 0.10, blue: 0.05).opacity(0.18), cornerRadius: 18)
+        case .personalityCore:
+            return PalMacChatTheme(accent: Color(red: 0.22, green: 0.68, blue: 1.0), surfaceTint: Color.white.opacity(0.06))
+        case .arcReactor:
+            return PalMacChatTheme(accent: Color(red: 0.38, green: 0.86, blue: 1.0), surfaceTint: Color(red: 0.04, green: 0.12, blue: 0.18).opacity(0.18))
+        case .companionBall:
+            let ballAccent: Color = {
+                switch state.companionBallVariant {
+                case .classic: return Color(red: 0.90, green: 0.22, blue: 0.22)
+                case .great: return Color(red: 0.20, green: 0.52, blue: 0.94)
+                case .ultra: return Color(red: 0.94, green: 0.74, blue: 0.18)
+                case .premier: return Color(red: 0.88, green: 0.26, blue: 0.26)
+                case .luxury: return Color(red: 0.88, green: 0.70, blue: 0.28)
+                case .master: return Color(red: 0.62, green: 0.30, blue: 0.88)
+                }
+            }()
+            return PalMacChatTheme(accent: ballAccent)
+        case .wastelandTerminal:
+            return PalMacChatTheme(accent: state.wastelandPalette.phosphor, surfaceTint: Color.black.opacity(0.32), cornerRadius: 14, fontDesign: .monospaced)
+        case .federationCommunicator:
+            return PalMacChatTheme(accent: Color(red: 0.92, green: 0.74, blue: 0.24), surfaceTint: Color(red: 0.12, green: 0.10, blue: 0.05).opacity(0.16), cornerRadius: 18)
+        case .medicalTricorder:
+            return PalMacChatTheme(accent: Color(red: 0.18, green: 0.84, blue: 0.92), surfaceTint: Color(red: 0.04, green: 0.12, blue: 0.14).opacity(0.16), cornerRadius: 18)
+        }
+    }
+}
+
+/// Единая модель темы компактного чата, привязанная к контракту скина `PalMacSkin`.
+struct PalMacChatTheme {
+    let accent: Color
+    var surfaceTint: Color = .clear
+    var cornerRadius: CGFloat = 22
+    var fontDesign: Font.Design = .default
+    var stripHeight: CGFloat = 2.5
 }
 
 struct CharmSkinHostView: View {

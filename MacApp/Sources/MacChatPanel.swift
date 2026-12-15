@@ -366,6 +366,8 @@ private struct ChatWindowDragRegion: NSViewRepresentable {
     func updateNSView(_ nsView: NSView, context: Context) {}
 
     private final class DragRegionNSView: NSView {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
         override func mouseDown(with event: NSEvent) {
             window?.performDrag(with: event)
         }
@@ -400,45 +402,20 @@ struct MacChatPanelView: View {
         return Color(red: 0.98, green: 0.78, blue: 0.22)
     }
 
-    /// Фирменный цветовой акцент текущего скина — тонкая цветная полосочка и акцент пузырей/кнопки отправки.
-    private var skinAccentColor: Color {
-        switch state.selectedSkin {
-        case .circuitGlass: return Color(red: 0.18, green: 0.80, blue: 0.65)
-        case .segmentedGlass: return Color(red: 0.24, green: 0.62, blue: 1.0)
-        case .stopwatch: return Color(red: 0.96, green: 0.56, blue: 0.16)
-        case .ceramic: return Color(red: 0.72, green: 0.74, blue: 0.80)
-        case .eclipse: return Color(red: 0.56, green: 0.54, blue: 0.96)
-        case .unibodySilver: return Color(red: 0.62, green: 0.68, blue: 0.76)
-        case .unibodySpaceBlack: return Color(red: 0.42, green: 0.50, blue: 0.62)
-        case .unibodyStarlight: return Color(red: 0.86, green: 0.76, blue: 0.58)
-        case .petal: return Color(red: 0.95, green: 0.46, blue: 0.62)
-        case .aperture: return Color(red: 0.34, green: 0.56, blue: 0.98)
-        case .floating: return Color(red: 0.26, green: 0.78, blue: 0.98)
-        case .ancientDial: return Color(red: 0.96, green: 0.46, blue: 0.18)
-        case .personalityCore: return Color(red: 0.22, green: 0.68, blue: 1.0)
-        case .arcReactor: return Color(red: 0.38, green: 0.86, blue: 1.0)
-        case .companionBall:
-            switch state.companionBallVariant {
-            case .classic: return Color(red: 0.90, green: 0.22, blue: 0.22)
-            case .great: return Color(red: 0.20, green: 0.52, blue: 0.94)
-            case .ultra: return Color(red: 0.94, green: 0.74, blue: 0.18)
-            case .premier: return Color(red: 0.88, green: 0.26, blue: 0.26)
-            case .luxury: return Color(red: 0.88, green: 0.70, blue: 0.28)
-            case .master: return Color(red: 0.62, green: 0.30, blue: 0.88)
-            }
-        case .wastelandTerminal:
-            return state.wastelandPalette.phosphor
-        case .federationCommunicator: return Color(red: 0.92, green: 0.74, blue: 0.24)
-        case .medicalTricorder: return Color(red: 0.18, green: 0.84, blue: 0.92)
-        }
+    /// Единый контракт оформления чата от активного скина (`PalMacSkin.chatTheme(state:)`).
+    private var theme: PalMacChatTheme {
+        state.selectedSkin.chatTheme(state: state)
     }
+
+    private var skinAccentColor: Color { theme.accent }
 
     var body: some View {
         ZStack {
-            // Чистое матовое стекло без внешних теней (без системного гало glassEffect, которое обрезалось прямоугольником окна)
-            let cardShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+            // Чистое матовое стекло без внешних теней — параметры скругления, тинта и полосы берутся из контракта скина
+            let cardShape = RoundedRectangle(cornerRadius: theme.cornerRadius, style: .continuous)
             cardShape
                 .fill(.ultraThinMaterial)
+                .overlay(cardShape.fill(theme.surfaceTint))
                 .overlay(
                     cardShape
                         .strokeBorder(
@@ -469,7 +446,7 @@ struct MacChatPanelView: View {
                             endPoint: .trailing
                         )
                     )
-                    .frame(height: 2.5)
+                    .frame(height: theme.stripHeight)
                 headerBar
                 Divider().opacity(0.16)
                 messagesArea
@@ -480,7 +457,7 @@ struct MacChatPanelView: View {
                 Divider().opacity(0.16)
                 composerBar
             }
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .clipShape(cardShape)
 
             // Едва заметный индикатор ресайза в правом нижнем углу
             VStack {
@@ -669,6 +646,7 @@ struct MacChatPanelView: View {
                             MacChatBubbleRow(
                                 message: message,
                                 fontSize: state.chatFontSize.pointSize,
+                                fontDesign: theme.fontDesign,
                                 accentColor: skinAccentColor,
                                 isCopied: copiedMessageID == message.id,
                                 onCopy: {
@@ -863,6 +841,7 @@ struct MacChatPanelView: View {
 private struct MacChatBubbleRow: View {
     let message: MacChatMessage
     let fontSize: CGFloat
+    let fontDesign: Font.Design
     let accentColor: Color
     let isCopied: Bool
     let onCopy: () -> Void
@@ -877,7 +856,7 @@ private struct MacChatBubbleRow: View {
 
             VStack(alignment: isUser ? .trailing : .leading, spacing: 3) {
                 renderedText
-                    .font(.system(size: fontSize))
+                    .font(.system(size: fontSize, design: fontDesign))
                     .foregroundColor(isUser ? .white : .primary)
                     .textSelection(.enabled)
                     .padding(.horizontal, 11)
