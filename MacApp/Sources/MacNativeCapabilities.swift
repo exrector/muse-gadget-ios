@@ -650,7 +650,8 @@ final class MacScopedFolderManager {
         let standardized = url.resolvingSymlinksInPath().standardizedFileURL
         do {
             let options: URL.BookmarkCreationOptions = MacNativeCapabilities.isSandboxed ? [.withSecurityScope] : []
-            let data = try standardized.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
+            // Создаём bookmark именно из оригинального URL от NSOpenPanel (он несёт powerbox security-scope токен).
+            let data = try url.bookmarkData(options: options, includingResourceValuesForKeys: nil, relativeTo: nil)
             lock.lock()
             bookmarks[standardized.path] = data
             persistBookmarksLocked()
@@ -659,6 +660,25 @@ final class MacScopedFolderManager {
         } catch {
             return false
         }
+    }
+
+    /// Реальный домашний каталог пользователя (например /Users/exrector), даже внутри App Sandbox,
+    /// где NSHomeDirectory() указывает внутрь ~/Library/Containers/.../Data.
+    private func realUserHomeDirectory() -> String {
+        if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
+            return String(cString: dir)
+        }
+        return NSHomeDirectory()
+    }
+
+    private func expandRealTilde(_ rawPath: String) -> String {
+        if rawPath == "~" {
+            return realUserHomeDirectory()
+        }
+        if rawPath.hasPrefix("~/") {
+            return realUserHomeDirectory() + String(rawPath.dropFirst(1))
+        }
+        return (rawPath as NSString).expandingTildeInPath
     }
 
     func removeFolder(path: String) {
@@ -738,7 +758,7 @@ final class MacScopedFolderManager {
 
     /// Выполняет блок с активным security-scoped доступом для указанного пути (если он внутри выданной папки или Downloads).
     func withAccess<T>(to rawPath: String, _ work: (URL) throws -> T) -> Result<T, Error> {
-        let expanded = (rawPath as NSString).expandingTildeInPath
+        let expanded = expandRealTilde(rawPath)
         let targetURL = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL
         let targetPath = targetURL.path
 
