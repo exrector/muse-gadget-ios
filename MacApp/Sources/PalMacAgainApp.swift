@@ -1178,7 +1178,7 @@ final class PalMacState: ObservableObject {
         }
         commands.onSaveFileToDownloads = { [weak self] path, completion in
             guard let self else { completion(false, ["error": "unavailable"]); return }
-            self.downloadVMFileToDownloads(path: path, completion: completion)
+            self.downloadVMFileToDownloads(path: path, replyBeforeTimeout: true, completion: completion)
         }
         commands.onSendScreenCapture = { [weak self] jpeg, completion in
             guard let self else { completion(false, ["error": "unavailable"]); return }
@@ -2073,7 +2073,7 @@ final class PalMacState: ObservableObject {
 
     func handleDroppedFile(urls: [URL]) {
         guard !urls.isEmpty else { return }
-        let maxBytes = 10 * 1024 * 1024
+        let directLimit = 2 * 1024 * 1024
         for url in urls.prefix(3) {
             let filename = url.lastPathComponent
             lastDroppedFile = filename
@@ -2088,17 +2088,16 @@ final class PalMacState: ObservableObject {
 
             let extType = UTType(filenameExtension: url.pathExtension)
             let mimeType = extType?.preferredMIMEType ?? "application/octet-stream"
-            let isImage = mimeType.hasPrefix("image/")
 
-            // Большие файлы (> 10 МБ, а также не-картинки > 2 МБ вроде .wav/.zip/.mp4)
-            // передаём без потерь через чанковый резак `file.read_chunk`!
-            let directLimit = isImage ? maxBytes : (2 * 1024 * 1024)
+            // Единое правило для всех типов файлов без конвертации и сжатия:
+            // ≤ 2 МБ — быстро через SDK /chat/stream,
+            // > 2 МБ (или при отказе /chat/stream) — без потерь через чанковый резак `file.read_chunk`.
             if data.count > directLimit {
                 stageLargeFileTransfer(url: url)
                 continue
             }
 
-            uploadDroppedPayload(data: data, filename: filename, mimeType: mimeType, allowImageFallback: isImage && data.count > 2 * 1024 * 1024)
+            uploadDroppedPayload(data: data, sourceURL: url, filename: filename, mimeType: mimeType)
         }
     }
 
@@ -2144,7 +2143,7 @@ final class PalMacState: ObservableObject {
         }
     }
 
-    private func uploadDroppedPayload(data: Data, filename: String, mimeType: String, allowImageFallback: Bool) {
+    private func uploadDroppedPayload(data: Data, sourceURL: URL, filename: String, mimeType: String) {
         appendLog("[Drop] Отправка по SDK /chat/stream: \(filename) (\(mimeType), \(data.count) байт)")
         runtime.sendMediaAttachment(
             data: data,
@@ -2154,44 +2153,14 @@ final class PalMacState: ObservableObject {
         ) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self else { return }
-                if case .failure(let err) = result,
-                   allowImageFallback,
-                   let compressed = Self.compressImageForUpload(data: data, maxBytes: 2 * 1024 * 1024) {
-                    let jpgName = ((filename as NSString).deletingPathExtension) + ".jpg"
-                    self.appendLog("[Drop] Сервер отклонил \(filename) (\(err)); повтор со сжатием до \(compressed.count) байт -> \(jpgName)")
-                    self.uploadDroppedPayload(data: compressed, filename: jpgName, mimeType: "image/jpeg", allowImageFallback: false)
+                if case .failure(let err) = result {
+                    self.appendLog("[Drop] /chat/stream отклонил \(filename) (\(err)); переключаемся на чанковый резак без потерь")
+                    self.stageLargeFileTransfer(url: sourceURL)
                     return
                 }
                 self.finishDroppedUpload(filename: filename, result: result)
             }
         }
-    }
-
-    private static func compressImageForUpload(data: Data, maxBytes: Int) -> Data? {
-        guard let image = NSImage(data: data),
-              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let srcW = CGFloat(cg.width)
-        let srcH = CGFloat(cg.height)
-        let scale = min(1.0, 1920.0 / max(srcW, srcH))
-        let dstW = max(1, Int((srcW * scale).rounded()))
-        let dstH = max(1, Int((srcH * scale).rounded()))
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: dstW, pixelsHigh: dstH,
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ) else { return nil }
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        NSGraphicsContext.current?.imageInterpolation = .high
-        image.draw(in: NSRect(x: 0, y: 0, width: dstW, height: dstH), from: .zero, operation: .copy, fraction: 1.0)
-        NSGraphicsContext.restoreGraphicsState()
-        for q in [0.82, 0.65, 0.45, 0.30] {
-            if let jpeg = rep.representation(using: .jpeg, properties: [.compressionFactor: q]),
-               jpeg.count <= maxBytes {
-                return jpeg
-            }
-        }
-        return nil
     }
 
     private func showTransientNotice(_ message: String) {
@@ -2221,35 +2190,80 @@ final class PalMacState: ObservableObject {
         }
     }
 
-    private func downloadVMFileToDownloads(path: String, completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) {
+    private func downloadVMFileToDownloads(
+        path: String,
+        replyBeforeTimeout: Bool = false,
+        completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void
+    ) {
         guard MuseVMImageService.isValidVMPath(path) else {
             completion(false, ["error": "invalid_path"])
             return
         }
         let name = (path as NSString).lastPathComponent
+        let lock = NSLock()
+        var replied = false
+        var backgroundAckItem: DispatchWorkItem?
+
+        func finishCommandOnce(_ ok: Bool, _ payload: [String: Any]) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if replied { return false }
+            replied = true
+            backgroundAckItem?.cancel()
+            backgroundAckItem = nil
+            completion(ok, payload)
+            return true
+        }
+
+        if replyBeforeTimeout {
+            let item = DispatchWorkItem { [weak self] in
+                guard finishCommandOnce(true, [
+                    "status": "downloading_in_background",
+                    "delivered": false,
+                    "filename": name,
+                    "note": "Large file download is still running in background on Mac; confirmation will be sent in chat once saved."
+                ]) else { return }
+                self?.appendLog("[Downloads] Большой файл \(name) качается в фоне (> 20 с) — отправлен предварительный ответ Muse до таймаута")
+            }
+            backgroundAckItem = item
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 20.0, execute: item)
+        }
+
         runtime.readVMFile(path: path, maxBytes: 128 * 1024 * 1024) { [weak self] result in
-            guard let self else { completion(false, ["error": "unavailable"]); return }
+            guard let self else {
+                _ = finishCommandOnce(false, ["error": "unavailable"])
+                return
+            }
             switch result {
             case .success(let data):
                 do {
                     let savedURL = try self.saveReceivedFileToDownloads(name: name, data: data)
-                    self.appendLog("[Downloads] Сохранён файл от Muse: \(savedURL.path)")
+                    self.appendLog("[Downloads] Сохранён файл от Muse: \(savedURL.path) (\(data.count) байт)")
                     DispatchQueue.main.async {
                         self.statusBadge = PalL10n.format("mac.drop.downloaded", savedURL.lastPathComponent)
                         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in self?.refreshBadge() }
                     }
-                    completion(true, [
+                    let deliveredNow = finishCommandOnce(true, [
                         "saved": true,
                         "delivered": true,
                         "filename": savedURL.lastPathComponent,
                         "path": savedURL.path,
                         "bytes": data.count
                     ])
+                    if !deliveredNow && replyBeforeTimeout {
+                        let sizeMB = String(format: "%.2f", Double(data.count) / (1024.0 * 1024.0))
+                        let confirm = "Файл `\(savedURL.lastPathComponent)` (\(sizeMB) МБ, `\(data.count)` байт) успешно докачан в фоне и сохранён в Загрузки на Mac."
+                        self.runtime.sendChat(confirm, sessionID: self.gadgetChatSessionID) { _ in }
+                    }
                 } catch {
-                    completion(false, ["error": "save_failed"])
+                    if !finishCommandOnce(false, ["error": "save_failed"]) && replyBeforeTimeout {
+                        self.runtime.sendChat("Не удалось сохранить файл `\(name)` в Загрузки на Mac.", sessionID: self.gadgetChatSessionID) { _ in }
+                    }
                 }
             case .failure(let error):
-                completion(false, ["error": error.localizedDescription])
+                if !finishCommandOnce(false, ["error": error.localizedDescription]) && replyBeforeTimeout {
+                    self.runtime.sendChat("Не удалось скачать файл `\(name)` на Mac: \(error.localizedDescription)", sessionID: self.gadgetChatSessionID) { _ in }
+                }
             }
         }
     }
