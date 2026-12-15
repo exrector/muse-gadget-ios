@@ -2920,6 +2920,16 @@ final class MedicalScannerPanel: NSPanel {
 final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private static let settingsOriginXKey = "PalMacAgain.settingsOriginX"
     private static let settingsOriginYKey = "PalMacAgain.settingsOriginY"
+    private static let chatLayoutBySkinKey = "PalMacAgain.chatLayoutBySkin"
+
+    private struct SkinChatLayout: Codable {
+        var x: Double
+        var y: Double
+        var width: Double
+        var height: Double
+        var isOpen: Bool
+    }
+
     private let state = PalMacState()
     private var panel: FloatingCharmPanel?
     private var scannerPanel: MedicalScannerPanel?
@@ -2977,6 +2987,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         state.onSkinLayoutChanged = { [weak self] in
             self?.resizePanelForCurrentSkin()
+            self?.applySavedChatLayout(for: self?.state.selectedSkin ?? .circuitGlass)
         }
         state.onAllowsKeyInputChanged = { [weak self] allows in
             self?.panel?.allowsKeyInput = allows
@@ -2990,6 +3001,11 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         state.onMainBodyHiddenChanged = { [weak self] hidden in
             self?.updateMainPanelVisibility(hidden: hidden)
+        }
+        // Восстанавливаем сохранённое состояние/размер/позицию чата для активного скина при старте
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            guard let self else { return }
+            self.applySavedChatLayout(for: self.state.selectedSkin)
         }
     }
 
@@ -3307,6 +3323,9 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         if let win = notification.object as? NSWindow, win === settingsWindow {
             persistSettingsOrigin(win)
         }
+        if let win = notification.object as? NSWindow, win === chatPanel {
+            persistChatLayout(for: state.selectedSkin, frame: win.frame, isOpen: win.isVisible)
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -3315,41 +3334,119 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         if let win = notification.object as? NSWindow, win === chatPanel {
             state.isChatOpen = false
+            persistChatLayout(for: state.selectedSkin, frame: win.frame, isOpen: false)
+        }
+    }
+
+    private func loadChatLayouts() -> [String: SkinChatLayout] {
+        guard let data = UserDefaults.standard.data(forKey: Self.chatLayoutBySkinKey),
+              let dict = try? JSONDecoder().decode([String: SkinChatLayout].self, from: data) else {
+            return [:]
+        }
+        return dict
+    }
+
+    private func loadChatLayout(for skin: PalMacSkin) -> SkinChatLayout? {
+        loadChatLayouts()[skin.rawValue]
+    }
+
+    private func persistChatLayout(for skin: PalMacSkin, frame: NSRect?, isOpen: Bool) {
+        var all = loadChatLayouts()
+        let rect = frame ?? chatPanel?.frame ?? defaultChatFrame()
+        all[skin.rawValue] = SkinChatLayout(
+            x: Double(rect.origin.x),
+            y: Double(rect.origin.y),
+            width: Double(rect.size.width),
+            height: Double(rect.size.height),
+            isOpen: isOpen
+        )
+        if let data = try? JSONEncoder().encode(all) {
+            UserDefaults.standard.set(data, forKey: Self.chatLayoutBySkinKey)
+        }
+    }
+
+    private func defaultChatFrame() -> NSRect {
+        let defaultSize = NSSize(width: 340, height: 460)
+        if let orbFrame = panel?.frame, let screen = panel?.screen ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            let rightX = orbFrame.maxX + 12
+            let leftX = orbFrame.minX - defaultSize.width - 12
+            let chosenX = (rightX + defaultSize.width <= visible.maxX) ? rightX : max(visible.minX + 12, leftX)
+            let chosenY = min(max(visible.minY + 12, orbFrame.midY - defaultSize.height * 0.5), visible.maxY - defaultSize.height - 12)
+            return NSRect(origin: NSPoint(x: chosenX, y: chosenY), size: defaultSize)
+        }
+        return NSRect(origin: NSPoint(x: 240, y: 240), size: defaultSize)
+    }
+
+    private func clampedChatFrame(_ raw: NSRect) -> NSRect {
+        let width = min(max(raw.width, 300), 760)
+        let height = min(max(raw.height, 340), 960)
+        let screens = NSScreen.screens
+        let visible = screens.first(where: { $0.visibleFrame.intersects(raw) })?.visibleFrame
+            ?? NSScreen.main?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let x = min(max(raw.origin.x, visible.minX), visible.maxX - width)
+        let y = min(max(raw.origin.y, visible.minY), visible.maxY - height)
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+
+    private func ensureChatPanel(initialFrame: NSRect) -> FloatingChatPanel {
+        if let existing = chatPanel { return existing }
+        let chatWin = FloatingChatPanel(contentRect: clampedChatFrame(initialFrame))
+        chatWin.level = state.chatAlwaysOnTop ? .floating : .normal
+        chatWin.delegate = self
+        chatWin.isReleasedWhenClosed = false
+        chatWin.onFrameCommitted = { [weak self] newFrame in
+            guard let self else { return }
+            self.persistChatLayout(for: self.state.selectedSkin, frame: newFrame, isOpen: self.state.isChatOpen)
+        }
+        chatWin.contentView = NSHostingView(rootView: MacChatPanelView(state: state, onClose: { [weak self] in
+            guard let self else { return }
+            self.chatPanel?.orderOut(nil)
+            self.state.isChatOpen = false
+            self.persistChatLayout(for: self.state.selectedSkin, frame: self.chatPanel?.frame, isOpen: false)
+        }))
+        chatPanel = chatWin
+        return chatWin
+    }
+
+    private func applySavedChatLayout(for skin: PalMacSkin) {
+        guard let saved = loadChatLayout(for: skin) else { return }
+        let savedRect = clampedChatFrame(NSRect(x: saved.x, y: saved.y, width: saved.width, height: saved.height))
+        if saved.isOpen {
+            let win = ensureChatPanel(initialFrame: savedRect)
+            win.setFrame(savedRect, display: true)
+            state.isChatOpen = true
+            win.orderFrontRegardless()
+        } else if let existing = chatPanel {
+            existing.setFrame(savedRect, display: false)
+            if existing.isVisible {
+                existing.orderOut(nil)
+            }
+            state.isChatOpen = false
         }
     }
 
     @objc private func toggleChatWindow() {
+        let skin = state.selectedSkin
         if let existing = chatPanel, existing.isVisible {
             existing.orderOut(nil)
             state.isChatOpen = false
+            persistChatLayout(for: skin, frame: existing.frame, isOpen: false)
             return
         }
-        if chatPanel == nil {
-            let defaultSize = NSSize(width: 340, height: 460)
-            let origin: NSPoint
-            if let orbFrame = panel?.frame, let screen = panel?.screen ?? NSScreen.main {
-                let visible = screen.visibleFrame
-                let rightX = orbFrame.maxX + 12
-                let leftX = orbFrame.minX - defaultSize.width - 12
-                let chosenX = (rightX + defaultSize.width <= visible.maxX) ? rightX : max(visible.minX + 12, leftX)
-                let chosenY = min(max(visible.minY + 12, orbFrame.midY - defaultSize.height * 0.5), visible.maxY - defaultSize.height - 12)
-                origin = NSPoint(x: chosenX, y: chosenY)
-            } else {
-                origin = NSPoint(x: 240, y: 240)
-            }
-            let chatWin = FloatingChatPanel(contentRect: NSRect(origin: origin, size: defaultSize))
-            chatWin.level = state.chatAlwaysOnTop ? .floating : .normal
-            chatWin.delegate = self
-            chatWin.isReleasedWhenClosed = false
-            chatWin.contentView = NSHostingView(rootView: MacChatPanelView(state: state, onClose: { [weak self] in
-                self?.chatPanel?.orderOut(nil)
-                self?.state.isChatOpen = false
-            }))
-            chatPanel = chatWin
+        let targetRect: NSRect
+        if let saved = loadChatLayout(for: skin) {
+            targetRect = clampedChatFrame(NSRect(x: saved.x, y: saved.y, width: saved.width, height: saved.height))
+        } else {
+            targetRect = defaultChatFrame()
         }
+        let chatWin = ensureChatPanel(initialFrame: targetRect)
+        chatWin.setFrame(targetRect, display: true)
         state.isChatOpen = true
+        persistChatLayout(for: skin, frame: chatWin.frame, isOpen: true)
         NSApp.activate(ignoringOtherApps: true)
-        chatPanel?.makeKeyAndOrderFront(nil)
+        chatWin.makeKeyAndOrderFront(nil)
     }
 
     @objc private func openSettings() {
@@ -3794,34 +3891,40 @@ private struct MacSettingsView: View {
                         .font(.caption2)
                         .foregroundColor(.secondary)
 
-                    VStack(spacing: 6) {
-                        HStack(spacing: 8) {
-                            Button(PalL10n.text("mac.settings.open_pairing")) {
-                                state.startBluetoothPairing()
-                            }
-                            .frame(maxWidth: .infinity)
-                            .disabled(!state.hasStoredToken || state.isPaired)
-
-                            Button(PalL10n.text("mac.settings.stop_pairing")) {
-                                state.stopBluetoothPairing()
-                            }
-                            .frame(maxWidth: .infinity)
-                            .disabled(state.pairingState == .idle)
-                        }
-
-                        if state.isPaired {
-                            HStack(spacing: 8) {
-                                Button(PalL10n.text("mac.settings.reconnect")) {
-                                    state.reconnectRuntime()
-                                }
-                                .frame(maxWidth: .infinity)
-
-                                Button(PalL10n.text("mac.settings.forget_pairing"), role: .destructive) {
-                                    state.forgetPairing()
-                                }
-                                .frame(maxWidth: .infinity)
-                            }
-                        }
+                    HStack {
+                        Text(PalL10n.text("mac.settings.pairing_actions"))
+                            .font(.subheadline)
+                        Spacer()
+                        UniformMacActionMenu(
+                            title: PalL10n.text("mac.settings.choose"),
+                            items: [
+                                .init(
+                                    title: PalL10n.text("mac.settings.open_pairing"),
+                                    systemImage: "antenna.radiowaves.left.and.right",
+                                    isEnabled: state.hasStoredToken && !state.isPaired,
+                                    action: { state.startBluetoothPairing() }
+                                ),
+                                .init(
+                                    title: PalL10n.text("mac.settings.stop_pairing"),
+                                    systemImage: "stop.circle",
+                                    isEnabled: state.pairingState != .idle,
+                                    action: { state.stopBluetoothPairing() }
+                                ),
+                                .init(
+                                    title: PalL10n.text("mac.settings.reconnect"),
+                                    systemImage: "arrow.clockwise",
+                                    isEnabled: state.isPaired,
+                                    action: { state.reconnectRuntime() }
+                                ),
+                                .init(
+                                    title: PalL10n.text("mac.settings.forget_pairing"),
+                                    systemImage: "trash",
+                                    isEnabled: state.isPaired,
+                                    action: { state.forgetPairing() }
+                                )
+                            ]
+                        )
+                        .frame(width: 210, height: 24)
                     }
 
                     Text("BLE: \(state.pairingState.title) · VM: \(state.statusBadge)")
@@ -4110,6 +4213,70 @@ private struct UniformMacPopUpButton: NSViewRepresentable {
             let idx = sender.indexOfSelectedItem
             guard idx >= 0 else { return }
             onSelect(idx)
+        }
+    }
+}
+
+/// Нативное pull-down меню действий (`NSPopUpButton(pullsDown: true)`) фиксированной ширины 210 pt для единообразия Настроек.
+private struct UniformMacActionMenu: NSViewRepresentable {
+    struct ActionItem {
+        let title: String
+        var systemImage: String? = nil
+        var isEnabled: Bool = true
+        let action: () -> Void
+    }
+
+    let title: String
+    let items: [ActionItem]
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(items: items)
+    }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        button.controlSize = .regular
+        button.autoenablesItems = false
+        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        rebuildMenu(button, coordinator: context.coordinator)
+        return button
+    }
+
+    func updateNSView(_ nsView: NSPopUpButton, context: Context) {
+        context.coordinator.items = items
+        rebuildMenu(nsView, coordinator: context.coordinator)
+    }
+
+    private func rebuildMenu(_ button: NSPopUpButton, coordinator: Coordinator) {
+        button.removeAllItems()
+        button.addItem(withTitle: title) // 0-й элемент в pullsDown = заголовок кнопки
+        for (idx, item) in items.enumerated() {
+            let menuItem = NSMenuItem(
+                title: item.title,
+                action: #selector(Coordinator.trigger(_:)),
+                keyEquivalent: ""
+            )
+            menuItem.target = coordinator
+            menuItem.tag = idx
+            menuItem.isEnabled = item.isEnabled
+            if let symbol = item.systemImage,
+               let img = NSImage(systemSymbolName: symbol, accessibilityDescription: item.title) {
+                let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+                menuItem.image = img.withSymbolConfiguration(cfg) ?? img
+            }
+            button.menu?.addItem(menuItem)
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var items: [ActionItem]
+        init(items: [ActionItem]) { self.items = items }
+
+        @objc func trigger(_ sender: NSMenuItem) {
+            let idx = sender.tag
+            guard idx >= 0 && idx < items.count, items[idx].isEnabled else { return }
+            items[idx].action()
         }
     }
 }

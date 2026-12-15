@@ -719,3 +719,4 @@
 "mac.chat.copy" = "コピー";
 "mac.chat.thinking" = "Muse が考えています…";
 "mac.chat.drop_hint" = "ドロップして Muse に送信";
+"mac.settings.pairing_actions" = "ペアリングと接続";

@@ -721,3 +721,4 @@
 "mac.chat.copy" = "Копировать";
 "mac.chat.thinking" = "Muse думает…";
 "mac.chat.drop_hint" = "Отпустите файл для отправки Muse";
+"mac.settings.pairing_actions" = "Пэринг и подключение";

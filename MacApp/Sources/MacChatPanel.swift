@@ -229,6 +229,7 @@ final class FloatingChatPanel: NSPanel {
     private var activeResizeEdges: ResizeEdges = []
     private var resizeStartMouse: NSPoint = .zero
     private var resizeStartFrame: NSRect = .zero
+    var onFrameCommitted: ((NSRect) -> Void)?
 
     init(contentRect: NSRect) {
         super.init(
@@ -247,7 +248,6 @@ final class FloatingChatPanel: NSPanel {
         minSize = NSSize(width: 300, height: 340)
         maxSize = NSSize(width: 760, height: 960)
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        setFrameAutosaveName("PalMacAgain.chatPanelFrame")
     }
 
     override var canBecomeKey: Bool { true }
@@ -351,6 +351,7 @@ final class FloatingChatPanel: NSPanel {
             if !activeResizeEdges.isEmpty {
                 activeResizeEdges = []
                 NSCursor.arrow.set()
+                onFrameCommitted?(frame)
                 return
             }
             super.sendEvent(event)

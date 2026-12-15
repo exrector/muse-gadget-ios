@@ -719,3 +719,4 @@
 "mac.chat.copy" = "Copiar";
 "mac.chat.thinking" = "Muse está pensando…";
 "mac.chat.drop_hint" = "Suelta el archivo para enviarlo a Muse";
+"mac.settings.pairing_actions" = "Emparejamiento y conexión";
