@@ -699,3 +699,25 @@
 "mac.shell.approval_deny" = "Отклонить";
 "mac.settings.telemetry_toggle" = "Отправлять анонимную статистику";
 "mac.settings.telemetry_hint" = "Только по вашему согласию. Отправляются анонимные технические события (скин, звонки, команды). Тексты чатов, токены и имена файлов никогда не отправляются.";
+
+/* Compact Chat (macOS) */
+"mac.action.open_chat" = "Открыть компактный чат";
+"mac.action.close_chat" = "Закрыть чат";
+"mac.chat.settings" = "Компактный чат и синхронизация";
+"mac.chat.session" = "Чат";
+"mac.chat.mode.gadget" = "Чат гаджета";
+"mac.chat.mode.main" = "Основной чат (iOS и Web)";
+"mac.chat.font_size" = "Размер шрифта";
+"mac.chat.font.small" = "S";
+"mac.chat.font.medium" = "M";
+"mac.chat.font.large" = "L";
+"mac.chat.auto_sync" = "Автосинхронизация истории при подключении";
+"mac.chat.always_on_top" = "Чат поверх всех окон";
+"mac.chat.sync_now" = "Синхронизировать";
+"mac.chat.new_chat" = "Новый чат";
+"mac.chat.clear" = "Очистить историю";
+"mac.chat.attach_file" = "Отправить файл";
+"mac.chat.send" = "Отправить";
+"mac.chat.copy" = "Копировать";
+"mac.chat.thinking" = "Muse думает…";
+"mac.chat.drop_hint" = "Отпустите файл для отправки Muse";

@@ -699,3 +699,25 @@
 "mac.shell.approval_deny" = "Deny";
 "mac.settings.telemetry_toggle" = "Share anonymous usage statistics";
 "mac.settings.telemetry_hint" = "Opt-in only. Sends anonymous technical events (skin, calls, commands) to help improve Pal Again. Chat text, tokens, and filenames are never sent.";
+
+/* Compact Chat (macOS) */
+"mac.action.open_chat" = "Open compact chat";
+"mac.action.close_chat" = "Close chat";
+"mac.chat.settings" = "Compact Chat & Sync";
+"mac.chat.session" = "Chat";
+"mac.chat.mode.gadget" = "Gadget Chat";
+"mac.chat.mode.main" = "Main Chat (iOS & Web)";
+"mac.chat.font_size" = "Font size";
+"mac.chat.font.small" = "S";
+"mac.chat.font.medium" = "M";
+"mac.chat.font.large" = "L";
+"mac.chat.auto_sync" = "Auto-sync history on connect";
+"mac.chat.always_on_top" = "Keep chat above all windows";
+"mac.chat.sync_now" = "Sync history";
+"mac.chat.new_chat" = "New chat";
+"mac.chat.clear" = "Clear history";
+"mac.chat.attach_file" = "Send file";
+"mac.chat.send" = "Send";
+"mac.chat.copy" = "Copy";
+"mac.chat.thinking" = "Muse is thinking…";
+"mac.chat.drop_hint" = "Drop file to send to Muse";

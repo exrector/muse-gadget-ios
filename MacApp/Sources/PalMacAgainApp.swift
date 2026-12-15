@@ -703,6 +703,10 @@ final class PalMacState: ObservableObject {
     private static let communicatorSoundsKey = "PalMacAgain.communicatorSoundsEnabled"
     private static let communicatorAutoOpenKey = "PalMacAgain.communicatorAutoOpenOnCall"
     private static let tricorderSoundsKey = "PalMacAgain.tricorderSoundsEnabled"
+    private static let chatFontSizeKey = "PalMacAgain.chatFontSize"
+    private static let chatSessionModeKey = "PalMacAgain.chatSessionMode"
+    private static let chatAutoSyncKey = "PalMacAgain.chatAutoSync"
+    private static let chatAlwaysOnTopKey = "PalMacAgain.chatAlwaysOnTop"
 
     @Published var gadgetChatSessionID: String
     @Published var isInCall = false
@@ -784,6 +788,45 @@ final class PalMacState: ObservableObject {
     @Published var micLevel: Double = 0
     @Published var speakerLevel: Double = 0
     @Published var recentChatMessages: [GadgetChatEntry] = []
+    @Published var isChatOpen = false
+    @Published var chatMessages: [MacChatMessage] = []
+    @Published var chatActivity: String? = nil
+    @Published var chatIsThinking = false
+    @Published var isSyncingChat = false
+    @Published var chatFontSize: MacChatFontSize {
+        didSet { UserDefaults.standard.set(chatFontSize.rawValue, forKey: Self.chatFontSizeKey) }
+    }
+    @Published var chatSessionMode: MacChatSessionMode {
+        didSet { UserDefaults.standard.set(chatSessionMode.rawValue, forKey: Self.chatSessionModeKey) }
+    }
+    @Published var chatAutoSync: Bool {
+        didSet { UserDefaults.standard.set(chatAutoSync, forKey: Self.chatAutoSyncKey) }
+    }
+    @Published var chatAlwaysOnTop: Bool {
+        didSet {
+            UserDefaults.standard.set(chatAlwaysOnTop, forKey: Self.chatAlwaysOnTopKey)
+            onChatAlwaysOnTopChanged?(chatAlwaysOnTop)
+        }
+    }
+    private var chatClearedBefore: Date?
+    private var chatHistorySyncInFlight = false
+
+    var agentName: String { MuseAgentName.saved ?? "Muse" }
+
+    var activeChatSessionID: String? {
+        chatSessionMode == .main ? nil : gadgetChatSessionID
+    }
+
+    var visibleChatMessages: [MacChatMessage] {
+        let targetSession = activeChatSessionID
+        return chatMessages.filter { msg in
+            if let cleared = chatClearedBefore, msg.timestamp < cleared { return false }
+            if targetSession == nil {
+                return msg.sessionID == nil || msg.sessionID?.isEmpty == true
+            }
+            return msg.sessionID == targetSession || msg.sessionID == nil
+        }
+    }
     @Published var allowsKeyboardInput = false {
         didSet {
             onAllowsKeyInputChanged?(allowsKeyboardInput)
@@ -988,6 +1031,8 @@ final class PalMacState: ObservableObject {
     var onAllowsKeyInputChanged: ((Bool) -> Void)?
     var onScannerDetachedChanged: ((Bool) -> Void)?
     var onMainBodyHiddenChanged: ((Bool) -> Void)?
+    var onToggleChatWindow: (() -> Void)?
+    var onChatAlwaysOnTopChanged: ((Bool) -> Void)?
 
     init() {
         let defaults = UserDefaults.standard
@@ -1032,6 +1077,13 @@ final class PalMacState: ObservableObject {
         self.communicatorSoundsEnabled = defaults.object(forKey: Self.communicatorSoundsKey) as? Bool ?? true
         self.communicatorAutoOpenOnCall = defaults.object(forKey: Self.communicatorAutoOpenKey) as? Bool ?? true
         self.tricorderSoundsEnabled = defaults.object(forKey: Self.tricorderSoundsKey) as? Bool ?? true
+        self.chatFontSize = MacChatFontSize(rawValue: defaults.string(forKey: Self.chatFontSizeKey) ?? "") ?? .medium
+        self.chatSessionMode = MacChatSessionMode(rawValue: defaults.string(forKey: Self.chatSessionModeKey) ?? "") ?? .gadget
+        self.chatAutoSync = defaults.object(forKey: Self.chatAutoSyncKey) as? Bool ?? true
+        self.chatAlwaysOnTop = defaults.object(forKey: Self.chatAlwaysOnTopKey) as? Bool ?? true
+        let loadedChat = MacChatLocalStore.shared.load()
+        self.chatMessages = loadedChat.messages
+        self.chatClearedBefore = loadedChat.clearedBefore
         let savedLangRaw = defaults.string(forKey: Self.appLanguageKey) ?? ""
         let initialLang = PalMacLanguage(rawValue: savedLangRaw) ?? .system
         PalL10n.setLanguageCode(initialLang.languageCode)
@@ -1108,6 +1160,9 @@ final class PalMacState: ObservableObject {
             if newState == .registered {
                 self.syncAvatarFromVM()
                 self.sendGadgetGreetingIfNeeded()
+                if self.chatAutoSync {
+                    self.syncChatHistory()
+                }
             }
         }
         runtime.onLog = { [weak self] line in
@@ -2251,6 +2306,128 @@ final class PalMacState: ObservableObject {
 
     private var downloadedVMPaths = Set<String>()
 
+    func toggleChatWindow() {
+        onToggleChatWindow?()
+    }
+
+    func setChatSessionMode(_ mode: MacChatSessionMode) {
+        guard chatSessionMode != mode else { return }
+        chatSessionMode = mode
+        runtime.setChatSession(mode == .main ? nil : gadgetChatSessionID)
+        chatIsThinking = false
+        chatActivity = nil
+        if chatAutoSync {
+            syncChatHistory()
+        }
+    }
+
+    func startFreshGadgetChat() {
+        let freshID = UUID().uuidString.lowercased()
+        gadgetChatSessionID = freshID
+        UserDefaults.standard.set(freshID, forKey: Self.gadgetChatKey)
+        Self.saveChatSessionIDToKeychain(freshID)
+        chatSessionMode = .gadget
+        runtime.setChatSession(freshID)
+        chatIsThinking = false
+        chatActivity = nil
+        appendLog("[Chat] Создан новый боковой чат: \(freshID)")
+        sendTextMessage("Это новый чат гаджета \(identity.displayName) (Pal Again).")
+    }
+
+    func clearLocalChatHistory() {
+        chatClearedBefore = Date()
+        let active = activeChatSessionID
+        chatMessages.removeAll { msg in
+            if active == nil { return msg.sessionID == nil || msg.sessionID?.isEmpty == true }
+            return msg.sessionID == active
+        }
+        MacChatLocalStore.shared.save(messages: chatMessages, clearedBefore: chatClearedBefore)
+    }
+
+    func pickFilesToSendToMuse() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            handleDroppedFile(urls: panel.urls)
+        }
+    }
+
+    func syncChatHistory() {
+        guard isOnline, !chatHistorySyncInFlight else { return }
+        let requestedSession = activeChatSessionID
+        chatHistorySyncInFlight = true
+        isSyncingChat = true
+        runtime.fetchChatHistory(limit: 50, sessionID: requestedSession) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.chatHistorySyncInFlight = false
+                self.isSyncingChat = false
+                guard self.activeChatSessionID == requestedSession else { return }
+                guard case .success(let data) = result else { return }
+                let serverMsgs = MacServerHistoryParser.parse(data, fallbackSessionID: requestedSession)
+                guard !serverMsgs.isEmpty else { return }
+                self.mergeServerChatMessages(serverMsgs)
+            }
+        }
+    }
+
+    private func mergeServerChatMessages(_ server: [MacChatMessage]) {
+        var byID: [String: MacChatMessage] = [:]
+        var ordered: [MacChatMessage] = []
+        for local in chatMessages {
+            let key = local.museMessageID ?? local.id
+            byID[key] = local
+            ordered.append(local)
+        }
+        for remote in server {
+            if let cleared = chatClearedBefore, remote.timestamp < cleared { continue }
+            let key = remote.museMessageID ?? remote.id
+            if let idx = ordered.firstIndex(where: { ($0.museMessageID ?? $0.id) == key }) {
+                ordered[idx].text = remote.text
+                ordered[idx].isStreaming = false
+                ordered[idx].sessionID = remote.sessionID ?? ordered[idx].sessionID
+            } else if let dupIdx = ordered.firstIndex(where: {
+                $0.museMessageID == nil && $0.author == remote.author && $0.text == remote.text
+                    && abs($0.timestamp.timeIntervalSince(remote.timestamp)) < 120
+            }) {
+                ordered[dupIdx].museMessageID = remote.museMessageID
+                ordered[dupIdx].isStreaming = false
+            } else {
+                ordered.append(remote)
+            }
+        }
+        ordered.sort { $0.timestamp < $1.timestamp }
+        if ordered.count > 200 {
+            ordered.removeFirst(ordered.count - 200)
+        }
+        chatMessages = ordered
+        MacChatLocalStore.shared.save(messages: chatMessages, clearedBefore: chatClearedBefore)
+    }
+
+    func sendTextMessage(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, isPaired else { return }
+        let targetSession = activeChatSessionID
+        let msg = MacChatMessage(
+            id: UUID().uuidString,
+            museMessageID: nil,
+            author: .user,
+            text: trimmed,
+            timestamp: Date(),
+            isStreaming: false,
+            sessionID: targetSession
+        )
+        chatMessages.append(msg)
+        if chatMessages.count > 200 { chatMessages.removeFirst(chatMessages.count - 200) }
+        MacChatLocalStore.shared.save(messages: chatMessages, clearedBefore: chatClearedBefore)
+        chatIsThinking = true
+        chatActivity = nil
+        sendQuickChat(trimmed)
+    }
+
     func sendQuickChat(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, isOnline else { return }
@@ -2264,14 +2441,127 @@ final class PalMacState: ObservableObject {
         if recentChatMessages.count > 40 {
             recentChatMessages.removeFirst(recentChatMessages.count - 40)
         }
-        runtime.sendChat(trimmed, sessionID: gadgetChatSessionID) { [weak self] result in
-            if case .failure(let err) = result {
-                self?.appendLog("[Chat] Ошибка отправки сообщения: \(err.localizedDescription)")
+        runtime.sendChat(trimmed, sessionID: activeChatSessionID) { [weak self] result in
+            DispatchQueue.main.async {
+                if case .failure(let err) = result {
+                    self?.chatIsThinking = false
+                    self?.appendLog("[Chat] Ошибка отправки сообщения: \(err.localizedDescription)")
+                }
             }
         }
     }
 
+    private func updateLiveCompactChat(from record: [String: Any]) {
+        guard let eventName = record["event"] as? String else { return }
+        let payload = record["payload"] as? [String: Any] ?? [:]
+        let eventSession = (payload["session_id"] as? String)
+            ?? (record["session_id"] as? String)
+            ?? (payload["chat_id"] as? String)
+        let targetSession = activeChatSessionID
+        if let es = eventSession, !es.isEmpty, let ts = targetSession, es != ts {
+            return
+        }
+
+        switch eventName {
+        case "agent.status":
+            let code = (payload["activity_code"] as? String) ?? ""
+            let detail = ((payload["activity_text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let idle = code.isEmpty || code == "online" || code == "idle"
+            DispatchQueue.main.async { [weak self] in
+                self?.chatIsThinking = !idle
+                self?.chatActivity = idle ? nil : (detail.isEmpty ? nil : detail)
+            }
+        case "task.status":
+            let status = (payload["status"] as? String) ?? ""
+            let detail = ((payload["activity_text"] as? String) ?? (payload["status_text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let terminal = (payload["is_terminal"] as? Bool == true) || (payload["done"] as? Bool == true)
+                || ["completed", "failed", "cancelled", "canceled", "done", "idle"].contains(status.lowercased())
+            DispatchQueue.main.async { [weak self] in
+                self?.chatIsThinking = !terminal && !status.isEmpty
+                self?.chatActivity = terminal ? nil : (detail.isEmpty ? nil : detail)
+            }
+        case "message.user":
+            let messageID = (payload["message_id"] as? String) ?? (payload["id"] as? String) ?? ""
+            let rawText = (payload["display_text"] as? String) ?? (payload["text"] as? String) ?? (payload["content"] as? String) ?? ""
+            let clean = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if !messageID.isEmpty, self.chatMessages.contains(where: { $0.museMessageID == messageID }) { return }
+                if let dupIdx = self.chatMessages.lastIndex(where: {
+                    $0.author == .user && $0.text == clean && Date().timeIntervalSince($0.timestamp) < 60
+                }) {
+                    if !messageID.isEmpty { self.chatMessages[dupIdx].museMessageID = messageID }
+                    return
+                }
+                let msg = MacChatMessage(
+                    id: messageID.isEmpty ? UUID().uuidString : messageID,
+                    museMessageID: messageID.isEmpty ? nil : messageID,
+                    author: .user,
+                    text: clean,
+                    timestamp: Date(),
+                    isStreaming: false,
+                    sessionID: eventSession ?? targetSession
+                )
+                self.chatMessages.append(msg)
+                MacChatLocalStore.shared.save(messages: self.chatMessages, clearedBefore: self.chatClearedBefore)
+            }
+        case "delta.message_start", "delta.text_append", "delta.message_done", "message.assistant":
+            if (payload["role"] as? String)?.lowercased() == "user" { return }
+            let messageID = (payload["message_id"] as? String)
+                ?? (record["message_id"] as? String)
+                ?? (payload["id"] as? String)
+                ?? ""
+            guard !messageID.isEmpty else { return }
+            let delta = (eventName == "delta.text_append") ? (payload["text"] as? String) : nil
+            let finalText: String? = (eventName == "delta.message_done" || eventName == "message.assistant")
+                ? ((payload["display_text"] as? String) ?? (payload["text"] as? String) ?? (payload["content"] as? String))
+                : nil
+            let isDone = (eventName == "delta.message_done")
+                || (eventName == "message.assistant" && (payload["display_text_ready"] as? Bool != false))
+
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if let idx = self.chatMessages.firstIndex(where: { $0.museMessageID == messageID || $0.id == messageID }) {
+                    if let d = delta, !self.chatMessages[idx].isStreaming == false {
+                        self.chatMessages[idx].text += d
+                    }
+                    if let f = finalText, !f.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        self.chatMessages[idx].text = f
+                    }
+                    if isDone {
+                        self.chatMessages[idx].isStreaming = false
+                        self.chatIsThinking = false
+                        self.chatActivity = nil
+                        MacChatLocalStore.shared.save(messages: self.chatMessages, clearedBefore: self.chatClearedBefore)
+                    }
+                } else {
+                    let initial = finalText ?? delta ?? ""
+                    guard !initial.isEmpty || eventName == "delta.message_start" else { return }
+                    let msg = MacChatMessage(
+                        id: messageID,
+                        museMessageID: messageID,
+                        author: .muse,
+                        text: initial,
+                        timestamp: Date(),
+                        isStreaming: !isDone,
+                        sessionID: eventSession ?? targetSession
+                    )
+                    self.chatMessages.append(msg)
+                    if isDone {
+                        self.chatIsThinking = false
+                        self.chatActivity = nil
+                        MacChatLocalStore.shared.save(messages: self.chatMessages, clearedBefore: self.chatClearedBefore)
+                    }
+                }
+            }
+        default:
+            break
+        }
+    }
+
     private func handleIncomingChatRecord(_ record: [String: Any]) {
+        updateLiveCompactChat(from: record)
         let role = (record["role"] as? String) ?? (record["sender"] as? String) ?? ""
         let keys = record.keys.sorted().joined(separator: ",")
         appendLog("[ChatIn] role=\(role) keys=[\(keys)]")
@@ -2562,6 +2852,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var panel: FloatingCharmPanel?
     private var scannerPanel: MedicalScannerPanel?
     private var edgePanel: EdgeDockPanel?
+    private var chatPanel: FloatingChatPanel?
     private var settingsWindow: NSWindow?
     private var statusItem: NSStatusItem?
     private var isAnimatingTransition = false
@@ -2605,6 +2896,12 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 self.updateStatusItem(visible: false)
                 self.updateStatusItem(visible: true)
             }
+        }
+        state.onToggleChatWindow = { [weak self] in
+            self?.toggleChatWindow()
+        }
+        state.onChatAlwaysOnTopChanged = { [weak self] onTop in
+            self?.chatPanel?.level = onTop ? .floating : .normal
         }
         state.onSkinLayoutChanged = { [weak self] in
             self?.resizePanelForCurrentSkin()
@@ -2944,6 +3241,43 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         if let win = notification.object as? NSWindow, win === settingsWindow {
             persistSettingsOrigin(win)
         }
+        if let win = notification.object as? NSWindow, win === chatPanel {
+            state.isChatOpen = false
+        }
+    }
+
+    @objc private func toggleChatWindow() {
+        if let existing = chatPanel, existing.isVisible {
+            existing.orderOut(nil)
+            state.isChatOpen = false
+            return
+        }
+        if chatPanel == nil {
+            let defaultSize = NSSize(width: 340, height: 460)
+            let origin: NSPoint
+            if let orbFrame = panel?.frame, let screen = panel?.screen ?? NSScreen.main {
+                let visible = screen.visibleFrame
+                let rightX = orbFrame.maxX + 12
+                let leftX = orbFrame.minX - defaultSize.width - 12
+                let chosenX = (rightX + defaultSize.width <= visible.maxX) ? rightX : max(visible.minX + 12, leftX)
+                let chosenY = min(max(visible.minY + 12, orbFrame.midY - defaultSize.height * 0.5), visible.maxY - defaultSize.height - 12)
+                origin = NSPoint(x: chosenX, y: chosenY)
+            } else {
+                origin = NSPoint(x: 240, y: 240)
+            }
+            let chatWin = FloatingChatPanel(contentRect: NSRect(origin: origin, size: defaultSize))
+            chatWin.level = state.chatAlwaysOnTop ? .floating : .normal
+            chatWin.delegate = self
+            chatWin.isReleasedWhenClosed = false
+            chatWin.contentView = NSHostingView(rootView: MacChatPanelView(state: state, onClose: { [weak self] in
+                self?.chatPanel?.orderOut(nil)
+                self?.state.isChatOpen = false
+            }))
+            chatPanel = chatWin
+        }
+        state.isChatOpen = true
+        NSApp.activate(ignoringOtherApps: true)
+        chatPanel?.makeKeyAndOrderFront(nil)
     }
 
     @objc private func openSettings() {
@@ -3027,6 +3361,61 @@ private struct MacSettingsView: View {
                     .padding(.vertical, 4)
                     .background((state.isOnline ? Color.green : Color.orange).opacity(0.14))
                     .clipShape(Capsule())
+                }
+
+                Divider()
+
+                // Компактный чат и синхронизация (как в iOS)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text(PalL10n.text("mac.chat.settings"))
+                            .font(.subheadline.bold())
+                        Spacer()
+                        Button(state.isChatOpen ? PalL10n.text("mac.action.close_chat") : PalL10n.text("mac.action.open_chat")) {
+                            state.toggleChatWindow()
+                        }
+                        .controlSize(.small)
+                    }
+
+                    Picker(PalL10n.text("mac.chat.session"), selection: Binding(
+                        get: { state.chatSessionMode },
+                        set: { state.setChatSessionMode($0) }
+                    )) {
+                        Text(PalL10n.text("mac.chat.mode.gadget")).tag(MacChatSessionMode.gadget)
+                        Text(PalL10n.text("mac.chat.mode.main")).tag(MacChatSessionMode.main)
+                    }
+                    .pickerStyle(.segmented)
+
+                    Picker(PalL10n.text("mac.chat.font_size"), selection: $state.chatFontSize) {
+                        ForEach(MacChatFontSize.allCases) { size in
+                            Text(PalL10n.text(size.labelKey)).tag(size)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Toggle(PalL10n.text("mac.chat.auto_sync"), isOn: $state.chatAutoSync)
+                    Toggle(PalL10n.text("mac.chat.always_on_top"), isOn: $state.chatAlwaysOnTop)
+
+                    HStack(spacing: 8) {
+                        Button(PalL10n.text("mac.chat.sync_now")) {
+                            state.syncChatHistory()
+                        }
+                        .controlSize(.small)
+                        .disabled(!state.isOnline || state.isSyncingChat)
+
+                        Button(PalL10n.text("mac.chat.new_chat")) {
+                            state.startFreshGadgetChat()
+                        }
+                        .controlSize(.small)
+                        .disabled(!state.isOnline)
+
+                        Spacer()
+
+                        Button(PalL10n.text("mac.chat.clear"), role: .destructive) {
+                            state.clearLocalChatHistory()
+                        }
+                        .controlSize(.small)
+                    }
                 }
 
                 Divider()

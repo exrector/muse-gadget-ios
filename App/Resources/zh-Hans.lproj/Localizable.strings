@@ -697,3 +697,25 @@
 "mac.shell.approval_deny" = "拒绝";
 "mac.settings.telemetry_toggle" = "分享匿名使用统计";
 "mac.settings.telemetry_hint" = "完全自愿。仅发送匿名技术事件（皮肤、通话、命令）以改进 Pal Again，绝不发送聊天内容、令牌或文件名。";
+
+/* Compact Chat (macOS) */
+"mac.action.open_chat" = "打开迷你聊天";
+"mac.action.close_chat" = "关闭聊天";
+"mac.chat.settings" = "迷你聊天与同步";
+"mac.chat.session" = "聊天";
+"mac.chat.mode.gadget" = "设备聊天";
+"mac.chat.mode.main" = "主聊天 (iOS 与 Web)";
+"mac.chat.font_size" = "字体大小";
+"mac.chat.font.small" = "小";
+"mac.chat.font.medium" = "中";
+"mac.chat.font.large" = "大";
+"mac.chat.auto_sync" = "连接时自动同步历史记录";
+"mac.chat.always_on_top" = "聊天窗口置顶";
+"mac.chat.sync_now" = "立即同步";
+"mac.chat.new_chat" = "新建聊天";
+"mac.chat.clear" = "清空记录";
+"mac.chat.attach_file" = "发送文件";
+"mac.chat.send" = "发送";
+"mac.chat.copy" = "复制";
+"mac.chat.thinking" = "Muse 正在思考…";
+"mac.chat.drop_hint" = "松开以发送文件给 Muse";

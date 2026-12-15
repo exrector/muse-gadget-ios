@@ -697,3 +697,25 @@
 "mac.shell.approval_deny" = "拒否";
 "mac.settings.telemetry_toggle" = "匿名の利用統計を共有";
 "mac.settings.telemetry_hint" = "任意（オプトイン）です。改善のために匿名の技術イベント（スキン、通話、コマンド）のみ送信します。チャット内容・トークン・ファイル名は一切送信されません。";
+
+/* Compact Chat (macOS) */
+"mac.action.open_chat" = "コンパクトチャットを開く";
+"mac.action.close_chat" = "チャットを閉じる";
+"mac.chat.settings" = "コンパクトチャットと同期";
+"mac.chat.session" = "チャット";
+"mac.chat.mode.gadget" = "ガジェットチャット";
+"mac.chat.mode.main" = "メインチャット (iOS・Web)";
+"mac.chat.font_size" = "文字サイズ";
+"mac.chat.font.small" = "小";
+"mac.chat.font.medium" = "中";
+"mac.chat.font.large" = "大";
+"mac.chat.auto_sync" = "接続時に履歴を自動同期";
+"mac.chat.always_on_top" = "チャットを常に最前面に表示";
+"mac.chat.sync_now" = "今すぐ同期";
+"mac.chat.new_chat" = "新しいチャット";
+"mac.chat.clear" = "履歴を消去";
+"mac.chat.attach_file" = "ファイルを送信";
+"mac.chat.send" = "送信";
+"mac.chat.copy" = "コピー";
+"mac.chat.thinking" = "Muse が考えています…";
+"mac.chat.drop_hint" = "ドロップして Muse に送信";

@@ -83,6 +83,14 @@ struct PalMacDialAction: Identifiable {
                 activeTint: state.wakeWordEnabled ? blueWake : nil,
                 action: { state.wakeWordEnabled.toggle() }
             ),
+            PalMacDialAction(
+                id: "chat",
+                icon: "keyboard",
+                help: state.isChatOpen ? PalL10n.text("mac.action.close_chat") : PalL10n.text("mac.action.open_chat"),
+                iconColor: state.isChatOpen ? blueWake : nil,
+                activeTint: state.isChatOpen ? blueWake : nil,
+                action: { state.toggleChatWindow() }
+            ),
         ]
     }
 }
