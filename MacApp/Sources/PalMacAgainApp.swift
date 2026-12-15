@@ -190,6 +190,18 @@ final class MacCommandRegistry: MuseCommandDispatching {
                     "content": ["type": "string", "required": true],
                 ],
             ],
+            "file.list_transfers": [
+                "description": "List large files recently dropped onto Pal Again on this Mac that are ready for lossless chunked download via file.read_chunk.",
+                "params": [:],
+            ],
+            "file.read_chunk": [
+                "description": "Read a lossless binary chunk (base64, max 163840 raw bytes per call) from a large dropped file on this Mac by transfer_id and byte offset. Loop until has_more is false and verify sha256.",
+                "params": [
+                    "transfer_id": ["type": "string", "required": true],
+                    "offset": ["type": "integer", "required": false],
+                    "length": ["type": "integer", "required": false],
+                ],
+            ],
             "shortcuts.run": [
                 "description": "Run an Apple Shortcut on this Mac by name (works in App Sandbox via shortcuts:// URL scheme).",
                 "params": [
@@ -538,6 +550,19 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 case .failure(let err): finish(false, ["error": err.localizedDescription])
                 }
             }
+        case "file.list_transfers":
+            finish(true, ["transfers": MacDroppedTransferStore.shared.listTransfers()])
+        case "file.read_chunk":
+            let transferID = (arguments["transfer_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !transferID.isEmpty else { finish(false, ["error": "missing_transfer_id"]); return }
+            let offset = max(0, arguments["offset"] as? Int ?? 0)
+            let length = arguments["length"] as? Int ?? MacDroppedTransferStore.defaultChunkBytes
+            DispatchQueue.global(qos: .userInitiated).async {
+                switch MacDroppedTransferStore.shared.readChunk(transferID: transferID, offset: offset, length: length) {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
         case "fs.read":
             let path = (arguments["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !path.isEmpty else { finish(false, ["error": "missing_path"]); return }
@@ -565,6 +590,19 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 case .failure(let err): finish(false, ["error": err.localizedDescription])
                 }
             }
+        case "file.list_transfers":
+            finish(true, ["transfers": MacDroppedTransferStore.shared.listTransfers()])
+        case "file.read_chunk":
+            let transferID = (arguments["transfer_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !transferID.isEmpty else { finish(false, ["error": "missing_transfer_id"]); return }
+            let offset = max(0, arguments["offset"] as? Int ?? 0)
+            let length = arguments["length"] as? Int ?? MacDroppedTransferStore.defaultChunkBytes
+            DispatchQueue.global(qos: .userInitiated).async {
+                switch MacDroppedTransferStore.shared.readChunk(transferID: transferID, offset: offset, length: length) {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
         case "fs.write":
             let path = (arguments["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let content = arguments["content"] as? String ?? ""
@@ -576,6 +614,19 @@ final class MacCommandRegistry: MuseCommandDispatching {
                     return ["path": fileURL.path, "bytes": data.count, "written": true]
                 }
                 switch res {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "file.list_transfers":
+            finish(true, ["transfers": MacDroppedTransferStore.shared.listTransfers()])
+        case "file.read_chunk":
+            let transferID = (arguments["transfer_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !transferID.isEmpty else { finish(false, ["error": "missing_transfer_id"]); return }
+            let offset = max(0, arguments["offset"] as? Int ?? 0)
+            let length = arguments["length"] as? Int ?? MacDroppedTransferStore.defaultChunkBytes
+            DispatchQueue.global(qos: .userInitiated).async {
+                switch MacDroppedTransferStore.shared.readChunk(transferID: transferID, offset: offset, length: length) {
                 case .success(let val): finish(true, val)
                 case .failure(let err): finish(false, ["error": err.localizedDescription])
                 }
@@ -2039,19 +2090,57 @@ final class PalMacState: ObservableObject {
             let mimeType = extType?.preferredMIMEType ?? "application/octet-stream"
             let isImage = mimeType.hasPrefix("image/")
 
-            if data.count > maxBytes {
-                if isImage, let compressed = Self.compressImageForUpload(data: data, maxBytes: 2 * 1024 * 1024) {
-                    let jpgName = ((filename as NSString).deletingPathExtension) + ".jpg"
-                    appendLog("[Drop] Фото \(filename) (\(data.count) байт > 10 МБ) сжато до \(compressed.count) байт -> \(jpgName)")
-                    uploadDroppedPayload(data: compressed, filename: jpgName, mimeType: "image/jpeg", allowImageFallback: false)
-                } else {
-                    appendLog("[Drop] Файл \(filename) больше 10 МБ (\(data.count) байт)")
-                    showTransientNotice(PalL10n.text("mac.drop.too_large"))
-                }
+            // Большие файлы (> 10 МБ, а также не-картинки > 2 МБ вроде .wav/.zip/.mp4)
+            // передаём без потерь через чанковый резак `file.read_chunk`!
+            let directLimit = isImage ? maxBytes : (2 * 1024 * 1024)
+            if data.count > directLimit {
+                stageLargeFileTransfer(url: url)
                 continue
             }
 
             uploadDroppedPayload(data: data, filename: filename, mimeType: mimeType, allowImageFallback: isImage && data.count > 2 * 1024 * 1024)
+        }
+    }
+
+    private func stageLargeFileTransfer(url: URL) {
+        let filename = url.lastPathComponent
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                let entry = try MacDroppedTransferStore.shared.register(sourceURL: url)
+                let sizeMB = String(format: "%.2f", Double(entry.totalBytes) / (1024.0 * 1024.0))
+                let prompt = """
+                Я передал тебе большой файл с Mac без потерь: `\(entry.filename)` (\(sizeMB) МБ, `\(entry.totalBytes)` байт, MIME `\(entry.mimeType)`).
+                `transfer_id`: `\(entry.id)`
+                `sha256`: `\(entry.sha256)`
+                Забери его себе в `workspace/\(entry.filename)` с помощью команды `file.read_chunk(transfer_id="\(entry.id)", offset=0, length=163840)` в цикле, пока `has_more` равно `true`, и проверь SHA-256.
+                """
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    self.appendLog("[Drop] Большой файл подготовлен к чанковой передаче: \(entry.id) \(entry.filename) (\(entry.totalBytes) байт, sha256=\(entry.sha256.prefix(12))…)")
+                    self.runtime.sendChat(prompt, sessionID: self.gadgetChatSessionID) { [weak self] result in
+                        DispatchQueue.main.async {
+                            guard let self else { return }
+                            switch result {
+                            case .success:
+                                self.appendLog("[Drop] Уведомление о чанковой передаче \(entry.id) отправлено Muse")
+                                MacTelemetryService.shared.record("file_drop", detail: "chunked_staged")
+                                self.statusBadge = PalL10n.format("mac.drop.sent", filename)
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                                    self?.refreshBadge()
+                                }
+                            case .failure(let err):
+                                self.appendLog("[Drop] Ошибка отправки уведомления о \(entry.id): \(err)")
+                                self.showTransientNotice(PalL10n.text("mac.drop.error"))
+                            }
+                        }
+                    }
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self?.appendLog("[Drop] Ошибка подготовки чанковой передачи \(filename): \(error.localizedDescription)")
+                    self?.showTransientNotice(PalL10n.text("mac.drop.error"))
+                }
+            }
         }
     }
 

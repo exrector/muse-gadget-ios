@@ -1,11 +1,13 @@
 import AppKit
 import Contacts
 import CoreGraphics
+import CryptoKit
 import EventKit
 import Foundation
 import IOKit.ps
 import ScreenCaptureKit
 import ServiceManagement
+import UniformTypeIdentifiers
 import UserNotifications
 
 /// Нативные сервисы macOS для команд Muse и автозапуска приложения.
@@ -723,6 +725,137 @@ final class MacScopedFolderManager {
             }
             _ = rootPath
             return .success(try work(targetURL))
+        } catch {
+            return .failure(error)
+        }
+    }
+}
+
+/// Временное хранилище больших файлов (любых расширений и размеров), перетащенных на орб,
+/// для передачи на Muse VM без потерь чанками через команду `file.read_chunk` (≤ 160 КБ/чанк,
+/// чтобы укладываться в лимит 256 КБ на один `link.result` в протоколе Muse).
+final class MacDroppedTransferStore {
+    struct Entry {
+        let id: String
+        let filename: String
+        let mimeType: String
+        let localURL: URL
+        let totalBytes: Int
+        let sha256: String
+        let createdAt: Date
+    }
+
+    static let shared = MacDroppedTransferStore()
+    static let maxChunkBytes = 163_840 // 160 KB raw -> ~218 KB base64 (< 256 KB MAX_CONTROL_MESSAGE_BYTES)
+    static let defaultChunkBytes = 131_072 // 128 KB raw
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+    private var order: [String] = []
+    private var counter = 0
+
+    private init() {}
+
+    func register(sourceURL: URL) throws -> Entry {
+        let filename = sourceURL.lastPathComponent
+        let extType = UTType(filenameExtension: sourceURL.pathExtension)
+        let mimeType = extType?.preferredMIMEType ?? "application/octet-stream"
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PalTransfers", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        lock.lock()
+        counter += 1
+        let id = "drop-\(counter)"
+        lock.unlock()
+
+        let destURL = dir.appendingPathComponent("\(id)-\(filename)")
+        if FileManager.default.fileExists(atPath: destURL.path) {
+            try? FileManager.default.removeItem(at: destURL)
+        }
+        try FileManager.default.copyItem(at: sourceURL, to: destURL)
+
+        // Потоковый подсчёт SHA-256 и размера (не грузим 100 МБ файл целиком в RAM)
+        let handle = try FileHandle(forReadingFrom: destURL)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        var total = 0
+        while true {
+            let chunk = try handle.read(upToCount: 512 * 1024) ?? Data()
+            if chunk.isEmpty { break }
+            total += chunk.count
+            hasher.update(data: chunk)
+        }
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+
+        let entry = Entry(
+            id: id,
+            filename: filename,
+            mimeType: mimeType,
+            localURL: destURL,
+            totalBytes: total,
+            sha256: digest,
+            createdAt: Date()
+        )
+
+        lock.lock()
+        entries[id] = entry
+        order.append(id)
+        // Храним максимум 8 последних больших файлов, чтобы не копить мусор в tmp
+        while order.count > 8 {
+            let oldest = order.removeFirst()
+            if let removed = entries.removeValue(forKey: oldest) {
+                try? FileManager.default.removeItem(at: removed.localURL)
+            }
+        }
+        lock.unlock()
+        return entry
+    }
+
+    func listTransfers() -> [[String: Any]] {
+        lock.lock()
+        let snapshot = order.compactMap { entries[$0] }
+        lock.unlock()
+        let fmt = ISO8601DateFormatter()
+        return snapshot.map { e in
+            [
+                "transfer_id": e.id,
+                "filename": e.filename,
+                "mime_type": e.mimeType,
+                "total_bytes": e.totalBytes,
+                "sha256": e.sha256,
+                "created_at": fmt.string(from: e.createdAt),
+            ]
+        }
+    }
+
+    func readChunk(transferID: String, offset: Int, length: Int) -> Result<[String: Any], Error> {
+        lock.lock()
+        let entry = entries[transferID]
+        lock.unlock()
+        guard let entry else {
+            return .failure(NSError(domain: "PalMacAgain", code: 404, userInfo: [NSLocalizedDescriptionKey: "transfer_not_found"]))
+        }
+        let safeOffset = max(0, min(offset, entry.totalBytes))
+        let safeLen = max(1, min(Self.maxChunkBytes, length))
+        do {
+            let handle = try FileHandle(forReadingFrom: entry.localURL)
+            defer { try? handle.close() }
+            try handle.seek(toOffset: UInt64(safeOffset))
+            let data = try handle.read(upToCount: safeLen) ?? Data()
+            let nextOffset = safeOffset + data.count
+            return .success([
+                "transfer_id": entry.id,
+                "filename": entry.filename,
+                "mime_type": entry.mimeType,
+                "offset": safeOffset,
+                "read_bytes": data.count,
+                "next_offset": nextOffset,
+                "total_bytes": entry.totalBytes,
+                "has_more": nextOffset < entry.totalBytes,
+                "sha256": entry.sha256,
+                "data_b64": data.base64EncodedString(),
+            ])
         } catch {
             return .failure(error)
         }
