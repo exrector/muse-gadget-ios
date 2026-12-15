@@ -655,6 +655,7 @@ struct MacChatPanelView: View {
                     } else {
                         ForEach(state.visibleChatMessages) { message in
                             MacChatBubbleRow(
+                                state: state,
                                 message: message,
                                 fontSize: state.chatFontSize.pointSize,
                                 fontDesign: theme.fontDesign,
@@ -849,7 +850,70 @@ struct MacChatPanelView: View {
     }
 }
 
+private enum MacChatInlineMediaParser {
+    private static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "webp", "gif", "heic", "bmp", "tiff"]
+
+    /// Извлекает пути картинок `workspace/...` (из `![...](sandbox:/workspace/...)`, `[...](sandbox:/workspace/...)` или голых `sandbox:/workspace/...`)
+    /// и возвращает очищенный текст без технических ссылок + список путей для предпросмотра.
+    static func parse(_ text: String) -> (cleanText: String, imagePaths: [String]) {
+        var paths: [String] = []
+        var working = text
+
+        // 1. Markdown-ссылки и картинки: ![alt](sandbox:/workspace/...) или [label](sandbox:/workspace/...)
+        let mdPattern = #"!?\[[^\]]*\]\((sandbox://?/?workspace/[^\s\)]+|/?workspace/[^\s\)]+)\)"#
+        if let regex = try? NSRegularExpression(pattern: mdPattern, options: [.caseInsensitive]) {
+            let ns = working as NSString
+            let matches = regex.matches(in: working, range: NSRange(location: 0, length: ns.length))
+            for m in matches.reversed() {
+                let rawTarget = ns.substring(with: m.range(at: 1))
+                if let norm = normalizedImageVMPath(rawTarget) {
+                    paths.insert(norm, at: 0)
+                    working = (working as NSString).replacingCharacters(in: m.range, with: "")
+                }
+            }
+        }
+
+        // 2. Голые ссылки sandbox:/workspace/...jpg или /workspace/...png
+        let barePattern = #"(?:sandbox://?/?|/)?workspace/[^\s\)\]`"'>]+\.(?:jpg|jpeg|png|webp|gif|heic)"#
+        if let regex = try? NSRegularExpression(pattern: barePattern, options: [.caseInsensitive]) {
+            let ns = working as NSString
+            let matches = regex.matches(in: working, range: NSRange(location: 0, length: ns.length))
+            for m in matches.reversed() {
+                let raw = ns.substring(with: m.range)
+                if let norm = normalizedImageVMPath(raw) {
+                    paths.insert(norm, at: 0)
+                    working = (working as NSString).replacingCharacters(in: m.range, with: "")
+                }
+            }
+        }
+
+        var unique: [String] = []
+        for p in paths where !unique.contains(p) {
+            unique.append(p)
+        }
+        let cleaned = working
+            .replacingOccurrences(of: "``", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (cleaned, unique)
+    }
+
+    private static func normalizedImageVMPath(_ raw: String) -> String? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.lowercased().hasPrefix("sandbox://") {
+            s = String(s.dropFirst("sandbox://".count))
+        } else if s.lowercased().hasPrefix("sandbox:") {
+            s = String(s.dropFirst("sandbox:".count))
+        }
+        while s.hasPrefix("/") { s.removeFirst() }
+        guard s.hasPrefix("workspace/") else { return nil }
+        let ext = (s as NSString).pathExtension.lowercased()
+        guard imageExtensions.contains(ext) else { return nil }
+        return s
+    }
+}
+
 private struct MacChatBubbleRow: View {
+    @ObservedObject var state: PalMacState
     let message: MacChatMessage
     let fontSize: CGFloat
     let fontDesign: Font.Design
@@ -862,44 +926,56 @@ private struct MacChatBubbleRow: View {
     private var isUser: Bool { message.author == .user }
 
     var body: some View {
+        let parsed = MacChatInlineMediaParser.parse(message.text)
+
         HStack(alignment: .bottom, spacing: 6) {
             if isUser { Spacer(minLength: 28) }
 
             VStack(alignment: isUser ? .trailing : .leading, spacing: 3) {
-                renderedText
-                    .font(.system(size: fontSize, design: fontDesign))
-                    .foregroundColor(isUser ? .white : .primary)
-                    .textSelection(.enabled)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .fill(isUser
-                                  ? accentColor.opacity(0.84)
-                                  : Color.primary.opacity(0.09))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .strokeBorder(
-                                isUser ? Color.white.opacity(0.18) : Color.primary.opacity(0.08),
-                                lineWidth: 0.6
-                            )
-                    )
-                    .overlay(alignment: isUser ? .topLeading : .topTrailing) {
-                        if isHovered || isCopied {
-                            Button(action: onCopy) {
-                                Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundColor(isCopied ? Color(red: 0.18, green: 0.84, blue: 0.44) : .secondary)
-                                    .padding(5)
-                                    .background(.regularMaterial, in: Circle())
-                                    .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
-                            }
-                            .buttonStyle(.plain)
-                            .offset(x: isUser ? -10 : 10, y: -8)
-                            .help(PalL10n.text("mac.chat.copy"))
+                VStack(alignment: .leading, spacing: 6) {
+                    if !parsed.imagePaths.isEmpty {
+                        ForEach(parsed.imagePaths, id: \.self) { vmPath in
+                            inlineImagePreview(vmPath: vmPath)
                         }
                     }
+
+                    if !parsed.cleanText.isEmpty {
+                        renderedText(parsed.cleanText)
+                            .font(.system(size: fontSize, design: fontDesign))
+                            .foregroundColor(isUser ? .white : .primary)
+                            .textSelection(.enabled)
+                    }
+                }
+                .padding(.horizontal, parsed.cleanText.isEmpty && !parsed.imagePaths.isEmpty ? 6 : 11)
+                .padding(.vertical, parsed.cleanText.isEmpty && !parsed.imagePaths.isEmpty ? 6 : 7)
+                .background(
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .fill(isUser
+                              ? accentColor.opacity(0.84)
+                              : Color.primary.opacity(0.09))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 15, style: .continuous)
+                        .strokeBorder(
+                            isUser ? Color.white.opacity(0.18) : Color.primary.opacity(0.08),
+                            lineWidth: 0.6
+                        )
+                )
+                .overlay(alignment: isUser ? .topLeading : .topTrailing) {
+                    if (isHovered || isCopied) && !parsed.cleanText.isEmpty {
+                        Button(action: onCopy) {
+                            Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(isCopied ? Color(red: 0.18, green: 0.84, blue: 0.44) : .secondary)
+                                .padding(5)
+                                .background(.regularMaterial, in: Circle())
+                                .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: isUser ? -10 : 10, y: -8)
+                        .help(PalL10n.text("mac.chat.copy"))
+                    }
+                }
 
                 HStack(spacing: 4) {
                     Text(Self.timeFormatter.string(from: message.timestamp))
@@ -922,23 +998,69 @@ private struct MacChatBubbleRow: View {
             }
         }
         .contextMenu {
-            Button(action: onCopy) {
-                Label(PalL10n.text("mac.chat.copy"), systemImage: "doc.on.doc")
+            if !parsed.cleanText.isEmpty {
+                Button(action: onCopy) {
+                    Label(PalL10n.text("mac.chat.copy"), systemImage: "doc.on.doc")
+                }
+            }
+            if let firstImage = parsed.imagePaths.first {
+                Button {
+                    state.openChatPreviewImage(vmPath: firstImage)
+                } label: {
+                    Label("Quick Look / Preview", systemImage: "photo")
+                }
             }
         }
     }
 
     @ViewBuilder
-    private var renderedText: some View {
+    private func inlineImagePreview(vmPath: String) -> some View {
+        let img = state.chatImageCache[vmPath]
+        Button {
+            state.openChatPreviewImage(vmPath: vmPath)
+        } label: {
+            Group {
+                if let img {
+                    Image(nsImage: img)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: 230, maxHeight: 170)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                } else {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.75)
+                        Text((vmPath as NSString).lastPathComponent)
+                            .font(.system(size: 10.5))
+                            .foregroundColor(isUser ? .white.opacity(0.85) : .secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 14)
+                    .frame(minWidth: 140)
+                    .background(Color.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .onAppear {
+            state.loadChatPreviewImage(vmPath: vmPath)
+        }
+    }
+
+    @ViewBuilder
+    private func renderedText(_ text: String) -> some View {
         if let attributed = try? AttributedString(
-            markdown: message.text,
+            markdown: text,
             options: AttributedString.MarkdownParsingOptions(
                 interpretedSyntax: .inlineOnlyPreservingWhitespace
             )
         ) {
             Text(attributed)
         } else {
-            Text(message.text)
+            Text(text)
         }
     }
 

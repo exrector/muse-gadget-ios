@@ -790,6 +790,9 @@ final class PalMacState: ObservableObject {
     @Published var recentChatMessages: [GadgetChatEntry] = []
     @Published var isChatOpen = false
     @Published var chatMessages: [MacChatMessage] = []
+    @Published var chatImageCache: [String: NSImage] = [:]
+    private var chatImageFileURLs: [String: URL] = [:]
+    private var chatImageLoading: Set<String> = []
     @Published var pendingChatAttachments: [URL] = []
     @Published var chatActivity: String? = nil
     @Published var chatIsThinking = false
@@ -2037,6 +2040,54 @@ final class PalMacState: ObservableObject {
     func openLastSavedDownload() {
         if let url = lastSavedDownloadURL {
             NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    /// Подгружает картинку из VM (`workspace/...`) для встроенного предпросмотра в компактном чате.
+    func loadChatPreviewImage(vmPath: String) {
+        let normalized = vmPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !normalized.isEmpty,
+              chatImageCache[normalized] == nil,
+              !chatImageLoading.contains(normalized),
+              MuseVMImageService.isValidVMPath(normalized) else { return }
+        chatImageLoading.insert(normalized)
+        runtime.readVMFile(path: normalized, maxBytes: 16 * 1024 * 1024) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.chatImageLoading.remove(normalized)
+                guard case .success(let data) = result, let img = NSImage(data: data) else { return }
+                self.chatImageCache[normalized] = img
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PalChatPreviews", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let filename = (normalized as NSString).lastPathComponent
+                let fileURL = dir.appendingPathComponent(filename.isEmpty ? "\(UUID().uuidString).jpg" : filename)
+                if (try? data.write(to: fileURL, options: .atomic)) != nil {
+                    self.chatImageFileURLs[normalized] = fileURL
+                }
+            }
+        }
+    }
+
+    func openChatPreviewImage(vmPath: String) {
+        let normalized = vmPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let url = chatImageFileURLs[normalized], FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.open(url)
+            return
+        }
+        // Если ещё не сохранена на диск — подгружаем и открываем
+        guard MuseVMImageService.isValidVMPath(normalized) else { return }
+        runtime.readVMFile(path: normalized, maxBytes: 16 * 1024 * 1024) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, case .success(let data) = result else { return }
+                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("PalChatPreviews", isDirectory: true)
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let filename = (normalized as NSString).lastPathComponent
+                let fileURL = dir.appendingPathComponent(filename.isEmpty ? "\(UUID().uuidString).jpg" : filename)
+                if (try? data.write(to: fileURL, options: .atomic)) != nil {
+                    self.chatImageFileURLs[normalized] = fileURL
+                    NSWorkspace.shared.open(fileURL)
+                }
+            }
         }
     }
 
