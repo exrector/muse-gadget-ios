@@ -417,37 +417,79 @@ struct WastelandTerminalCharmView: View {
 
     private var dataTabView: some View {
         VStack(alignment: .leading, spacing: 4) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 3) {
-                    if state.visibleChatMessages.isEmpty {
-                        Text("> NO RECENT PACKETS\n> DROP FILE OR OPEN CHAT")
-                            .font(.system(size: 8, design: .monospaced))
-                            .foregroundColor(palette.dimPhosphor)
-                    } else {
-                        ForEach(state.visibleChatMessages.suffix(6)) { msg in
-                            Text("\(msg.author == .user ? "USR" : "MUS")> \(msg.text)")
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 3) {
+                        if state.visibleChatMessages.isEmpty {
+                            Text("> NO RECENT PACKETS\n> TYPE BELOW OR DROP FILE")
                                 .font(.system(size: 8, design: .monospaced))
-                                .fixedSize(horizontal: false, vertical: true)
+                                .foregroundColor(palette.dimPhosphor)
+                        } else {
+                            ForEach(state.visibleChatMessages.suffix(12)) { msg in
+                                Text("\(msg.author == .user ? "USR" : "MUS")> \(msg.text)")
+                                    .font(.system(size: 8, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .id(msg.id)
+                            }
                         }
+                        if state.chatIsThinking {
+                            Text("MUS> ...")
+                                .font(.system(size: 8, design: .monospaced))
+                                .foregroundColor(palette.dimPhosphor)
+                        }
+                        Color.clear.frame(height: 1).id("crt-chat-bottom")
                     }
-                    if let lastDrop = state.lastDroppedFile {
-                        Text("FILE> \(lastDrop)")
-                            .font(.system(size: 7.5, design: .monospaced))
-                            .foregroundColor(palette.dimPhosphor)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 82)
+                .onChange(of: state.visibleChatMessages.count) { _ in
+                    proxy.scrollTo("crt-chat-bottom", anchor: .bottom)
+                }
+                .onChange(of: state.visibleChatMessages.last?.text) { _ in
+                    proxy.scrollTo("crt-chat-bottom", anchor: .bottom)
+                }
+                .onAppear {
+                    proxy.scrollTo("crt-chat-bottom", anchor: .bottom)
+                }
             }
-            .frame(height: 88)
 
-            HStack(spacing: 6) {
-                terminalButton(state.isChatOpen ? "CLOSE CHAT" : "OPEN CHAT", disabled: !state.isPaired) {
+            HStack(spacing: 4) {
+                terminalButton("+", disabled: !state.isPaired) {
+                    state.pickFilesToSendToMuse()
+                }
+                Text(">")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                TextField("MSG...", text: $chatDraft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundColor(palette.phosphor)
+                    .focused($chatFieldFocused)
+                    .onSubmit {
+                        let trimmed = chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty, state.isPaired else { return }
+                        chatDraft = ""
+                        state.sendTextMessage(trimmed)
+                    }
+                terminalButton("TX", disabled: chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !state.isPaired) {
+                    let trimmed = chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty, state.isPaired else { return }
+                    chatDraft = ""
+                    state.sendTextMessage(trimmed)
+                }
+                terminalButton("POP", disabled: !state.isPaired) {
                     state.toggleChatWindow()
                 }
-                Spacer()
-                terminalButton("SYNC", disabled: !state.isOnline) {
-                    state.syncChatHistory()
-                }
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 3)
+            .overlay(Rectangle().stroke(palette.phosphor.opacity(0.60), lineWidth: 0.8))
+            .onAppear {
+                state.allowsKeyboardInput = true
+                state.syncChatHistory()
+            }
+            .onDisappear {
+                state.allowsKeyboardInput = false
             }
         }
         .padding(.horizontal, 6)

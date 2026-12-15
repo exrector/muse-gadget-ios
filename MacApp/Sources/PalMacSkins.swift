@@ -210,51 +210,124 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
     func chatTheme(state: PalMacState) -> PalMacChatTheme {
         switch self {
         case .circuitGlass:
-            return PalMacChatTheme(accent: Color(red: 0.18, green: 0.80, blue: 0.65), surfaceTint: Color(red: 0.05, green: 0.14, blue: 0.12).opacity(0.14))
+            return PalMacChatTheme(
+                accent: Color(red: 0.16, green: 0.86, blue: 0.66),
+                headerTint: Color(red: 0.04, green: 0.16, blue: 0.13).opacity(0.42),
+                surfaceTint: Color(red: 0.04, green: 0.14, blue: 0.11).opacity(0.18)
+            )
         case .segmentedGlass:
-            return PalMacChatTheme(accent: Color(red: 0.24, green: 0.62, blue: 1.0))
+            return PalMacChatTheme(
+                accent: Color(red: 0.22, green: 0.64, blue: 1.0),
+                headerTint: Color(red: 0.12, green: 0.32, blue: 0.58).opacity(0.22)
+            )
         case .stopwatch:
-            return PalMacChatTheme(accent: Color(red: 0.96, green: 0.56, blue: 0.16))
+            return PalMacChatTheme(
+                accent: Color(red: 0.98, green: 0.54, blue: 0.14),
+                headerTint: Color(red: 0.16, green: 0.17, blue: 0.20).opacity(0.42),
+                surfaceTint: Color(red: 0.10, green: 0.11, blue: 0.13).opacity(0.14)
+            )
         case .ceramic:
-            return PalMacChatTheme(accent: Color(red: 0.58, green: 0.62, blue: 0.70), surfaceTint: Color.white.opacity(0.08))
+            return PalMacChatTheme(
+                accent: Color(red: 0.68, green: 0.72, blue: 0.80),
+                headerTint: Color.white.opacity(0.22),
+                surfaceTint: Color.white.opacity(0.12)
+            )
         case .eclipse:
-            return PalMacChatTheme(accent: Color(red: 0.56, green: 0.54, blue: 0.96), surfaceTint: Color.black.opacity(0.18))
+            return PalMacChatTheme(
+                accent: Color(red: 0.58, green: 0.54, blue: 0.98),
+                headerTint: Color.black.opacity(0.55),
+                surfaceTint: Color.black.opacity(0.28)
+            )
         case .unibodySilver:
-            return PalMacChatTheme(accent: Color(red: 0.54, green: 0.60, blue: 0.68))
+            return PalMacChatTheme(
+                accent: Color(red: 0.64, green: 0.70, blue: 0.78),
+                headerTint: Color(white: 0.75).opacity(0.20)
+            )
         case .unibodySpaceBlack:
-            return PalMacChatTheme(accent: Color(red: 0.42, green: 0.50, blue: 0.62), surfaceTint: Color.black.opacity(0.14))
+            return PalMacChatTheme(
+                accent: Color(red: 0.44, green: 0.56, blue: 0.72),
+                headerTint: Color.black.opacity(0.48),
+                surfaceTint: Color.black.opacity(0.20)
+            )
         case .unibodyStarlight:
-            return PalMacChatTheme(accent: Color(red: 0.84, green: 0.72, blue: 0.52), surfaceTint: Color(red: 0.20, green: 0.16, blue: 0.10).opacity(0.08))
+            return PalMacChatTheme(
+                accent: Color(red: 0.88, green: 0.75, blue: 0.52),
+                headerTint: Color(red: 0.28, green: 0.22, blue: 0.13).opacity(0.26),
+                surfaceTint: Color(red: 0.20, green: 0.16, blue: 0.10).opacity(0.10)
+            )
         case .petal:
-            return PalMacChatTheme(accent: Color(red: 0.95, green: 0.46, blue: 0.62))
+            return PalMacChatTheme(
+                accent: Color(red: 0.96, green: 0.42, blue: 0.62),
+                headerTint: Color(red: 0.42, green: 0.12, blue: 0.24).opacity(0.26)
+            )
         case .aperture:
-            return PalMacChatTheme(accent: Color(red: 0.34, green: 0.56, blue: 0.98), surfaceTint: Color.black.opacity(0.12))
+            return PalMacChatTheme(
+                accent: Color(red: 0.34, green: 0.58, blue: 1.0),
+                headerTint: Color(red: 0.08, green: 0.10, blue: 0.16).opacity(0.45),
+                surfaceTint: Color.black.opacity(0.16)
+            )
         case .floating:
-            return PalMacChatTheme(accent: Color(red: 0.26, green: 0.78, blue: 0.98))
+            return PalMacChatTheme(
+                accent: Color(red: 0.26, green: 0.82, blue: 1.0),
+                headerTint: Color(red: 0.08, green: 0.24, blue: 0.34).opacity(0.22)
+            )
         case .ancientDial:
-            return PalMacChatTheme(accent: Color(red: 0.96, green: 0.46, blue: 0.18), surfaceTint: Color(red: 0.18, green: 0.10, blue: 0.05).opacity(0.18), cornerRadius: 18)
+            return PalMacChatTheme(
+                accent: Color(red: 0.98, green: 0.48, blue: 0.16),
+                headerTint: Color(red: 0.20, green: 0.11, blue: 0.05).opacity(0.58),
+                surfaceTint: Color(red: 0.16, green: 0.09, blue: 0.04).opacity(0.24),
+                cornerRadius: 18
+            )
         case .personalityCore:
-            return PalMacChatTheme(accent: Color(red: 0.22, green: 0.68, blue: 1.0), surfaceTint: Color.white.opacity(0.06))
+            return PalMacChatTheme(
+                accent: Color(red: 0.20, green: 0.70, blue: 1.0),
+                headerTint: Color(red: 0.12, green: 0.16, blue: 0.22).opacity(0.36),
+                surfaceTint: Color.white.opacity(0.08)
+            )
         case .arcReactor:
-            return PalMacChatTheme(accent: Color(red: 0.38, green: 0.86, blue: 1.0), surfaceTint: Color(red: 0.04, green: 0.12, blue: 0.18).opacity(0.18))
+            return PalMacChatTheme(
+                accent: Color(red: 0.36, green: 0.88, blue: 1.0),
+                headerTint: Color(red: 0.05, green: 0.14, blue: 0.22).opacity(0.56),
+                surfaceTint: Color(red: 0.04, green: 0.10, blue: 0.16).opacity(0.24)
+            )
         case .companionBall:
             let ballAccent: Color = {
                 switch state.companionBallVariant {
-                case .classic: return Color(red: 0.90, green: 0.22, blue: 0.22)
-                case .great: return Color(red: 0.20, green: 0.52, blue: 0.94)
-                case .ultra: return Color(red: 0.94, green: 0.74, blue: 0.18)
-                case .premier: return Color(red: 0.88, green: 0.26, blue: 0.26)
-                case .luxury: return Color(red: 0.88, green: 0.70, blue: 0.28)
-                case .master: return Color(red: 0.62, green: 0.30, blue: 0.88)
+                case .classic: return Color(red: 0.92, green: 0.20, blue: 0.20)
+                case .great: return Color(red: 0.18, green: 0.52, blue: 0.96)
+                case .ultra: return Color(red: 0.96, green: 0.76, blue: 0.16)
+                case .premier: return Color(red: 0.90, green: 0.24, blue: 0.24)
+                case .luxury: return Color(red: 0.90, green: 0.72, blue: 0.26)
+                case .master: return Color(red: 0.64, green: 0.28, blue: 0.92)
                 }
             }()
-            return PalMacChatTheme(accent: ballAccent)
+            return PalMacChatTheme(
+                accent: ballAccent,
+                headerTint: ballAccent.opacity(0.28),
+                surfaceTint: Color.black.opacity(0.10)
+            )
         case .wastelandTerminal:
-            return PalMacChatTheme(accent: state.wastelandPalette.phosphor, surfaceTint: Color.black.opacity(0.32), cornerRadius: 14, fontDesign: .monospaced)
+            return PalMacChatTheme(
+                accent: state.wastelandPalette.phosphor,
+                headerTint: Color.black.opacity(0.68),
+                surfaceTint: Color.black.opacity(0.38),
+                cornerRadius: 14,
+                fontDesign: .monospaced
+            )
         case .federationCommunicator:
-            return PalMacChatTheme(accent: Color(red: 0.92, green: 0.74, blue: 0.24), surfaceTint: Color(red: 0.12, green: 0.10, blue: 0.05).opacity(0.16), cornerRadius: 18)
+            return PalMacChatTheme(
+                accent: Color(red: 0.96, green: 0.76, blue: 0.20),
+                headerTint: Color.black.opacity(0.72),
+                surfaceTint: Color(red: 0.06, green: 0.05, blue: 0.03).opacity(0.32),
+                cornerRadius: 18
+            )
         case .medicalTricorder:
-            return PalMacChatTheme(accent: Color(red: 0.18, green: 0.84, blue: 0.92), surfaceTint: Color(red: 0.04, green: 0.12, blue: 0.14).opacity(0.16), cornerRadius: 18)
+            return PalMacChatTheme(
+                accent: Color(red: 0.16, green: 0.88, blue: 0.94),
+                headerTint: Color(red: 0.05, green: 0.12, blue: 0.15).opacity(0.60),
+                surfaceTint: Color(red: 0.04, green: 0.10, blue: 0.12).opacity(0.24),
+                cornerRadius: 18
+            )
         }
     }
 }
@@ -262,10 +335,11 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
 /// Единая модель темы компактного чата, привязанная к контракту скина `PalMacSkin`.
 struct PalMacChatTheme {
     let accent: Color
+    var headerTint: Color = .clear
     var surfaceTint: Color = .clear
     var cornerRadius: CGFloat = 22
     var fontDesign: Font.Design = .default
-    var stripHeight: CGFloat = 2.5
+    var stripHeight: CGFloat = 3.5
 }
 
 struct CharmSkinHostView: View {

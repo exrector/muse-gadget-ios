@@ -412,19 +412,25 @@ struct MacChatPanelView: View {
 
     var body: some View {
         ZStack {
-            // Чистое матовое стекло без внешних теней — параметры скругления, тинта и полосы берутся из контракта скина
+            // Чистое матовое стекло без внешних теней + выразительная внутренняя акцентная рамка скина и внешний контур статуса
             let cardShape = RoundedRectangle(cornerRadius: theme.cornerRadius, style: .continuous)
+            let innerShape = RoundedRectangle(cornerRadius: max(8, theme.cornerRadius - 3), style: .continuous)
             cardShape
                 .fill(.ultraThinMaterial)
                 .overlay(cardShape.fill(theme.surfaceTint))
+                .overlay(
+                    innerShape
+                        .strokeBorder(skinAccentColor.opacity(0.55), lineWidth: 1.0)
+                        .padding(3)
+                )
                 .overlay(
                     cardShape
                         .strokeBorder(
                             LinearGradient(
                                 colors: [
-                                    syncedGlowColor.opacity(0.80),
-                                    syncedGlowColor.opacity(0.32),
-                                    syncedGlowColor.opacity(0.70)
+                                    syncedGlowColor.opacity(0.85),
+                                    syncedGlowColor.opacity(0.35),
+                                    syncedGlowColor.opacity(0.75)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
@@ -434,14 +440,14 @@ struct MacChatPanelView: View {
                 )
 
             VStack(spacing: 0) {
-                // Тонкая фирменная цветная полосочка в гамме текущего скина
+                // Выразительная фирменная полоса в гамме текущего скина
                 Rectangle()
                     .fill(
                         LinearGradient(
                             colors: [
-                                skinAccentColor.opacity(0.45),
-                                skinAccentColor.opacity(0.95),
-                                skinAccentColor.opacity(0.45)
+                                skinAccentColor.opacity(0.65),
+                                skinAccentColor,
+                                skinAccentColor.opacity(0.65)
                             ],
                             startPoint: .leading,
                             endPoint: .trailing
@@ -449,7 +455,10 @@ struct MacChatPanelView: View {
                     )
                     .frame(height: theme.stripHeight)
                 headerBar
-                Divider().opacity(0.16)
+                    .background(theme.headerTint)
+                Rectangle()
+                    .fill(skinAccentColor.opacity(0.28))
+                    .frame(height: 0.8)
                 messagesArea
                 if !state.pendingChatAttachments.isEmpty {
                     Divider().opacity(0.16)

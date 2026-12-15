@@ -2923,8 +2923,8 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private static let chatLayoutBySkinKey = "PalMacAgain.chatLayoutBySkin"
 
     private struct SkinChatLayout: Codable {
-        var x: Double
-        var y: Double
+        var relX: Double   // смещение X относительно левого края окна аватара
+        var relY: Double   // смещение Y относительно нижнего края окна аватара
         var width: Double
         var height: Double
         var isOpen: Bool
@@ -3353,9 +3353,10 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private func persistChatLayout(for skin: PalMacSkin, frame: NSRect?, isOpen: Bool) {
         var all = loadChatLayouts()
         let rect = frame ?? chatPanel?.frame ?? defaultChatFrame()
+        let orb = panel?.frame ?? NSRect(x: 200, y: 200, width: 268, height: 268)
         all[skin.rawValue] = SkinChatLayout(
-            x: Double(rect.origin.x),
-            y: Double(rect.origin.y),
+            relX: Double(rect.origin.x - orb.origin.x),
+            relY: Double(rect.origin.y - orb.origin.y),
             width: Double(rect.size.width),
             height: Double(rect.size.height),
             isOpen: isOpen
@@ -3378,6 +3379,41 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         return NSRect(origin: NSPoint(x: 240, y: 240), size: defaultSize)
     }
 
+    /// Восстанавливает прямоугольник чата относительно текущего положения аватара с умным отражением,
+    /// чтобы чат НИКОГДА не уходил за пределы видимой области монитора (например, если аватар сдвинули к краю экрана).
+    private func resolvedChatFrame(from saved: SkinChatLayout) -> NSRect {
+        let width = min(max(CGFloat(saved.width), 300), 760)
+        let height = min(max(CGFloat(saved.height), 340), 960)
+        let orb = panel?.frame ?? NSRect(x: 200, y: 200, width: 268, height: 268)
+        let screen = panel?.screen ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let gap: CGFloat = 10
+
+        var x = orb.origin.x + CGFloat(saved.relX)
+        var y = orb.origin.y + CGFloat(saved.relY)
+
+        // Если чат планировался снизу от аватара, но не влезает снизу экрана — отражаем наверх
+        if y < visible.minY && (orb.maxY + gap + height) <= visible.maxY {
+            y = orb.maxY + gap
+        } else if (y + height) > visible.maxY && (orb.minY - gap - height) >= visible.minY {
+            // Если планировался сверху, но не влезает сверху — отражаем вниз
+            y = orb.minY - gap - height
+        }
+
+        // Если чат планировался справа, но не влезает справа — отражаем влево
+        if (x + width) > visible.maxX && (orb.minX - gap - width) >= visible.minX {
+            x = orb.minX - gap - width
+        } else if x < visible.minX && (orb.maxX + gap + width) <= visible.maxX {
+            // Если планировался слева, но не влезает слева — отражаем вправо
+            x = orb.maxX + gap
+        }
+
+        // Финальная страховка: гарантированно в пределах видимой области экрана
+        x = min(max(x, visible.minX + 6), visible.maxX - width - 6)
+        y = min(max(y, visible.minY + 6), visible.maxY - height - 6)
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+
     private func clampedChatFrame(_ raw: NSRect) -> NSRect {
         let width = min(max(raw.width, 300), 760)
         let height = min(max(raw.height, 340), 960)
@@ -3385,8 +3421,8 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         let visible = screens.first(where: { $0.visibleFrame.intersects(raw) })?.visibleFrame
             ?? NSScreen.main?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let x = min(max(raw.origin.x, visible.minX), visible.maxX - width)
-        let y = min(max(raw.origin.y, visible.minY), visible.maxY - height)
+        let x = min(max(raw.origin.x, visible.minX + 6), visible.maxX - width - 6)
+        let y = min(max(raw.origin.y, visible.minY + 6), visible.maxY - height - 6)
         return NSRect(x: x, y: y, width: width, height: height)
     }
 
@@ -3412,7 +3448,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     private func applySavedChatLayout(for skin: PalMacSkin) {
         guard let saved = loadChatLayout(for: skin) else { return }
-        let savedRect = clampedChatFrame(NSRect(x: saved.x, y: saved.y, width: saved.width, height: saved.height))
+        let savedRect = resolvedChatFrame(from: saved)
         if saved.isOpen {
             let win = ensureChatPanel(initialFrame: savedRect)
             win.setFrame(savedRect, display: true)
@@ -3437,7 +3473,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         let targetRect: NSRect
         if let saved = loadChatLayout(for: skin) {
-            targetRect = clampedChatFrame(NSRect(x: saved.x, y: saved.y, width: saved.width, height: saved.height))
+            targetRect = resolvedChatFrame(from: saved)
         } else {
             targetRect = defaultChatFrame()
         }
