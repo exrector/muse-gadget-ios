@@ -672,13 +672,35 @@ final class MacScopedFolderManager {
     }
 
     private func expandRealTilde(_ rawPath: String) -> String {
-        if rawPath == "~" {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("file://"),
+           let fileURL = URL(string: trimmed),
+           fileURL.isFileURL {
+            return fileURL.path
+        }
+        if trimmed == "~" {
             return realUserHomeDirectory()
         }
-        if rawPath.hasPrefix("~/") {
-            return realUserHomeDirectory() + String(rawPath.dropFirst(1))
+        if trimmed.hasPrefix("~/") {
+            return realUserHomeDirectory() + String(trimmed.dropFirst(1))
         }
-        return (rawPath as NSString).expandingTildeInPath
+        return (trimmed as NSString).expandingTildeInPath
+    }
+
+    /// Нормализация пути для кросс-языкового и регистронезависимого сравнения (APFS NFC/NFD, кириллица, CJK, диакритика).
+    private func normalizeForComparison(_ path: String) -> String {
+        var s = path.precomposedStringWithCanonicalMapping
+        while s.count > 1 && s.hasSuffix("/") {
+            s.removeLast()
+        }
+        return s.lowercased()
+    }
+
+    private func isPath(_ target: String, inside root: String) -> Bool {
+        let t = normalizeForComparison(target)
+        let r = normalizeForComparison(root)
+        if r == "/" { return t.hasPrefix("/") }
+        return t == r || t.hasPrefix(r + "/")
     }
 
     func removeFolder(path: String) {
@@ -695,18 +717,32 @@ final class MacScopedFolderManager {
             .standardizedFileURL
     }
 
-    /// Разрешённые корни: ~/Downloads + все папки, выбранные пользователем (без дублей).
+    /// Разрешённые корни: все выбранные пользователем папки + ~/Downloads (без дублей, с локализованным display_name).
     func allAllowedRoots() -> [[String: Any]] {
         var result: [[String: Any]] = []
         var seen: Set<String> = []
         for path in grantedFolderPaths() {
             let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
-            if seen.insert(resolved.path).inserted {
-                result.append(["path": resolved.path, "name": resolved.lastPathComponent, "builtin": false])
+            let key = normalizeForComparison(resolved.path)
+            if seen.insert(key).inserted {
+                result.append([
+                    "path": resolved.path,
+                    "name": resolved.lastPathComponent,
+                    "display_name": FileManager.default.displayName(atPath: resolved.path),
+                    "builtin": false
+                ])
             }
         }
-        if let dl = resolvedDownloadsURL(), seen.insert(dl.path).inserted {
-            result.append(["path": dl.path, "name": dl.lastPathComponent, "builtin": true])
+        if let dl = resolvedDownloadsURL() {
+            let key = normalizeForComparison(dl.path)
+            if seen.insert(key).inserted {
+                result.append([
+                    "path": dl.path,
+                    "name": dl.lastPathComponent,
+                    "display_name": FileManager.default.displayName(atPath: dl.path),
+                    "builtin": true
+                ])
+            }
         }
         return result
     }
@@ -736,7 +772,7 @@ final class MacScopedFolderManager {
         let match = snapshot
             .map { (URL(fileURLWithPath: $0.key).resolvingSymlinksInPath().standardizedFileURL.path, $0.value) }
             .sorted { $0.0.count > $1.0.count }
-            .first { targetPath == $0.0 || targetPath.hasPrefix($0.0 + "/") }
+            .first { isPath(targetPath, inside: $0.0) }
 
         guard let (_, data) = match else { return nil }
         do {
@@ -749,7 +785,8 @@ final class MacScopedFolderManager {
                 _ = addFolder(rootURL)
             }
             // Если запрашивается сам корень — передаём именно resolved rootURL с активным scope.
-            let effectiveURL = (targetPath == rootURL.resolvingSymlinksInPath().standardizedFileURL.path) ? rootURL : resolvedTarget
+            let rootResolvedPath = rootURL.resolvingSymlinksInPath().standardizedFileURL.path
+            let effectiveURL = (normalizeForComparison(targetPath) == normalizeForComparison(rootResolvedPath)) ? rootURL : resolvedTarget
             return .success(try work(effectiveURL))
         } catch {
             return .failure(error)
@@ -762,20 +799,17 @@ final class MacScopedFolderManager {
         let targetURL = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL
         let targetPath = targetURL.path
 
-        // 1. Сначала ищем подходящий Security-Scoped Bookmark (важно для папок вроде ~/Downloads внутри App Sandbox)
+        // 1. Сначала ищем подходящий Security-Scoped Bookmark (работает для любых папок, языков, дисков и ~/Downloads)
         if let bookmarkedResult = tryWithBookmark(for: targetURL, work) {
             return bookmarkedResult
         }
 
         // 2. Затем проверяем встроенную папку Downloads
-        if let dl = resolvedDownloadsURL() {
-            let dlPath = dl.path
-            if targetPath == dlPath || targetPath.hasPrefix(dlPath + "/") {
-                do {
-                    return .success(try work(targetURL))
-                } catch {
-                    return .failure(error)
-                }
+        if let dl = resolvedDownloadsURL(), isPath(targetPath, inside: dl.path) {
+            do {
+                return .success(try work(targetURL))
+            } catch {
+                return .failure(error)
             }
         }
 

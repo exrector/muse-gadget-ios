@@ -549,19 +549,6 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 case .failure(let err): finish(false, ["error": err.localizedDescription])
                 }
             }
-        case "file.list_transfers":
-            finish(true, ["transfers": MacDroppedTransferStore.shared.listTransfers()])
-        case "file.read_chunk":
-            let transferID = (arguments["transfer_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !transferID.isEmpty else { finish(false, ["error": "missing_transfer_id"]); return }
-            let offset = max(0, arguments["offset"] as? Int ?? 0)
-            let length = arguments["length"] as? Int ?? MacDroppedTransferStore.defaultChunkBytes
-            DispatchQueue.global(qos: .userInitiated).async {
-                switch MacDroppedTransferStore.shared.readChunk(transferID: transferID, offset: offset, length: length) {
-                case .success(let val): finish(true, val)
-                case .failure(let err): finish(false, ["error": err.localizedDescription])
-                }
-            }
         case "fs.read":
             let path = (arguments["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !path.isEmpty else { finish(false, ["error": "missing_path"]); return }
@@ -589,25 +576,13 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 case .failure(let err): finish(false, ["error": err.localizedDescription])
                 }
             }
-        case "file.list_transfers":
-            finish(true, ["transfers": MacDroppedTransferStore.shared.listTransfers()])
-        case "file.read_chunk":
-            let transferID = (arguments["transfer_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !transferID.isEmpty else { finish(false, ["error": "missing_transfer_id"]); return }
-            let offset = max(0, arguments["offset"] as? Int ?? 0)
-            let length = arguments["length"] as? Int ?? MacDroppedTransferStore.defaultChunkBytes
-            DispatchQueue.global(qos: .userInitiated).async {
-                switch MacDroppedTransferStore.shared.readChunk(transferID: transferID, offset: offset, length: length) {
-                case .success(let val): finish(true, val)
-                case .failure(let err): finish(false, ["error": err.localizedDescription])
-                }
-            }
         case "fs.write":
             let path = (arguments["path"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let content = arguments["content"] as? String ?? ""
             guard !path.isEmpty else { finish(false, ["error": "missing_path"]); return }
             DispatchQueue.global(qos: .userInitiated).async {
                 let res = MacScopedFolderManager.shared.withAccess(to: path) { fileURL -> [String: Any] in
+                    try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                     let data = Data(content.utf8)
                     try data.write(to: fileURL, options: .atomic)
                     return ["path": fileURL.path, "bytes": data.count, "written": true]
@@ -2015,15 +1990,22 @@ final class PalMacState: ObservableObject {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = true
         panel.prompt = PalL10n.text("mac.folders.panel_prompt")
         panel.message = PalL10n.text("mac.folders.panel_message")
         NSApp.activate(ignoringOtherApps: true)
-        if panel.runModal() == .OK, let url = panel.url {
-            if MacScopedFolderManager.shared.addFolder(url) {
+        if panel.runModal() == .OK {
+            var addedAny = false
+            for url in panel.urls {
+                if MacScopedFolderManager.shared.addFolder(url) {
+                    addedAny = true
+                    appendLog("[FS] Пользователь выдал доступ к папке: \(url.path)")
+                }
+            }
+            if addedAny {
                 grantedFolders = MacScopedFolderManager.shared.grantedFolderPaths()
                 MacTelemetryService.shared.record("folder_access", detail: "added")
-                appendLog("[FS] Пользователь выдал доступ к папке: \(url.path)")
             }
         }
     }
