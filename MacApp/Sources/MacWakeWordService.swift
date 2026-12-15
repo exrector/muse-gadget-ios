@@ -55,6 +55,8 @@ final class MacWakeWordService: ObservableObject {
     private var preparingRunner = false
     private var hasDetectedWakeWord = false
     private var sensitivity: PalWakeWordSensitivity = .default
+    private var retryCount = 0
+    private var retryWorkItem: DispatchWorkItem?
     private var observers: [NSObjectProtocol] = []
 
     init() {
@@ -186,10 +188,23 @@ final class MacWakeWordService: ObservableObject {
             engine.prepare()
             try engine.start()
             isListening = true
+            retryCount = 0
+            retryWorkItem?.cancel()
+            retryWorkItem = nil
             onLog?("Слушает «Hey Muse» (\(Int(format.sampleRate)) Hz / \(format.channelCount) ch)")
         } catch {
             stopCapture()
             onLog?("Ошибка запуска микрофона для Hey Muse: \(error.localizedDescription)")
+            if shouldListen && retryCount < 4 {
+                retryCount += 1
+                let delay: TimeInterval = retryCount == 1 ? 0.6 : 1.5
+                let work = DispatchWorkItem { [weak self] in
+                    self?.refresh()
+                }
+                retryWorkItem?.cancel()
+                retryWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+            }
         }
     }
 

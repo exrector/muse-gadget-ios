@@ -1333,7 +1333,7 @@ final class PalMacState: ObservableObject {
         #if DEBUG
         if MacNativeCapabilities.isSandboxed,
            let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
-            return downloads.appendingPathComponent("pal-mac-again-debug.log")
+            return downloads.appendingPathComponent(".pal-mac-again-debug.log")
         }
         #endif
         return URL(fileURLWithPath: "/tmp/pal-mac-again.log")
