@@ -394,9 +394,6 @@ struct MacChatPanelView: View {
         if state.isInCall {
             return Color(red: 0.16, green: 0.58, blue: 1.0)
         }
-        if state.isConnectingOrSyncing || state.chatIsThinking {
-            return Color(red: 0.98, green: 0.78, blue: 0.22)
-        }
         if state.isOnline {
             return Color(red: 0.18, green: 0.84, blue: 0.44)
         }
