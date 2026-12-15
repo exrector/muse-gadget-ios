@@ -720,3 +720,8 @@
 "mac.chat.thinking" = "Muse 正在思考…";
 "mac.chat.drop_hint" = "松开以发送文件给 Muse";
 "mac.settings.pairing_actions" = "配对与连接";
+
+/* Computer Use (Direct Edition) */
+"mac.perm.accessibility" = "辅助功能 (Computer Use)";
+"mac.perm.accessibility_sub" = "允许 Muse 在 Direct 版本中控制鼠标、键盘并读取界面元素";
+"mac.settings.computer_use" = "允许控制电脑 (Computer Use)";

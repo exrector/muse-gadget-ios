@@ -720,3 +720,8 @@
 "mac.chat.thinking" = "Muse が考えています…";
 "mac.chat.drop_hint" = "ドロップして Muse に送信";
 "mac.settings.pairing_actions" = "ペアリングと接続";
+
+/* Computer Use (Direct Edition) */
+"mac.perm.accessibility" = "アクセシビリティ (Computer Use)";
+"mac.perm.accessibility_sub" = "Direct 版で Muse がマウス・キーボード操作や UI 読み取りを行えるようにします";
+"mac.settings.computer_use" = "コンピュータ操作を許可 (Computer Use)";

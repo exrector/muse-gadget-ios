@@ -722,3 +722,8 @@
 "mac.chat.thinking" = "Muse думает…";
 "mac.chat.drop_hint" = "Отпустите файл для отправки Muse";
 "mac.settings.pairing_actions" = "Пэринг и подключение";
+
+/* Computer Use (Direct Edition) */
+"mac.perm.accessibility" = "Универсальный доступ (Computer Use)";
+"mac.perm.accessibility_sub" = "Позволяет Muse управлять мышью, клавиатурой и интерфейсом в Direct Edition";
+"mac.settings.computer_use" = "Разрешить управление компьютером (Computer Use)";

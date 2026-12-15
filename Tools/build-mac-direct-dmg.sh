@@ -14,6 +14,16 @@ DMG_PATH="$OUT_DIR/$DMG_NAME"
 rm -rf "$OUT_DIR"
 mkdir -p "$STAGING"
 
+# Auto-detect Developer ID Application certificate (fallback to ad-hoc "-" if not installed yet)
+DEV_ID="${CODE_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk -F'"' '/Developer ID Application:/ {print $2; exit}')}"
+SIGN_ID="${DEV_ID:-"-"}"
+echo "==> Signing identity: $SIGN_ID"
+
+SIGN_FLAGS="--options=runtime"
+if [[ "$SIGN_ID" != "-" ]]; then
+  SIGN_FLAGS="--timestamp --options=runtime"
+fi
+
 echo "==> Building Universal Release (arm64 + x86_64) without App Sandbox..."
 xcodebuild \
   -project "$ROOT/MuseGadgetLegacy.xcodeproj" \
@@ -22,9 +32,11 @@ xcodebuild \
   -destination 'generic/platform=macOS' \
   -derivedDataPath "$DERIVED" \
   CODE_SIGN_ENTITLEMENTS="$ROOT/MacApp/PalMacAgain.Direct.entitlements" \
-  CODE_SIGN_IDENTITY="-" \
+  CODE_SIGN_STYLE=Manual \
+  CODE_SIGN_IDENTITY="$SIGN_ID" \
   CODE_SIGNING_REQUIRED=YES \
   CODE_SIGNING_ALLOWED=YES \
+  OTHER_CODE_SIGN_FLAGS="$SIGN_FLAGS" \
   build
 
 APP_PATH="$DERIVED/Build/Products/Release/Pal Again.app"
@@ -35,18 +47,28 @@ fi
 
 echo "==> Verifying architecture & entitlements..."
 file "$APP_PATH/Contents/MacOS/Pal Again"
-codesign -d --entitlements - "$APP_PATH" 2>&1 | grep -A 2 "app-sandbox" || true
+codesign -d --entitlements - "$APP_PATH" 2>&1 | grep -A 2 -E "app-sandbox|apple-events" || true
 
 echo "==> Creating DMG at $DMG_PATH..."
 cp -R "$APP_PATH" "$STAGING/"
 ln -s /Applications "$STAGING/Applications"
 
 hdiutil create \
-  -volname "Pal Again (macOS Direct Pre-Alpha)" \
+  -volname "Pal Again (macOS Direct)" \
   -srcfolder "$STAGING" \
   -ov \
   -format UDZO \
   "$DMG_PATH"
+
+if [[ "$SIGN_ID" != "-" ]]; then
+  echo "==> Signing DMG with $SIGN_ID..."
+  codesign --force --sign "$SIGN_ID" --timestamp "$DMG_PATH"
+  if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+    echo "==> Notarizing DMG using profile $NOTARY_PROFILE..."
+    xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun stapler staple "$DMG_PATH"
+  fi
+fi
 
 shasum -a 256 "$DMG_PATH" > "$DMG_PATH.sha256"
 echo "==> Done:"

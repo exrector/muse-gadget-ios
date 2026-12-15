@@ -320,6 +320,71 @@ final class MacCommandRegistry: MuseCommandDispatching {
                     "script": ["type": "string", "required": true],
                 ],
             ]
+            specs["computer.status"] = [
+                "description": "Check Computer Use readiness on this Mac: Accessibility trust, Screen Recording permission, cursor position, frontmost app, and displays (Direct Edition only).",
+                "params": [:],
+            ]
+            specs["computer.move"] = [
+                "description": "Move the macOS mouse cursor to screen coordinates (x, y) (Direct Edition + Computer Use enabled).",
+                "params": [
+                    "x": ["type": "number", "required": true],
+                    "y": ["type": "number", "required": true],
+                ],
+            ]
+            specs["computer.click"] = [
+                "description": "Click the mouse at screen coordinates (x, y). Supports button ('left'/'right'), clicks (1-3), and modifiers (['cmd','shift','alt','ctrl']).",
+                "params": [
+                    "x": ["type": "number", "required": true],
+                    "y": ["type": "number", "required": true],
+                    "button": ["type": "string", "required": false],
+                    "clicks": ["type": "integer", "required": false],
+                    "modifiers": ["type": "array", "required": false],
+                ],
+            ]
+            specs["computer.drag"] = [
+                "description": "Drag the mouse smoothly from (from_x, from_y) to (to_x, to_y).",
+                "params": [
+                    "from_x": ["type": "number", "required": true],
+                    "from_y": ["type": "number", "required": true],
+                    "to_x": ["type": "number", "required": true],
+                    "to_y": ["type": "number", "required": true],
+                ],
+            ]
+            specs["computer.scroll"] = [
+                "description": "Scroll vertically (dy) and/or horizontally (dx) in lines, optionally moving to (x, y) first.",
+                "params": [
+                    "dx": ["type": "integer", "required": false],
+                    "dy": ["type": "integer", "required": false],
+                    "x": ["type": "number", "required": false],
+                    "y": ["type": "number", "required": false],
+                ],
+            ]
+            specs["computer.type"] = [
+                "description": "Type Unicode text into the currently focused field on this Mac.",
+                "params": [
+                    "text": ["type": "string", "required": true],
+                ],
+            ]
+            specs["computer.key"] = [
+                "description": "Press a key or keyboard shortcut (e.g. 'enter', 'escape', 'tab', 'cmd+c', 'cmd+v', 'cmd+l', 'cmd+space').",
+                "params": [
+                    "combo": ["type": "string", "required": true],
+                ],
+            ]
+            specs["computer.inspect"] = [
+                "description": "Inspect the Accessibility UI tree of the frontmost window (returns interactive elements with id, role, title, and x/y coordinates).",
+                "params": [
+                    "max_elements": ["type": "integer", "required": false],
+                ],
+            ]
+            specs["computer.action"] = [
+                "description": "Perform an Accessibility action ('press', 'focus', 'set_value') on an element_id returned by computer.inspect.",
+                "params": [
+                    "element_id": ["type": "string", "required": true],
+                    "action": ["type": "string", "required": false],
+                    "value": ["type": "string", "required": false],
+                ],
+            ]
         }
         return specs
     }
@@ -842,6 +907,87 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 case .failure(let err): finish(false, ["error": err.localizedDescription])
                 }
             }
+        case "computer.status":
+            DispatchQueue.main.async {
+                finish(true, MacComputerUseEngine.shared.statusPayload())
+            }
+        case "computer.move":
+            let x = (arguments["x"] as? Double) ?? Double(arguments["x"] as? Int ?? 0)
+            let y = (arguments["y"] as? Double) ?? Double(arguments["y"] as? Int ?? 0)
+            DispatchQueue.global(qos: .userInitiated).async {
+                switch MacComputerUseEngine.shared.moveCursor(x: x, y: y) {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "computer.click":
+            let x = (arguments["x"] as? Double) ?? Double(arguments["x"] as? Int ?? 0)
+            let y = (arguments["y"] as? Double) ?? Double(arguments["y"] as? Int ?? 0)
+            let button = arguments["button"] as? String ?? "left"
+            let clicks = arguments["clicks"] as? Int ?? 1
+            let mods = arguments["modifiers"] as? [String] ?? []
+            DispatchQueue.global(qos: .userInitiated).async {
+                switch MacComputerUseEngine.shared.click(x: x, y: y, button: button, clicks: clicks, modifiers: mods) {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "computer.drag":
+            let fx = (arguments["from_x"] as? Double) ?? Double(arguments["from_x"] as? Int ?? 0)
+            let fy = (arguments["from_y"] as? Double) ?? Double(arguments["from_y"] as? Int ?? 0)
+            let tx = (arguments["to_x"] as? Double) ?? Double(arguments["to_x"] as? Int ?? 0)
+            let ty = (arguments["to_y"] as? Double) ?? Double(arguments["to_y"] as? Int ?? 0)
+            DispatchQueue.global(qos: .userInitiated).async {
+                switch MacComputerUseEngine.shared.drag(fromX: fx, fromY: fy, toX: tx, toY: ty) {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "computer.scroll":
+            let dx = Int32(arguments["dx"] as? Int ?? 0)
+            let dy = Int32(arguments["dy"] as? Int ?? 0)
+            let x = (arguments["x"] as? Double) ?? (arguments["x"] as? Int).map(Double.init)
+            let y = (arguments["y"] as? Double) ?? (arguments["y"] as? Int).map(Double.init)
+            DispatchQueue.global(qos: .userInitiated).async {
+                switch MacComputerUseEngine.shared.scroll(dx: dx, dy: dy, x: x, y: y) {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "computer.type":
+            let text = arguments["text"] as? String ?? ""
+            DispatchQueue.global(qos: .userInitiated).async {
+                switch MacComputerUseEngine.shared.typeText(text) {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "computer.key":
+            let combo = arguments["combo"] as? String ?? ""
+            DispatchQueue.global(qos: .userInitiated).async {
+                switch MacComputerUseEngine.shared.pressKey(combo: combo) {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "computer.inspect":
+            let maxEl = arguments["max_elements"] as? Int ?? 80
+            DispatchQueue.global(qos: .userInitiated).async {
+                switch MacComputerUseEngine.shared.inspectFrontmostUI(maxElements: maxEl) {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
+        case "computer.action":
+            let elemID = (arguments["element_id"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let action = arguments["action"] as? String ?? "press"
+            let value = arguments["value"] as? String
+            DispatchQueue.global(qos: .userInitiated).async {
+                switch MacComputerUseEngine.shared.performUIAction(elementID: elemID, action: action, value: value) {
+                case .success(let val): finish(true, val)
+                case .failure(let err): finish(false, ["error": err.localizedDescription])
+                }
+            }
         default:
             finish(false, ["error": "unsupported_command"])
         }
@@ -1230,6 +1376,16 @@ final class PalMacState: ObservableObject {
     @Published var bluetoothPermission: MacPermissionStatus = .notDetermined
     @Published var downloadsPermission: MacPermissionStatus = .notDetermined
     @Published var screenCapturePermission: MacPermissionStatus = .notDetermined
+    @Published var accessibilityPermission: MacPermissionStatus = .notDetermined
+    @Published var computerUseEnabled: Bool = MacComputerUseEngine.shared.isEnabled {
+        didSet {
+            MacComputerUseEngine.shared.isEnabled = computerUseEnabled
+            if computerUseEnabled && !MacComputerUseEngine.isAccessibilityTrusted(prompt: false) {
+                _ = MacComputerUseEngine.isAccessibilityTrusted(prompt: true)
+            }
+            refreshPermissionStatuses()
+        }
+    }
     @Published var notificationsPermission: MacPermissionStatus = .notDetermined
     @Published var calendarPermission: MacPermissionStatus = .notDetermined
     @Published var remindersPermission: MacPermissionStatus = .notDetermined
@@ -1860,6 +2016,8 @@ final class PalMacState: ObservableObject {
             "bluetooth": permLabel(bluetoothPermission),
             "downloads": permLabel(downloadsPermission),
             "screen_capture": permLabel(screenCapturePermission),
+            "accessibility": permLabel(accessibilityPermission),
+            "computer_use_enabled": computerUseEnabled,
             "notifications": permLabel(notificationsPermission),
             "calendar": permLabel(calendarPermission),
             "reminders": permLabel(remindersPermission),
@@ -2054,6 +2212,7 @@ final class PalMacState: ObservableObject {
         }
 
         screenCapturePermission = MacNativeCapabilities.screenCaptureGranted ? .granted : .notDetermined
+        accessibilityPermission = MacComputerUseEngine.isAccessibilityTrusted(prompt: false) ? .granted : .notDetermined
         calendarPermission = MacNativeCapabilities.calendarPermissionStatus
         remindersPermission = MacNativeCapabilities.remindersPermissionStatus
         contactsPermission = MacNativeCapabilities.contactsPermissionStatus
@@ -4338,6 +4497,24 @@ private struct MacSettingsView: View {
                             status: state.screenCapturePermission,
                             onAction: { state.requestScreenCapturePermission() }
                         )
+                        if !MacNativeCapabilities.isSandboxed {
+                            Divider().opacity(0.45)
+                            permissionRow(
+                                icon: "cursorarrow.click.2",
+                                title: PalL10n.text("mac.perm.accessibility"),
+                                subtitle: PalL10n.text("mac.perm.accessibility_sub"),
+                                status: state.accessibilityPermission,
+                                onAction: {
+                                    _ = MacComputerUseEngine.isAccessibilityTrusted(prompt: true)
+                                    MacComputerUseEngine.openAccessibilitySettings()
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                                        state.refreshPermissionStatuses()
+                                    }
+                                }
+                            )
+                            Divider().opacity(0.45)
+                            rightToggle(PalL10n.text("mac.settings.computer_use"), isOn: $state.computerUseEnabled)
+                        }
                         Divider().opacity(0.45)
                         permissionRow(
                             icon: "bell.badge.fill",

@@ -722,3 +722,8 @@
 "mac.chat.thinking" = "Muse is thinking…";
 "mac.chat.drop_hint" = "Drop file to send to Muse";
 "mac.settings.pairing_actions" = "Pairing & connection";
+
+/* Computer Use (Direct Edition) */
+"mac.perm.accessibility" = "Accessibility (Computer Use)";
+"mac.perm.accessibility_sub" = "Allows Muse to click, type, and inspect UI elements in Direct Edition";
+"mac.settings.computer_use" = "Allow Computer Use (mouse & keyboard)";
