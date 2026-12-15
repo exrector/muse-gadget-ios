@@ -2105,15 +2105,11 @@ final class PalMacState: ObservableObject {
         }
     }
 
-    /// Перетаскивание файла на аватар: всегда требует подтверждения (если чат открыт — прикрепляет в строку ввода; если закрыт — показывает компактное подтверждение).
+    /// Перетаскивание файла на аватар: мгновенная отправка без подтверждения (подтверждение используется только в окне чата).
     func acceptDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
         extractURLs(from: providers) { [weak self] urls in
             guard let self, !urls.isEmpty else { return }
-            if self.isChatOpen {
-                self.stagePendingChatAttachments(urls)
-            } else {
-                self.confirmAndSendDroppedFilesFromOrb(urls)
-            }
+            self.handleDroppedFile(urls: urls)
         }
         return !providers.isEmpty
     }
@@ -3357,6 +3353,11 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     @objc private func openSettings() {
+        if let existing = settingsWindow, existing.isVisible {
+            persistSettingsOrigin(existing)
+            existing.orderOut(nil)
+            return
+        }
         state.refreshWiFiSSID()
         state.refreshPermissionStatuses()
         if settingsWindow == nil {
@@ -3453,23 +3454,37 @@ private struct MacSettingsView: View {
                         .controlSize(.small)
                     }
 
-                    Picker(PalL10n.text("mac.chat.session"), selection: Binding(
-                        get: { state.chatSessionMode },
-                        set: { state.setChatSessionMode($0) }
-                    )) {
-                        Text(PalL10n.text("mac.chat.mode.gadget")).tag(MacChatSessionMode.gadget)
-                        Text(PalL10n.text("mac.chat.mode.main")).tag(MacChatSessionMode.main)
-                    }
-                    .pickerStyle(.segmented)
-
-                    Picker(PalL10n.text("mac.chat.font_size"), selection: $state.chatFontSize) {
-                        ForEach(MacChatFontSize.allCases) { size in
-                            Text(PalL10n.text(size.labelKey)).tag(size)
+                    HStack {
+                        Text(PalL10n.text("mac.chat.session"))
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { state.chatSessionMode },
+                            set: { state.setChatSessionMode($0) }
+                        )) {
+                            Text(PalL10n.text("mac.chat.mode.gadget")).tag(MacChatSessionMode.gadget)
+                            Text(PalL10n.text("mac.chat.mode.main")).tag(MacChatSessionMode.main)
                         }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 210)
                     }
-                    .pickerStyle(.segmented)
 
-                    Toggle(PalL10n.text("mac.chat.always_on_top"), isOn: $state.chatAlwaysOnTop)
+                    HStack {
+                        Text(PalL10n.text("mac.chat.font_size"))
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Picker("", selection: $state.chatFontSize) {
+                            ForEach(MacChatFontSize.allCases) { size in
+                                Text(PalL10n.text(size.labelKey)).tag(size)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(width: 210)
+                    }
+
+                    rightToggle(PalL10n.text("mac.chat.always_on_top"), isOn: $state.chatAlwaysOnTop)
 
                     HStack(spacing: 8) {
                         Button(PalL10n.text("mac.chat.sync_now")) {
@@ -3549,7 +3564,7 @@ private struct MacSettingsView: View {
                             }
                             .labelsHidden()
                             .pickerStyle(.menu)
-                            .frame(width: 170)
+                            .frame(width: 210)
                         }
                         rightToggle(PalL10n.text("mac.ball.auto_close"), isOn: $state.companionBallAutoClose)
                     } else if state.selectedSkin == .wastelandTerminal {
@@ -3564,7 +3579,7 @@ private struct MacSettingsView: View {
                             }
                             .labelsHidden()
                             .pickerStyle(.menu)
-                            .frame(width: 170)
+                            .frame(width: 210)
                         }
                         rightToggle(PalL10n.text("mac.crt.color_video"), isOn: $state.wastelandColorVideo)
                     } else if state.selectedSkin == .federationCommunicator {
@@ -3590,7 +3605,7 @@ private struct MacSettingsView: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.menu)
-                        .frame(width: 170)
+                        .frame(width: 210)
                         .onChange(of: state.edgeDockIconStyle) { newStyle in
                             if newStyle == .custom && (state.customEdgeIconPath == nil || state.customEdgeIconPath?.isEmpty == true) {
                                 state.pickCustomEdgeIcon()
@@ -3712,7 +3727,7 @@ private struct MacSettingsView: View {
                             }
                             .labelsHidden()
                             .pickerStyle(.menu)
-                            .frame(width: 190)
+                            .frame(width: 210)
                         }
                     }
                     rightToggle(PalL10n.text("mac.settings.video_calls"), isOn: $state.videoCallsWithAvatar)
@@ -3729,7 +3744,7 @@ private struct MacSettingsView: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.menu)
-                        .frame(width: 140)
+                        .frame(width: 210)
                     }
                 }
 

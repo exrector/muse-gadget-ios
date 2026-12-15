@@ -214,8 +214,9 @@ enum MacServerHistoryParser {
 final class FloatingChatPanel: NSPanel {
     /// Должно совпадать с `.padding(cardInset)` в `MacChatPanelView`,
     /// чтобы зона ресайза проходила точно по видимому контуру скруглённой карточки.
-    static let cardInset: CGFloat = 16
+    static let cardInset: CGFloat = 6
     private static let edgeHitMargin: CGFloat = 10
+    private static let cornerHitMargin: CGFloat = 24
 
     private struct ResizeEdges: OptionSet {
         let rawValue: Int
@@ -256,15 +257,27 @@ final class FloatingChatPanel: NSPanel {
     private func edges(at pointInWindow: NSPoint) -> ResizeEdges {
         let inset = Self.cardInset
         let m = Self.edgeHitMargin
+        let cm = Self.cornerHitMargin
         let card = NSRect(
             x: inset,
             y: inset,
             width: frame.width - inset * 2,
             height: frame.height - inset * 2
         )
-        // Не реагируем далеко за пределами видимой карточки
         guard card.insetBy(dx: -m, dy: -m).contains(pointInWindow) else { return [] }
 
+        // 1. Сначала проверяем все 4 угла (с учётом скругления cornerRadius=22)
+        let nearLeftCorner = pointInWindow.x <= card.minX + cm
+        let nearRightCorner = pointInWindow.x >= card.maxX - cm
+        let nearBottomCorner = pointInWindow.y <= card.minY + cm
+        let nearTopCorner = pointInWindow.y >= card.maxY - cm
+
+        if nearLeftCorner && nearBottomCorner { return [.left, .bottom] }
+        if nearRightCorner && nearBottomCorner { return [.right, .bottom] }
+        if nearLeftCorner && nearTopCorner { return [.left, .top] }
+        if nearRightCorner && nearTopCorner { return [.right, .top] }
+
+        // 2. Иначе проверяем 4 стороны
         var result: ResizeEdges = []
         if abs(pointInWindow.x - card.minX) <= m { result.insert(.left) }
         else if abs(pointInWindow.x - card.maxX) <= m { result.insert(.right) }
@@ -389,30 +402,25 @@ struct MacChatPanelView: View {
 
     var body: some View {
         ZStack {
-            // Лёгкий полупрозрачный корпус без стандартной рамки macOS и с мягким свечением по скруглённому контуру
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(.ultraThinMaterial)
+            // Лёгкий корпус Apple Liquid Glass (с фоллбэком .ultraThinMaterial) без лишней тени — только тонкая синхронизированная подсветка контура
+            let cardShape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+            Color.clear
+                .nativeLiquidGlass(in: cardShape)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .fill(Color.black.opacity(0.12))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    cardShape
                         .strokeBorder(
                             LinearGradient(
                                 colors: [
-                                    syncedGlowColor.opacity(0.85),
-                                    syncedGlowColor.opacity(0.35),
-                                    syncedGlowColor.opacity(0.75)
+                                    syncedGlowColor.opacity(0.75),
+                                    syncedGlowColor.opacity(0.28),
+                                    syncedGlowColor.opacity(0.65)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             ),
-                            lineWidth: isDropTargeted ? 2.4 : 1.5
+                            lineWidth: isDropTargeted ? 2.2 : 1.3
                         )
                 )
-                .shadow(color: syncedGlowColor.opacity(0.32), radius: 9, x: 0, y: 0)
-                .shadow(color: Color.black.opacity(0.22), radius: 12, x: 0, y: 5)
 
             VStack(spacing: 0) {
                 headerBar
