@@ -110,18 +110,24 @@ Right-click anywhere on the orb for quick access to:
 
 ---
 
-## 5. File Transfer (Drag & Drop)
+## 5. File Transfer & Folder Access
 
-Pal Mac Again supports two-way file exchange directly through the official Muse protocol:
+Pal Mac Again supports lossless two-way file exchange directly through the official Muse protocol—no manual compression or format conversion needed:
 
-### Sending Files to Muse
-- **Drag and drop any file** (images, PDF, TXT, DOCX, code, audio, etc.) onto the circular avatar screen.
-- Files are sent **as-is with no conversion** directly to your gadget's Muse chat (including during an active call—you can drop an image and immediately talk to Muse about it).
-- **Maximum file size: `2 MB`** (Muse protocol limit).
+### Sending Files to Muse (Drag & Drop)
+- **Simply drag and drop any file** (images, `.wav`, `.pdf`, `.zip`, code, documents, etc.) directly onto the circular avatar screen—even during an active voice/video call.
+- **Files `≤ 2 MB`** are uploaded immediately **as-is with no conversion** via `/chat/stream`.
+- **Files `> 2 MB`** (or any extension rejected by `/chat/stream`) automatically switch to lossless chunked transfer (`file.read_chunk` + SHA-256 verification), so large uncompressed files arrive on the Muse VM bit-for-bit intact.
 
 ### Receiving Files from Muse
-- Whenever Muse creates or sends you an image or document, Pal Mac Again **automatically downloads and saves it to your `~/Downloads` folder** and sends a delivery confirmation back to Muse.
+- Just ask Muse (by voice or in chat) to send you a file. Pal Mac Again automatically downloads it via `display.draw_file` (up to **128 MB**) and saves it to your `~/Downloads` folder.
+- Large downloads (`> 20 s`) automatically continue in the background without hitting Muse's 30-second tool timeout and post a confirmation message in chat once saved.
 - Right-click the orb and choose **Show in Downloads: `<filename>`** to reveal the latest received file in Finder.
+
+### Letting Muse Browse or Read Folders on Your Mac
+- Inside macOS App Sandbox, Muse **cannot see your folders by default** for your privacy.
+- Before asking Muse to inspect, list, read, or write files in a local folder (including checking what is inside `~/Downloads`), grant access once in **Settings → Folder access → `+ Add folder…`**.
+- You can select one or multiple folders at once on any drive and in any language (macOS Security-Scoped Bookmarks persist across restarts and can be revoked anytime in Settings).
 
 ---
 
@@ -152,6 +158,6 @@ Both **Transparent avatar background (idle)** and **Transparent avatar backgroun
 ## 7. Troubleshooting & Logs
 
 - **Connection shows yellow / Offline:** open Settings and click **Reconnect**, or check your internet connection. After waking from sleep, Pal Mac Again reconnects automatically within a few seconds.
-- **File says `File > 2 MB`:** the Muse protocol caps direct file uploads at **2 MB** per file. Resize or compress the file under 2 MB and drop it again.
+- **Muse says a folder is not authorized or cannot open `Downloads`:** open **Settings → Folder access** and click **`+ Add folder…`** to grant Pal Again permission for that folder (including `~/Downloads` if you want Muse to list its contents).
 - **Muse can't hear you or "Hey Muse" doesn't trigger:** open **Settings → 3. macOS System Permissions** and verify **Microphone** shows **Allowed** (green checkmark).
 - **Sharing diagnostics:** in **Settings → 4. Diagnostics & Logs**, make sure **Record logs** is enabled, reproduce the issue, and click **Share logs** to send `pal-mac-again.log` via Mail, AirDrop, or Messages.
