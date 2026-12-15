@@ -249,13 +249,29 @@ final class MuseWakeWordService: ObservableObject {
                 try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .palAllowBluetoothHFP])
             }
             captureSessionActive = true
+            // Recreate AVAudioEngine on each capture start so a stale AU graph left over after
+            // a call teardown or route switch cannot raise an uncaught Obj-C NSException inside
+            // AUGraphNodeBaseV3::CreateRecordingTap (observed on iPhone14,3 / iOS 27.3 after HTTP 404).
+            if tapInstalled {
+                engine.inputNode.removeTap(onBus: 0)
+                tapInstalled = false
+            }
+            if engine.isRunning {
+                engine.stop()
+            }
+            engine.reset()
+            engine = AVAudioEngine()
+
             let input = engine.inputNode
             let hardwareFormat = input.inputFormat(forBus: 0)
-            guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 else {
+            let nodeOutputFormat = input.outputFormat(forBus: 0)
+            guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0,
+                  nodeOutputFormat.sampleRate > 0, nodeOutputFormat.channelCount > 0 else {
                 throw MuseWakeWordAudioError.inputUnavailable
             }
             inputFormat = nil
             converter = nil
+            input.removeTap(onBus: 0)
             // Do not ask the input I/O node to adopt its own reported output format. On older
             // devices (observed on iPad7,5 / iPadOS 17.7) AVAudioEngine can report a valid-looking
             // format here but abort inside SetOutputFormat when that same format is supplied to
