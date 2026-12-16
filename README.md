@@ -34,6 +34,19 @@ See [`MacApp/USER-GUIDE.md`](MacApp/USER-GUIDE.md) and [`MacApp/README.md`](MacA
 
 **Pal Again turns an unused iPhone, iPad, or iPod touch into a Muse AI gadget — just like the ESP32 and Raspberry Pi devices from [Muse Gadgets](https://gadgets.muse.ai/), without extra hardware. It also works on newer compatible Apple devices.**
 
+#### Modern
+
+<p align="center">
+  <a href="Docs/images/modern-iphone-6s-portrait.png"><img src="Docs/images/modern-iphone-6s-portrait.png" width="12%" alt="Modern on iPhone 6s in portrait with the Online status"></a>
+  <a href="Docs/images/modern-iphone-6s-landscape.png"><img src="Docs/images/modern-iphone-6s-landscape.png" width="39%" alt="Modern on iPhone 6s in landscape with the Online status"></a>
+  <a href="Docs/images/modern-ipad-6-portrait.png"><img src="Docs/images/modern-ipad-6-portrait.png" width="16%" alt="Modern on iPad (6th generation) in portrait with the Listening for Hey Muse status"></a>
+  <a href="Docs/images/modern-ipad-6-landscape.png"><img src="Docs/images/modern-ipad-6-landscape.png" width="29%" alt="Modern on iPad (6th generation) in landscape with the Listening for Hey Muse status"></a>
+</p>
+
+<p align="center"><sub>iPhone 6s · iPad (6th generation) · Tap a screenshot to view it at full resolution.</sub></p>
+
+#### Classic
+
 <p align="center">
   <a href="Docs/images/ad_pal_again.mp4"><img src="Docs/images/ad_pal_again.gif" height="280" alt="Pal Again demo"></a>
   <img src="Docs/images/iphone-6s-1.jpg" height="280" alt="Pal Again chat and timer on iPhone 6s (portrait)">
