@@ -5754,6 +5754,7 @@ private struct MuseSettingsView: View {
                         }
                     }
                     .tint(MuseTheme.accent)
+                    .disabled(model.voiceCall.phase.isActive)
                 }
                 .museCard()
 
@@ -6840,7 +6841,9 @@ private struct MuseMinimalModeButton: View {
     var prominentCircle: Bool = false
 
     var body: some View {
+        let locked = model.voiceCall.phase.isActive
         Button {
+            guard !locked else { return }
             withAnimation(.easeInOut(duration: 0.2)) {
                 model.minimalMode = true
             }
@@ -6860,6 +6863,8 @@ private struct MuseMinimalModeButton: View {
             }
         }
         .buttonStyle(.plain)
+        .disabled(locked)
+        .opacity(locked ? 0.35 : 1.0)
         .accessibilityLabel(PalL10n.text("Минималистичный режим"))
     }
 }
@@ -6869,8 +6874,12 @@ private struct MuseMinimalStageView: View {
     @ObservedObject var call: MuseVoiceCall
 
     @State private var showHUD = true
-    @State private var isSettingsPresented = false
+    @State private var isChatOverlayOpen = false
+    @State private var chatDraft = ""
+    @State private var floatingChatOffset: CGSize = .zero
+    @GestureState private var floatingChatDrag: CGSize = .zero
 
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var isOnline: Bool { model.runtimeState == .registered }
 
     private var avatarAnimation: String {
@@ -6881,30 +6890,94 @@ private struct MuseMinimalStageView: View {
         return model.avatarAnimationName
     }
 
+    private var liveStatusText: String {
+        if call.phase.isActive {
+            switch call.phase {
+            case .connecting:
+                return PalL10n.text("Соединяю с Muse…")
+            case .listening:
+                if call.isMuted { return PalL10n.text("Микрофон выключен") }
+                if call.missedSentence { return PalL10n.text("Не расслышал, повторите") }
+                return call.isMuseReady ? PalL10n.text("Говорите, Muse слушает") : PalL10n.text("Muse готовится…")
+            case .thinking:
+                return PalL10n.text("Muse думает…")
+            case .speaking:
+                return PalL10n.text("Muse говорит")
+            case .ended(let reason):
+                return reason
+            case .idle:
+                return PalL10n.text("Готов")
+            }
+        }
+        if model.showsThinkingBubble {
+            return PalL10n.text("Muse думает…")
+        }
+        if !isOnline {
+            return model.runtimeState.shortTitle
+        }
+        if model.heyMuseEnabled && model.heyMuseListening {
+            return PalL10n.text("Слушает «Hey Muse»")
+        }
+        return PalL10n.text("Онлайн")
+    }
+
+    private var isBusyStatus: Bool {
+        if call.phase == .connecting || call.phase == .thinking { return true }
+        if model.showsThinkingBubble { return true }
+        if !isOnline && model.runtimeState != .idle { return true }
+        return false
+    }
+
+    private var statusSymbol: String? {
+        if call.phase.isActive {
+            switch call.phase {
+            case .speaking: return "speaker.wave.2.fill"
+            case .listening: return call.isMuted ? "mic.slash.fill" : "waveform"
+            default: return nil
+            }
+        }
+        if isOnline && model.heyMuseEnabled && model.heyMuseListening {
+            return "waveform"
+        }
+        return nil
+    }
+
     var body: some View {
         GeometryReader { geo in
             let isWide = geo.size.width > geo.size.height * 1.15
             ZStack {
+                Color.white.ignoresSafeArea()
+
+                // Полноэкранная сцена: единый контейнер для idle-аватара и видеозвонка без сдвигов
                 stageMedia(size: geo.size)
                     .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.22)) {
-                            showHUD.toggle()
+                        if isChatOverlayOpen && !isPad {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                isChatOverlayOpen = false
+                            }
+                        } else {
+                            withAnimation(.easeInOut(duration: 0.22)) {
+                                showHUD.toggle()
+                            }
                         }
                     }
 
                 if showHUD {
-                    hudOverlay(isWide: isWide)
+                    hudOverlay(geo: geo, isWide: isWide)
                         .transition(.opacity)
+                }
+
+                if isChatOverlayOpen {
+                    minimalChatOverlay(geo: geo)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .ignoresSafeArea()
-        .background(Color.white.ignoresSafeArea())
-        .sheet(isPresented: $isSettingsPresented) {
+        .sheet(isPresented: $model.isSettingsOpen) {
             MuseSettingsCover(model: model)
         }
     }
@@ -6914,13 +6987,13 @@ private struct MuseMinimalStageView: View {
         ZStack {
             Color.white
 
-            // Idle-аватар и видеозвонок занимают один и тот же полноэкранный кадр без сдвигов
+            // В покое (не в звонке): вписываем аватар целиком по экрану без обрезки сверху и снизу
             if !call.hasVideo {
                 ZStack {
                     if let data = model.agentAvatar, let image = UIImage(data: data) {
                         Image(uiImage: image)
                             .resizable()
-                            .scaledToFit()
+                            .aspectRatio(contentMode: .fit)
                             .frame(maxWidth: size.width, maxHeight: size.height)
                     }
                     if !model.avatarFiles.isEmpty {
@@ -6938,6 +7011,7 @@ private struct MuseMinimalStageView: View {
                             .foregroundColor(MuseTheme.accent.opacity(0.65))
                     }
                 }
+                .frame(width: size.width, height: size.height)
             }
 
             if call.isVideoCall {
@@ -6956,45 +7030,56 @@ private struct MuseMinimalStageView: View {
     }
 
     @ViewBuilder
-    private func hudOverlay(isWide: Bool) -> some View {
+    private func hudOverlay(geo: GeometryProxy, isWide: Bool) -> some View {
+        let topPad = max(14, geo.safeAreaInsets.top + 8)
+        let bottomPad = max(16, geo.safeAreaInsets.bottom + 12)
+        let rightPad = max(14, geo.safeAreaInsets.trailing + 10)
+        let leftPad = max(14, geo.safeAreaInsets.leading + 10)
+
         ZStack {
-            // Единый компактный блок в левом верхнем углу: точка статуса + настройки + возврат в обычный режим
+            // Левый верхний угол: индикатор сети (размером 34×34 как кнопки) + настройки + возврат (скрыт при звонке)
             VStack {
                 HStack {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 8) {
                         Circle()
                             .fill(isOnline ? MuseTheme.mint : Color.orange)
-                            .frame(width: 10, height: 10)
-                            .frame(width: 30, height: 34)
+                            .frame(width: 34, height: 34)
+                            .overlay(
+                                Circle()
+                                    .strokeBorder(Color.white.opacity(0.32), lineWidth: 1.0)
+                            )
                             .accessibilityLabel(isOnline ? PalL10n.text("Онлайн") : model.runtimeState.shortTitle)
 
                         Button {
-                            isSettingsPresented = true
+                            model.isSettingsOpen = true
                         } label: {
                             Image(systemName: "gearshape.fill")
                                 .font(.system(size: 15, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.92))
+                                .foregroundColor(.white.opacity(0.94))
                                 .frame(width: 34, height: 34)
-                                .background(Color.white.opacity(0.14))
+                                .background(Color.white.opacity(0.16))
                                 .clipShape(Circle())
                         }
                         .accessibilityLabel(PalL10n.text("Настройки"))
 
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                model.minimalMode = false
+                        if !call.phase.isActive {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    isChatOverlayOpen = false
+                                    model.minimalMode = false
+                                }
+                            } label: {
+                                Image(systemName: "rectangle.grid.1x2")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(.white.opacity(0.94))
+                                    .frame(width: 34, height: 34)
+                                    .background(Color.white.opacity(0.16))
+                                    .clipShape(Circle())
                             }
-                        } label: {
-                            Image(systemName: "rectangle.grid.1x2")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.92))
-                                .frame(width: 34, height: 34)
-                                .background(Color.white.opacity(0.14))
-                                .clipShape(Circle())
+                            .accessibilityLabel(PalL10n.text("Обычный режим"))
                         }
-                        .accessibilityLabel(PalL10n.text("Обычный режим"))
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 7)
                     .padding(.vertical, 6)
                     .background(.ultraThinMaterial)
                     .background(Color.black.opacity(0.32))
@@ -7006,17 +7091,23 @@ private struct MuseMinimalStageView: View {
 
                     Spacer()
                 }
-                .padding(.leading, 16)
-                .padding(.top, 52)
+                .padding(.leading, leftPad)
+                .padding(.top, topPad)
 
                 Spacer()
             }
 
-            // Единообразная стеклянная пилюля управления звонком (внизу в портрете / справа в ландшафте)
+            // Живой статус состояния поверх аватара + пилюля управления
             if isWide {
+                // В ландшафте: статус внизу по центру, кнопки вертикальной пилюлей справа
+                VStack {
+                    Spacer()
+                    statusPill
+                        .padding(.bottom, bottomPad)
+                }
                 HStack {
                     Spacer()
-                    VStack(spacing: 12) {
+                    VStack(spacing: 10) {
                         minimalControlButtons
                     }
                     .padding(.vertical, 10)
@@ -7028,15 +7119,17 @@ private struct MuseMinimalStageView: View {
                         Capsule()
                             .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
                     )
-                    .padding(.trailing, 20)
+                    .padding(.trailing, rightPad)
                 }
             } else {
-                VStack {
+                // В портрете: статус аккуратно над нижней пилюлей управления
+                VStack(spacing: 10) {
                     Spacer()
-                    HStack(spacing: 12) {
+                    statusPill
+                    HStack(spacing: 10) {
                         minimalControlButtons
                     }
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 8)
                     .background(.ultraThinMaterial)
                     .background(Color.black.opacity(0.32))
@@ -7045,14 +7138,43 @@ private struct MuseMinimalStageView: View {
                         Capsule()
                             .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
                     )
-                    .padding(.bottom, 30)
                 }
+                .padding(.bottom, bottomPad)
             }
         }
     }
 
+    private var statusPill: some View {
+        HStack(spacing: 7) {
+            if isBusyStatus {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .tint(.white)
+                    .scaleEffect(0.72)
+            } else if let symbol = statusSymbol {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(call.phase == .speaking ? MuseTheme.mint : .white.opacity(0.9))
+            }
+            Text(liveStatusText)
+                .font(.footnote.weight(.medium))
+                .foregroundColor(.white.opacity(0.95))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(.ultraThinMaterial)
+        .background(Color.black.opacity(0.34))
+        .clipShape(Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
+        )
+    }
+
     @ViewBuilder
     private var minimalControlButtons: some View {
+        // 1. Позвонить / Завершить
         Button {
             if call.phase.isActive {
                 model.endCall()
@@ -7061,37 +7183,204 @@ private struct MuseMinimalStageView: View {
             }
         } label: {
             Image(systemName: call.phase.isActive ? "phone.down.fill" : "phone.fill")
-                .font(.system(size: 19, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundColor(.white)
-                .frame(width: 48, height: 48)
+                .frame(width: 46, height: 46)
                 .background(call.phase.isActive ? Color.red.opacity(0.92) : MuseTheme.mint)
                 .clipShape(Circle())
         }
         .disabled(!call.phase.isActive && !model.isCallReady)
         .opacity((!call.phase.isActive && !model.isCallReady) ? 0.45 : 1.0)
 
+        // 2. Микрофон (Mute / Unmute)
         Button {
             call.isMuted.toggle()
         } label: {
             Image(systemName: call.isMuted ? "mic.slash.fill" : "mic.fill")
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(.white.opacity(0.95))
-                .frame(width: 48, height: 48)
+                .frame(width: 46, height: 46)
                 .background(call.isMuted ? Color.red.opacity(0.85) : Color.white.opacity(0.16))
                 .clipShape(Circle())
         }
 
+        // 3. Hey Muse (голосовая активация)
+        Button {
+            model.heyMuseEnabled.toggle()
+        } label: {
+            Image(systemName: "waveform")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(.white.opacity(0.95))
+                .frame(width: 46, height: 46)
+                .background(model.heyMuseEnabled ? MuseTheme.mint.opacity(0.85) : Color.white.opacity(0.16))
+                .clipShape(Circle())
+        }
+        .accessibilityLabel("Hey Muse")
+
+        // 4. Динамик (только во время звонка)
         if call.phase.isActive {
             Button {
                 call.isSpeakerMuted.toggle()
             } label: {
                 Image(systemName: call.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(.white.opacity(0.95))
-                    .frame(width: 48, height: 48)
+                    .frame(width: 46, height: 46)
                     .background(call.isSpeakerMuted ? Color.orange.opacity(0.85) : Color.white.opacity(0.16))
                     .clipShape(Circle())
             }
         }
+
+        // 5. Плавающий / компактный оверлей чата поверх аватара
+        Button {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                isChatOverlayOpen.toggle()
+            }
+        } label: {
+            Image(systemName: "bubble.left.and.bubble.right.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(.white.opacity(0.95))
+                .frame(width: 46, height: 46)
+                .background(isChatOverlayOpen ? MuseTheme.accent.opacity(0.90) : Color.white.opacity(0.16))
+                .clipShape(Circle())
+        }
+        .accessibilityLabel(PalL10n.text("Чат"))
+    }
+
+    @ViewBuilder
+    private func minimalChatOverlay(geo: GeometryProxy) -> some View {
+        let items = model.chatItems.filter {
+            $0.sessionID == model.activeChatSessionID && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }.suffix(40)
+
+        let card = VStack(spacing: 0) {
+            // Шапка (на iPad за неё можно перетаскивать плавающее окно)
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(isOnline ? MuseTheme.mint : Color.orange)
+                    .frame(width: 8, height: 8)
+                Text(model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        isChatOverlayOpen = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(.white.opacity(0.9))
+                        .frame(width: 26, height: 26)
+                        .background(Color.white.opacity(0.16))
+                        .clipShape(Circle())
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color.black.opacity(0.28))
+            .gesture(
+                isPad ? DragGesture()
+                    .updating($floatingChatDrag) { val, st, _ in st = val.translation }
+                    .onEnded { val in
+                        floatingChatOffset.width += val.translation.width
+                        floatingChatOffset.height += val.translation.height
+                    } : nil
+            )
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        if items.isEmpty {
+                            Text(PalL10n.text("Напишите сообщение Muse…"))
+                                .font(.caption)
+                                .foregroundColor(.white.opacity(0.65))
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.vertical, 24)
+                        } else {
+                            ForEach(Array(items)) { item in
+                                let isUser = (item.author == .user)
+                                let clean = MuseSandboxMarkup.parse(MuseWidgetMarkup.parse(item.text).text).text
+                                HStack {
+                                    if isUser { Spacer(minLength: 28) }
+                                    Text(clean)
+                                        .font(.subheadline)
+                                        .foregroundColor(.white)
+                                        .textSelection(.enabled)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 7)
+                                        .background(isUser ? MuseTheme.accent.opacity(0.85) : Color.black.opacity(0.42))
+                                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    if !isUser { Spacer(minLength: 28) }
+                                }
+                                .id(item.id)
+                            }
+                        }
+                    }
+                    .padding(12)
+                }
+                .onAppear {
+                    if let last = items.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                }
+                .onChange(of: items.last?.id) { newID in
+                    if let newID { withAnimation { proxy.scrollTo(newID, anchor: .bottom) } }
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField(PalL10n.text("Сообщение…"), text: $chatDraft)
+                    .textFieldStyle(.plain)
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.36))
+                    .clipShape(Capsule())
+                    .submitLabel(.send)
+                    .onSubmit { sendMinimalDraft() }
+
+                Button {
+                    sendMinimalDraft()
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 28))
+                        .foregroundColor(chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .white.opacity(0.35) : MuseTheme.mint)
+                }
+                .disabled(chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.black.opacity(0.24))
+        }
+        .background(.ultraThinMaterial)
+        .background(Color.black.opacity(0.45))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.8)
+        )
+
+        if isPad {
+            card
+                .frame(width: min(350, geo.size.width - 32), height: min(420, geo.size.height - 140))
+                .offset(
+                    x: floatingChatOffset.width + floatingChatDrag.width,
+                    y: floatingChatOffset.height + floatingChatDrag.height
+                )
+        } else {
+            VStack {
+                Spacer()
+                card
+                    .frame(width: max(260, geo.size.width - 20), height: min(320, geo.size.height * 0.52))
+                    .padding(.bottom, max(12, geo.safeAreaInsets.bottom + 8))
+            }
+        }
+    }
+
+    private func sendMinimalDraft() {
+        let trimmed = chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        chatDraft = ""
+        model.sendChat(trimmed)
     }
 }
