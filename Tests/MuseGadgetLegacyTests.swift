@@ -1757,6 +1757,30 @@ final class MuseGadgetLegacyTests: XCTestCase {
         wait(for: [leftReceived, rightReceived], timeout: 60)
     }
 
+    func testAvatarStatusAndChatTranslations() throws {
+        let keys = [
+            "Онлайн", "Слушает «Hey Muse»", "Muse готовится…", "Не расслышал, повторите",
+            "Соединяю с Muse…", "Микрофон выключен", "Говорите, Muse слушает", "Muse думает…",
+            "Muse говорит", "Ожидание", "Поиск VM", "Соединение", "Шифрование", "Регистрация",
+            "Подключена", "Повторяем", "Готов", "Чат", "Напишите сообщение Muse…", "Сообщение…",
+            "chat.add_attachment", "chat.send_photo", "Отмена", "Отправить", "Выбрать документ",
+            "Выбрать из галереи", "Сделать фото", "Muse не расслышал, скажите ещё раз",
+            "Muse готовится, сейчас поздоровается…"
+        ]
+        for language in ["ru", "en", "es", "ja", "zh-Hans"] {
+            let url = try XCTUnwrap(Bundle.main.url(forResource: language, withExtension: "lproj"))
+            let bundle = try XCTUnwrap(Bundle(url: url))
+            for key in keys {
+                let text = bundle.localizedString(forKey: key, value: "__missing__", table: "Localizable")
+                XCTAssertNotEqual(text, "__missing__", "\(language): \(key)")
+                XCTAssertFalse(text.isEmpty, "\(language): \(key)")
+                if language != "ru" {
+                    XCTAssertNil(text.range(of: "[А-Яа-яЁё]", options: .regularExpression), "\(language): \(key)")
+                }
+            }
+        }
+    }
+
     func testAllSupportedLocalizationsAreBundled() throws {
         let bundles = try Dictionary(uniqueKeysWithValues: ["en", "ru", "es", "ja", "zh-Hans"].map { language in
             let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))

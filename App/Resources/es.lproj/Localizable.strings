@@ -771,3 +771,13 @@
 
 "chat.add_attachment" = "Adjuntar un archivo o una foto";
 "chat.send_photo" = "¿Enviar foto?";
+
+/* Full-screen avatar and chat */
+"Онлайн" = "En línea";
+"Слушает «Hey Muse»" = "Esperando «Hey Muse»";
+"Muse готовится…" = "Muse se está preparando…";
+"Не расслышал, повторите" = "¿Puedes repetirlo?";
+"Готов" = "Listo";
+"Чат" = "Chat";
+"Сообщение…" = "Mensaje…";
+"Напишите сообщение Muse…" = "Escribe un mensaje a Muse…";

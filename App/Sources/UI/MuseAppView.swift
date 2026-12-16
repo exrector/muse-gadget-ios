@@ -6752,15 +6752,17 @@ private extension PairingCoordinator.State {
 }
 
 private extension MuseRuntimeState {
-    var shortTitle: String {
+    var shortTitle: String { PalL10n.text(shortTitleKey) }
+
+    var shortTitleKey: String {
         switch self {
-        case .idle: return PalL10n.text("Ожидание")
-        case .fetchingVM: return PalL10n.text("Поиск VM")
-        case .connecting: return PalL10n.text("Соединение")
-        case .handshaking: return PalL10n.text("Шифрование")
-        case .registering: return PalL10n.text("Регистрация")
-        case .registered: return PalL10n.text("Подключена")
-        case .failed: return PalL10n.text("Повторяем")
+        case .idle: return "Ожидание"
+        case .fetchingVM: return "Поиск VM"
+        case .connecting: return "Соединение"
+        case .handshaking: return "Шифрование"
+        case .registering: return "Регистрация"
+        case .registered: return "Подключена"
+        case .failed: return "Повторяем"
         }
     }
 
@@ -6806,7 +6808,7 @@ struct MuseOverlayTranscript: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     if items.isEmpty {
-                        Text(PalL10n.text("Напишите сообщение Muse…"))
+                        Text("Напишите сообщение Muse…")
                             .font(.caption)
                             .foregroundColor(.white.opacity(0.65))
                             .frame(maxWidth: .infinity, alignment: .center)
@@ -7058,7 +7060,7 @@ private struct MuseOverlayComposer: View {
 
     var body: some View {
         MuseAttachmentComposer(model: model, draft: $draft, overlay: true, showsMenu: true) {
-            TextField(PalL10n.text("Сообщение…"), text: $draft)
+            TextField("Сообщение…", text: $draft)
                 .textFieldStyle(.plain)
                 .font(.subheadline)
                 .foregroundColor(.white)
@@ -7110,35 +7112,31 @@ private struct MuseMinimalStageView: View {
         return model.avatarAnimationName
     }
 
-    private var liveStatusText: String {
-        if call.phase.isActive {
-            switch call.phase {
-            case .connecting:
-                return PalL10n.text("Соединяю с Muse…")
-            case .listening:
-                if call.isMuted { return PalL10n.text("Микрофон выключен") }
-                if call.missedSentence { return PalL10n.text("Не расслышал, повторите") }
-                return call.isMuseReady ? PalL10n.text("Говорите, Muse слушает") : PalL10n.text("Muse готовится…")
-            case .thinking:
-                return PalL10n.text("Muse думает…")
-            case .speaking:
-                return PalL10n.text("Muse говорит")
-            case .ended(let reason):
-                return reason
-            case .idle:
-                return PalL10n.text("Готов")
-            }
+    private var liveStatusKey: LocalizedStringKey {
+        switch call.phase {
+        case .connecting:
+            return "Соединяю с Muse…"
+        case .listening:
+            if call.isMuted { return "Микрофон выключен" }
+            if call.missedSentence { return "Не расслышал, повторите" }
+            return call.isMuseReady ? "Говорите, Muse слушает" : "Muse готовится…"
+        case .thinking:
+            return "Muse думает…"
+        case .speaking:
+            return "Muse говорит"
+        case .idle, .ended:
+            break
         }
         if model.showsThinkingBubble {
-            return PalL10n.text("Muse думает…")
+            return "Muse думает…"
         }
         if !isOnline {
-            return model.runtimeState.shortTitle
+            return PalL10n.key(model.runtimeState.shortTitleKey)
         }
         if model.heyMuseEnabled && model.heyMuseListening {
-            return PalL10n.text("Слушает «Hey Muse»")
+            return "Слушает «Hey Muse»"
         }
-        return PalL10n.text("Онлайн")
+        return "Онлайн"
     }
 
     private var isBusyStatus: Bool {
@@ -7273,7 +7271,7 @@ private struct MuseMinimalStageView: View {
                                 Circle()
                                     .strokeBorder(Color.white.opacity(0.32), lineWidth: 1.0)
                             )
-                            .accessibilityLabel(isOnline ? PalL10n.text("Онлайн") : model.runtimeState.shortTitle)
+                            .accessibilityLabel(Text(PalL10n.key(isOnline ? "Онлайн" : model.runtimeState.shortTitleKey)))
 
                         Button {
                             model.isSettingsOpen = true
@@ -7364,8 +7362,9 @@ private struct MuseMinimalStageView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(call.phase == .speaking ? MuseTheme.mint : .white.opacity(0.9))
             }
-            Text(liveStatusText)
+            Text(liveStatusKey)
                 .font(.footnote.weight(.medium))
+                .minimumScaleFactor(0.8)
                 .foregroundColor(.white.opacity(0.95))
                 .lineLimit(1)
         }
@@ -7452,7 +7451,7 @@ private struct MuseMinimalStageView: View {
                 .background(isChatOverlayOpen ? MuseTheme.accent.opacity(0.90) : Color.white.opacity(0.16))
                 .clipShape(Circle())
         }
-        .accessibilityLabel(PalL10n.text("Чат"))
+        .accessibilityLabel("Чат")
     }
 
     @ViewBuilder
