@@ -37,9 +37,7 @@ final class MacComputerUseEngine {
     }
 
     static func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
+        MacNativeCapabilities.openSystemSettings(for: .accessibility)
     }
 
     func statusPayload() -> [String: Any] {

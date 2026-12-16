@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import AVFoundation
 import Contacts
 import CoreAudio
@@ -52,6 +53,123 @@ enum MacNativeCapabilities {
     }
 
     // MARK: - Screen Capture
+
+    enum PrivacyPane {
+        case microphone
+        case camera
+        case bluetooth
+        case filesAndFolders
+        case screenCapture
+        case accessibility
+        case automation
+        case localNetwork
+        case calendar
+        case reminders
+        case contacts
+        case notifications
+
+        var anchor: String {
+            switch self {
+            case .microphone: return "Privacy_Microphone"
+            case .camera: return "Privacy_Camera"
+            case .bluetooth: return "Privacy_Bluetooth"
+            case .filesAndFolders: return "Privacy_FilesAndFolders"
+            case .screenCapture: return "Privacy_ScreenCapture"
+            case .accessibility: return "Privacy_Accessibility"
+            case .automation: return "Privacy_Automation"
+            case .localNetwork: return "Privacy_LocalNetwork"
+            case .calendar: return "Privacy_Calendars"
+            case .reminders: return "Privacy_Reminders"
+            case .contacts: return "Privacy_Contacts"
+            case .notifications: return "Notifications"
+            }
+        }
+    }
+
+    /// Открывает точную панель конфиденциальности/уведомлений с учётом версии macOS (12 Monterey vs 13+ Ventura/Sonoma/Sequoia/Tahoe).
+    static func openSystemSettings(for pane: PrivacyPane) {
+        let primary: String
+        let fallback: String
+        if pane == .notifications {
+            if #available(macOS 13.0, *) {
+                primary = "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+                fallback = "x-apple.systempreferences:com.apple.preference.notifications"
+            } else {
+                primary = "x-apple.systempreferences:com.apple.preference.notifications"
+                fallback = "x-apple.systempreferences:com.apple.preference.security"
+            }
+        } else if #available(macOS 13.0, *) {
+            primary = "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?\(pane.anchor)"
+            fallback = "x-apple.systempreferences:com.apple.preference.security?\(pane.anchor)"
+        } else {
+            primary = "x-apple.systempreferences:com.apple.preference.security?\(pane.anchor)"
+            fallback = "x-apple.systempreferences:com.apple.preference.security"
+        }
+        if let url = URL(string: primary), NSWorkspace.shared.open(url) {
+            return
+        }
+        if let url = URL(string: fallback) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// Честная проверка статуса Automation (Apple Events) для System Events без показа диалога.
+    static var automationPermissionStatus: MacPermissionStatus {
+        guard !isSandboxed else { return .denied }
+        var target = AEDesc()
+        let bundleID = "com.apple.systemevents"
+        let createErr = bundleID.withCString { cstr in
+            AECreateDesc(DescType(typeApplicationBundleID), cstr, strlen(cstr), &target)
+        }
+        guard createErr == noErr else { return .notDetermined }
+        defer { AEDisposeDesc(&target) }
+        let status = AEDeterminePermissionToAutomateTarget(&target, typeWildCard, typeWildCard, false)
+        switch status {
+        case noErr:
+            return .granted
+        case OSStatus(errAEEventNotPermitted):
+            return .denied
+        default:
+            // -1744 (errAEEventWouldRequireUserConsent) или -600 (procNotFound)
+            return .notDetermined
+        }
+    }
+
+    /// Запрос разрешения Automation (Apple Events) для System Events; при отказе вызывает completion(.denied).
+    static func requestAutomationAccess(completion: @escaping (MacPermissionStatus) -> Void) {
+        guard !isSandboxed else {
+            DispatchQueue.main.async { completion(.denied) }
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            var target = AEDesc()
+            let bundleID = "com.apple.systemevents"
+            let createErr = bundleID.withCString { cstr in
+                AECreateDesc(DescType(typeApplicationBundleID), cstr, strlen(cstr), &target)
+            }
+            guard createErr == noErr else {
+                DispatchQueue.main.async { completion(.notDetermined) }
+                return
+            }
+            defer { AEDisposeDesc(&target) }
+            // Убеждаемся, что System Events запущен (иначе AEDeterminePermissionToAutomateTarget может вернуть procNotFound)
+            if NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty,
+               let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+                let cfg = NSWorkspace.OpenConfiguration()
+                cfg.activates = false
+                NSWorkspace.shared.openApplication(at: url, configuration: cfg, completionHandler: nil)
+                Thread.sleep(forTimeInterval: 0.4)
+            }
+            let status = AEDeterminePermissionToAutomateTarget(&target, typeWildCard, typeWildCard, true)
+            let mapped: MacPermissionStatus
+            switch status {
+            case noErr: mapped = .granted
+            case OSStatus(errAEEventNotPermitted): mapped = .denied
+            default: mapped = .notDetermined
+            }
+            DispatchQueue.main.async { completion(mapped) }
+        }
+    }
 
     static var screenCaptureGranted: Bool {
         CGPreflightScreenCaptureAccess()
@@ -691,11 +809,31 @@ final class MacScopedFolderManager {
 
     /// Реальный домашний каталог пользователя (например /Users/exrector), даже внутри App Sandbox,
     /// где NSHomeDirectory() указывает внутрь ~/Library/Containers/.../Data.
-    private func realUserHomeDirectory() -> String {
+    var hasGrantedDownloadsBookmark: Bool {
+        let target = normalizeForComparison(
+            URL(fileURLWithPath: Self.realUserHomeDirectory())
+                .appendingPathComponent("Downloads", isDirectory: true)
+                .resolvingSymlinksInPath()
+                .standardizedFileURL
+                .path
+        )
+        return grantedFolderPaths().contains { path in
+            let norm = normalizeForComparison(
+                URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+            )
+            return norm == target || target.hasPrefix(norm + "/")
+        }
+    }
+
+    static func realUserHomeDirectory() -> String {
         if let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir {
             return String(cString: dir)
         }
         return NSHomeDirectory()
+    }
+
+    private func realUserHomeDirectory() -> String {
+        Self.realUserHomeDirectory()
     }
 
     private func expandRealTilde(_ rawPath: String) -> String {
