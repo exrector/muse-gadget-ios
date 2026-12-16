@@ -118,6 +118,7 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
     case petal = "petal"
     case aperture = "aperture"
     case floating = "floating"
+    case floatingSquare = "floating_square"
     case ancientDial = "ancient_dial"
     case personalityCore = "personality_core"
     case arcReactor = "arc_reactor"
@@ -143,7 +144,7 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
 
     var isCircularHitRegion: Bool {
         switch self {
-        case .wastelandTerminal, .federationCommunicator, .medicalTricorder:
+        case .floatingSquare, .wastelandTerminal, .federationCommunicator, .medicalTricorder:
             return false
         default:
             return true
@@ -172,6 +173,7 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .petal: return "Petal"
         case .aperture: return "Aperture"
         case .floating: return "Floating"
+        case .floatingSquare: return "Floating Square"
         case .ancientDial: return "Ancient Dial"
         case .personalityCore: return "Personality Core"
         case .arcReactor: return "Arc Reactor"
@@ -195,6 +197,7 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .petal: return "camera.macro"
         case .aperture: return "camera.aperture"
         case .floating: return "visionpro"
+        case .floatingSquare: return "square.grid.2x2"
         case .ancientDial: return "sun.max.circle.fill"
         case .personalityCore: return "eye.circle.fill"
         case .arcReactor: return "bolt.ring.closed"
@@ -275,6 +278,12 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
             return PalMacChatTheme(
                 accent: Color(red: 0.26, green: 0.82, blue: 1.0),
                 headerTint: Color(red: 0.08, green: 0.24, blue: 0.34).opacity(0.22)
+            )
+        case .floatingSquare:
+            return PalMacChatTheme(
+                accent: Color(red: 0.26, green: 0.82, blue: 1.0),
+                headerTint: Color(red: 0.08, green: 0.24, blue: 0.34).opacity(0.22),
+                cornerRadius: 14
             )
         case .ancientDial:
             return PalMacChatTheme(
@@ -447,6 +456,13 @@ struct CharmSkinHostView: View {
                 )
             case .floating:
                 FloatingCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
+            case .floatingSquare:
+                FloatingSquareCharmView(
                     state: state,
                     actions: actions,
                     isHovered: isHovered,
@@ -1501,6 +1517,7 @@ struct CharmAvatarCenter: View {
     let diameter: CGFloat
     let iconSize: CGFloat
     let accentColor: Color
+    var cornerRadius: CGFloat? = nil
 
     @Environment(\.palMacAvatarTap) private var onAvatarTap
     @State private var spinAngle: Double = 0
@@ -1521,82 +1538,122 @@ struct CharmAvatarCenter: View {
             : Color(red: 0.98, green: 0.78, blue: 0.14)
     }
 
+    @ViewBuilder
+    private var avatarMedia: some View {
+        if isDropTargeted {
+            Image(systemName: "arrow.down.doc.fill")
+                .font(.system(size: iconSize, weight: .light))
+                .foregroundColor(.white.opacity(0.95))
+                .shadow(color: accentColor.opacity(0.45), radius: 7, y: 1)
+        } else if state.isInCall && state.isCallVideoVisible {
+            MacVideoCallView(
+                renderer: state.voiceCall.video,
+                subject: state.voiceCall.videoSubject,
+                videoSize: state.voiceCall.videoSize,
+                removeBackground: state.effectiveRemoveCallBackground
+            )
+            .frame(width: diameter, height: diameter)
+        } else if !state.avatarFiles.isEmpty {
+            MacAvatarPlayer(
+                files: state.avatarFiles,
+                name: state.avatarAnimationName,
+                version: state.avatarVersion,
+                removeBackground: state.effectiveRemoveIdleBackground
+            )
+            .frame(width: diameter, height: diameter)
+        } else if let avatar = (state.effectiveRemoveIdleBackground ? (state.avatarCutoutImage ?? state.avatarImage) : state.avatarImage) {
+            Image(nsImage: avatar)
+                .resizable()
+                .scaledToFill()
+                .frame(width: diameter, height: diameter)
+        } else {
+            Image("PalLogo")
+                .resizable()
+                .scaledToFill()
+                .frame(width: diameter, height: diameter)
+                .shadow(color: accentColor.opacity(0.35), radius: 8, y: 1)
+        }
+    }
+
     var body: some View {
         ZStack {
-            if isDropTargeted {
-                Image(systemName: "arrow.down.doc.fill")
-                    .font(.system(size: iconSize, weight: .light))
-                    .foregroundColor(.white.opacity(0.95))
-                    .shadow(color: accentColor.opacity(0.45), radius: 7, y: 1)
-            } else if state.isInCall && state.isCallVideoVisible {
-                MacVideoCallView(
-                    renderer: state.voiceCall.video,
-                    subject: state.voiceCall.videoSubject,
-                    videoSize: state.voiceCall.videoSize,
-                    removeBackground: state.effectiveRemoveCallBackground
-                )
-                .frame(width: diameter, height: diameter)
-                .clipShape(Circle())
-            } else if !state.avatarFiles.isEmpty {
-                MacAvatarPlayer(
-                    files: state.avatarFiles,
-                    name: state.avatarAnimationName,
-                    version: state.avatarVersion,
-                    removeBackground: state.effectiveRemoveIdleBackground
-                )
-                .frame(width: diameter, height: diameter)
-                .clipShape(Circle())
-            } else if let avatar = (state.effectiveRemoveIdleBackground ? (state.avatarCutoutImage ?? state.avatarImage) : state.avatarImage) {
-                Image(nsImage: avatar)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: diameter, height: diameter)
-                    .clipShape(Circle())
-            } else {
-                Image("PalLogo")
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: diameter, height: diameter)
-                    .clipShape(Circle())
-                    .shadow(color: accentColor.opacity(0.35), radius: 8, y: 1)
-            }
+            if let r = cornerRadius {
+                let shape = RoundedRectangle(cornerRadius: r, style: .continuous)
+                let ringShape = RoundedRectangle(cornerRadius: r + 1.5, style: .continuous)
+                avatarMedia
+                    .clipShape(shape)
 
-            // Постоянная цветовая полоска статуса сети строго СНАРУЖИ фиксированного диаметра аватара (156pt не трогаем)
-            Circle()
-                .stroke(
-                    onlineRingColor.opacity(state.isOnline ? 0.92 : 0.90),
-                    lineWidth: 2.5
-                )
-                .frame(width: diameter + 2.5, height: diameter + 2.5)
-                .animation(.easeInOut(duration: 0.35), value: state.isOnline)
-                .allowsHitTesting(false)
-
-            if state.isConnectingOrSyncing {
-                Circle()
-                    .trim(from: 0, to: 0.28)
+                ringShape
                     .stroke(
-                        AngularGradient(
-                            gradient: Gradient(colors: [accentColor.opacity(0.0), accentColor.opacity(0.95)]),
-                            center: .center
-                        ),
-                        style: StrokeStyle(lineWidth: 2.6, lineCap: .round)
+                        onlineRingColor.opacity(state.isOnline ? 0.92 : 0.90),
+                        lineWidth: 2.5
                     )
-                    .frame(width: diameter + 3.0, height: diameter + 3.0)
-                    .rotationEffect(.degrees(spinAngle))
-                    .onAppear {
-                        spinAngle = 0
-                        withAnimation(.linear(duration: 1.05).repeatForever(autoreverses: false)) {
-                            spinAngle = 360
-                        }
-                    }
-                    .onDisappear {
-                        spinAngle = 0
-                    }
+                    .frame(width: diameter + 2.5, height: diameter + 2.5)
+                    .animation(.easeInOut(duration: 0.35), value: state.isOnline)
                     .allowsHitTesting(false)
+
+                if state.isConnectingOrSyncing {
+                    ringShape
+                        .trim(from: 0, to: 0.28)
+                        .stroke(
+                            AngularGradient(
+                                gradient: Gradient(colors: [accentColor.opacity(0.0), accentColor.opacity(0.95)]),
+                                center: .center
+                            ),
+                            style: StrokeStyle(lineWidth: 2.6, lineCap: .round)
+                        )
+                        .frame(width: diameter + 3.0, height: diameter + 3.0)
+                        .rotationEffect(.degrees(spinAngle))
+                        .onAppear {
+                            spinAngle = 0
+                            withAnimation(.linear(duration: 1.05).repeatForever(autoreverses: false)) {
+                                spinAngle = 360
+                            }
+                        }
+                        .onDisappear { spinAngle = 0 }
+                        .allowsHitTesting(false)
+                }
+            } else {
+                avatarMedia
+                    .clipShape(Circle())
+
+                // Постоянная цветовая полоска статуса сети строго СНАРУЖИ фиксированного диаметра аватара (156pt не трогаем)
+                Circle()
+                    .stroke(
+                        onlineRingColor.opacity(state.isOnline ? 0.92 : 0.90),
+                        lineWidth: 2.5
+                    )
+                    .frame(width: diameter + 2.5, height: diameter + 2.5)
+                    .animation(.easeInOut(duration: 0.35), value: state.isOnline)
+                    .allowsHitTesting(false)
+
+                if state.isConnectingOrSyncing {
+                    Circle()
+                        .trim(from: 0, to: 0.28)
+                        .stroke(
+                            AngularGradient(
+                                gradient: Gradient(colors: [accentColor.opacity(0.0), accentColor.opacity(0.95)]),
+                                center: .center
+                            ),
+                            style: StrokeStyle(lineWidth: 2.6, lineCap: .round)
+                        )
+                        .frame(width: diameter + 3.0, height: diameter + 3.0)
+                        .rotationEffect(.degrees(spinAngle))
+                        .onAppear {
+                            spinAngle = 0
+                            withAnimation(.linear(duration: 1.05).repeatForever(autoreverses: false)) {
+                                spinAngle = 360
+                            }
+                        }
+                        .onDisappear {
+                            spinAngle = 0
+                        }
+                        .allowsHitTesting(false)
+                }
             }
         }
         .frame(width: diameter, height: diameter)
-        .contentShape(Circle())
+        .contentShape(RoundedRectangle(cornerRadius: cornerRadius ?? (diameter * 0.5), style: .continuous))
         .onTapGesture {
             onAvatarTap?()
         }

@@ -1237,3 +1237,169 @@ private struct FloatingGlassOrbButton: View {
         .onHover { hovering = $0 }
     }
 }
+
+// MARK: - Skin 10: Floating Square — Weightless Spatial Glass Tile
+
+struct FloatingSquareCharmView: View {
+    @ObservedObject var state: PalMacState
+    let actions: [PalMacDialAction]
+    let isHovered: Bool
+    let isDropTargeted: Bool
+
+    private let tileCornerRadius: CGFloat = 26
+    private let edgeDistance: CGFloat = 98
+
+    private func squareButtonOffset(index: Int, count: Int, hoverBoost: CGFloat) -> CGSize {
+        let d = edgeDistance + hoverBoost
+        let topCount = (count + 1) / 2
+        let rightCount = max(0, count - topCount)
+        if index < topCount {
+            let spread: CGFloat = topCount > 1 ? 40 : 0
+            let t = CGFloat(index) - CGFloat(topCount - 1) * 0.5
+            return CGSize(width: t * spread, height: -d)
+        } else {
+            let rIdx = index - topCount
+            let spread: CGFloat = rightCount > 1 ? 40 : 0
+            let t = CGFloat(rIdx) - CGFloat(rightCount - 1) * 0.5
+            return CGSize(width: d, height: t * spread)
+        }
+    }
+
+    var body: some View {
+        let count = max(1, actions.count)
+        let ringColor = assistantRingColor(
+            state: state,
+            isDropTargeted: isDropTargeted,
+            idleColor: Color.white.opacity(0.55)
+        )
+        let innerShape = RoundedRectangle(cornerRadius: tileCornerRadius, style: .continuous)
+        let outerShape = RoundedRectangle(cornerRadius: tileCornerRadius + 1.5, style: .continuous)
+
+        ZStack {
+            // Central rounded-square display with ultra-thin transparent spatial glass border — no case
+            ZStack {
+                outerShape
+                    .fill(Color.clear)
+                    .frame(width: PalMacLayout.avatarDiameter + 3, height: PalMacLayout.avatarDiameter + 3)
+                    .nativeLiquidGlass(in: outerShape)
+
+                CharmAvatarCenter(
+                    state: state,
+                    isDropTargeted: isDropTargeted,
+                    diameter: PalMacLayout.avatarDiameter,
+                    iconSize: 42,
+                    accentColor: ringColor,
+                    cornerRadius: tileCornerRadius
+                )
+                .overlay(
+                    innerShape
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(0.75),
+                                    Color.white.opacity(0.18),
+                                    Color.white.opacity(0.42)
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1.0
+                        )
+                        .allowsHitTesting(false)
+                )
+                .overlay(
+                    innerShape
+                        .strokeBorder(
+                            ringColor.opacity(state.isInCall || isDropTargeted ? 0.85 : 0.0),
+                            lineWidth: 1.6
+                        )
+                        .allowsHitTesting(false)
+                )
+
+                SkinStatusPill(state: state, isHovered: isHovered, isDropTargeted: isDropTargeted)
+            }
+            .scaleEffect(isHovered ? 1.015 : 1.0)
+            .animation(.spring(response: 0.30, dampingFraction: 0.78), value: isHovered)
+
+            // Freely floating rounded-square glass buttons aligned neatly along the top & right edges
+            ForEach(Array(actions.enumerated()), id: \.element.id) { index, item in
+                let off = squareButtonOffset(index: index, count: count, hoverBoost: isHovered ? 2.5 : 0.0)
+                FloatingSquareGlassButton(
+                    icon: item.icon,
+                    iconColor: item.iconColor,
+                    activeTint: item.activeTint,
+                    action: item.action
+                )
+                .offset(off)
+                .help(item.help)
+            }
+            .animation(.spring(response: 0.32, dampingFraction: 0.76), value: isHovered)
+        }
+    }
+}
+
+private struct FloatingSquareGlassButton: View {
+    let icon: String
+    let iconColor: Color?
+    let activeTint: Color?
+    let action: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 9, style: .continuous)
+        Button(action: action) {
+            ZStack {
+                shape
+                    .fill(Color.clear)
+                    .frame(width: 30, height: 30)
+                    .nativeLiquidGlass(
+                        in: shape,
+                        tint: activeTint?.opacity(hovering ? 0.24 : 0.16)
+                    )
+                    .overlay(
+                        shape
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(hovering ? 0.34 : 0.22),
+                                        Color.clear,
+                                        Color.black.opacity(0.06)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    )
+                    .overlay(
+                        shape
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        Color.white.opacity(hovering ? 0.85 : 0.60),
+                                        Color.white.opacity(0.16),
+                                        Color.white.opacity(0.36)
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: hovering ? 1.15 : 0.85
+                            )
+                    )
+                    .shadow(
+                        color: .black.opacity(hovering ? 0.16 : 0.08),
+                        radius: hovering ? 5 : 3,
+                        y: hovering ? 3 : 1.5
+                    )
+
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(iconColor ?? .primary.opacity(hovering ? 0.98 : 0.82))
+            }
+            .scaleEffect(hovering ? 1.14 : 1.0)
+            .animation(.spring(response: 0.24, dampingFraction: 0.70), value: hovering)
+        }
+        .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
+        .onHover { hovering = $0 }
+    }
+}
