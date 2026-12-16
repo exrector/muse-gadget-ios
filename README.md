@@ -5,24 +5,24 @@ Open-source native Swift clients for [Muse Gadgets](https://gadgets.muse.ai/) by
 | App | Platform | Version | Status | Documentation |
 |---|---|---|---|---|
 | **Pal Again** | iPhone, iPad, iPod touch (iOS/iPadOS 15+) | 2.2 | [App Store](https://apps.apple.com/us/app/pal-again/id6830354776) · [TestFlight](https://testflight.apple.com/join/C3nYXZ7W) | [User Guide](Docs/USER-GUIDE.md) · [на русском](Docs/USER-GUIDE.ru.md) |
-| **Pal Again for macOS** *(Pre-Alpha)* | macOS 12+ (Apple Silicon & Intel) | 1.0 Pre-Alpha | **Pre-Alpha** · [TestFlight](https://testflight.apple.com/join/C3nYXZ7W) · [GitHub Direct DMG](https://github.com/exrector/muse-gadget-ios/releases/tag/macos-v1.0.0-prealpha.1) | [User Guide (EN)](MacApp/USER-GUIDE.md) · [Техническая документация (RU)](MacApp/README.md) |
+| **Pal Again for macOS** | macOS 12+ (Apple Silicon & Intel) | 1.0 | [TestFlight](https://testflight.apple.com/join/C3nYXZ7W) · [GitHub Direct DMG (Notarized)](https://github.com/exrector/muse-gadget-ios/releases/tag/macos-v1.0.0) | [User Guide (EN)](MacApp/USER-GUIDE.md) · [Техническая документация (RU)](MacApp/README.md) |
 
 ---
 
-## Pal Again for macOS (Pre-Alpha)
-
-> [!WARNING]
-> **Pre-Alpha software:** Pal Again for macOS is in a very early, raw **Pre-Alpha** stage. Expect rough edges, bugs, and breaking changes across builds. Intended for early testing and feedback.
+## Pal Again for macOS
 
 <p align="center">
-  <img src="Docs/images/macos-pal-again.png" width="760" alt="Pal Again for macOS (Pre-Alpha) — floating avatar and settings">
+  <img src="Docs/images/macos-pal-again.png" width="760" alt="Pal Again for macOS — floating avatar, compact chat and settings">
 </p>
 
-**A native floating desktop companion for Muse on macOS (Apple Silicon & Intel), available in two editions from the same codebase:**
+**A native floating desktop companion for Muse on macOS (Apple Silicon & Intel, macOS 12 Monterey through macOS 26 Tahoe), available in two editions from the same codebase:**
 
-- **TestFlight / Mac App Store Edition (App Sandbox):** safe sandboxed build with 18 procedural skins, compact floating chat, live voice/video calls, on-device **"Hey Muse"**, Screen Marker docking, lossless Drag & Drop file exchange (`≤ 2 MB` direct + automatic lossless `file.read_chunk` with SHA-256 for larger files, up to `128 MB` VM→Mac downloads via `display.draw_file`), `camera.capture`, `screen.capture`, `call.status` & `device.health`, `app.list`/`app.open`, `timer.set`/`list`/`cancel`, `audio.devices`, `display.info`, `downloads.list`, user-selected folder access (`fs.roots`, `fs.list`, `fs.read`, `fs.write`, `fs.mkdir`, `fs.move`, `fs.delete`, `fs.search` — add any folders in **Settings → Folder access**), Apple Shortcuts (`shortcuts://`), Calendar, Reminders, Contacts, and Notifications.
-- **Direct / Power Edition ([GitHub Releases `.dmg`](https://github.com/exrector/muse-gadget-ios/releases), no App Sandbox):** everything above **plus** full **Computer Use Engine** (`computer.status`, `computer.move`, `computer.click`, `computer.drag`, `computer.scroll`, `computer.type`, `computer.key`, `computer.inspect`, `computer.action` via macOS Accessibility + CoreGraphics, opt-in toggle in Settings), **`system.run`** (macOS `/bin/zsh` terminal execution with approval dialog), **`applescript.run`** (`osascript` with approval), `app.quit`, `window.list`, full CLI `shortcuts.list` / `shortcuts.run`, `audio.volume`, and `media.control`.
-  - *Note (Pre-Alpha):* the Direct `.dmg` is currently ad-hoc signed (not notarized with Developer ID yet). After dragging `Pal Again.app` to `/Applications`, run `xattr -cr "/Applications/Pal Again.app"` once in Terminal if macOS Gatekeeper blocks launch, or build from source via `Tools/build-mac-direct-dmg.sh`.
+- **Mac App Store / TestFlight Edition (App Sandbox):** safe sandboxed build with **19 procedural skins** (including the new **Floating Square** spatial-glass tile), compact floating chat, dedicated visual Bluetooth pairing window (with `api.muse.ai` reachability check and countdown), live voice/video calls, on-device **"Hey Muse"**, Screen Marker docking, lossless Drag & Drop file exchange (`≤ 2 MB` direct + automatic lossless `file.read_chunk` with SHA-256 for larger files, up to `128 MB` VM→Mac downloads via `display.draw_file`), `camera.capture`, `screen.capture`, `call.status` & `device.health`, `app.list`/`app.open`, `timer.set`/`list`/`cancel`, `audio.devices`, `display.info`, `downloads.list`, user-selected folder access (`fs.roots`, `fs.list`, `fs.read`, `fs.write`, `fs.mkdir`, `fs.move`, `fs.delete`, `fs.search`), Apple Shortcuts (`shortcuts://`), Calendar, Reminders, Contacts, Notifications, built-in **Doctor** diagnostics, and OS-version-aware Privacy & Security permission checks.
+- **Direct / Power Edition ([GitHub Releases `.dmg`](https://github.com/exrector/muse-gadget-ios/releases/tag/macos-v1.0.0), signed & Apple-notarized, no App Sandbox):** everything above **plus**:
+  - **Computer Use Engine:** `computer.status`, `computer.move`, `computer.click`, `computer.drag`, `computer.scroll`, `computer.type`, `computer.key`, `computer.inspect`, `computer.action` via macOS Accessibility + CoreGraphics (opt-in toggle in Settings).
+  - **System & Automation:** `system.run` (`/bin/zsh` with approval), `applescript.run` (`osascript` with approval), `app.quit`, `window.list`, full CLI `shortcuts.list` / `shortcuts.run`, `audio.volume`, `media.control`.
+  - **Always-On & Extensibility:** `LaunchAgent` auto-start with optional crash **KeepAlive** (works even on macOS 12 Monterey), local Unix socket CLI (`~/Library/Application Support/PalAgain/pal-send`) so any script or app can send messages to Muse, and user-defined **Custom JSON Commands** (`~/Library/Application Support/PalAgain/commands.json`) without recompiling the app.
+  - **Signed & Notarized by Apple:** signed with `Developer ID Application` and notarized via Apple Notary Service (`spctl` accepted — opens cleanly on macOS without Gatekeeper warnings).
 
 See [`MacApp/USER-GUIDE.md`](MacApp/USER-GUIDE.md) and [`MacApp/README.md`](MacApp/README.md) for setup, skins, permissions and build instructions.
 
@@ -56,6 +56,9 @@ See [`MacApp/USER-GUIDE.md`](MacApp/USER-GUIDE.md) and [`MacApp/README.md`](MacA
 
 Turn your device into a screen, microphone, speaker, camera, health, smart-home and sensor companion for Muse.
 
+- **Two Interface Modes — Classic & Modern (iPhone & iPad):** choose your preferred layout in **Settings → Interface** (locked during active calls to prevent accidental switches):
+  - **Classic:** avatar and full chat side by side (or stacked in portrait), ideal for long conversations, cards and media browsing.
+  - **Modern:** full-screen avatar & live video call in a single seamless stage with zero layout shift (inspired by Pal Again for macOS). A compact top-left pill holds the online status dot and Settings; a live status pill above the controls shows what Muse is doing (*Connecting…*, *Thinking…*, *Listening for "Hey Muse"*, *Speaking*); and a unified glass control bar (bottom in portrait, right edge in landscape) provides **Call / Hang up**, **Microphone mute**, **Hey Muse**, **Speaker mute**, and a **Chat overlay** (draggable floating window on iPad, compact translucent half-screen drawer on iPhone — read or type without hiding the avatar).
 - **Live voice & video calls:** hands-free calls with Muse's talking avatar, independently configurable voice and video, independent speaker mute and video hide controls, automatic Picture in Picture (with automatic exit when returning to the app), CallKit and real-time 48 kHz audio for continuity when switching apps or running Siri Shortcuts, full-duplex voice interruption, voice hang-up, live chat transcripts, swipe-down to chat on iPhone with a green return banner, and App Intents support on iOS 16+.
 - **Local "Hey Muse" wake word:** start a live call from the main screen. Wake-word recognition stays entirely on-device before any audio is sent.
 - **Rich chat & media:** text, photos, documents, voice notes, PDFs and workspace files; native QuickLook preview, Share, Save and Markup; deduplicated media attachments; an animated thinking bubble driven by server status; encrypted offline voice-note queue; and a color-highlighted chat switcher with server history sync on switch, a red indicator when Main Chat is active, and local removal of unused side chats.
@@ -121,7 +124,7 @@ Please [report device compatibility](https://github.com/exrector/muse-gadget-ios
 | Document | For |
 |---|---|
 | [User guide (iOS/iPadOS)](Docs/USER-GUIDE.md) ([на русском](Docs/USER-GUIDE.ru.md)) | Setting up and using Pal Again on iPhone & iPad |
-| [User guide (macOS — Pre-Alpha)](MacApp/USER-GUIDE.md) ([на русском](MacApp/README.md)) | Setting up and using Pal Mac Again (Pre-Alpha) on macOS |
+| [User guide (macOS)](MacApp/USER-GUIDE.md) ([на русском](MacApp/README.md)) | Setting up and using Pal Again for macOS |
 | [Building and installing](Docs/BUILDING.md) | Getting the app onto your device |
 | [Command reference](Docs/COMMANDS.md) | Supported commands, parameters and errors |
 | [Changelog](CHANGELOG.md) | Version changes |

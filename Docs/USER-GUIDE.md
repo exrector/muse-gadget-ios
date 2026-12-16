@@ -33,6 +33,16 @@ The chat opens when pairing finishes, in a chat of the gadget's own named after 
 
 The gear at the top of every setup step opens Settings, including **Reset App** (2.0). If you opened the guide again from Settings and a pairing is already saved, **Back** at the top returns to the chat without changing anything (2.0).
 
+## Interface modes: Classic & Modern
+
+In **Settings → Interface**, you can switch between two full-featured layouts (switching is locked during an active call):
+
+- **Classic:** shows Muse's avatar and the full chat side by side (or stacked in portrait), ideal for long text conversations, cards, and media attachments.
+- **Modern:** gives the entire screen to Muse's living avatar and live video call in one seamless stage with zero layout shift:
+  - **Top-left pill:** online status indicator (green/orange) and **Settings**.
+  - **Live status pill:** displays what Muse is doing right now (*Connecting…*, *Thinking…*, *Listening for "Hey Muse"*, *Speaking*).
+  - **Floating control bar** (bottom in portrait, right edge in landscape): **Call / Hang up**, **Microphone mute**, **Hey Muse**, **Speaker mute** (during calls), and **Chat overlay** — a draggable floating glass window on iPad or a compact half-screen translucent panel on iPhone so you can read or type without hiding the avatar. Tap empty space on the avatar to hide or show the controls.
+
 ## Chat
 
 The chat is the main screen. Messages you send here go into your main Muse chat, marked as coming from this device.
@@ -198,6 +208,16 @@ The gear button opens **Settings**: under the avatar on an iPad, and in the head
 - **Remove the device in Muse too.** On your main phone open Muse, go to Settings > Devices and remove this gadget. Then pair it again from step 5.
 
 Use the smaller buttons when you need less: **Clear Chat History** for the chat only, **Replace SDK Token** for the token only, and **Remove Muse Pairing** to pair again with the same token.
+
+## Interface modes: Classic & Modern
+
+In **Settings → Interface**, you can switch between two full-featured layouts (switching is locked during an active call):
+
+- **Classic:** shows Muse's avatar and the full chat side by side (or stacked in portrait), ideal for long text conversations, cards, and media attachments.
+- **Modern:** gives the entire screen to Muse's living avatar and live video call in one seamless stage with zero layout shift:
+  - **Top-left pill:** online status indicator (green/orange) and **Settings**.
+  - **Live status pill:** displays what Muse is doing right now (*Connecting…*, *Thinking…*, *Listening for "Hey Muse"*, *Speaking*).
+  - **Floating control bar** (bottom in portrait, right edge in landscape): **Call / Hang up**, **Microphone mute**, **Hey Muse**, **Speaker mute** (during calls), and **Chat overlay** — a draggable floating glass window on iPad or a compact half-screen translucent panel on iPhone so you can read or type without hiding the avatar. Tap empty space on the avatar to hide or show the controls.
 
 ## Chat history
 

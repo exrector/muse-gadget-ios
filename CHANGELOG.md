@@ -2,6 +2,25 @@
 
 What changed in each version of Pal Again.
 
+## 2.2 / macOS 1.0 (Current)
+
+### Added
+
+- **Classic & Modern Interface Modes (iOS & iPadOS, branch `ios-minimal-mode`):** switch between **Classic** (avatar + chat) and **Modern** (full-screen avatar & live video call in a single seamless stage with floating glass controls, live status pill, **Hey Muse** toggle, and floating/compact **Chat overlay** over the avatar) in **Settings → Interface**.
+- **Pal Again for macOS 1.0 (App Store Sandbox & Notarized Direct Edition):**
+  - Signed with `Developer ID Application` and notarized by Apple (`Notarized Developer ID`).
+  - **19 procedural skins**, including the new **Floating Square** spatial-glass tile with square video-call masking and perimeter connecting animation.
+  - Dedicated visual Bluetooth pairing window (auto-opens when unpaired, checks `api.muse.ai` reachability, countdown timer, live BLE log).
+  - Adaptive resizable Settings and Pairing windows for narrow displays.
+  - **Computer Use Engine** (`computer.*`), `LaunchAgent` with optional crash `KeepAlive` (including macOS 12 Monterey), local Unix socket CLI (`pal-send`), user-defined **Custom JSON Commands** (`commands.json`), and built-in **Doctor** diagnostics.
+  - OS-version-aware Privacy & Security deep links and live status refresh (macOS 12–26).
+- **VM Wake Refusal Cooldown (iOS & macOS):** 10-minute pause on `POST /vm/wake` after `401`/`403` refusals (matching `muse-gadget-sdk` PR #715).
+
+### Fixed
+
+- Reduced macOS CPU usage during video calls by moving log file writes to a background `.utility` queue, isolating UI logs in throttled `MacLogStore`, and silencing empty `[ChatIn]` stream chunks.
+- Fixed macOS `AVAudioIOUnit` crash on call hang-up.
+
 ## 2.1 (Unreleased, branch `feature/gadget-extension-core`)
 
 ### Added
