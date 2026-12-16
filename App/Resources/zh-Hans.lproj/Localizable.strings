@@ -761,3 +761,10 @@
 "settings.interface.classic" = "经典";
 "settings.interface.modern" = "现代";
 "settings.interface.hint" = "经典模式并排显示头像和聊天；现代模式全屏显示头像与视频通话，聊天悬浮在上方。";
+"help.interface_modes.title" = "经典与现代界面";
+"help.interface_modes.body" = "在「设置 → 界面」中可选择经典模式（头像与聊天并排）或现代模式（全屏头像与视频通话，支持悬浮聊天）。在现代模式下轻点空白区域可隐藏或显示控制栏；通话期间锁定切换。";
+"about.user_guide" = "用户指南";
+"about.macos_edition" = "Pal Again for macOS (GitHub Releases)";
+"mac.about.section" = "帮助与关于";
+"mac.about.summary" = "Pal Again for macOS — 开源 Muse 桌面悬浮伴侣。将文件拖到头像即可发送，点击键盘按钮打开紧凑聊天，并在此配置皮肤、权限和系统诊断。";
+"mac.about.support" = "联系支持";

@@ -6245,6 +6245,11 @@ private struct PalHelpView: View {
             "При первом запуске сохраните свой SDK Token, выдайте запрошенные разрешения и добавьте найденный гаджет в приложении Muse. После этого Pal Again подключается автоматически."
         ),
         (
+            "rectangle.on.rectangle.angled",
+            "help.interface_modes.title",
+            "help.interface_modes.body"
+        ),
+        (
             "bubble.left.and.bubble.right.fill",
             "Основной и дополнительные чаты",
             "«Новый чат» создаёт отдельный чат после первого сообщения. «Подключить чат» принимает ссылку или ID уже существующего чата Muse. «Обновить чаты» перечитывает доступную гаджету историю. Названия подключённых чатов хранятся на этом устройстве, потому что Muse не передаёт гаджету их аккаунтные названия."
@@ -6410,6 +6415,8 @@ private struct PalAboutView: View {
     @Environment(\.dismiss) private var dismiss
 
     private let repositoryURL = URL(string: "https://github.com/exrector/muse-gadget-ios")!
+    private let userGuideURL = URL(string: "https://github.com/exrector/muse-gadget-ios/blob/main/Docs/USER-GUIDE.md")!
+    private let macReleasesURL = URL(string: "https://github.com/exrector/muse-gadget-ios/releases/latest")!
     private let testingURL = URL(string: "https://github.com/exrector/muse-gadget-ios/blob/main/Docs/TESTING.md")!
     private let contributingURL = URL(string: "https://github.com/exrector/muse-gadget-ios/blob/main/CONTRIBUTING.md")!
     private let privacyURL = URL(string: "https://github.com/exrector/muse-gadget-ios/blob/main/PRIVACY.md")!
@@ -6435,6 +6442,10 @@ private struct PalAboutView: View {
 
                     VStack(alignment: .leading, spacing: 12) {
                         SettingsSectionLabel(title: "ПРОЕКТ")
+                        AboutExternalRow(icon: "book.fill", title: "about.user_guide", url: userGuideURL)
+                        Divider().overlay(MuseTheme.stroke)
+                        AboutExternalRow(icon: "desktopcomputer", title: "about.macos_edition", url: macReleasesURL)
+                        Divider().overlay(MuseTheme.stroke)
                         AboutExternalRow(icon: "chevron.left.forwardslash.chevron.right", title: "Исходный код", url: repositoryURL)
                         Divider().overlay(MuseTheme.stroke)
                         AboutExternalRow(icon: "testtube.2", title: "Присоединиться к тестированию", url: testingURL)

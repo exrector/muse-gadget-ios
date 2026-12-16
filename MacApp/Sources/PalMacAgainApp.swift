@@ -5076,6 +5076,48 @@ private struct MacSettingsView: View {
                         }
                     }
                 }
+
+                Divider()
+
+                // 5. Помощь и о приложении
+                VStack(alignment: .leading, spacing: 8) {
+                    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+                    let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
+                    let edition = MacNativeCapabilities.isSandboxed ? "App Store Sandbox" : "Direct Edition"
+                    HStack {
+                        Text(PalL10n.text("mac.about.section"))
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Text("v\(version) (\(build)) · \(edition)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundColor(.secondary)
+                    }
+                    Text(PalL10n.text("mac.about.summary"))
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Button(PalL10n.text("about.user_guide")) {
+                            if let url = URL(string: "https://github.com/exrector/muse-gadget-ios/blob/main/MacApp/USER-GUIDE.md") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                        Button("GitHub") {
+                            if let url = URL(string: "https://github.com/exrector/muse-gadget-ios") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                        Button(PalL10n.text("mac.about.support")) {
+                            if let url = URL(string: "mailto:support@exrector.com") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                        Spacer()
+                    }
+                }
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -763,3 +763,10 @@
 "settings.interface.classic" = "Classic";
 "settings.interface.modern" = "Modern";
 "settings.interface.hint" = "Classic shows avatar and chat side by side. Modern puts the avatar and video call full-screen with a floating chat overlay.";
+"help.interface_modes.title" = "Classic & Modern interface";
+"help.interface_modes.body" = "Choose Classic (avatar and chat side by side) or Modern (full-screen avatar & live video call with a floating chat overlay) in Settings → Interface. In Modern mode, tap empty space to hide or show controls; switching is locked during an active call.";
+"about.user_guide" = "User Guide";
+"about.macos_edition" = "Pal Again for macOS (GitHub Releases)";
+"mac.about.section" = "Help & About";
+"mac.about.summary" = "Pal Again for macOS — open-source floating companion for Muse. Drop files onto the avatar to send them, use the keyboard button for compact chat, or open Settings for skins, permissions, and diagnostics.";
+"mac.about.support" = "Support";

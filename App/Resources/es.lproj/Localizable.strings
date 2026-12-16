@@ -761,3 +761,10 @@
 "settings.interface.classic" = "Clásica";
 "settings.interface.modern" = "Moderna";
 "settings.interface.hint" = "Clásica muestra el avatar y el chat juntos. Moderna pone el avatar y la videollamada a pantalla completa con chat flotante.";
+"help.interface_modes.title" = "Interfaz Clásica y Moderna";
+"help.interface_modes.body" = "En Ajustes → Interfaz puedes elegir Clásica (avatar y chat juntos) o Moderna (avatar y videollamada a pantalla completa con chat flotante). En el modo Moderno, toca el fondo para ocultar o mostrar los controles; el cambio se bloquea durante una llamada activa.";
+"about.user_guide" = "Guía de usuario";
+"about.macos_edition" = "Pal Again para macOS (GitHub Releases)";
+"mac.about.section" = "Ayuda y Acerca de";
+"mac.about.summary" = "Pal Again para macOS — compañero flotante de código abierto para Muse. Arrastra archivos al avatar para enviarlos, usa el botón de teclado para el chat compacto y gestiona skins, permisos y diagnóstico aquí.";
+"mac.about.support" = "Soporte";
