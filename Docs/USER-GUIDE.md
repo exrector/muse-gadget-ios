@@ -209,16 +209,6 @@ The gear button opens **Settings**: under the avatar on an iPad, and in the head
 
 Use the smaller buttons when you need less: **Clear Chat History** for the chat only, **Replace SDK Token** for the token only, and **Remove Muse Pairing** to pair again with the same token.
 
-## Interface modes: Classic & Modern
-
-In **Settings → Interface**, you can switch between two full-featured layouts (switching is locked during an active call):
-
-- **Classic:** shows Muse's avatar and the full chat side by side (or stacked in portrait), ideal for long text conversations, cards, and media attachments.
-- **Modern:** gives the entire screen to Muse's living avatar and live video call in one seamless stage with zero layout shift:
-  - **Top-left pill:** online status indicator (green/orange) and **Settings**.
-  - **Live status pill:** displays what Muse is doing right now (*Connecting…*, *Thinking…*, *Listening for "Hey Muse"*, *Speaking*).
-  - **Floating control bar** (bottom in portrait, right edge in landscape): **Call / Hang up**, **Microphone mute**, **Hey Muse**, **Speaker mute** (during calls), and **Chat overlay** — a draggable floating glass window on iPad or a compact half-screen translucent panel on iPhone so you can read or type without hiding the avatar. Tap empty space on the avatar to hide or show the controls.
-
 ## Chat history
 
 The app keeps your latest 200 messages on the device, including small photo previews, so they are still there when you reopen it.
