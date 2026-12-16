@@ -150,7 +150,12 @@ struct MuseGadgetAvatarIdentity: Equatable {
             let candidate = (image["light"] as? String).flatMap(validAvatarPath)
                 ?? (image["dark"] as? String).flatMap(validAvatarPath)
             if let candidate {
+                #if os(iOS)
+                // Both layouts share a cache. Modern needs the full image even after a mode switch.
+                stillPath = candidate
+                #else
                 stillPath = stillRenditionPath(candidate, avatar: avatar)
+                #endif
             }
         }
 

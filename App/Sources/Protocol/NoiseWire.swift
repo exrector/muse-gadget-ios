@@ -115,6 +115,16 @@ enum MuseNoiseWire {
         return MuseProto.field(1, varint: UInt64(serviceType)) + MuseProto.field(2, bytes: payload)
     }
 
+    // Request, body and reset already contain field 2 of ServiceRequest.
+    static func routeServiceRequest(_ request: Data, to serviceType: Int) throws -> Data {
+        var reader = MuseProtoReader(data: request)
+        let (field, wire) = try reader.key()
+        guard field == 2, wire == 2 else { throw MuseWireError.malformed }
+        let frame = try reader.delimited()
+        guard reader.offset == request.count else { throw MuseWireError.malformed }
+        return try serviceRequestEnvelope(serviceType: serviceType, payload: frame)
+    }
+
     static func startControlStream(streamID: Int64) -> Data {
         applicationRequest(streamID: streamID, method: "POST", path: "/link-control")
     }

@@ -864,6 +864,18 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertThrowsError(try MuseNoiseWire.serviceRequestEnvelope(serviceType: 5, payload: payload))
     }
 
+    func testRoutedGadgetRequestsHaveOneEnvelope() throws {
+        for request in [
+            MuseNoiseWire.applicationRequest(streamID: 2, method: "GET", path: MuseGadgetRoute.identity, endBody: true),
+            MuseNoiseWire.bodyChunk(streamID: 2, data: Data([1]), endBody: true),
+            MuseNoiseWire.reset(streamID: 2, reason: "done")
+        ] {
+            let routed = try MuseNoiseWire.routeServiceRequest(request, to: MuseGadgetRoute.serviceType)
+            XCTAssertEqual(routed, Data([0x08, 0x06]) + request)
+            XCTAssertThrowsError(try MuseNoiseWire.routeServiceRequest(routed, to: MuseGadgetRoute.serviceType))
+        }
+    }
+
     func testGadgetResponsePreservesHeadersForConditionalRequests() throws {
         let frame = Data([
             0x0a, 0x1a, 0x08, 0x02, 0x1a, 0x16, 0x08, 0xc8, 0x01,
@@ -1756,12 +1768,28 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(identity.revision, "42")
         XCTAssertEqual(
             identity.stillPath,
-            "/api/gadget/identity/avatar?variant=still&appearance=light&size=512&format=webp"
+            "/api/gadget/identity/avatar?variant=still&appearance=light"
         )
         XCTAssertEqual(identity.animationPaths["idle"], "/api/gadget/identity/avatar?variant=idle&media=video&appearance=light")
         XCTAssertEqual(identity.animationPaths["thinking"], "/api/gadget/identity/avatar?variant=working&media=video&appearance=dark")
         XCTAssertNil(identity.animationPaths["untrusted"])
         XCTAssertNil(MuseGadgetAvatarIdentity.parse(Data(#"{"ok":false,"result":{}}"#.utf8)))
+    }
+
+    func testGadgetOriginalSurvivesIdlePoster() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = MuseAvatarStore(directory: directory)
+        let original = try samplePNG(side: 1600)
+        try store.saveGadgetStill(original)
+        let ref = try MuseAvatarReference(path: "/api/gadget/identity/avatar?id=1", revision: "1", etag: "v1")
+        store.setGadgetStillReference(ref)
+        _ = try store.saveAnimation(sampleGIF(frames: 2), name: "idle")
+        XCTAssertThrowsError(try store.saveGadgetStill(Data("bad".utf8)))
+        XCTAssertEqual(store.gadgetStillReference(), ref)
+        XCTAssertEqual(MuseAvatarStore(directory: directory).load(), original)
+        store.clear()
+        XCTAssertNil(store.load())
     }
 
     func testGadgetStillETagCacheIsInvalidatedWhenTheImageChanges() throws {
@@ -1878,6 +1906,10 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertNotNil(store.videoFiles()["idle"])
         XCTAssertTrue(store.animationsToBuild.isEmpty)
         XCTAssertNotNil(store.load(), "the first frame becomes the still picture")
+        let original = try samplePNG(side: 1600)
+        try store.saveGadgetStill(original)
+        _ = try store.saveAnimation(Data(contentsOf: mp4), name: "idle")
+        XCTAssertEqual(store.load(), original)
         XCTAssertThrowsError(try store.saveAnimation(Data("....ftypnot a video".utf8), name: "idle"))
     }
 

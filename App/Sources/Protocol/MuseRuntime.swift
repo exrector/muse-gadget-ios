@@ -348,7 +348,7 @@ private final class MuseNoiseTransport {
 
     func encrypt(_ serviceRequest: Data, serviceType: Int? = nil) throws -> Data {
         let payload = try serviceType.map {
-            try MuseNoiseWire.serviceRequestEnvelope(serviceType: $0, payload: serviceRequest)
+            try MuseNoiseWire.routeServiceRequest(serviceRequest, to: $0)
         } ?? serviceRequest
         return try send.encrypt(ad: Data(), plaintext: MuseNoiseWire.noiseFrame(payload: payload))
     }

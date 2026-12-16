@@ -210,6 +210,7 @@ final class MuseAvatarStore {
 
     private let directory: URL
     private var file: URL { directory.appendingPathComponent("avatar.png") }
+    private var original: URL { directory.appendingPathComponent("avatar.original") }
     private var gadgetStillCacheFile: URL { directory.appendingPathComponent("gadget-still.json") }
 
     private struct GadgetClipCache: Codable {
@@ -225,7 +226,21 @@ final class MuseAvatarStore {
     }
 
     func load() -> Data? {
-        try? Data(contentsOf: file)
+        (try? Data(contentsOf: original)) ?? (try? Data(contentsOf: file))
+    }
+
+    // Preserve the server bytes. An idle clip's first frame is only a fallback.
+    func saveGadgetStill(_ data: Data) throws {
+        #if os(iOS)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetStatus(source) == .statusComplete,
+              CGImageSourceCreateImageAtIndex(source, 0, nil) != nil,
+              UIImage(data: data) != nil else { throw Failure.notAnImage }
+        try write(data, to: original)
+        try? FileManager.default.removeItem(at: gadgetStillCacheFile)
+        #else
+        _ = try save(imageData: data)
+        #endif
     }
 
     /// Decodes and shrinks the image before anything is written, so a bad file leaves the old avatar.
@@ -237,6 +252,7 @@ final class MuseAvatarStore {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try? FileManager.default.removeItem(at: gadgetStillCacheFile)
             try png.write(to: file, options: .atomic)
+            try? FileManager.default.removeItem(at: original)
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             var stored = file
@@ -306,7 +322,8 @@ final class MuseAvatarStore {
             defer { try? FileManager.default.removeItem(at: trial) }
             do { try data.write(to: trial) } catch { throw Failure.saveFailed }
             guard let info = MuseAvatarAnimationInfo(videoAt: trial) else { throw Failure.notAnImage }
-            if name == MuseAvatarState.idle.rawValue, let poster = Self.firstFrame(ofVideoAt: trial) {
+            if name == MuseAvatarState.idle.rawValue, !FileManager.default.fileExists(atPath: original.path),
+               let poster = Self.firstFrame(ofVideoAt: trial) {
                 _ = try save(imageData: poster)
             }
             try? FileManager.default.removeItem(at: gadgetClipCacheFile(name))
@@ -316,7 +333,9 @@ final class MuseAvatarStore {
         }
         guard let info = MuseAvatarAnimationInfo(data: data) else { throw Failure.notAnImage }
         if (try? Data(contentsOf: animationFile(name))) == data { return info }
-        if name == MuseAvatarState.idle.rawValue { _ = try save(imageData: data) }
+        if name == MuseAvatarState.idle.rawValue, !FileManager.default.fileExists(atPath: original.path) {
+            _ = try save(imageData: data)
+        }
         try? FileManager.default.removeItem(at: gadgetClipCacheFile(name))
         try write(data, to: animationFile(name))
         return info
@@ -369,7 +388,7 @@ final class MuseAvatarStore {
     }
 
     func gadgetStillReference() -> MuseAvatarReference? {
-        guard FileManager.default.fileExists(atPath: file.path),
+        guard FileManager.default.fileExists(atPath: original.path) || FileManager.default.fileExists(atPath: file.path),
               let data = try? Data(contentsOf: gadgetStillCacheFile),
               let cache = try? JSONDecoder().decode(GadgetClipCache.self, from: data) else { return nil }
         return try? MuseAvatarReference(path: cache.path, revision: cache.revision, etag: cache.etag)
@@ -654,7 +673,7 @@ final class MuseVMImageService {
                     return
                 }
                 do {
-                    _ = try store.save(imageData: response.body)
+                    try store.saveGadgetStill(response.body)
                     if let updated = try? MuseAvatarReference(
                         path: path,
                         revision: revision,
