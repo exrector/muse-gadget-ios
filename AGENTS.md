@@ -98,15 +98,17 @@ xcodebuild \
 
 ## Connected Physical iOS/iPadOS Devices (USB / Wi-Fi)
 
-Never truncate `xcrun devicectl list devices` with `head` (simulators are sorted alphabetically before physical `iPad*`/`iPhone*` devices). Always filter for physical devices explicitly:
+Never truncate `xcrun devicectl list devices` with `head` (simulators are sorted alphabetically before physical devices). And for **iOS 15 devices (iPhone 6s)**, `devicectl` only shows an ECID without UDID — always check **both** `devicectl` and `idevice_id -l`!
 
 ```sh
 xcrun devicectl list devices | grep -i physical
+idevice_id -l
 ```
 
 Known test devices:
-- `iPhoneEx` (iPhone 15 Pro Max): `00008130-001854361146001C`
-- `iPadExrector` (iPad 6th gen): `9c230de2d474815b87dc34897604ecf1c3e30d47`
+- `iPhoneEx` (iPhone 15 Pro Max): `00008130-001854361146001C` (via `xcrun devicectl`)
+- `iPadExrector` (iPad 6th gen, iPadOS 17): `9c230de2d474815b87dc34897604ecf1c3e30d47` (via `xcrun devicectl` or `ideviceinstaller`)
+- `iPhone 6s` (iPhone8,1, iOS 15): `9b01ccf46a0c114151ae8186ea25fdb0e6483946` (via `ideviceinstaller` — `devicectl` does not support iOS 15!)
 
 Build and install `Pal Again Test` (`DeviceTest` — installs side-by-side without overwriting TestFlight/App Store):
 
@@ -122,6 +124,10 @@ xcodebuild \
   -allowProvisioningUpdates \
   build
 
+# iOS 17+ (iPhoneEx, iPadExrector):
 xcrun devicectl device install app --device <UDID> /tmp/muse-ios-device-build/Build/Products/DeviceTest-iphoneos/MuseGadgetLegacy.app
 xcrun devicectl device process launch --device <UDID> com.exrector.MuseGadgetLegacy.DeviceTest
+
+# iOS 15 (iPhone 6s):
+ideviceinstaller -u 9b01ccf46a0c114151ae8186ea25fdb0e6483946 install /tmp/muse-ios-device-build/Build/Products/DeviceTest-iphoneos/MuseGadgetLegacy.app
 ```
