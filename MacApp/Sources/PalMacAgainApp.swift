@@ -1343,7 +1343,7 @@ final class PalMacState: ObservableObject {
     }
     @Published var pairingState: PairingCoordinator.State
     @Published var runtimeState: MuseRuntimeState = .idle
-    @Published var pairingLogs: [String] = []
+    let logStore = MacLogStore()
     @Published var sdkTokenInput = ""
     @Published var wifiSSIDInput: String
     @Published var hasStoredToken: Bool
@@ -1842,7 +1842,7 @@ final class PalMacState: ObservableObject {
         return f
     }()
 
-    private static let logFileLock = NSLock()
+    private static let logIOQueue = DispatchQueue(label: "com.exrector.PalMacAgain.logIO", qos: .utility)
     private static let osLog = Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "macos")
 
     private static let mirrorLogURL: URL = {
@@ -1859,13 +1859,15 @@ final class PalMacState: ObservableObject {
         guard loggingEnabled else { return }
         let stamped = "[\(Self.logTimeFormatter.string(from: Date()))] \(line)"
         Self.osLog.notice("\(stamped, privacy: .public)")
-        Self.logFileLock.lock()
-        if let data = (stamped + "\n").data(using: .utf8) {
-            #if DEBUG
-            let targets = [Self.logFileURL, Self.mirrorLogURL]
-            #else
-            let targets = MacNativeCapabilities.isSandboxed ? [Self.logFileURL] : [Self.logFileURL, Self.mirrorLogURL]
-            #endif
+        logStore.append(stamped)
+
+        #if DEBUG
+        let targets = [Self.logFileURL, Self.mirrorLogURL]
+        #else
+        let targets = MacNativeCapabilities.isSandboxed ? [Self.logFileURL] : [Self.logFileURL, Self.mirrorLogURL]
+        #endif
+        Self.logIOQueue.async {
+            guard let data = (stamped + "\n").data(using: .utf8) else { return }
             for url in targets {
                 if let handle = try? FileHandle(forWritingTo: url) {
                     _ = try? handle.seekToEnd()
@@ -1875,20 +1877,6 @@ final class PalMacState: ObservableObject {
                     try? data.write(to: url, options: .atomic)
                 }
             }
-        }
-        Self.logFileLock.unlock()
-
-        let pushToUI = { [weak self] in
-            guard let self else { return }
-            self.pairingLogs.append(stamped)
-            if self.pairingLogs.count > 250 {
-                self.pairingLogs.removeFirst(self.pairingLogs.count - 250)
-            }
-        }
-        if Thread.isMainThread {
-            pushToUI()
-        } else {
-            DispatchQueue.main.async(execute: pushToUI)
         }
     }
 
@@ -1918,7 +1906,7 @@ final class PalMacState: ObservableObject {
     }
 
     func copyLogsToClipboard() {
-        let text = (try? String(contentsOf: Self.logFileURL, encoding: .utf8)) ?? pairingLogs.joined(separator: "\n")
+        let text = (try? String(contentsOf: Self.logFileURL, encoding: .utf8)) ?? logStore.snapshotText()
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
     }
@@ -3094,8 +3082,10 @@ final class PalMacState: ObservableObject {
     private func handleIncomingChatRecord(_ record: [String: Any]) {
         updateLiveCompactChat(from: record)
         let role = (record["role"] as? String) ?? (record["sender"] as? String) ?? ""
-        let keys = record.keys.sorted().joined(separator: ",")
-        appendLog("[ChatIn] role=\(role) keys=[\(keys)]")
+        if !role.isEmpty {
+            let keys = record.keys.sorted().joined(separator: ",")
+            appendLog("[ChatIn] role=\(role) keys=[\(keys)]")
+        }
         let textCandidate = (record["text"] as? String)
             ?? (record["content"] as? String)
             ?? (record["message"] as? String)
@@ -3957,6 +3947,46 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         chatWin.makeKeyAndOrderFront(nil)
     }
 
+    private func fittedWindowRect(preferred: NSSize, minSize: NSSize, savedOrigin: NSPoint? = nil) -> NSRect {
+        let visible = (panel?.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
+        let width = min(preferred.width, max(minSize.width, floor(visible.width - 28)))
+        let height = min(preferred.height, max(minSize.height, floor(visible.height - 36)))
+        let size = NSSize(width: width, height: height)
+        let origin: NSPoint
+        if let saved = savedOrigin {
+            let maxX = max(visible.minX, visible.maxX - size.width)
+            let maxY = max(visible.minY, visible.maxY - size.height)
+            origin = NSPoint(
+                x: min(max(saved.x, visible.minX), maxX),
+                y: min(max(saved.y, visible.minY), maxY)
+            )
+        } else {
+            origin = NSPoint(
+                x: round(visible.minX + (visible.width - size.width) * 0.5),
+                y: round(visible.minY + (visible.height - size.height) * 0.5)
+            )
+        }
+        return NSRect(origin: origin, size: size)
+    }
+
+    private func clampWindowToVisibleScreen(_ window: NSWindow, minSize: NSSize) {
+        let visible = (window.screen ?? panel?.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1024, height: 768)
+        var frame = window.frame
+        let maxW = max(minSize.width, floor(visible.width - 24))
+        let maxH = max(minSize.height, floor(visible.height - 32))
+        if frame.width > maxW { frame.size.width = maxW }
+        if frame.height > maxH { frame.size.height = maxH }
+        let maxX = max(visible.minX, visible.maxX - frame.width)
+        let maxY = max(visible.minY, visible.maxY - frame.height)
+        frame.origin.x = min(max(frame.origin.x, visible.minX), maxX)
+        frame.origin.y = min(max(frame.origin.y, visible.minY), maxY)
+        if frame != window.frame {
+            window.setFrame(frame, display: true)
+        }
+    }
+
     @objc private func openPairingWindowAction() {
         openPairingWindow(autoStart: false)
     }
@@ -3964,17 +3994,19 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private func openPairingWindow(autoStart: Bool) {
         state.refreshWiFiSSID()
         state.refreshPermissionStatuses()
+        let minSize = NSSize(width: 320, height: 340)
         if pairingWindow == nil {
-            let size = NSSize(width: 440, height: 550)
+            let rect = fittedWindowRect(preferred: NSSize(width: 440, height: 550), minSize: minSize)
             let win = NSWindow(
-                contentRect: NSRect(origin: .zero, size: size),
-                styleMask: [.titled, .closable],
+                contentRect: rect,
+                styleMask: [.titled, .closable, .resizable],
                 backing: .buffered,
                 defer: false
             )
             win.title = PalL10n.text("mac.pairing.window_title")
+            win.minSize = minSize
             win.delegate = self
-            win.center()
+            win.setFrame(rect, display: false)
             win.isReleasedWhenClosed = false
             win.contentView = NSHostingView(
                 rootView: MacPairingView(
@@ -3985,6 +4017,8 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 )
             )
             pairingWindow = win
+        } else if let win = pairingWindow {
+            clampWindowToVisibleScreen(win, minSize: minSize)
         }
         NSApp.activate(ignoringOtherApps: true)
         pairingWindow?.makeKeyAndOrderFront(nil)
@@ -4001,24 +4035,26 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         state.refreshWiFiSSID()
         state.refreshPermissionStatuses()
+        let minSize = NSSize(width: 340, height: 320)
         if settingsWindow == nil {
-            let size = NSSize(width: 500, height: 640)
+            let preferred = NSSize(width: 500, height: 640)
+            let saved = Self.savedSettingsOrigin(for: preferred)
+            let rect = fittedWindowRect(preferred: preferred, minSize: minSize, savedOrigin: saved)
             let win = NSWindow(
-                contentRect: NSRect(origin: .zero, size: size),
-                styleMask: [.titled, .closable],
+                contentRect: rect,
+                styleMask: [.titled, .closable, .resizable],
                 backing: .buffered,
                 defer: false
             )
             win.title = "Pal Mac Again"
+            win.minSize = minSize
             win.delegate = self
-            if let saved = Self.savedSettingsOrigin(for: size) {
-                win.setFrameOrigin(saved)
-            } else {
-                win.center()
-            }
+            win.setFrame(rect, display: false)
             win.isReleasedWhenClosed = false
             win.contentView = NSHostingView(rootView: MacSettingsView(state: state))
             settingsWindow = win
+        } else if let win = settingsWindow {
+            clampWindowToVisibleScreen(win, minSize: minSize)
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
@@ -4033,8 +4069,11 @@ private struct MacSettingsView: View {
     @ObservedObject var state: PalMacState
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+        GeometryReader { proxy in
+            let menuWidth = min(210, max(135, floor(proxy.size.width * 0.44)))
+            let sliderWidth = min(150, max(90, menuWidth - 52))
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
                 // Фирменная шапка Cognitive Labs по центру наверху (как в iOS Pal Again)
                 HStack(spacing: 6) {
                     Text(verbatim: "COGNITIVE").kerning(0.5)
@@ -4136,7 +4175,7 @@ private struct MacSettingsView: View {
                                 )
                             ]
                         )
-                        .frame(width: 210, height: 24)
+                        .frame(width: menuWidth, height: 24)
                     }
 
                     HStack {
@@ -4150,7 +4189,7 @@ private struct MacSettingsView: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
-                        .frame(width: 210)
+                        .frame(width: menuWidth)
                     }
 
                     rightToggle(PalL10n.text("mac.chat.always_on_top"), isOn: $state.chatAlwaysOnTop)
@@ -4171,7 +4210,7 @@ private struct MacSettingsView: View {
                                 state.appLanguage = PalMacLanguage.allCases[idx]
                             }
                         )
-                        .frame(width: 210, height: 24)
+                        .frame(width: menuWidth, height: 24)
                     }
 
                     HStack {
@@ -4185,7 +4224,7 @@ private struct MacSettingsView: View {
                                 state.selectedSkin = PalMacSkin.allCases[idx]
                             }
                         )
-                        .frame(width: 210, height: 24)
+                        .frame(width: menuWidth, height: 24)
                     }
 
                     HStack {
@@ -4193,7 +4232,7 @@ private struct MacSettingsView: View {
                             .font(.subheadline.weight(.medium))
                         Spacer()
                         Slider(value: $state.skinScale, in: 0.75...1.30, step: 0.05)
-                            .frame(width: 150)
+                            .frame(width: sliderWidth)
                         Text("\(Int(round(state.skinScale * 100)))%")
                             .font(.caption.monospacedDigit())
                             .foregroundColor(.secondary)
@@ -4212,7 +4251,7 @@ private struct MacSettingsView: View {
                                     state.companionBallVariant = CompanionBallVariant.allCases[idx]
                                 }
                             )
-                            .frame(width: 210, height: 24)
+                            .frame(width: menuWidth, height: 24)
                         }
                         rightToggle(PalL10n.text("mac.ball.auto_close"), isOn: $state.companionBallAutoClose)
                     } else if state.selectedSkin == .wastelandTerminal {
@@ -4227,7 +4266,7 @@ private struct MacSettingsView: View {
                                     state.wastelandPalette = WastelandCRTPalette.allCases[idx]
                                 }
                             )
-                            .frame(width: 210, height: 24)
+                            .frame(width: menuWidth, height: 24)
                         }
                         rightToggle(PalL10n.text("mac.crt.color_video"), isOn: $state.wastelandColorVideo)
                     } else if state.selectedSkin == .federationCommunicator {
@@ -4257,7 +4296,7 @@ private struct MacSettingsView: View {
                                 }
                             }
                         )
-                        .frame(width: 210, height: 24)
+                        .frame(width: menuWidth, height: 24)
 
                         if state.edgeDockIconStyle == .custom {
                             Button(PalL10n.text("mac.settings.choose")) {
@@ -4374,7 +4413,7 @@ private struct MacSettingsView: View {
                                     state.wakeWordSensitivity = PalWakeWordSensitivity.allCases[idx]
                                 }
                             )
-                            .frame(width: 210, height: 24)
+                            .frame(width: menuWidth, height: 24)
                         }
                     }
                     rightToggle(PalL10n.text("mac.settings.video_calls"), isOn: $state.videoCallsWithAvatar)
@@ -4391,7 +4430,7 @@ private struct MacSettingsView: View {
                                 state.callIdleTimeout = MuseCallIdleTimeout.allCases[idx]
                             }
                         )
-                        .frame(width: 210, height: 24)
+                        .frame(width: menuWidth, height: 24)
                     }
                 }
 
@@ -4474,7 +4513,7 @@ private struct MacSettingsView: View {
                                 )
                             ]
                         )
-                        .frame(width: 210, height: 24)
+                        .frame(width: menuWidth, height: 24)
                     }
 
                     HStack(spacing: 8) {
@@ -4649,9 +4688,11 @@ private struct MacSettingsView: View {
                     }
                 }
             }
-            .padding(18)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(width: 500, height: 640)
+        }
+        .frame(minWidth: 340, maxWidth: .infinity, minHeight: 320, maxHeight: .infinity)
     }
 
     private func rightToggle(_ title: String, badge: String? = nil, isOn: Binding<Bool>) -> some View {
@@ -4930,15 +4971,10 @@ private struct MacPairingView: View {
         }
     }
 
-    private var recentBLELogs: [String] {
-        let filtered = state.pairingLogs.filter {
-            $0.contains("[BLE]") || $0.contains("[VM]") || $0.contains("Токен") || $0.contains("Token")
-        }
-        return Array(filtered.suffix(5))
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
             // Заголовок и пульсирующий индикатор
             HStack(spacing: 14) {
                 MacPairPulse(
@@ -5060,38 +5096,12 @@ private struct MacPairingView: View {
                 }
             }
 
-            // Живые события BLE для наглядности
-            VStack(alignment: .leading, spacing: 4) {
-                Text(PalL10n.text("mac.pairing.live_log"))
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(.secondary)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if recentBLELogs.isEmpty {
-                            Text(PalL10n.text("mac.pairing.log_empty"))
-                                .font(.caption2.monospaced())
-                                .foregroundColor(.secondary)
-                        } else {
-                            ForEach(Array(recentBLELogs.enumerated()), id: \.offset) { _, line in
-                                Text(line)
-                                    .font(.caption2.monospaced())
-                                    .foregroundColor(.secondary)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                        }
-                    }
-                    .padding(6)
+            // Живые события BLE для наглядности (изолированный ObservableObject с троттлингом)
+            MacPairingLiveLogView(logStore: state.logStore)
                 }
-                .frame(height: 82)
-                .background(Color(NSColor.textBackgroundColor))
-                .cornerRadius(6)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
-                )
             }
 
-            Spacer(minLength: 0)
+            Divider()
 
             // Нижняя панель кнопок
             HStack(spacing: 10) {
@@ -5125,8 +5135,8 @@ private struct MacPairingView: View {
                 }
             }
         }
-        .padding(18)
-        .frame(width: 440, height: 550)
+        .padding(16)
+        .frame(minWidth: 320, maxWidth: .infinity, minHeight: 340, maxHeight: .infinity)
     }
 
     private func stepPill(index: Int, title: String) -> some View {
@@ -5193,6 +5203,86 @@ private struct MacPairPulse: View {
         }
         .onChange(of: isBusy) { newValue in
             pulse = newValue
+        }
+    }
+}
+
+/// Изолированное хранилище UI-логов с троттлингом: не вызывает перерисовку всего PalMacState
+/// при частых событиях звонка/чата (критично для старых Intel Mac и высокой нагрузки CPU).
+final class MacLogStore: ObservableObject {
+    @Published private(set) var lines: [String] = []
+    private let lock = NSLock()
+    private var buffer: [String] = []
+    private var flushScheduled = false
+    private let maxLines = 250
+
+    func append(_ line: String) {
+        lock.lock()
+        buffer.append(line)
+        if buffer.count > maxLines {
+            buffer.removeFirst(buffer.count - maxLines)
+        }
+        let shouldSchedule = !flushScheduled
+        flushScheduled = true
+        lock.unlock()
+
+        guard shouldSchedule else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let snapshot = self.buffer
+            self.flushScheduled = false
+            self.lock.unlock()
+            self.lines = snapshot
+        }
+    }
+
+    func snapshotText() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return buffer.joined(separator: "\n")
+    }
+}
+
+private struct MacPairingLiveLogView: View {
+    @ObservedObject var logStore: MacLogStore
+
+    private var recentBLELogs: [String] {
+        let filtered = logStore.lines.filter {
+            $0.contains("[BLE]") || $0.contains("[VM]") || $0.contains("Токен") || $0.contains("Token")
+        }
+        return Array(filtered.suffix(5))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(PalL10n.text("mac.pairing.live_log"))
+                .font(.caption.weight(.medium))
+                .foregroundColor(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    if recentBLELogs.isEmpty {
+                        Text(PalL10n.text("mac.pairing.log_empty"))
+                            .font(.caption2.monospaced())
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(Array(recentBLELogs.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(6)
+            }
+            .frame(height: 82)
+            .background(Color(NSColor.textBackgroundColor))
+            .cornerRadius(6)
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+            )
         }
     }
 }
