@@ -730,6 +730,7 @@ final class MuseVideoLayerView: UIView {
 final class MuseVideoLayerView: NSView {
     var subject: CGRect? { didSet { if subject != oldValue { needsLayout = true } } }
     var videoSize: CGSize? { didSet { if videoSize != oldValue { needsLayout = true } } }
+    var customCornerRadius: CGFloat? { didSet { if customCornerRadius != oldValue { needsLayout = true } } }
     var removeBackground: Bool = false {
         didSet {
             if removeBackground != oldValue {
@@ -766,7 +767,8 @@ final class MuseVideoLayerView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let side = min(bounds.width, bounds.height)
-        layer?.cornerRadius = side * 0.5
+        layer?.cornerRadius = customCornerRadius ?? (side * 0.5)
+        layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
         layer?.backgroundColor = removeBackground ? NSColor.clear.cgColor : NSColor.white.cgColor
         renderer?.layer.videoGravity = .resizeAspect

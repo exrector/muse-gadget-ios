@@ -1550,7 +1550,8 @@ struct CharmAvatarCenter: View {
                 renderer: state.voiceCall.video,
                 subject: state.voiceCall.videoSubject,
                 videoSize: state.voiceCall.videoSize,
-                removeBackground: state.effectiveRemoveCallBackground
+                removeBackground: state.effectiveRemoveCallBackground,
+                cornerRadius: cornerRadius
             )
             .frame(width: diameter, height: diameter)
         } else if !state.avatarFiles.isEmpty {
@@ -1672,10 +1673,12 @@ struct MacVideoCallView: NSViewRepresentable {
     let subject: CGRect?
     let videoSize: CGSize?
     var removeBackground: Bool = false
+    var cornerRadius: CGFloat? = nil
 
     func makeNSView(context: Context) -> MuseVideoLayerView {
         let view = MuseVideoLayerView()
         view.removeBackground = removeBackground
+        view.customCornerRadius = cornerRadius
         view.renderer = renderer
         view.subject = subject
         view.videoSize = videoSize
@@ -1684,6 +1687,7 @@ struct MacVideoCallView: NSViewRepresentable {
 
     func updateNSView(_ view: MuseVideoLayerView, context: Context) {
         view.removeBackground = removeBackground
+        view.customCornerRadius = cornerRadius
         if view.renderer !== renderer { view.renderer = renderer }
         view.subject = subject
         view.videoSize = videoSize
