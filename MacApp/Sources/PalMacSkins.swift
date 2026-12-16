@@ -1521,6 +1521,7 @@ struct CharmAvatarCenter: View {
 
     @Environment(\.palMacAvatarTap) private var onAvatarTap
     @State private var spinAngle: Double = 0
+    @State private var dashPhase: CGFloat = 0
     @State private var pulseScale: CGFloat = 1.0
 
     private var stateGlowColor: Color {
@@ -1594,24 +1595,25 @@ struct CharmAvatarCenter: View {
                     .allowsHitTesting(false)
 
                 if state.isConnectingOrSyncing {
+                    let perimeter: CGFloat = max(200, (diameter + 3.0) * 4.0 - r * (8.0 - 2.0 * .pi))
                     ringShape
-                        .trim(from: 0, to: 0.28)
                         .stroke(
-                            AngularGradient(
-                                gradient: Gradient(colors: [accentColor.opacity(0.0), accentColor.opacity(0.95)]),
-                                center: .center
-                            ),
-                            style: StrokeStyle(lineWidth: 2.6, lineCap: .round)
+                            accentColor.opacity(0.95),
+                            style: StrokeStyle(
+                                lineWidth: 2.6,
+                                lineCap: .round,
+                                dash: [perimeter * 0.18, perimeter * 0.82],
+                                dashPhase: dashPhase
+                            )
                         )
                         .frame(width: diameter + 3.0, height: diameter + 3.0)
-                        .rotationEffect(.degrees(spinAngle))
                         .onAppear {
-                            spinAngle = 0
-                            withAnimation(.linear(duration: 1.05).repeatForever(autoreverses: false)) {
-                                spinAngle = 360
+                            dashPhase = 0
+                            withAnimation(.linear(duration: 1.15).repeatForever(autoreverses: false)) {
+                                dashPhase = -perimeter
                             }
                         }
-                        .onDisappear { spinAngle = 0 }
+                        .onDisappear { dashPhase = 0 }
                         .allowsHitTesting(false)
                 }
             } else {
