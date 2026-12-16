@@ -750,3 +750,9 @@
 "mac.pairing.start_button" = "Iniciar emparejamiento";
 "mac.pairing.close_button" = "Cerrar";
 "mac.pairing.done_button" = "Listo";
+"mac.settings.keep_alive" = "Reinicio automático tras fallo (KeepAlive)";
+"mac.settings.doctor" = "Diagnóstico";
+"mac.settings.copy_doctor" = "Copiar informe";
+"mac.settings.custom_commands" = "Comandos JSON propios";
+"mac.settings.edit_json" = "Editar JSON";
+"mac.settings.ipc_hint" = "CLI local: ~/Library/Application Support/PalAgain/pal-send \"Hola Muse\"";

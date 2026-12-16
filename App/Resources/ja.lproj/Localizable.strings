@@ -750,3 +750,9 @@
 "mac.pairing.start_button" = "ペアリングを開始";
 "mac.pairing.close_button" = "閉じる";
 "mac.pairing.done_button" = "完了";
+"mac.settings.keep_alive" = "クラッシュ時の自動再起動 (KeepAlive)";
+"mac.settings.doctor" = "診断 (Doctor)";
+"mac.settings.copy_doctor" = "レポートをコピー";
+"mac.settings.custom_commands" = "カスタムJSONコマンド";
+"mac.settings.edit_json" = "JSONを編集";
+"mac.settings.ipc_hint" = "ローカルCLI: ~/Library/Application Support/PalAgain/pal-send \"Hello Muse\"";

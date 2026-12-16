@@ -385,6 +385,10 @@ final class MacCommandRegistry: MuseCommandDispatching {
                     "value": ["type": "string", "required": false],
                 ],
             ]
+            // Пользовательские JSON-команды из ~/Library/Application Support/PalAgain/commands.json
+            for (customName, customSpec) in MacCustomCommandsManager.shared.commandSpecs() where specs[customName] == nil {
+                specs[customName] = customSpec
+            }
         }
         return specs
     }
@@ -989,7 +993,13 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 }
             }
         default:
-            finish(false, ["error": "unsupported_command"])
+            if !MacNativeCapabilities.isSandboxed && MacCustomCommandsManager.shared.hasCommand(name) {
+                MacCustomCommandsManager.shared.execute(name: name, params: arguments) { ok, val in
+                    finish(ok, val)
+                }
+            } else {
+                finish(false, ["error": "unsupported_command"])
+            }
         }
     }
 }
@@ -1399,8 +1409,33 @@ final class PalMacState: ObservableObject {
             if actual != launchAtLogin {
                 launchAtLogin = actual
             }
+            let actualKeep = MacNativeCapabilities.isKeepAliveEnabled
+            if keepAliveEnabled != actualKeep {
+                keepAliveEnabled = actualKeep
+            }
         }
     }
+    @Published var keepAliveEnabled: Bool = MacNativeCapabilities.isKeepAliveEnabled {
+        didSet {
+            guard keepAliveEnabled != MacNativeCapabilities.isKeepAliveEnabled else { return }
+            _ = MacNativeCapabilities.setKeepAlive(keepAliveEnabled)
+            let actual = MacNativeCapabilities.isKeepAliveEnabled
+            if actual != keepAliveEnabled {
+                keepAliveEnabled = actual
+            }
+            let actualLaunch = MacNativeCapabilities.isLaunchAtLoginEnabled
+            if launchAtLogin != actualLaunch {
+                launchAtLogin = actualLaunch
+            }
+        }
+    }
+    @Published var customCommandsCount: Int = MacCustomCommandsManager.shared.count
+    @Published var doctorReportText: String?
+    @Published var isRunningDoctor = false
+    @Published var museServerReachable: Bool?
+    @Published var museServerStatusText: String = ""
+    @Published var pairingSecondsRemaining: Int = 0
+    private var pairingCountdownTimer: Timer?
 
     private var permissionProbePeripheral: CBPeripheralManager?
     private var notificationObservers: [NSObjectProtocol] = []
@@ -1676,6 +1711,39 @@ final class PalMacState: ObservableObject {
             self?.refreshPermissionStatuses()
         }
         notificationObservers.append(activeObserver)
+
+        if !MacNativeCapabilities.isSandboxed {
+            MacLocalIPCServer.shared.onSayMessage = { [weak self] text, done in
+                guard let self else { done(false, "app_deallocated"); return }
+                guard self.isOnline else { done(false, "offline"); return }
+                let sid = self.activeChatSessionID ?? self.gadgetChatSessionID
+                self.runtime.sendChat(text, sessionID: sid) { result in
+                    switch result {
+                    case .success: done(true, "sent")
+                    case .failure(let err): done(false, err.localizedDescription)
+                    }
+                }
+            }
+            MacLocalIPCServer.shared.onStatusRequest = { [weak self] in
+                guard let self else { return ["online": false] }
+                return [
+                    "edition": "direct",
+                    "online": self.isOnline,
+                    "paired": self.isPaired,
+                    "node_id": self.identity.nodeID,
+                    "status": self.statusBadge,
+                    "call_phase": "\(self.voiceCall.phase)",
+                    "active_chat": self.activeChatSessionID ?? self.gadgetChatSessionID,
+                    "custom_commands": self.customCommandsCount,
+                    "keep_alive": self.keepAliveEnabled
+                ]
+            }
+            MacLocalIPCServer.shared.onDoctorRequest = { [weak self] done in
+                guard let self else { done(["ok": false]); return }
+                self.collectDoctorPayload(completion: done)
+            }
+            MacLocalIPCServer.shared.startIfAllowed()
+        }
 
         voiceCall.onTrace = { [weak self] line in
             self?.appendLog("[Call] " + line)
@@ -2178,8 +2246,123 @@ final class PalMacState: ObservableObject {
         if !cleanSSID.isEmpty {
             CurrentWiFi.saveFallbackSSID(cleanSSID)
         }
+        checkMuseServer()
+        startPairingCountdown(seconds: 600)
         onOpenPairingWindow?(false)
         pairing.start()
+    }
+
+    func checkMuseServer() {
+        MacNativeCapabilities.checkMuseServerReachability { [weak self] ok, detail in
+            self?.museServerReachable = ok
+            self?.museServerStatusText = detail
+        }
+    }
+
+    private func startPairingCountdown(seconds: Int) {
+        pairingCountdownTimer?.invalidate()
+        pairingSecondsRemaining = seconds
+        pairingCountdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] t in
+            guard let self else { t.invalidate(); return }
+            if self.isPaired || !self.isPairingBusy {
+                t.invalidate()
+                self.pairingCountdownTimer = nil
+                self.pairingSecondsRemaining = 0
+                return
+            }
+            if self.pairingSecondsRemaining > 1 {
+                self.pairingSecondsRemaining -= 1
+            } else {
+                t.invalidate()
+                self.pairingCountdownTimer = nil
+                self.pairingSecondsRemaining = 0
+                self.appendLog("[BLE] Pairing window timed out — stopping BLE advertising")
+                self.stopBluetoothPairing()
+            }
+        }
+    }
+
+    func reloadCustomCommands() {
+        let count = MacCustomCommandsManager.shared.reload()
+        customCommandsCount = count
+        appendLog("[CustomCmd] Загружено пользовательских команд: \(count)")
+        if isOnline {
+            runtime.restartConnection()
+        }
+    }
+
+    func openCustomCommandsConfig() {
+        MacCustomCommandsManager.shared.ensureTemplateAndOpen()
+        customCommandsCount = MacCustomCommandsManager.shared.count
+    }
+
+    func collectDoctorPayload(completion: @escaping ([String: Any]) -> Void) {
+        refreshPermissionStatuses()
+        MacNativeCapabilities.checkMuseServerReachability { [weak self] reachable, detail in
+            guard let self else { return }
+            let osVer = ProcessInfo.processInfo.operatingSystemVersionString
+            let payload: [String: Any] = [
+                "edition": MacNativeCapabilities.isSandboxed ? "sandbox" : "direct",
+                "macos": osVer,
+                "node_id": self.identity.nodeID,
+                "paired": self.isPaired,
+                "has_sdk_token": self.hasStoredToken,
+                "vm_online": self.isOnline,
+                "status_badge": self.statusBadge,
+                "muse_api_reachable": reachable,
+                "muse_api_detail": detail,
+                "launch_at_login": self.launchAtLogin,
+                "keep_alive": self.keepAliveEnabled,
+                "ipc_socket_active": MacLocalIPCServer.shared.socketActive,
+                "ipc_cli_path": MacLocalIPCServer.cliHelperURL.path,
+                "custom_commands_count": self.customCommandsCount,
+                "permissions": [
+                    "microphone": "\(self.micPermission)",
+                    "camera": "\(self.cameraPermission)",
+                    "bluetooth": "\(self.bluetoothPermission)",
+                    "downloads": "\(self.downloadsPermission)",
+                    "screen_capture": "\(self.screenCapturePermission)",
+                    "accessibility": "\(self.accessibilityPermission)",
+                    "automation": "\(self.automationPermission)",
+                    "notifications": "\(self.notificationsPermission)",
+                    "calendar": "\(self.calendarPermission)",
+                    "reminders": "\(self.remindersPermission)",
+                    "contacts": "\(self.contactsPermission)"
+                ]
+            ]
+            completion(payload)
+        }
+    }
+
+    func runDoctor() {
+        isRunningDoctor = true
+        collectDoctorPayload { [weak self] p in
+            guard let self else { return }
+            self.isRunningDoctor = false
+            let perms = (p["permissions"] as? [String: String]) ?? [:]
+            let okMark: (Bool) -> String = { $0 ? "✅" : "⚠️" }
+            let permMark: (String) -> String = { v in v == "granted" ? "✅" : (v == "denied" ? "❌" : "⚪️") }
+            var lines: [String] = [
+                "=== Pal Mac Again Doctor ===",
+                "Edition: \(p["edition"] ?? "?") · macOS \(p["macos"] ?? "?")",
+                "Node ID: \(p["node_id"] ?? "?")",
+                "\(okMark(p["paired"] as? Bool == true)) Paired: \(p["paired"] as? Bool == true ? "yes" : "no") · Token: \(p["has_sdk_token"] as? Bool == true ? "saved" : "missing")",
+                "\(okMark(p["muse_api_reachable"] as? Bool == true)) api.muse.ai: \(p["muse_api_detail"] ?? "?")",
+                "\(okMark(p["vm_online"] as? Bool == true)) Muse VM: \(p["status_badge"] ?? "?")",
+                "Launch at Login: \(p["launch_at_login"] as? Bool == true ? "ON" : "OFF") · KeepAlive: \(p["keep_alive"] as? Bool == true ? "ON" : "OFF")",
+            ]
+            if !MacNativeCapabilities.isSandboxed {
+                lines.append("\(okMark(p["ipc_socket_active"] as? Bool == true)) Local IPC CLI: \(p["ipc_cli_path"] ?? "?")")
+                lines.append("Custom JSON commands: \(p["custom_commands_count"] ?? 0)")
+            }
+            lines.append("Permissions:")
+            for key in ["microphone", "camera", "bluetooth", "downloads", "screen_capture", "accessibility", "automation", "notifications", "calendar", "reminders", "contacts"] {
+                if let val = perms[key] {
+                    lines.append("  \(permMark(val)) \(key): \(val)")
+                }
+            }
+            self.doctorReportText = lines.joined(separator: "\n")
+        }
     }
 
     func pasteTokenFromClipboard() {
@@ -2533,6 +2716,9 @@ final class PalMacState: ObservableObject {
     }
 
     func stopBluetoothPairing() {
+        pairingCountdownTimer?.invalidate()
+        pairingCountdownTimer = nil
+        pairingSecondsRemaining = 0
         pairing.stop()
     }
 
@@ -4198,6 +4384,10 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         startSettingsPermissionPolling()
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        MacLocalIPCServer.shared.stop()
+    }
+
     @objc private func quitApp() {
         NSApp.terminate(nil)
     }
@@ -4478,6 +4668,9 @@ private struct MacSettingsView: View {
                     rightToggle(PalL10n.text("mac.settings.menubar_icon"), isOn: $state.showMenuBarIcon)
                     if MacNativeCapabilities.supportsLaunchAtLogin {
                         rightToggle(PalL10n.text("mac.settings.launch_at_login"), isOn: $state.launchAtLogin)
+                    }
+                    if !MacNativeCapabilities.isSandboxed {
+                        rightToggle(PalL10n.text("mac.settings.keep_alive"), isOn: $state.keepAliveEnabled)
                     }
                 }
 
@@ -4817,10 +5010,70 @@ private struct MacSettingsView: View {
                             .font(.caption2)
                             .foregroundColor(.secondary)
                         Spacer()
+                        Button(state.isRunningDoctor ? "…" : PalL10n.text("mac.settings.doctor")) {
+                            state.runDoctor()
+                        }
+                        .disabled(state.isRunningDoctor)
+                        .fixedSize()
                         Button(PalL10n.text("mac.settings.share_logs")) {
                             state.shareLogs()
                         }
                         .fixedSize()
+                    }
+                    if let report = state.doctorReportText {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ScrollView {
+                                Text(report)
+                                    .font(.caption2.monospaced())
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(6)
+                            }
+                            .frame(height: 130)
+                            .background(Color(NSColor.textBackgroundColor))
+                            .cornerRadius(6)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                            )
+                            HStack {
+                                Button(PalL10n.text("mac.settings.copy_doctor")) {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(report, forType: .string)
+                                }
+                                .controlSize(.small)
+                                Spacer()
+                                Button(PalL10n.text("mac.pairing.close_button")) {
+                                    state.doctorReportText = nil
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                    if !MacNativeCapabilities.isSandboxed {
+                        Divider().opacity(0.5)
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(PalL10n.text("mac.settings.custom_commands")) (\(state.customCommandsCount))")
+                                    .font(.caption.weight(.medium))
+                                Text(PalL10n.text("mac.settings.ipc_hint"))
+                                    .font(.caption2)
+                                    .foregroundColor(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer()
+                            Button(PalL10n.text("mac.settings.edit_json")) {
+                                state.openCustomCommandsConfig()
+                            }
+                            .controlSize(.small)
+                            Button {
+                                state.reloadCustomCommands()
+                            } label: {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                            .controlSize(.small)
+                            .help(PalL10n.text("mac.settings.refresh"))
+                        }
                     }
                 }
             }
@@ -5136,6 +5389,24 @@ private struct MacPairingView: View {
                         Text(state.identity.nodeID)
                             .font(.caption.monospaced())
                             .foregroundColor(.secondary)
+                        if state.pairingSecondsRemaining > 0 && state.isPairingBusy {
+                            let mins = state.pairingSecondsRemaining / 60
+                            let secs = state.pairingSecondsRemaining % 60
+                            Text(String(format: "%d:%02d", mins, secs))
+                                .font(.caption.monospacedDigit())
+                                .foregroundColor(.orange)
+                        }
+                    }
+                    if let reachable = state.museServerReachable {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(reachable ? Color.green : Color.red)
+                                .frame(width: 6, height: 6)
+                            Text("api.muse.ai: \(reachable ? state.museServerStatusText : state.museServerStatusText)")
+                                .font(.caption2)
+                                .foregroundColor(reachable ? .secondary : .red)
+                                .lineLimit(1)
+                        }
                     }
                 }
                 Spacer(minLength: 0)
@@ -5273,6 +5544,9 @@ private struct MacPairingView: View {
         }
         .padding(16)
         .frame(minWidth: 320, maxWidth: .infinity, minHeight: 340, maxHeight: .infinity)
+        .onAppear {
+            state.checkMuseServer()
+        }
     }
 
     private func stepPill(index: Int, title: String) -> some View {

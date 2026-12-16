@@ -752,3 +752,9 @@
 "mac.pairing.start_button" = "Start Pairing";
 "mac.pairing.close_button" = "Close";
 "mac.pairing.done_button" = "Done";
+"mac.settings.keep_alive" = "Auto-restart on crash (LaunchAgent KeepAlive)";
+"mac.settings.doctor" = "Doctor";
+"mac.settings.copy_doctor" = "Copy report";
+"mac.settings.custom_commands" = "Custom JSON commands";
+"mac.settings.edit_json" = "Edit JSON";
+"mac.settings.ipc_hint" = "Local CLI: ~/Library/Application Support/PalAgain/pal-send \"Hello Muse\"";

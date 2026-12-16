@@ -663,6 +663,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private var currentVMID: String?
     private var vmWakeInFlight = false
     private var lastVMWakeUptime: TimeInterval = -1
+    private var vmWakeRefusedUntilUptime: TimeInterval = 0
     private var vmWakeRefusalLogged = false
 
     private(set) var state: MuseRuntimeState = .idle {
@@ -2467,6 +2468,7 @@ extension MuseRuntime: URLSessionWebSocketDelegate {
 
     private func triggerVMWakeIfNeeded(httpStatus: Int?, resolutionHeader: String?) {
         let now = ProcessInfo.processInfo.systemUptime
+        guard now >= vmWakeRefusedUntilUptime else { return }
         guard let credentials,
               let vmID = currentVMID,
               MuseVMWakePolicy.shouldWake(
@@ -2491,11 +2493,14 @@ extension MuseRuntime: URLSessionWebSocketDelegate {
                 guard self.generation == expectedGeneration else { return }
                 switch result {
                 case .success(let status):
+                    self.vmWakeRefusedUntilUptime = 0
+                    self.vmWakeRefusalLogged = false
                     self.log("VM wake: HTTP \(status)")
                 case .failure(MuseAPIError.unauthorized):
+                    self.vmWakeRefusedUntilUptime = ProcessInfo.processInfo.systemUptime + 600
                     if !self.vmWakeRefusalLogged {
                         self.vmWakeRefusalLogged = true
-                        self.log("API refused to wake VM; opening the Muse app wakes it")
+                        self.log("API refused to wake VM (401/403); pausing /vm/wake for 10m — opening the Muse app wakes it")
                     }
                 case .failure(let error):
                     self.log("VM wake failed: \(self.safeError(error))")

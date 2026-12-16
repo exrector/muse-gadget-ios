@@ -752,3 +752,9 @@
 "mac.pairing.start_button" = "Начать создание пары";
 "mac.pairing.close_button" = "Закрыть";
 "mac.pairing.done_button" = "Готово";
+"mac.settings.keep_alive" = "Автоперезапуск после сбоя (KeepAlive)";
+"mac.settings.doctor" = "Диагностика";
+"mac.settings.copy_doctor" = "Копировать отчёт";
+"mac.settings.custom_commands" = "Свои JSON-команды";
+"mac.settings.edit_json" = "Открыть JSON";
+"mac.settings.ipc_hint" = "Локальный CLI: ~/Library/Application Support/PalAgain/pal-send \"Привет, Muse\"";

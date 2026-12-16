@@ -750,3 +750,9 @@
 "mac.pairing.start_button" = "开始配对";
 "mac.pairing.close_button" = "关闭";
 "mac.pairing.done_button" = "完成";
+"mac.settings.keep_alive" = "崩溃后自动重启 (KeepAlive)";
+"mac.settings.doctor" = "系统诊断";
+"mac.settings.copy_doctor" = "复制报告";
+"mac.settings.custom_commands" = "自定义 JSON 命令";
+"mac.settings.edit_json" = "编辑 JSON";
+"mac.settings.ipc_hint" = "本地 CLI: ~/Library/Application Support/PalAgain/pal-send \"你好 Muse\"";

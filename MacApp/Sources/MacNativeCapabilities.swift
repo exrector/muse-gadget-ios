@@ -23,14 +23,38 @@ enum MacNativeCapabilities {
         ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil
     }
 
-    // MARK: - Launch at Login (macOS 13+)
+    // MARK: - Launch at Login & LaunchAgent KeepAlive (macOS 12+ Direct / macOS 13+ Sandbox)
+
+    static let launchAgentLabel = "com.exrector.PalMacAgain.agent"
+    private static let keepAliveDefaultsKey = "PalMacAgain.launchAgentKeepAlive"
+
+    static var launchAgentPlistURL: URL {
+        URL(fileURLWithPath: MacScopedFolderManager.realUserHomeDirectory())
+            .appendingPathComponent("Library/LaunchAgents/\(launchAgentLabel).plist")
+    }
 
     static var supportsLaunchAtLogin: Bool {
+        if !isSandboxed { return true } // Direct Edition поддерживает LaunchAgent даже на macOS 12 Monterey
         if #available(macOS 13.0, *) { return true }
         return false
     }
 
+    static var isKeepAliveEnabled: Bool {
+        guard !isSandboxed else { return false }
+        return FileManager.default.fileExists(atPath: launchAgentPlistURL.path)
+            && UserDefaults.standard.bool(forKey: keepAliveDefaultsKey)
+    }
+
     static var isLaunchAtLoginEnabled: Bool {
+        if !isSandboxed {
+            if FileManager.default.fileExists(atPath: launchAgentPlistURL.path) {
+                return true
+            }
+            if #available(macOS 13.0, *) {
+                return SMAppService.mainApp.status == .enabled
+            }
+            return false
+        }
         if #available(macOS 13.0, *) {
             return SMAppService.mainApp.status == .enabled
         }
@@ -39,6 +63,24 @@ enum MacNativeCapabilities {
 
     @discardableResult
     static func setLaunchAtLogin(_ enabled: Bool) -> Bool {
+        if !isSandboxed {
+            // На macOS 12 Monterey или при включённом KeepAlive всегда управляем LaunchAgent plist
+            if enabled {
+                if #available(macOS 13.0, *), !UserDefaults.standard.bool(forKey: keepAliveDefaultsKey) {
+                    if (try? SMAppService.mainApp.register()) != nil {
+                        return true
+                    }
+                }
+                return installLaunchAgent(keepAlive: UserDefaults.standard.bool(forKey: keepAliveDefaultsKey))
+            } else {
+                UserDefaults.standard.set(false, forKey: keepAliveDefaultsKey)
+                removeLaunchAgent()
+                if #available(macOS 13.0, *) {
+                    try? SMAppService.mainApp.unregister()
+                }
+                return true
+            }
+        }
         guard #available(macOS 13.0, *) else { return false }
         do {
             if enabled {
@@ -50,6 +92,125 @@ enum MacNativeCapabilities {
         } catch {
             return false
         }
+    }
+
+    @discardableResult
+    static func setKeepAlive(_ enabled: Bool) -> Bool {
+        guard !isSandboxed else { return false }
+        UserDefaults.standard.set(enabled, forKey: keepAliveDefaultsKey)
+        if enabled {
+            if #available(macOS 13.0, *) {
+                // Убираем дублирующий SMAppService, чтобы macOS не запускала дважды
+                try? SMAppService.mainApp.unregister()
+            }
+            return installLaunchAgent(keepAlive: true)
+        } else {
+            // Если автозапуск всё ещё нужен — перезаписываем plist без KeepAlive (или переводим на SMAppService)
+            let wasLaunchEnabled = isLaunchAtLoginEnabled
+            removeLaunchAgent()
+            if wasLaunchEnabled {
+                return setLaunchAtLogin(true)
+            }
+            return true
+        }
+    }
+
+    @discardableResult
+    private static func installLaunchAgent(keepAlive: Bool) -> Bool {
+        guard !isSandboxed, let execPath = Bundle.main.executablePath else { return false }
+        let plistURL = launchAgentPlistURL
+        let dir = plistURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        var dict: [String: Any] = [
+            "Label": launchAgentLabel,
+            "ProgramArguments": [execPath],
+            "RunAtLoad": true,
+            "ProcessType": "Interactive",
+            "LimitLoadToSessionType": "Aqua"
+        ]
+        if keepAlive {
+            // Перезапускать только при аварийном завершении (код выхода != 0), не мешая обычному Quit
+            dict["KeepAlive"] = ["SuccessfulExit": false]
+            dict["ThrottleInterval"] = 10
+        } else {
+            dict["KeepAlive"] = false
+        }
+        guard let data = try? PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0) else {
+            return false
+        }
+        do {
+            try data.write(to: plistURL, options: .atomic)
+            let uid = getuid()
+            let domain = "gui/\(uid)"
+            // Перезагружаем агент аккуратно в фоне
+            DispatchQueue.global(qos: .utility).async {
+                _ = runLaunchctl(["bootout", "\(domain)/\(launchAgentLabel)"])
+                let ok = runLaunchctl(["bootstrap", domain, plistURL.path])
+                if !ok {
+                    _ = runLaunchctl(["load", "-w", plistURL.path])
+                }
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func removeLaunchAgent() {
+        let plistURL = launchAgentPlistURL
+        guard FileManager.default.fileExists(atPath: plistURL.path) else { return }
+        let uid = getuid()
+        let domain = "gui/\(uid)"
+        DispatchQueue.global(qos: .utility).async {
+            _ = runLaunchctl(["bootout", "\(domain)/\(launchAgentLabel)"])
+            _ = runLaunchctl(["unload", "-w", plistURL.path])
+            try? FileManager.default.removeItem(at: plistURL)
+        }
+    }
+
+    @discardableResult
+    private static func runLaunchctl(_ args: [String]) -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        proc.arguments = args
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+
+    /// Быстрая проверка доступности сервера Muse перед сопряжением и в Doctor.
+    static func checkMuseServerReachability(completion: @escaping (_ reachable: Bool, _ detail: String) -> Void) {
+        guard let url = URL(string: "https://api.muse.ai") else {
+            DispatchQueue.main.async { completion(false, "invalid_url") }
+            return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "HEAD"
+        req.timeoutInterval = 5
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 5
+        cfg.timeoutIntervalForResource = 6
+        let session = URLSession(configuration: cfg)
+        let started = Date()
+        session.dataTask(with: req) { _, response, error in
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            DispatchQueue.main.async {
+                if let http = response as? HTTPURLResponse {
+                    completion(true, "HTTP \(http.statusCode) (\(ms) ms)")
+                } else if let error {
+                    completion(false, error.localizedDescription)
+                } else {
+                    completion(false, "no_response")
+                }
+            }
+        }.resume()
     }
 
     // MARK: - Screen Capture
@@ -1585,5 +1746,381 @@ final class MacTimerManager {
         lock.unlock()
         removed?.workItem.cancel()
         return removed != nil
+    }
+}
+
+// MARK: - User Custom JSON Commands (Direct Edition Only)
+
+/// Пользовательские команды Muse из `~/Library/Application Support/PalAgain/commands.json`
+/// без перекомпиляции приложения (только Direct Edition без App Sandbox).
+final class MacCustomCommandsManager {
+    struct ParamSpec: Codable {
+        let type: String
+        let required: Bool?
+    }
+
+    struct CommandDef: Codable {
+        let name: String
+        let description: String
+        let command: String
+        let params: [String: ParamSpec]?
+        let timeout: Double?
+    }
+
+    static let shared = MacCustomCommandsManager()
+
+    private let lock = NSLock()
+    private var commandsByName: [String: CommandDef] = [:]
+
+    static var appSupportDir: URL {
+        let dir = URL(fileURLWithPath: MacScopedFolderManager.realUserHomeDirectory())
+            .appendingPathComponent("Library/Application Support/PalAgain", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static var configURL: URL {
+        appSupportDir.appendingPathComponent("commands.json")
+    }
+
+    private init() {
+        reload()
+    }
+
+    var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return commandsByName.count
+    }
+
+    @discardableResult
+    func reload() -> Int {
+        guard !MacNativeCapabilities.isSandboxed else {
+            lock.lock()
+            commandsByName = [:]
+            lock.unlock()
+            return 0
+        }
+        let url = Self.configURL
+        guard FileManager.default.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url),
+              let defs = try? JSONDecoder().decode([CommandDef].self, from: data) else {
+            lock.lock()
+            commandsByName = [:]
+            lock.unlock()
+            return 0
+        }
+        var map: [String: CommandDef] = [:]
+        for def in defs {
+            let trimmed = def.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !def.command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                continue
+            }
+            map[trimmed] = def
+        }
+        lock.lock()
+        commandsByName = map
+        lock.unlock()
+        return map.count
+    }
+
+    func commandSpecs() -> [String: Any] {
+        guard !MacNativeCapabilities.isSandboxed else { return [:] }
+        lock.lock()
+        let snapshot = commandsByName
+        lock.unlock()
+        var out: [String: Any] = [:]
+        for (name, def) in snapshot {
+            var pDict: [String: Any] = [:]
+            for (pName, pSpec) in def.params ?? [:] {
+                pDict[pName] = [
+                    "type": pSpec.type,
+                    "required": pSpec.required ?? false
+                ]
+            }
+            out[name] = [
+                "description": def.description,
+                "params": pDict
+            ]
+        }
+        return out
+    }
+
+    func hasCommand(_ name: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return commandsByName[name] != nil
+    }
+
+    func execute(name: String, params: [String: Any], completion: @escaping (Bool, [String: Any]) -> Void) {
+        guard !MacNativeCapabilities.isSandboxed else {
+            completion(false, ["error": "direct_edition_only"])
+            return
+        }
+        lock.lock()
+        let def = commandsByName[name]
+        lock.unlock()
+        guard let def else {
+            completion(false, ["error": "unknown_custom_command"])
+            return
+        }
+        var rendered = def.command
+        for (pName, pSpec) in def.params ?? [:] {
+            if let rawVal = params[pName] {
+                let str = "\(rawVal)"
+                rendered = rendered.replacingOccurrences(of: "{{\(pName)}}", with: Self.shellEscape(str))
+            } else if pSpec.required == true {
+                completion(false, ["error": "missing_param_\(pName)"])
+                return
+            } else {
+                rendered = rendered.replacingOccurrences(of: "{{\(pName)}}", with: "''")
+            }
+        }
+        let timeout = min(max(def.timeout ?? 25.0, 2.0), 60.0)
+        MacNativeCapabilities.runShellCommand(command: rendered, timeoutSeconds: timeout, requireApproval: false, completion: completion)
+    }
+
+    func ensureTemplateAndOpen() {
+        let url = Self.configURL
+        if !FileManager.default.fileExists(atPath: url.path) {
+            let sample = """
+            [
+              {
+                "name": "custom.uptime",
+                "description": "Return this Mac's uptime and load average.",
+                "command": "uptime",
+                "params": {},
+                "timeout": 10
+              }
+            ]
+            """
+            try? sample.data(using: .utf8)?.write(to: url, options: .atomic)
+            _ = reload()
+        }
+        NSWorkspace.shared.open(url)
+    }
+
+    private static func shellEscape(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+
+// MARK: - Local Unix Socket IPC + CLI Helper (Direct Edition Only)
+
+/// Локальный Unix-сокет `~/Library/Application Support/PalAgain/pal.sock` (права 0600)
+/// позволяет любым скриптам, cron-задачам и программам отправлять сообщения напрямую в Muse.
+final class MacLocalIPCServer {
+    static let shared = MacLocalIPCServer()
+
+    var onSayMessage: ((_ text: String, _ completion: @escaping (Bool, String) -> Void) -> Void)?
+    var onStatusRequest: (() -> [String: Any])?
+    var onDoctorRequest: ((_ completion: @escaping ([String: Any]) -> Void) -> Void)?
+
+    private let queue = DispatchQueue(label: "com.exrector.PalMacAgain.ipc", qos: .utility)
+    private var serverFD: Int32 = -1
+    private var isRunning = false
+
+    static var socketURL: URL {
+        MacCustomCommandsManager.appSupportDir.appendingPathComponent("pal.sock")
+    }
+
+    static var cliHelperURL: URL {
+        MacCustomCommandsManager.appSupportDir.appendingPathComponent("pal-send")
+    }
+
+    var socketActive: Bool { isRunning && serverFD >= 0 }
+
+    private init() {}
+
+    func startIfAllowed() {
+        guard !MacNativeCapabilities.isSandboxed, !isRunning else { return }
+        installCLIHelper()
+        queue.async { [weak self] in
+            self?.runServerLoop()
+        }
+    }
+
+    func stop() {
+        isRunning = false
+        if serverFD >= 0 {
+            close(serverFD)
+            serverFD = -1
+        }
+        unlink(Self.socketURL.path)
+    }
+
+    private func installCLIHelper() {
+        let scriptURL = Self.cliHelperURL
+        let sockPath = Self.socketURL.path
+        let script = """
+        #!/usr/bin/env python3
+        import json, socket, sys
+
+        SOCK = \(String(reflecting: sockPath))
+        args = sys.argv[1:]
+        if not args or args[0] in ("-h", "--help"):
+            print("Usage:")
+            print("  pal-send \\"Hello Muse\\"       # send text to active Muse chat")
+            print("  pal-send --status             # get Pal Mac Again JSON status")
+            print("  pal-send --doctor             # run Pal Mac Again diagnostics")
+            sys.exit(0)
+
+        if args[0] == "--status":
+            payload = {"action": "status"}
+        elif args[0] == "--doctor":
+            payload = {"action": "doctor"}
+        else:
+            payload = {"action": "say", "text": " ".join(args)}
+
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(15.0)
+        s.connect(SOCK)
+        s.sendall((json.dumps(payload, ensure_ascii=False) + "\\n").encode("utf-8"))
+        chunks = []
+        while True:
+            data = s.recv(4096)
+            if not data:
+                break
+            chunks.append(data)
+        s.close()
+        print(b"".join(chunks).decode("utf-8", errors="replace").strip())
+        """
+        if let data = script.data(using: .utf8) {
+            try? data.write(to: scriptURL, options: .atomic)
+            chmod(scriptURL.path, 0o755)
+        }
+    }
+
+    private func runServerLoop() {
+        let path = Self.socketURL.path
+        unlink(path)
+
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return }
+
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+        let pathBytes = Array(path.utf8)
+        guard pathBytes.count < maxLen else {
+            close(fd)
+            return
+        }
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: UInt8.self, capacity: maxLen) { buf in
+                for i in 0..<pathBytes.count { buf[i] = pathBytes[i] }
+                buf[pathBytes.count] = 0
+            }
+        }
+
+        let bindOK = withUnsafePointer(to: &addr) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard bindOK == 0 else {
+            close(fd)
+            return
+        }
+        chmod(path, 0o600)
+        guard listen(fd, 8) == 0 else {
+            close(fd)
+            unlink(path)
+            return
+        }
+
+        serverFD = fd
+        isRunning = true
+
+        while isRunning {
+            let clientFD = accept(fd, nil, nil)
+            if clientFD < 0 {
+                if !isRunning { break }
+                continue
+            }
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                self?.handleClient(clientFD)
+            }
+        }
+    }
+
+    private func handleClient(_ fd: Int32) {
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        // Короткий таймаут чтения, чтобы клиент не зависал
+        var tv = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        while buffer.count < 64 * 1024 {
+            let n = read(fd, &chunk, chunk.count)
+            if n <= 0 { break }
+            buffer.append(contentsOf: chunk[0..<n])
+            if buffer.contains(0x0A) { break }
+        }
+
+        let raw = String(data: buffer, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let respond: ([String: Any]) -> Void = { dict in
+            let data = (try? JSONSerialization.data(withJSONObject: dict)) ?? Data("{\"ok\":false}".utf8)
+            var out = data
+            out.append(0x0A)
+            out.withUnsafeBytes { rawBuf in
+                if let base = rawBuf.baseAddress {
+                    _ = write(fd, base, out.count)
+                }
+            }
+            close(fd)
+        }
+
+        guard !raw.isEmpty else {
+            respond(["ok": false, "error": "empty_request"])
+            return
+        }
+
+        var action = "say"
+        var text = raw
+        var title = "Pal Mac Again"
+        if let jsonData = raw.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
+            action = (obj["action"] as? String) ?? "say"
+            text = (obj["text"] as? String) ?? (obj["body"] as? String) ?? ""
+            if let t = obj["title"] as? String, !t.isEmpty { title = t }
+        }
+
+        switch action {
+        case "status":
+            DispatchQueue.main.async { [weak self] in
+                let st = self?.onStatusRequest?() ?? ["ok": false]
+                respond(["ok": true, "status": st])
+            }
+        case "doctor":
+            DispatchQueue.main.async { [weak self] in
+                guard let handler = self?.onDoctorRequest else {
+                    respond(["ok": false, "error": "doctor_unavailable"])
+                    return
+                }
+                handler { report in
+                    respond(["ok": true, "doctor": report])
+                }
+            }
+        case "notify":
+            MacNativeCapabilities.sendNotification(title: title, body: text, subtitle: nil) { ok, info in
+                respond(["ok": ok, "result": info])
+            }
+        default: // "say"
+            let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else {
+                respond(["ok": false, "error": "empty_text"])
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard let handler = self?.onSayMessage else {
+                    respond(["ok": false, "error": "ipc_not_bound"])
+                    return
+                }
+                handler(clean) { ok, detail in
+                    respond(["ok": ok, "detail": detail])
+                }
+            }
+        }
     }
 }
