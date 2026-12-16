@@ -42,6 +42,21 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(draft, "")
     }
 
+    func testPhoneChatFitsCompactViewport() {
+        let portrait = CGSize(width: 375, height: 667)
+        let landscape = CGSize(width: 667, height: 375)
+        XCTAssertEqual(MusePhoneChatLayout.size(in: portrait), CGSize(width: 355, height: 320))
+        XCTAssertEqual(MusePhoneChatLayout.size(in: landscape), CGSize(width: 647, height: 248))
+        for screen in [portrait, landscape] {
+            for keyboard in [0, 162, 216, 260] {
+                let area = CGSize(width: screen.width, height: screen.height - CGFloat(keyboard))
+                let card = MusePhoneChatLayout.size(in: area)
+                XCTAssertLessThanOrEqual(card.height + 12, area.height)
+                XCTAssertGreaterThanOrEqual(card.height, 46 + 52)
+            }
+        }
+    }
+
     func testOverlayDragPosition() {
         let portrait = MuseChatPlacement(viewport: CGSize(width: 768, height: 1024))
         let start = CGSize(width: -40, height: 25)

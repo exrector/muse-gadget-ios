@@ -6853,6 +6853,15 @@ struct MuseOverlayTranscript: View {
     }
 }
 
+enum MusePhoneChatLayout {
+    static func size(in viewport: CGSize) -> CGSize {
+        // Keep room for the title and the two-row attachment review in landscape.
+        let height = min(320, max(248, viewport.height * 0.52))
+        return CGSize(width: max(0, viewport.width - 20),
+                      height: min(height, max(0, viewport.height - 12)))
+    }
+}
+
 struct MuseChatPlacement {
     let viewport: CGSize
     var size: CGSize {
@@ -7179,15 +7188,20 @@ private struct MuseMinimalStageView: View {
                     hudOverlay(geo: geo, isWide: isWide)
                         .transition(.opacity)
                 }
-
-                if isChatOverlayOpen {
-                    minimalChatOverlay(geo: geo)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                }
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .ignoresSafeArea()
+        // Only the stage extends behind the keyboard. The chat uses the available safe area.
+        .overlay {
+            if isChatOverlayOpen {
+                GeometryReader { available in
+                    minimalChatOverlay(geo: available)
+                        .frame(width: available.size.width, height: available.size.height)
+                }
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
         .sheet(isPresented: $model.isSettingsOpen) {
             MuseSettingsCover(model: model)
         }
@@ -7452,6 +7466,7 @@ private struct MuseMinimalStageView: View {
                 .fill(isOnline ? MuseTheme.mint : Color.orange)
                 .frame(width: 8, height: 8)
             Text(model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse")
+                .lineLimit(1)
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(.white)
             Spacer()
@@ -7485,12 +7500,11 @@ private struct MuseMinimalStageView: View {
         if isPad {
             card
         } else {
-            VStack {
-                Spacer()
-                card
-                    .frame(width: max(260, geo.size.width - 20), height: min(320, geo.size.height * 0.52))
-                    .padding(.bottom, max(12, geo.safeAreaInsets.bottom + 8))
-            }
+            let size = MusePhoneChatLayout.size(in: geo.size)
+            card
+                .frame(width: size.width, height: size.height)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
     }
 }
