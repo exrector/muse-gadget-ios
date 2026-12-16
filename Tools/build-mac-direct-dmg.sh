@@ -32,6 +32,7 @@ xcodebuild \
   -destination 'generic/platform=macOS' \
   -derivedDataPath "$DERIVED" \
   CODE_SIGN_ENTITLEMENTS="$ROOT/MacApp/PalMacAgain.Direct.entitlements" \
+  CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO \
   CODE_SIGN_STYLE=Manual \
   CODE_SIGN_IDENTITY="$SIGN_ID" \
   CODE_SIGNING_REQUIRED=YES \
@@ -63,10 +64,12 @@ hdiutil create \
 if [[ "$SIGN_ID" != "-" ]]; then
   echo "==> Signing DMG with $SIGN_ID..."
   codesign --force --sign "$SIGN_ID" --timestamp "$DMG_PATH"
-  if [[ -n "${NOTARY_PROFILE:-}" ]]; then
-    echo "==> Notarizing DMG using profile $NOTARY_PROFILE..."
-    xcrun notarytool submit "$DMG_PATH" --keychain-profile "$NOTARY_PROFILE" --wait
+  RESOLVED_NOTARY_PROFILE="${NOTARY_PROFILE:-pal-notary}"
+  if [[ -n "$RESOLVED_NOTARY_PROFILE" && "${SKIP_NOTARIZATION:-0}" != "1" ]]; then
+    echo "==> Notarizing DMG using profile $RESOLVED_NOTARY_PROFILE..."
+    xcrun notarytool submit "$DMG_PATH" --keychain-profile "$RESOLVED_NOTARY_PROFILE" --wait
     xcrun stapler staple "$DMG_PATH"
+    xcrun stapler validate "$DMG_PATH"
   fi
 fi
 
