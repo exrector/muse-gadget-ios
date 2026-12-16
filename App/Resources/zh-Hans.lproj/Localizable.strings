@@ -768,3 +768,6 @@
 "mac.about.section" = "帮助与关于";
 "mac.about.summary" = "Pal Again for macOS — 开源 Muse 桌面悬浮伴侣。将文件拖到头像即可发送，点击键盘按钮打开紧凑聊天，并在此配置皮肤、权限和系统诊断。";
 "mac.about.support" = "联系支持";
+
+"chat.add_attachment" = "添加文件或照片";
+"chat.send_photo" = "发送照片？";

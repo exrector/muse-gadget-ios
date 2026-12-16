@@ -768,3 +768,6 @@
 "mac.about.section" = "Ayuda y Acerca de";
 "mac.about.summary" = "Pal Again para macOS — compañero flotante de código abierto para Muse. Arrastra archivos al avatar para enviarlos, usa el botón de teclado para el chat compacto y gestiona skins, permisos y diagnóstico aquí.";
 "mac.about.support" = "Soporte";
+
+"chat.add_attachment" = "Adjuntar un archivo o una foto";
+"chat.send_photo" = "¿Enviar foto?";

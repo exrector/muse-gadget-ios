@@ -7,6 +7,58 @@ import XCTest
 
 final class MuseGadgetLegacyTests: XCTestCase {
 
+    func testAttachmentRequiresConfirmation() {
+        let file = URL(fileURLWithPath: "/sample.pdf")
+        var review = MuseAttachmentReview()
+        var draft = "Caption"
+        var documents: [URL] = []
+        var captions: [String] = []
+        func confirm(_ connected: Bool) {
+            review.confirm(canSend: connected, draft: &draft,
+                           document: { documents.append($0) }, photo: { _, text in captions.append(text) })
+        }
+        review.selection = .document(file)
+        confirm(false)
+        XCTAssertNotNil(review.selection)
+        XCTAssertTrue(documents.isEmpty)
+        review.selection = nil
+        confirm(true)
+        XCTAssertTrue(documents.isEmpty)
+        XCTAssertEqual(draft, "Caption")
+        review.selection = .document(file)
+        confirm(true)
+        confirm(true)
+        XCTAssertEqual(documents, [file])
+        XCTAssertEqual(draft, "Caption")
+        review.selection = .photo(UIImage())
+        review.selection = nil
+        confirm(true)
+        XCTAssertTrue(captions.isEmpty)
+        XCTAssertEqual(draft, "Caption")
+        review.selection = .photo(UIImage())
+        confirm(true)
+        confirm(true)
+        XCTAssertEqual(captions, ["Caption"])
+        XCTAssertEqual(draft, "")
+    }
+
+    func testOverlayDragPosition() {
+        let portrait = MuseChatPlacement(viewport: CGSize(width: 768, height: 1024))
+        let start = CGSize(width: -40, height: 25)
+        for x in 0...150 {
+            let delta = CGSize(width: x, height: -x)
+            XCTAssertEqual(portrait.position(from: start, translation: delta),
+                           CGSize(width: x - 40, height: 25 - x))
+        }
+        let corner = portrait.position(from: start, translation: CGSize(width: 900, height: 900))
+        XCTAssertEqual(corner, CGSize(width: 193, height: 286))
+        let landscape = MuseChatPlacement(viewport: CGSize(width: 1024, height: 768))
+        XCTAssertEqual(landscape.position(from: corner), CGSize(width: 193, height: 158))
+        XCTAssertEqual(landscape.position(from: corner, translation: CGSize(width: 0, height: -1)).height, 157)
+        let narrow = MuseChatPlacement(viewport: CGSize(width: 320, height: 400))
+        XCTAssertEqual(narrow.position(from: corner), .zero)
+    }
+
     @MainActor
     func testOverlayFollowsStreamingCall() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

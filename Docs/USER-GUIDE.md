@@ -42,8 +42,11 @@ In **Settings → Interface**, you can switch between two full-featured layouts 
   - **Top-left pill:** online status indicator (green/orange) and **Settings**.
   - **Live status pill:** displays what Muse is doing right now (*Connecting…*, *Thinking…*, *Listening for "Hey Muse"*, *Speaking*).
   - **Floating control bar** (bottom in portrait, right edge in landscape): **Call / Hang up**, **Microphone mute**, **Hey Muse**, **Speaker mute** (during calls), and **Chat overlay** — a draggable floating glass window on iPad or a compact half-screen translucent panel on iPhone so you can read or type without hiding the avatar. Tap empty space on the avatar to hide or show the controls.
+  - On iPad, drag the chat window by its title bar.
 
 ## Chat
+
+In either mode, tap **+**, choose a document up to 2 MB or a photo, then review the filename or thumbnail. Tap **Send** or **Cancel**. Your draft becomes the photo caption. Sending a document or cancelling leaves your draft in the text field.
 
 The chat is the main screen. Messages you send here go into your main Muse chat, marked as coming from this device.
 

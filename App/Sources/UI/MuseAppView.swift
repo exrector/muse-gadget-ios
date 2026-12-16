@@ -3400,17 +3400,10 @@ private struct MuseFlushKeyboardInset: ViewModifier {
 }
 
 private struct MuseChatView: View {
-    private enum MediaPicker: String, Identifiable {
-        case camera, library
-        var id: String { rawValue }
-    }
-
     @ObservedObject var model: MuseAppModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var draft = ""
     @State private var flushKeyboardInset = false
-    @State private var mediaPicker: MediaPicker?
-    @State private var importsDocument = false
     @FocusState private var isComposerFocused: Bool
 
     private static let bottomAnchor = "chat-bottom"
@@ -3640,7 +3633,8 @@ private struct MuseChatView: View {
             }
             }
 
-            HStack(spacing: 10) {
+            MuseAttachmentComposer(model: model, draft: $draft, overlay: false,
+                                   showsMenu: !model.isRecordingVoice && model.pendingVoiceNote == nil) {
                 if model.isRecordingVoice {
                     HStack(spacing: 10) {
                         Image(systemName: "waveform").foregroundColor(.red)
@@ -3675,29 +3669,6 @@ private struct MuseChatView: View {
                     .background(MuseTheme.elevated)
                     .clipShape(Capsule())
                 } else {
-                    Menu {
-                        Button {
-                            if model.canUseCamera { mediaPicker = .camera }
-                            else { model.explainCameraUnavailable() }
-                        } label: {
-                            Label("Сделать фото", systemImage: "camera")
-                        }
-                        Button {
-                            mediaPicker = .library
-                        } label: {
-                            Label("Выбрать из галереи", systemImage: "photo")
-                        }
-                        Button { importsDocument = true } label: {
-                            Label(PalL10n.text("Выбрать документ"), systemImage: "doc")
-                        }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.headline)
-                            .frame(width: 40, height: 44)
-                    }
-                    .disabled(!model.canSendToMuse)
-                    .accessibilityLabel("Добавить фото")
-
                     MuseComposerField(text: $draft, isFocused: $isComposerFocused)
                         .disabled(model.runtimeState != .registered)
                 }
@@ -3744,6 +3715,7 @@ private struct MuseChatView: View {
                     }
                 }
             }
+            .id(model.activeChatSessionID)
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 8)
@@ -3759,17 +3731,6 @@ private struct MuseChatView: View {
         }
         .background(MuseTheme.background.ignoresSafeArea())
         .navigationBarHidden(true)
-        .fullScreenCover(item: $mediaPicker) { picker in
-            switch picker {
-            case .camera:
-                MuseCameraPicker(onFinish: finishPicking).ignoresSafeArea()
-            case .library:
-                MusePhotoPicker(onFinish: finishPicking).ignoresSafeArea()
-            }
-        }
-        .fileImporter(isPresented: $importsDocument, allowedContentTypes: [.data]) { result in
-            if case .success(let url) = result { model.sendDocument(url) }
-        }
         .fullScreenCover(item: $model.fullScreenReply) { item in
             MuseFullScreenReply(item: item) { model.fullScreenReply = nil }
         }
@@ -3781,14 +3742,6 @@ private struct MuseChatView: View {
 
     private var canSend: Bool {
         model.canSendToMuse && hasDraft
-    }
-
-    private func finishPicking(_ image: UIImage?) {
-        mediaPicker = nil
-        guard let image else { return }
-        let caption = draft
-        draft = ""
-        model.sendPhoto(image, caption: caption)
     }
 
     private func sendDraft() {
@@ -6864,7 +6817,14 @@ struct MuseOverlayTranscript: View {
                             let clean = MuseSandboxMarkup.parse(MuseWidgetMarkup.parse(item.text).text).text
                             HStack {
                                 if isUser { Spacer(minLength: 28) }
-                                Text(clean)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if let photo = item.image {
+                                        Image(uiImage: photo).resizable().scaledToFit()
+                                            .frame(maxWidth: 160, maxHeight: 120)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    }
+                                    if !clean.isEmpty { Text(clean) }
+                                }
                                     .font(.subheadline)
                                     .foregroundColor(.white)
                                     .textSelection(.enabled)
@@ -6893,6 +6853,234 @@ struct MuseOverlayTranscript: View {
     }
 }
 
+struct MuseChatPlacement {
+    let viewport: CGSize
+    var size: CGSize {
+        CGSize(width: min(350, max(0, viewport.width - 32)),
+               height: min(420, max(0, viewport.height - 32)))
+    }
+
+    func position(from origin: CGSize, translation: CGSize = .zero) -> CGSize {
+        func bounded(_ value: CGFloat, _ delta: CGFloat, _ space: CGFloat) -> CGFloat {
+            let limit = max(0, space / 2 - 16)
+            let start = min(limit, max(-limit, value))
+            return min(limit, max(-limit, start + delta))
+        }
+        return CGSize(width: bounded(origin.width, translation.width, viewport.width - size.width),
+                      height: bounded(origin.height, translation.height, viewport.height - size.height))
+    }
+}
+
+// Only the card moves. Neither the avatar stage nor the transcript needs to be
+// rebuilt for each finger movement. The header travels underneath the finger.
+private struct MuseOverlayCard<Header: View, Content: View>: View {
+    let placement: MuseChatPlacement?
+    @Binding var offset: CGSize
+    let header: Header
+    let content: Content
+    @GestureState private var livePosition: CGSize?
+
+    var body: some View {
+        let position = livePosition ?? placement?.position(from: offset) ?? .zero
+        VStack(spacing: 0) {
+            header
+                .contentShape(Rectangle())
+                .gesture(placement.map { layout in
+                    DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                        .updating($livePosition) { value, point, transaction in
+                            transaction.disablesAnimations = true
+                            point = layout.position(from: offset, translation: value.translation)
+                        }
+                        .onEnded { value in
+                            offset = layout.position(from: offset, translation: value.translation)
+                        }
+                })
+            content
+        }
+        .frame(width: placement?.size.width, height: placement?.size.height)
+        .background(.ultraThinMaterial)
+        .background(Color.black.opacity(0.45))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.8)
+        )
+        .offset(position)
+    }
+}
+
+enum MuseComposerAttachment {
+    case document(URL)
+    case photo(UIImage)
+}
+
+struct MuseAttachmentReview {
+    var selection: MuseComposerAttachment?
+
+    mutating func confirm(canSend: Bool, draft: inout String,
+                          document: (URL) -> Void, photo: (UIImage, String) -> Void) {
+        guard canSend, let attachment = selection else { return }
+        selection = nil
+        switch attachment {
+        case .document(let url):
+            document(url)
+        case .photo(let image):
+            let caption = draft
+            draft = ""
+            photo(image, caption)
+        }
+    }
+}
+
+private struct MuseAttachmentComposer<Controls: View>: View {
+    private enum Picker: String, Identifiable {
+        case camera, library
+        var id: String { rawValue }
+    }
+
+    @ObservedObject var model: MuseAppModel
+    @Binding var draft: String
+    let overlay: Bool
+    let showsMenu: Bool
+    @ViewBuilder let controls: () -> Controls
+    @State private var picker: Picker?
+    @State private var importsDocument = false
+    @State private var review = MuseAttachmentReview()
+
+    var body: some View {
+        Group {
+            if let pending = review.selection {
+                confirmation(pending)
+            } else {
+                HStack(spacing: overlay ? 6 : 10) {
+                    if showsMenu {
+                        attachmentMenu
+                    }
+                    controls()
+                }
+            }
+        }
+        .fullScreenCover(item: $picker) { source in
+            switch source {
+            case .camera: MuseCameraPicker(onFinish: finishPicking).ignoresSafeArea()
+            case .library: MusePhotoPicker(onFinish: finishPicking).ignoresSafeArea()
+            }
+        }
+        .fileImporter(isPresented: $importsDocument, allowedContentTypes: [.data]) { result in
+            switch result {
+            case .success(let url): review.selection = .document(url)
+            case .failure: model.alertMessage = PalL10n.text("Документ недоступен или больше 2 МБ.")
+            }
+        }
+    }
+
+    private var attachmentMenu: some View {
+        Menu {
+            Button {
+                if model.canUseCamera { picker = .camera }
+                else { model.explainCameraUnavailable() }
+            } label: { Label("Сделать фото", systemImage: "camera") }
+            Button { picker = .library } label: {
+                Label("Выбрать из галереи", systemImage: "photo")
+            }
+            Button { importsDocument = true } label: {
+                Label(PalL10n.text("Выбрать документ"), systemImage: "doc")
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.headline)
+                .frame(width: overlay ? 44 : 40, height: 44)
+                .foregroundColor(overlay ? .white : MuseTheme.accent)
+        }
+        .disabled(!model.canSendToMuse)
+        .accessibilityLabel(PalL10n.text("chat.add_attachment"))
+    }
+
+    private func finishPicking(_ image: UIImage?) {
+        picker = nil
+        review.selection = image.map(MuseComposerAttachment.photo)
+    }
+
+    private func confirmation(_ attachment: MuseComposerAttachment) -> some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 10) {
+                switch attachment {
+                case .document(let url):
+                    Image(systemName: "doc.fill")
+                    Text(verbatim: url.lastPathComponent).lineLimit(2).truncationMode(.middle)
+                case .photo(let image):
+                    Image(uiImage: image).resizable().scaledToFit().frame(width: 54, height: 48)
+                    Text(draft.isEmpty ? PalL10n.text("chat.send_photo") : draft).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 6)
+            HStack {
+                Button(PalL10n.text("Отмена")) { review.selection = nil }
+                    .frame(minHeight: 44)
+                Spacer()
+                Button(action: confirm) {
+                    Label(PalL10n.text("Отправить"), systemImage: "arrow.up.circle.fill")
+                        .font(.subheadline.bold())
+                        .frame(minHeight: 44)
+                }
+                .disabled(!model.canSendToMuse)
+                .foregroundColor(model.canSendToMuse ? (overlay ? MuseTheme.mint : MuseTheme.accent) : .secondary)
+            }
+        }
+        .font(.subheadline)
+        .foregroundColor(overlay ? .white : .primary)
+        .padding(.horizontal, overlay ? 10 : 0)
+    }
+
+    private func confirm() {
+        review.confirm(canSend: model.canSendToMuse, draft: &draft,
+                       document: model.sendDocument, photo: model.sendPhoto)
+    }
+}
+
+private struct MuseOverlayComposer: View {
+    @ObservedObject var model: MuseAppModel
+    @Binding var draft: String
+
+    private var canSendText: Bool {
+        model.canSendToMuse && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        MuseAttachmentComposer(model: model, draft: $draft, overlay: true, showsMenu: true) {
+            TextField(PalL10n.text("Сообщение…"), text: $draft)
+                .textFieldStyle(.plain)
+                .font(.subheadline)
+                .foregroundColor(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.black.opacity(0.36))
+                .clipShape(Capsule())
+                .submitLabel(.send)
+                .onSubmit { sendText() }
+
+            Button(action: sendText) {
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 28))
+                    .foregroundColor(canSendText ? MuseTheme.mint : Color.white.opacity(0.35))
+                    .frame(width: 44, height: 44)
+            }
+            .disabled(!canSendText)
+            .accessibilityLabel(PalL10n.text("Отправить"))
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .background(Color.black.opacity(0.24))
+    }
+
+    private func sendText() {
+        guard canSendText else { return }
+        model.sendChat(draft)
+        draft = ""
+    }
+}
+
 private struct MuseMinimalStageView: View {
     @ObservedObject var model: MuseAppModel
     @ObservedObject var call: MuseVoiceCall
@@ -6901,7 +7089,6 @@ private struct MuseMinimalStageView: View {
     @State private var isChatOverlayOpen = false
     @State private var chatDraft = ""
     @State private var floatingChatOffset: CGSize = .zero
-    @GestureState private var floatingChatDrag: CGSize = .zero
 
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var isOnline: Bool { model.runtimeState == .registered }
@@ -7256,87 +7443,47 @@ private struct MuseMinimalStageView: View {
 
     @ViewBuilder
     private func minimalChatOverlay(geo: GeometryProxy) -> some View {
-        let items = model.chatItems.filter {
-            $0.sessionID == model.activeChatSessionID && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }.suffix(40)
+        let items = model.visibleChatItems.lazy.reversed().filter {
+            $0.image != nil || !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }.prefix(40).reversed()
 
-        let card = VStack(spacing: 0) {
-            // Шапка (на iPad за неё можно перетаскивать плавающее окно)
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(isOnline ? MuseTheme.mint : Color.orange)
-                    .frame(width: 8, height: 8)
-                Text(model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(.white)
-                Spacer()
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        isChatOverlayOpen = false
-                    }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundColor(.white.opacity(0.9))
-                        .frame(width: 26, height: 26)
-                        .background(Color.white.opacity(0.16))
-                        .clipShape(Circle())
+        let header = HStack(spacing: 8) {
+            Circle()
+                .fill(isOnline ? MuseTheme.mint : Color.orange)
+                .frame(width: 8, height: 8)
+            Text(model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+            Spacer()
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    isChatOverlayOpen = false
                 }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(.white.opacity(0.9))
+                    .frame(width: 26, height: 26)
+                    .background(Color.white.opacity(0.16))
+                    .clipShape(Circle())
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(Color.black.opacity(0.28))
-            .gesture(
-                isPad ? DragGesture()
-                    .updating($floatingChatDrag) { val, st, _ in st = val.translation }
-                    .onEnded { val in
-                        floatingChatOffset.width += val.translation.width
-                        floatingChatOffset.height += val.translation.height
-                    } : nil
-            )
-
-            MuseOverlayTranscript(items: Array(items))
-
-            HStack(spacing: 8) {
-                TextField(PalL10n.text("Сообщение…"), text: $chatDraft)
-                    .textFieldStyle(.plain)
-                    .font(.subheadline)
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.black.opacity(0.36))
-                    .clipShape(Capsule())
-                    .submitLabel(.send)
-                    .onSubmit { sendMinimalDraft() }
-
-                Button {
-                    sendMinimalDraft()
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 28))
-                        .foregroundColor(chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .white.opacity(0.35) : MuseTheme.mint)
-                }
-                .disabled(chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(Color.black.opacity(0.24))
         }
-        .background(.ultraThinMaterial)
-        .background(Color.black.opacity(0.45))
-        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.20), lineWidth: 0.8)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Color.black.opacity(0.28))
+        let card = MuseOverlayCard(
+            placement: isPad ? MuseChatPlacement(viewport: geo.size) : nil,
+            offset: $floatingChatOffset,
+            header: header,
+            content: VStack(spacing: 0) {
+                MuseOverlayTranscript(items: Array(items))
+                MuseOverlayComposer(model: model, draft: $chatDraft)
+                    .id(model.activeChatSessionID)
+            }
         )
 
         if isPad {
             card
-                .frame(width: min(350, geo.size.width - 32), height: min(420, geo.size.height - 140))
-                .offset(
-                    x: floatingChatOffset.width + floatingChatDrag.width,
-                    y: floatingChatOffset.height + floatingChatDrag.height
-                )
         } else {
             VStack {
                 Spacer()
@@ -7345,12 +7492,5 @@ private struct MuseMinimalStageView: View {
                     .padding(.bottom, max(12, geo.safeAreaInsets.bottom + 8))
             }
         }
-    }
-
-    private func sendMinimalDraft() {
-        let trimmed = chatDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        chatDraft = ""
-        model.sendChat(trimmed)
     }
 }

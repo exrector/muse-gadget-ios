@@ -770,3 +770,6 @@
 "mac.about.section" = "Help & About";
 "mac.about.summary" = "Pal Again for macOS — open-source floating companion for Muse. Drop files onto the avatar to send them, use the keyboard button for compact chat, or open Settings for skins, permissions, and diagnostics.";
 "mac.about.support" = "Support";
+
+"chat.add_attachment" = "Attach a file or photo";
+"chat.send_photo" = "Send photo?";
