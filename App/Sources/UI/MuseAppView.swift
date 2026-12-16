@@ -514,6 +514,10 @@ final class MuseAppModel: ObservableObject {
     @Published var callIdleTimeout = MuseVoiceCall.idleTimeoutOption {
         didSet { UserDefaults.standard.set(callIdleTimeout.rawValue, forKey: MuseVoiceCall.idleTimeoutKey) }
     }
+    /// Минималистичный полноэкранный режим (только аватар и видеозвонок без чата, HUD поверх).
+    @Published var minimalMode = UserDefaults.standard.bool(forKey: "PalAgain.minimalMode") {
+        didSet { UserDefaults.standard.set(minimalMode, forKey: "PalAgain.minimalMode") }
+    }
     @Published var isVoiceCallOpen = false
     @Published var isUserEndingCall = false {
         didSet { syncHeyMuse() }
@@ -2404,14 +2408,20 @@ struct MuseAppView: View {
         ZStack {
             MuseTheme.background.ignoresSafeArea()
             if model.isPaired {
-                MuseMainTabs(model: model)
+                Group {
+                    if model.minimalMode {
+                        MuseMinimalStageView(model: model, call: model.voiceCall)
+                    } else {
+                        MuseMainTabs(model: model)
+                    }
+                }
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
                     .alert(
                         model.approvalPrompt?.title ?? "",
                         isPresented: Binding(
                             // On iOS 15–18, a parent alert behind an active modal call `.sheet`
                             // is silently dropped by UIKit; the call sheet presents its own alert.
-                            get: { model.approvalPrompt != nil && !(model.isVoiceCallOpen && !model.callIsInline) },
+                            get: { model.approvalPrompt != nil && !(model.isVoiceCallOpen && !model.callIsInline && !model.minimalMode) },
                             set: { _ in }
                         ),
                         presenting: model.approvalPrompt
@@ -2447,9 +2457,9 @@ struct MuseAppView: View {
         // A sheet: a centred card on iPad, nearly the whole screen on an iPhone.
         // Dismissing the sheet only hides the UI (`dismissCallUI`) and never hangs up the call.
         .sheet(isPresented: Binding(
-            get: { model.isVoiceCallOpen && !model.callIsInline },
+            get: { model.isVoiceCallOpen && !model.callIsInline && !model.minimalMode },
             set: { presented in
-                if !presented, !model.callIsInline {
+                if !presented, !model.callIsInline, !model.minimalMode {
                     model.dismissCallUI()
                 }
             }
@@ -5729,6 +5739,21 @@ private struct MuseSettingsView: View {
                     text: "Всё важное собрано здесь. Технические подробности спрятаны внизу."
                 )
 
+                VStack(alignment: .leading, spacing: 8) {
+                    SettingsSectionLabel(title: "РЕЖИМ ИНТЕРФЕЙСА")
+                    Toggle(isOn: $model.minimalMode) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Минималистичный режим")
+                                .font(.headline)
+                            Text("Только полноэкранный аватар и видеозвонок без чата. Кнопки управления поверх.")
+                                .font(.caption)
+                                .foregroundColor(MuseTheme.secondary)
+                        }
+                    }
+                    .tint(MuseTheme.accent)
+                }
+                .museCard()
+
                 VStack(spacing: 15) {
                     SettingsLine(
                         icon: model.hasStoredPairing ? "checkmark.seal.fill" : "exclamationmark.circle.fill",
@@ -6801,6 +6826,327 @@ private extension MuseRuntimeState {
             return PalL10n.text("Выполняем Noise XX с AES-GCM.")
         case .registering:
             return PalL10n.text("Отправляем link.register и ждём подтверждения.")
+        }
+    }
+}
+
+// MARK: - Minimal Full-Screen Stage (iPhone & iPad Prototype)
+
+private enum MuseMinimalStreamMode: String, CaseIterable {
+    case original = "Original"
+    case fill = "Fill"
+    case smart = "Smart"
+
+    var next: Self {
+        switch self {
+        case .original: return .fill
+        case .fill: return .smart
+        case .smart: return .original
+        }
+    }
+}
+
+private struct MuseMinimalStageView: View {
+    @ObservedObject var model: MuseAppModel
+    @ObservedObject var call: MuseVoiceCall
+
+    @State private var streamMode: MuseMinimalStreamMode = .original
+    @State private var showHUD = true
+    @State private var isSettingsPresented = false
+
+    private var isOnline: Bool { model.runtimeState == .registered }
+
+    private var avatarAnimation: String {
+        if call.phase.isActive, call.isVoiceAudible,
+           model.avatarFiles[MuseAppModel.callSpeakingAnimation] != nil {
+            return MuseAppModel.callSpeakingAnimation
+        }
+        return model.avatarAnimationName
+    }
+
+    private var statusTitle: String {
+        if call.phase.isActive {
+            switch call.phase {
+            case .connecting: return PalL10n.text("Соединяю…")
+            case .listening: return call.isMuted ? PalL10n.text("Микрофон выкл.") : PalL10n.text("Слушает")
+            case .thinking: return PalL10n.text("Думает…")
+            case .speaking: return PalL10n.text("Говорит")
+            case .ended(let reason): return reason
+            case .idle: return PalL10n.text("Готов")
+            }
+        }
+        return isOnline ? PalL10n.text("Онлайн") : model.runtimeState.shortTitle
+    }
+
+    private func geometryBadge(screen: CGSize) -> String {
+        let sw = Int(screen.width.rounded())
+        let sh = Int(screen.height.rounded())
+        let orient = sw > sh ? "ландшафт" : "портрет"
+        if let vs = call.videoSize, vs.width > 0, vs.height > 0 {
+            return "\(Int(vs.width))×\(Int(vs.height)) → \(sw)×\(sh) (\(orient))"
+        }
+        return "\(sw)×\(sh) (\(orient))"
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let isWide = geo.size.width > geo.size.height * 1.15
+            ZStack {
+                // Единая полноэкранная сцена: фон + idle-аватар + оригинальный видеопоток в одном кадре без сдвигов
+                stageMedia(size: geo.size)
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            showHUD.toggle()
+                        }
+                    }
+
+                if showHUD {
+                    hudOverlay(screenSize: geo.size, isWide: isWide)
+                        .transition(.opacity)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+        .ignoresSafeArea()
+        .background(Color.white.ignoresSafeArea())
+        .sheet(isPresented: $isSettingsPresented) {
+            MuseSettingsCover(model: model)
+        }
+    }
+
+    @ViewBuilder
+    private func stageMedia(size: CGSize) -> some View {
+        ZStack {
+            // Белый фон совпадает с фоном оригинального потока Meta для бесшовного перехода
+            Color.white
+
+            // Idle-аватар на том же месте, где открывается видеозвонок
+            if !call.hasVideo || call.isVideoHidden {
+                ZStack {
+                    if let data = model.agentAvatar, let image = UIImage(data: data) {
+                        if streamMode == .fill {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFill()
+                                .frame(width: size.width, height: size.height)
+                                .clipped()
+                        } else {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: size.width, maxHeight: size.height)
+                        }
+                    }
+                    if !model.avatarFiles.isEmpty {
+                        MuseAvatarPlayer(
+                            files: model.avatarFiles,
+                            name: avatarAnimation,
+                            version: model.avatarVersion
+                        )
+                        .frame(width: size.width, height: size.height)
+                    } else if model.agentAvatar == nil {
+                        Image(systemName: "person.wave.2.fill")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: min(size.width, size.height) * 0.36)
+                            .foregroundColor(MuseTheme.accent.opacity(0.65))
+                    }
+                }
+            }
+
+            // Оригинальный поток видеозвонка от Meta поверх того же кадра без перестройки layout
+            if call.isVideoCall {
+                let surfaceFills = (streamMode == .fill)
+                let surfaceSubject: CGRect? = (streamMode == .smart) ? call.videoSubject : nil
+                let surfaceVideoSize: CGSize? = (streamMode == .smart) ? call.videoSize : nil
+
+                MuseVideoSurface(
+                    renderer: call.video,
+                    fills: surfaceFills,
+                    subject: surfaceSubject,
+                    videoSize: surfaceVideoSize,
+                    pictureInPicture: call.phase.isActive && MusePictureInPicturePolicy.isEnabled
+                )
+                .frame(width: size.width, height: size.height)
+                .opacity(call.hasVideo && !call.isVideoHidden ? 1 : 0)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: call.hasVideo)
+        .animation(.easeOut(duration: 0.2), value: call.isVideoHidden)
+    }
+
+    @ViewBuilder
+    private func hudOverlay(screenSize: CGSize, isWide: Bool) -> some View {
+        ZStack {
+            // Верхняя панель статуса и быстрых переключателей
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    // Статус сети / звонка + реальные размеры потока и экрана
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(isOnline ? Color.green : Color.yellow)
+                            .frame(width: 8, height: 8)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(statusTitle)
+                                .font(.caption.weight(.semibold))
+                                .foregroundColor(.white)
+                            Text(geometryBadge(screen: screenSize))
+                                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundColor(.white.opacity(0.78))
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(.ultraThinMaterial.opacity(0.95))
+                    .background(Color.black.opacity(0.38))
+                    .clipShape(Capsule())
+
+                    Spacer(minLength: 8)
+
+                    // Переключатель Original / Fill / Smart для оценки покрытия экрана
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            streamMode = streamMode.next
+                        }
+                    } label: {
+                        Text(streamMode.rawValue)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .background(.ultraThinMaterial.opacity(0.95))
+                            .background(Color.black.opacity(0.38))
+                            .clipShape(Capsule())
+                    }
+
+                    // Выход обратно в обычный режим (с чатом)
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            model.minimalMode = false
+                        }
+                    } label: {
+                        Image(systemName: "rectangle.grid.1x2")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 34, height: 34)
+                            .background(.ultraThinMaterial.opacity(0.95))
+                            .background(Color.black.opacity(0.38))
+                            .clipShape(Circle())
+                    }
+                    .accessibilityLabel("Обычный режим")
+
+                    // Настройки поверх без выхода из минимализма
+                    Button {
+                        isSettingsPresented = true
+                    } label: {
+                        Image(systemName: "gearshape.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 34, height: 34)
+                            .background(.ultraThinMaterial.opacity(0.95))
+                            .background(Color.black.opacity(0.38))
+                            .clipShape(Circle())
+                    }
+                    .accessibilityLabel("Настройки")
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 54)
+
+                Spacer()
+            }
+
+            // Нижняя (в портрете) или правая (в ландшафте) стеклянная пилюля управления звонком
+            if isWide {
+                HStack {
+                    Spacer()
+                    VStack(spacing: 14) {
+                        minimalControlButtons
+                    }
+                    .padding(.vertical, 14)
+                    .padding(.horizontal, 10)
+                    .background(.ultraThinMaterial.opacity(0.95))
+                    .background(Color.black.opacity(0.35))
+                    .clipShape(Capsule())
+                    .padding(.trailing, 22)
+                }
+            } else {
+                VStack {
+                    Spacer()
+                    HStack(spacing: 16) {
+                        minimalControlButtons
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .background(.ultraThinMaterial.opacity(0.95))
+                    .background(Color.black.opacity(0.35))
+                    .clipShape(Capsule())
+                    .padding(.bottom, 34)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var minimalControlButtons: some View {
+        // 1. Позвонить / Завершить
+        Button {
+            if call.phase.isActive {
+                model.endCall()
+            } else {
+                model.openVoiceCall()
+            }
+        } label: {
+            Image(systemName: call.phase.isActive ? "phone.down.fill" : "phone.fill")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: 52, height: 52)
+                .background(call.phase.isActive ? Color.red : Color.green)
+                .clipShape(Circle())
+        }
+        .disabled(!call.phase.isActive && !model.isCallReady)
+        .opacity((!call.phase.isActive && !model.isCallReady) ? 0.45 : 1.0)
+
+        // 2. Микрофон (Mute / Unmute)
+        Button {
+            call.isMuted.toggle()
+        } label: {
+            Image(systemName: call.isMuted ? "mic.slash.fill" : "mic.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: 46, height: 46)
+                .background(call.isMuted ? Color.red.opacity(0.85) : Color.white.opacity(0.22))
+                .clipShape(Circle())
+        }
+
+        // 3. Динамик (во время звонка)
+        if call.phase.isActive {
+            Button {
+                call.isSpeakerMuted.toggle()
+            } label: {
+                Image(systemName: call.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 46, height: 46)
+                    .background(call.isSpeakerMuted ? Color.orange.opacity(0.85) : Color.white.opacity(0.22))
+                    .clipShape(Circle())
+            }
+        }
+
+        // 4. Скрыть/показать видео (во время видеозвонка)
+        if call.phase.isActive && call.isVideoCall {
+            Button {
+                call.isVideoHidden.toggle()
+            } label: {
+                Image(systemName: call.isVideoHidden ? "video.slash.fill" : "video.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 46, height: 46)
+                    .background(call.isVideoHidden ? Color.orange.opacity(0.85) : Color.white.opacity(0.22))
+                    .clipShape(Circle())
+            }
         }
     }
 }
