@@ -1428,6 +1428,17 @@ final class PalMacState: ObservableObject {
     var onMainBodyHiddenChanged: ((Bool) -> Void)?
     var onToggleChatWindow: (() -> Void)?
     var onChatAlwaysOnTopChanged: ((Bool) -> Void)?
+    var onOpenPairingWindow: ((_ autoStart: Bool) -> Void)?
+    var onClosePairingWindow: (() -> Void)?
+
+    var isPairingBusy: Bool {
+        switch pairingState {
+        case .bluetooth, .advertising, .connected, .encrypted, .provisioning:
+            return true
+        case .idle, .needsSDKToken, .paired, .failed:
+            return false
+        }
+    }
 
     init() {
         let defaults = UserDefaults.standard
@@ -2162,11 +2173,16 @@ final class PalMacState: ObservableObject {
         }
     }
 
+    func openPairingWindow(autoStart: Bool = false) {
+        onOpenPairingWindow?(autoStart)
+    }
+
     func startBluetoothPairing() {
         let cleanSSID = wifiSSIDInput.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanSSID.isEmpty {
             CurrentWiFi.saveFallbackSSID(cleanSSID)
         }
+        onOpenPairingWindow?(false)
         pairing.start()
     }
 
@@ -3381,6 +3397,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var edgePanel: EdgeDockPanel?
     private var chatPanel: FloatingChatPanel?
     private var settingsWindow: NSWindow?
+    private var pairingWindow: NSWindow?
     private var statusItem: NSStatusItem?
     private var isAnimatingTransition = false
 
@@ -3430,6 +3447,12 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         state.onChatAlwaysOnTopChanged = { [weak self] onTop in
             self?.chatPanel?.level = onTop ? .floating : .normal
         }
+        state.onOpenPairingWindow = { [weak self] autoStart in
+            self?.openPairingWindow(autoStart: autoStart)
+        }
+        state.onClosePairingWindow = { [weak self] in
+            self?.pairingWindow?.orderOut(nil)
+        }
         state.onSkinLayoutChanged = { [weak self] in
             self?.resizePanelForCurrentSkin()
             self?.applySavedChatLayout(for: self?.state.selectedSkin ?? .circuitGlass)
@@ -3451,6 +3474,9 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self else { return }
             self.applySavedChatLayout(for: self.state.selectedSkin)
+            if !self.state.isPaired {
+                self.openPairingWindow(autoStart: self.state.hasStoredToken)
+            }
         }
     }
 
@@ -3496,6 +3522,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         topItem.state = state.isAlwaysOnTop ? .on : .off
         menu.addItem(topItem)
         menu.addItem(.separator())
+        menu.addItem(withTitle: PalL10n.text("mac.pairing.window_title") + "…", action: #selector(openPairingWindowAction), keyEquivalent: "")
         menu.addItem(withTitle: PalL10n.text("mac.action.settings_ellipsis"), action: #selector(openSettings), keyEquivalent: ",")
         menu.addItem(.separator())
         menu.addItem(withTitle: PalL10n.text("mac.menu.quit"), action: #selector(quitApp), keyEquivalent: "q")
@@ -3928,6 +3955,42 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         persistChatLayout(for: skin, frame: chatWin.frame, isOpen: true)
         NSApp.activate(ignoringOtherApps: true)
         chatWin.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func openPairingWindowAction() {
+        openPairingWindow(autoStart: false)
+    }
+
+    private func openPairingWindow(autoStart: Bool) {
+        state.refreshWiFiSSID()
+        state.refreshPermissionStatuses()
+        if pairingWindow == nil {
+            let size = NSSize(width: 440, height: 550)
+            let win = NSWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = PalL10n.text("mac.pairing.window_title")
+            win.delegate = self
+            win.center()
+            win.isReleasedWhenClosed = false
+            win.contentView = NSHostingView(
+                rootView: MacPairingView(
+                    state: state,
+                    onClose: { [weak win] in
+                        win?.orderOut(nil)
+                    }
+                )
+            )
+            pairingWindow = win
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        pairingWindow?.makeKeyAndOrderFront(nil)
+        if autoStart && state.hasStoredToken && !state.isPaired && !state.isPairingBusy {
+            state.startBluetoothPairing()
+        }
     }
 
     @objc private func openSettings() {
@@ -4388,8 +4451,8 @@ private struct MacSettingsView: View {
                                 .init(
                                     title: PalL10n.text("mac.settings.open_pairing"),
                                     systemImage: "antenna.radiowaves.left.and.right",
-                                    isEnabled: state.hasStoredToken && !state.isPaired,
-                                    action: { state.startBluetoothPairing() }
+                                    isEnabled: !state.isPaired,
+                                    action: { state.openPairingWindow(autoStart: state.hasStoredToken) }
                                 ),
                                 .init(
                                     title: PalL10n.text("mac.settings.stop_pairing"),
@@ -4414,9 +4477,18 @@ private struct MacSettingsView: View {
                         .frame(width: 210, height: 24)
                     }
 
-                    Text("BLE: \(state.pairingState.title) · VM: \(state.statusBadge)")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    HStack(spacing: 8) {
+                        Text("BLE: \(state.pairingState.title) · VM: \(state.statusBadge)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        if !state.isPaired {
+                            Button(PalL10n.text("mac.pairing.show_window")) {
+                                state.openPairingWindow(autoStart: false)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
                 }
 
                 Divider()
@@ -4788,6 +4860,339 @@ private struct UniformMacActionMenu: NSViewRepresentable {
             let idx = sender.tag
             guard idx >= 0 && idx < items.count, items[idx].isEnabled else { return }
             items[idx].action()
+        }
+    }
+}
+
+// MARK: - Native Pairing Window (macOS 12+)
+
+private struct MacPairingView: View {
+    @ObservedObject var state: PalMacState
+    let onClose: () -> Void
+
+    private var currentStepIndex: Int {
+        if state.isPaired || state.pairingState == .paired { return 4 }
+        if !state.hasStoredToken { return 0 }
+        switch state.pairingState {
+        case .idle, .needsSDKToken, .failed:
+            return 1
+        case .bluetooth, .advertising:
+            return 2
+        case .connected, .encrypted, .provisioning:
+            return 3
+        case .paired:
+            return 4
+        }
+    }
+
+    private var statusTitle: String {
+        if state.isPaired {
+            return PalL10n.text("mac.pairing.status.paired")
+        }
+        if !state.hasStoredToken {
+            return PalL10n.text("mac.pairing.status.need_token")
+        }
+        switch state.pairingState {
+        case .idle:
+            return PalL10n.text("mac.pairing.status.ready")
+        case .needsSDKToken:
+            return PalL10n.text("mac.pairing.status.need_token")
+        case .bluetooth(let value):
+            return "\(PalL10n.text("mac.pairing.status.bluetooth")): \(value)"
+        case .advertising(let name):
+            return PalL10n.format("mac.pairing.status.advertising", name)
+        case .connected:
+            return PalL10n.text("mac.pairing.status.connected")
+        case .encrypted:
+            return PalL10n.text("mac.pairing.status.encrypted")
+        case .provisioning:
+            return PalL10n.text("mac.pairing.status.provisioning")
+        case .paired:
+            return PalL10n.text("mac.pairing.status.paired")
+        case .failed(let msg):
+            return "\(PalL10n.text("mac.pairing.status.failed")): \(msg)"
+        }
+    }
+
+    private var statusAccent: Color {
+        if state.isPaired { return .green }
+        switch state.pairingState {
+        case .failed:
+            return .red
+        case .advertising, .bluetooth:
+            return .blue
+        case .connected, .encrypted, .provisioning:
+            return .orange
+        case .paired:
+            return .green
+        case .idle, .needsSDKToken:
+            return .secondary
+        }
+    }
+
+    private var recentBLELogs: [String] {
+        let filtered = state.pairingLogs.filter {
+            $0.contains("[BLE]") || $0.contains("[VM]") || $0.contains("Токен") || $0.contains("Token")
+        }
+        return Array(filtered.suffix(5))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Заголовок и пульсирующий индикатор
+            HStack(spacing: 14) {
+                MacPairPulse(
+                    isBusy: state.isPairingBusy,
+                    isPaired: state.isPaired,
+                    isError: {
+                        if case .failed = state.pairingState { return true }
+                        return false
+                    }(),
+                    tint: statusAccent
+                )
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(statusTitle)
+                        .font(.headline)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        Text("BLE: \(state.identity.bluetoothName)")
+                            .font(.caption.monospaced())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.14))
+                            .cornerRadius(4)
+                        Text(state.identity.nodeID)
+                            .font(.caption.monospaced())
+                            .foregroundColor(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .background(Color(NSColor.controlBackgroundColor))
+            .cornerRadius(10)
+
+            // 4-шаговая шкала прогресса
+            HStack(spacing: 6) {
+                stepPill(index: 1, title: PalL10n.text("mac.pairing.step.token"))
+                stepPill(index: 2, title: PalL10n.text("mac.pairing.step.ble"))
+                stepPill(index: 3, title: PalL10n.text("mac.pairing.step.handshake"))
+                stepPill(index: 4, title: PalL10n.text("mac.pairing.step.done"))
+            }
+
+            if state.isPaired {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.title2)
+                            .foregroundColor(.green)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(PalL10n.text("mac.pairing.done_title"))
+                                .font(.headline)
+                            Text("VM: \(state.statusBadge)")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    Text(PalL10n.text("mac.pairing.done_subtitle"))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.green.opacity(0.10))
+                .cornerRadius(10)
+            } else if !state.hasStoredToken {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(PalL10n.text("mac.settings.token_section"))
+                        .font(.subheadline.weight(.semibold))
+                    Text(PalL10n.text("mac.settings.token_hint"))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    HStack(spacing: 8) {
+                        SecureField("mgst_...", text: $state.sdkTokenInput)
+                            .textFieldStyle(.roundedBorder)
+                        Button(PalL10n.text("mac.settings.paste")) {
+                            state.pasteTokenFromClipboard()
+                        }
+                        .fixedSize()
+                        Button(PalL10n.text("mac.settings.save")) {
+                            state.saveToken()
+                            if state.hasStoredToken {
+                                state.startBluetoothPairing()
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .fixedSize()
+                        .disabled(state.sdkTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                .padding(12)
+                .background(Color(NSColor.controlBackgroundColor))
+                .cornerRadius(10)
+            } else {
+                // Пошаговая инструкция (как на iOS)
+                VStack(alignment: .leading, spacing: 10) {
+                    instructionRow(number: "1", text: PalL10n.text("mac.pairing.instr_1"))
+                    instructionRow(number: "2", text: PalL10n.text("mac.pairing.instr_2"))
+                    instructionRow(number: "3", text: PalL10n.format("mac.pairing.instr_3", state.identity.bluetoothName))
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(NSColor.controlBackgroundColor))
+                .cornerRadius(10)
+
+                // Wi-Fi SSID (опционально)
+                HStack(spacing: 8) {
+                    Text("Wi-Fi:")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(.secondary)
+                    TextField(PalL10n.text("mac.settings.wifi_placeholder"), text: $state.wifiSSIDInput)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                    Button {
+                        state.refreshWiFiSSID()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .controlSize(.small)
+                    .help(PalL10n.text("mac.settings.wifi_refresh_help"))
+                }
+            }
+
+            // Живые события BLE для наглядности
+            VStack(alignment: .leading, spacing: 4) {
+                Text(PalL10n.text("mac.pairing.live_log"))
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.secondary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if recentBLELogs.isEmpty {
+                            Text(PalL10n.text("mac.pairing.log_empty"))
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.secondary)
+                        } else {
+                            ForEach(Array(recentBLELogs.enumerated()), id: \.offset) { _, line in
+                                Text(line)
+                                    .font(.caption2.monospaced())
+                                    .foregroundColor(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    .padding(6)
+                }
+                .frame(height: 82)
+                .background(Color(NSColor.textBackgroundColor))
+                .cornerRadius(6)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.secondary.opacity(0.2), lineWidth: 1)
+                )
+            }
+
+            Spacer(minLength: 0)
+
+            // Нижняя панель кнопок
+            HStack(spacing: 10) {
+                if state.isPaired {
+                    Spacer()
+                    Button(PalL10n.text("mac.pairing.done_button")) {
+                        onClose()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                } else {
+                    if state.hasStoredToken {
+                        if state.isPairingBusy {
+                            Button(PalL10n.text("mac.settings.stop_pairing")) {
+                                state.stopBluetoothPairing()
+                            }
+                            .buttonStyle(.bordered)
+                        } else {
+                            Button(PalL10n.text("mac.pairing.start_button")) {
+                                state.startBluetoothPairing()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .keyboardShortcut(.defaultAction)
+                        }
+                    }
+                    Spacer()
+                    Button(PalL10n.text("mac.pairing.close_button")) {
+                        onClose()
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 440, height: 550)
+    }
+
+    private func stepPill(index: Int, title: String) -> some View {
+        let isCompleted = currentStepIndex > index || (index == 4 && currentStepIndex >= 4)
+        let isCurrent = currentStepIndex == index && index < 4
+        let color: Color = isCompleted ? .green : (isCurrent ? .accentColor : .secondary.opacity(0.35))
+        return HStack(spacing: 4) {
+            Image(systemName: isCompleted ? "checkmark.circle.fill" : "\(index).circle.fill")
+                .font(.caption)
+                .foregroundColor(color)
+            Text(title)
+                .font(.caption2.weight(isCurrent || isCompleted ? .semibold : .regular))
+                .foregroundColor(isCurrent || isCompleted ? .primary : .secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity)
+        .background(color.opacity(isCompleted || isCurrent ? 0.14 : 0.08))
+        .cornerRadius(6)
+    }
+
+    private func instructionRow(number: String, text: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(number)
+                .font(.caption.weight(.bold))
+                .frame(width: 22, height: 22)
+                .background(Color.accentColor.opacity(0.18))
+                .foregroundColor(.accentColor)
+                .clipShape(Circle())
+            Text(text)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+private struct MacPairPulse: View {
+    let isBusy: Bool
+    let isPaired: Bool
+    let isError: Bool
+    let tint: Color
+    @State private var pulse = false
+
+    var body: some View {
+        ZStack {
+            if isBusy {
+                Circle()
+                    .stroke(tint.opacity(pulse ? 0.0 : 0.55), lineWidth: 3)
+                    .frame(width: pulse ? 44 : 24, height: pulse ? 44 : 24)
+                    .animation(.easeOut(duration: 1.4).repeatForever(autoreverses: false), value: pulse)
+            }
+            Circle()
+                .fill(tint.opacity(0.18))
+                .frame(width: 34, height: 34)
+            Image(systemName: isPaired ? "checkmark" : (isError ? "exclamationmark.triangle.fill" : "antenna.radiowaves.left.and.right"))
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(tint)
+        }
+        .frame(width: 44, height: 44)
+        .onAppear {
+            pulse = isBusy
+        }
+        .onChange(of: isBusy) { newValue in
+            pulse = newValue
         }
     }
 }
