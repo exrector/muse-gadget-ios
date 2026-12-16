@@ -98,7 +98,9 @@ xcodebuild \
 
 ## Connected Physical iOS/iPadOS Devices (USB / Wi-Fi)
 
-Never truncate `xcrun devicectl list devices` with `head` (simulators are sorted alphabetically before physical devices). And for **iOS 15 devices (iPhone 6s)**, `devicectl` only shows an ECID without UDID — always check **both** `devicectl` and `idevice_id -l`!
+**STRICT RULE — NEVER use a second app name or second bundle ID (`Pal Again Test` / `DeviceTest` / `.DeviceTest`).** Always build and install the single primary app **`Pal Again`** (`-configuration Debug`, `com.exrector.MuseGadgetLegacy`) directly over the existing installation so pairing, Keychain credentials, and history stay intact.
+
+Never truncate `xcrun devicectl list devices` with `head` (simulators are sorted alphabetically before physical devices). For **iOS 15 devices (iPhone 6s)**, `devicectl` only shows an ECID without UDID — always check **both** `devicectl` and `idevice_id -l`:
 
 ```sh
 xcrun devicectl list devices | grep -i physical
@@ -110,13 +112,13 @@ Known test devices:
 - `iPadExrector` (iPad 6th gen, iPadOS 17): `9c230de2d474815b87dc34897604ecf1c3e30d47` (via `xcrun devicectl` or `ideviceinstaller`)
 - `iPhone 6s` (iPhone8,1, iOS 15): `9b01ccf46a0c114151ae8186ea25fdb0e6483946` (via `ideviceinstaller` — `devicectl` does not support iOS 15!)
 
-Build and install `Pal Again Test` (`DeviceTest` — installs side-by-side without overwriting TestFlight/App Store):
+Build and install **`Pal Again`** (`Debug`, `com.exrector.MuseGadgetLegacy`):
 
 ```sh
 xcodebuild \
   -project MuseGadgetLegacy.xcodeproj \
   -scheme MuseGadgetLegacy \
-  -configuration DeviceTest \
+  -configuration Debug \
   -destination 'generic/platform=iOS' \
   -derivedDataPath /tmp/muse-ios-device-build \
   CODE_SIGN_STYLE=Automatic \
@@ -125,14 +127,14 @@ xcodebuild \
   build
 
 # iOS 17+ (iPhoneEx, iPadExrector):
-xcrun devicectl device install app --device <UDID> /tmp/muse-ios-device-build/Build/Products/DeviceTest-iphoneos/MuseGadgetLegacy.app
-xcrun devicectl device process launch --device <UDID> com.exrector.MuseGadgetLegacy.DeviceTest
+xcrun devicectl device install app --device <UDID> /tmp/muse-ios-device-build/Build/Products/Debug-iphoneos/MuseGadgetLegacy.app
+xcrun devicectl device process launch --device <UDID> com.exrector.MuseGadgetLegacy
 
 # iOS 15 (iPhone 6s) — MUST package as .ipa and use `ideviceinstaller -w upgrade`:
 rm -rf /tmp/muse-ios-ipa && mkdir -p /tmp/muse-ios-ipa/Payload
-ditto /tmp/muse-ios-device-build/Build/Products/DeviceTest-iphoneos/MuseGadgetLegacy.app /tmp/muse-ios-ipa/Payload/MuseGadgetLegacy.app
-(cd /tmp/muse-ios-ipa && ditto -c -k --sequesterRsrc --keepParent Payload PalAgainTest.ipa)
-ideviceinstaller -u 9b01ccf46a0c114151ae8186ea25fdb0e6483946 -w upgrade /tmp/muse-ios-ipa/PalAgainTest.ipa
+ditto /tmp/muse-ios-device-build/Build/Products/Debug-iphoneos/MuseGadgetLegacy.app /tmp/muse-ios-ipa/Payload/MuseGadgetLegacy.app
+(cd /tmp/muse-ios-ipa && ditto -c -k --sequesterRsrc --keepParent Payload PalAgain.ipa)
+ideviceinstaller -u 9b01ccf46a0c114151ae8186ea25fdb0e6483946 -w upgrade /tmp/muse-ios-ipa/PalAgain.ipa
 ```
 
 > Note: If `ideviceinstaller` / `ideviceinfo` reports `Could not connect to lockdownd: Mux error (-8)` on `iPhone 6s`, the USB mux session is stale or the phone is locked — unlock the phone and replug the Lightning cable, then retry.
