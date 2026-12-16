@@ -6842,6 +6842,57 @@ private extension MuseRuntimeState {
 
 // MARK: - Modern Full-Screen Interface (iPhone & iPad)
 
+/// The overlay is capped at 40 rows. Measure them together so a streaming
+/// bubble taller than the viewport always has a real bottom to scroll to.
+struct MuseOverlayTranscript: View {
+    let items: [MuseChatItem]
+    private static let bottom = "overlay-transcript-bottom"
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if items.isEmpty {
+                        Text(PalL10n.text("Напишите сообщение Muse…"))
+                            .font(.caption)
+                            .foregroundColor(.white.opacity(0.65))
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 24)
+                    } else {
+                        ForEach(items) { item in
+                            let isUser = (item.author == .user)
+                            let clean = MuseSandboxMarkup.parse(MuseWidgetMarkup.parse(item.text).text).text
+                            HStack {
+                                if isUser { Spacer(minLength: 28) }
+                                Text(clean)
+                                    .font(.subheadline)
+                                    .foregroundColor(.white)
+                                    .textSelection(.enabled)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 7)
+                                    .background(isUser ? MuseTheme.accent.opacity(0.85) : Color.black.opacity(0.42))
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                if !isUser { Spacer(minLength: 28) }
+                            }
+                        }
+                    }
+                    Color.clear.frame(height: 1).id(Self.bottom)
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 12)
+            }
+            .onAppear { proxy.scrollTo(Self.bottom, anchor: .bottom) }
+            .onChange(of: items.last?.id) { _ in
+                proxy.scrollTo(Self.bottom, anchor: .bottom)
+            }
+            // Call transcripts grow in place without changing the message ID.
+            .onChange(of: items.last?.text) { _ in
+                proxy.scrollTo(Self.bottom, anchor: .bottom)
+            }
+        }
+    }
+}
+
 private struct MuseMinimalStageView: View {
     @ObservedObject var model: MuseAppModel
     @ObservedObject var call: MuseVoiceCall
@@ -7244,44 +7295,7 @@ private struct MuseMinimalStageView: View {
                     } : nil
             )
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        if items.isEmpty {
-                            Text(PalL10n.text("Напишите сообщение Muse…"))
-                                .font(.caption)
-                                .foregroundColor(.white.opacity(0.65))
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.vertical, 24)
-                        } else {
-                            ForEach(Array(items)) { item in
-                                let isUser = (item.author == .user)
-                                let clean = MuseSandboxMarkup.parse(MuseWidgetMarkup.parse(item.text).text).text
-                                HStack {
-                                    if isUser { Spacer(minLength: 28) }
-                                    Text(clean)
-                                        .font(.subheadline)
-                                        .foregroundColor(.white)
-                                        .textSelection(.enabled)
-                                        .padding(.horizontal, 11)
-                                        .padding(.vertical, 7)
-                                        .background(isUser ? MuseTheme.accent.opacity(0.85) : Color.black.opacity(0.42))
-                                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    if !isUser { Spacer(minLength: 28) }
-                                }
-                                .id(item.id)
-                            }
-                        }
-                    }
-                    .padding(12)
-                }
-                .onAppear {
-                    if let last = items.last { proxy.scrollTo(last.id, anchor: .bottom) }
-                }
-                .onChange(of: items.last?.id) { newID in
-                    if let newID { withAnimation { proxy.scrollTo(newID, anchor: .bottom) } }
-                }
-            }
+            MuseOverlayTranscript(items: Array(items))
 
             HStack(spacing: 8) {
                 TextField(PalL10n.text("Сообщение…"), text: $chatDraft)

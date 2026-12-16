@@ -1,10 +1,48 @@
 import AVFoundation
 import CallKit
 import ImageIO
+import SwiftUI
 import XCTest
 @testable import MuseGadgetLegacy
 
 final class MuseGadgetLegacyTests: XCTestCase {
+
+    @MainActor
+    func testOverlayFollowsStreamingCall() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        var items = (0..<40).map { MuseChatItem(author: .muse, text: "Line \($0)") }
+        let host = UIHostingController(rootView: MuseOverlayTranscript(items: items).frame(width: 350, height: 310))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        func findScroll(_ view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView { return scroll }
+            for child in view.subviews {
+                if let scroll = findScroll(child) { return scroll }
+            }
+            return nil
+        }
+
+        func checkBottom() async throws -> CGFloat {
+            try await Task.sleep(nanoseconds: 350_000_000)
+            let scroll = try XCTUnwrap(findScroll(host.view))
+            XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
+            XCTAssertEqual(scroll.contentOffset.y + scroll.bounds.height, scroll.contentSize.height, accuracy: 2)
+            return scroll.contentSize.height
+        }
+
+        let initial = try await checkBottom()
+        items[39].text += String(repeating: "\nMore speech", count: 35)
+        host.rootView = MuseOverlayTranscript(items: items).frame(width: 350, height: 310)
+        let grown = try await checkBottom()
+        XCTAssertGreaterThan(grown, initial + 310)
+        items.removeFirst()
+        items.append(MuseChatItem(author: .user, text: "Next turn"))
+        host.rootView = MuseOverlayTranscript(items: items).frame(width: 350, height: 310)
+        _ = try await checkBottom()
+    }
 
     func testPictureInPictureRequiresIOS15AndSystemSupport() {
         XCTAssertFalse(MusePictureInPicturePolicy.isEnabled(osMajorVersion: 14, systemSupported: true))
