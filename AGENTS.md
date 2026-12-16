@@ -134,3 +134,5 @@ ditto /tmp/muse-ios-device-build/Build/Products/DeviceTest-iphoneos/MuseGadgetLe
 (cd /tmp/muse-ios-ipa && ditto -c -k --sequesterRsrc --keepParent Payload PalAgainTest.ipa)
 ideviceinstaller -u 9b01ccf46a0c114151ae8186ea25fdb0e6483946 -w upgrade /tmp/muse-ios-ipa/PalAgainTest.ipa
 ```
+
+> Note: If `ideviceinstaller` / `ideviceinfo` reports `Could not connect to lockdownd: Mux error (-8)` on `iPhone 6s`, the USB mux session is stale or the phone is locked — unlock the phone and replug the Lightning cable, then retry.
