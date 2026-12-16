@@ -758,3 +758,8 @@
 "mac.settings.custom_commands" = "Custom JSON commands";
 "mac.settings.edit_json" = "Edit JSON";
 "mac.settings.ipc_hint" = "Local CLI: ~/Library/Application Support/PalAgain/pal-send \"Hello Muse\"";
+"settings.interface.section" = "INTERFACE";
+"settings.interface.title" = "Interface";
+"settings.interface.classic" = "Classic";
+"settings.interface.modern" = "Modern";
+"settings.interface.hint" = "Classic shows avatar and chat side by side. Modern puts the avatar and video call full-screen with a floating chat overlay.";

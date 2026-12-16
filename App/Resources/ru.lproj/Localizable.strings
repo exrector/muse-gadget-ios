@@ -758,3 +758,8 @@
 "mac.settings.custom_commands" = "Свои JSON-команды";
 "mac.settings.edit_json" = "Открыть JSON";
 "mac.settings.ipc_hint" = "Локальный CLI: ~/Library/Application Support/PalAgain/pal-send \"Привет, Muse\"";
+"settings.interface.section" = "ИНТЕРФЕЙС";
+"settings.interface.title" = "Интерфейс";
+"settings.interface.classic" = "Классический";
+"settings.interface.modern" = "Современный";
+"settings.interface.hint" = "Классический — аватар и чат рядом. Современный — полноэкранный аватар и видеозвонок с чатом поверх.";

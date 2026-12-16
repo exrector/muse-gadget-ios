@@ -756,3 +756,8 @@
 "mac.settings.custom_commands" = "カスタムJSONコマンド";
 "mac.settings.edit_json" = "JSONを編集";
 "mac.settings.ipc_hint" = "ローカルCLI: ~/Library/Application Support/PalAgain/pal-send \"Hello Muse\"";
+"settings.interface.section" = "インターフェース";
+"settings.interface.title" = "インターフェース";
+"settings.interface.classic" = "クラシック";
+"settings.interface.modern" = "モダン";
+"settings.interface.hint" = "クラシックはアバターとチャットを並べて表示します。モダンはアバターとビデオ通話を全画面表示し、チャットを上に重ねます。";

@@ -4350,7 +4350,6 @@ private struct MuseAvatarSidePanel: View {
                             .clipShape(Circle())
                             .accessibilityLabel(model.chatStatus)
                         MuseCompactChatTools(model: model, prominent: true, vertical: true)
-                        MuseMinimalModeButton(model: model, prominentCircle: true)
                         MuseSettingsButton(model: model, showsTitle: false, prominentCircle: true)
                     }
                     .frame(height: side, alignment: .center)
@@ -4408,7 +4407,6 @@ private struct MuseAvatarTopBand: View {
                         .frame(width: 40, height: 44)
                         .accessibilityLabel(model.chatStatus)
                     MuseCompactChatTools(model: model)
-                    MuseMinimalModeButton(model: model, prominentCircle: false)
                     MuseSettingsButton(model: model, showsTitle: false)
                 }
                 // The card fills whatever the column has left under the name row, so the two
@@ -4473,7 +4471,6 @@ private struct MuseChatHeader: View {
                     .accessibilityLabel(PalL10n.text("Думает…"))
             }
             MuseCompactChatTools(model: model)
-            MuseMinimalModeButton(model: model, prominentCircle: false)
             MuseSettingsButton(model: model, showsTitle: false)
         }
         .padding(.horizontal, 16)
@@ -5742,19 +5739,17 @@ private struct MuseSettingsView: View {
                     text: "Всё важное собрано здесь. Технические подробности спрятаны внизу."
                 )
 
-                VStack(alignment: .leading, spacing: 8) {
-                    SettingsSectionLabel(title: "РЕЖИМ ИНТЕРФЕЙСА")
-                    Toggle(isOn: $model.minimalMode) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Минималистичный режим")
-                                .font(.headline)
-                            Text("Только полноэкранный аватар и видеозвонок без чата. Кнопки управления поверх.")
-                                .font(.caption)
-                                .foregroundColor(MuseTheme.secondary)
-                        }
+                VStack(alignment: .leading, spacing: 10) {
+                    SettingsSectionLabel(title: PalL10n.text("settings.interface.section"))
+                    Picker(PalL10n.text("settings.interface.title"), selection: $model.minimalMode) {
+                        Text(PalL10n.text("settings.interface.classic")).tag(false)
+                        Text(PalL10n.text("settings.interface.modern")).tag(true)
                     }
-                    .tint(MuseTheme.accent)
+                    .pickerStyle(.segmented)
                     .disabled(model.voiceCall.phase.isActive)
+                    Text(PalL10n.text("settings.interface.hint"))
+                        .font(.caption)
+                        .foregroundColor(MuseTheme.secondary)
                 }
                 .museCard()
 
@@ -6834,40 +6829,7 @@ private extension MuseRuntimeState {
     }
 }
 
-// MARK: - Minimal Full-Screen Stage (iPhone & iPad)
-
-private struct MuseMinimalModeButton: View {
-    @ObservedObject var model: MuseAppModel
-    var prominentCircle: Bool = false
-
-    var body: some View {
-        let locked = model.voiceCall.phase.isActive
-        Button {
-            guard !locked else { return }
-            withAnimation(.easeInOut(duration: 0.2)) {
-                model.minimalMode = true
-            }
-        } label: {
-            if prominentCircle {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(MuseTheme.secondary)
-                    .frame(width: 44, height: 44)
-                    .background(MuseTheme.elevated)
-                    .clipShape(Circle())
-            } else {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundColor(MuseTheme.secondary)
-                    .frame(width: 40, height: 44)
-            }
-        }
-        .buttonStyle(.plain)
-        .disabled(locked)
-        .opacity(locked ? 0.35 : 1.0)
-        .accessibilityLabel(PalL10n.text("Минималистичный режим"))
-    }
-}
+// MARK: - Modern Full-Screen Interface (iPhone & iPad)
 
 private struct MuseMinimalStageView: View {
     @ObservedObject var model: MuseAppModel
@@ -7061,23 +7023,6 @@ private struct MuseMinimalStageView: View {
                                 .clipShape(Circle())
                         }
                         .accessibilityLabel(PalL10n.text("Настройки"))
-
-                        if !call.phase.isActive {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.2)) {
-                                    isChatOverlayOpen = false
-                                    model.minimalMode = false
-                                }
-                            } label: {
-                                Image(systemName: "rectangle.grid.1x2")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(.white.opacity(0.94))
-                                    .frame(width: 34, height: 34)
-                                    .background(Color.white.opacity(0.16))
-                                    .clipShape(Circle())
-                            }
-                            .accessibilityLabel(PalL10n.text("Обычный режим"))
-                        }
                     }
                     .padding(.horizontal, 7)
                     .padding(.vertical, 6)

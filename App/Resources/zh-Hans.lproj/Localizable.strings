@@ -756,3 +756,8 @@
 "mac.settings.custom_commands" = "自定义 JSON 命令";
 "mac.settings.edit_json" = "编辑 JSON";
 "mac.settings.ipc_hint" = "本地 CLI: ~/Library/Application Support/PalAgain/pal-send \"你好 Muse\"";
+"settings.interface.section" = "界面";
+"settings.interface.title" = "界面";
+"settings.interface.classic" = "经典";
+"settings.interface.modern" = "现代";
+"settings.interface.hint" = "经典模式并排显示头像和聊天；现代模式全屏显示头像与视频通话，聊天悬浮在上方。";
