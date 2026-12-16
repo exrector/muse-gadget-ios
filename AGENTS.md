@@ -128,6 +128,9 @@ xcodebuild \
 xcrun devicectl device install app --device <UDID> /tmp/muse-ios-device-build/Build/Products/DeviceTest-iphoneos/MuseGadgetLegacy.app
 xcrun devicectl device process launch --device <UDID> com.exrector.MuseGadgetLegacy.DeviceTest
 
-# iOS 15 (iPhone 6s):
-ideviceinstaller -u 9b01ccf46a0c114151ae8186ea25fdb0e6483946 install /tmp/muse-ios-device-build/Build/Products/DeviceTest-iphoneos/MuseGadgetLegacy.app
+# iOS 15 (iPhone 6s) — MUST package as .ipa and use `ideviceinstaller -w upgrade`:
+rm -rf /tmp/muse-ios-ipa && mkdir -p /tmp/muse-ios-ipa/Payload
+ditto /tmp/muse-ios-device-build/Build/Products/DeviceTest-iphoneos/MuseGadgetLegacy.app /tmp/muse-ios-ipa/Payload/MuseGadgetLegacy.app
+(cd /tmp/muse-ios-ipa && ditto -c -k --sequesterRsrc --keepParent Payload PalAgainTest.ipa)
+ideviceinstaller -u 9b01ccf46a0c114151ae8186ea25fdb0e6483946 -w upgrade /tmp/muse-ios-ipa/PalAgainTest.ipa
 ```
