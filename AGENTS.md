@@ -95,3 +95,33 @@ xcodebuild \
   CODE_SIGNING_ALLOWED=NO \
   build-for-testing
 ```
+
+## Connected Physical iOS/iPadOS Devices (USB / Wi-Fi)
+
+Never truncate `xcrun devicectl list devices` with `head` (simulators are sorted alphabetically before physical `iPad*`/`iPhone*` devices). Always filter for physical devices explicitly:
+
+```sh
+xcrun devicectl list devices | grep -i physical
+```
+
+Known test devices:
+- `iPhoneEx` (iPhone 15 Pro Max): `00008130-001854361146001C`
+- `iPadExrector` (iPad 6th gen): `9c230de2d474815b87dc34897604ecf1c3e30d47`
+
+Build and install `Pal Again Test` (`DeviceTest` — installs side-by-side without overwriting TestFlight/App Store):
+
+```sh
+xcodebuild \
+  -project MuseGadgetLegacy.xcodeproj \
+  -scheme MuseGadgetLegacy \
+  -configuration DeviceTest \
+  -destination 'generic/platform=iOS' \
+  -derivedDataPath /tmp/muse-ios-device-build \
+  CODE_SIGN_STYLE=Automatic \
+  PROVISIONING_PROFILE_SPECIFIER="" \
+  -allowProvisioningUpdates \
+  build
+
+xcrun devicectl device install app --device <UDID> /tmp/muse-ios-device-build/Build/Products/DeviceTest-iphoneos/MuseGadgetLegacy.app
+xcrun devicectl device process launch --device <UDID> com.exrector.MuseGadgetLegacy.DeviceTest
+```
