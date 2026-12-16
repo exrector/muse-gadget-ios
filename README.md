@@ -1,6 +1,8 @@
 # Muse Gadgets for Apple — Pal Again & Pal Mac Again
 
-Open-source native Swift clients for [Muse Gadgets](https://gadgets.muse.ai/) by **Cognitive Labs** — one repository, shared Noise/BLE/Voice core, two independent Apple apps:
+Turn an old iPhone, iPad or Mac into a voice assistant for Meta’s Muse AI. Chat by text or, if your account supports calls, say “Hey Muse” to start a voice call. Both apps detect the wake word on the device.
+
+These open-source apps from **Cognitive Labs** share a native Swift implementation of the [Muse Gadget SDK](https://gadgets.muse.ai/) for iOS, iPadOS and macOS, including Bluetooth LE pairing, Noise encryption and voice calling.
 
 | App | Platform | Version | Status | Documentation |
 |---|---|---|---|---|
