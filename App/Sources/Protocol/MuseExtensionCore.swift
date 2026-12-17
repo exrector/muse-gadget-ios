@@ -231,6 +231,8 @@ enum MuseNetworkPolicy {
 struct MuseReplyQuestion: Equatable {
     let chatID: String
     let messageID: String
+    // Only local matching uses the bare ID. Echo the widget host exactly as received.
+    let serverMessageID: String
     let widgetID: String
     let title: String
     let choices: [String]
@@ -265,7 +267,11 @@ struct MuseReplyQuestion: Equatable {
         let state = object(widget["state"])
         let stateData = object(state?["data"]) ?? state ?? [:]
         let selected = stateData["selectedText"] as? String
-        self.chatID = chatID; self.messageID = messageID; self.widgetID = id
+        guard let key = MuseReplyText.id(messageID) else { throw MuseExtensionError.invalid }
+        self.chatID = chatID
+        self.messageID = key
+        self.serverMessageID = messageID
+        self.widgetID = id
         self.title = String((title.isEmpty ? fallbackTitle : title).prefix(2048))
         self.choices = choices
         self.baseVersion = version(widget["state_version"]) ?? version(widget["version"])
@@ -312,7 +318,7 @@ struct MuseReplySelectionGate {
         let label = question.choices[index]
         let origin: [String: Any] = [
             "kind": "options_widget", "widget_id": question.widgetID,
-            "message_id": question.messageID, "option_index": index,
+            "message_id": question.serverMessageID, "option_index": index,
             "interaction_id": UUID().uuidString.lowercased()
         ]
         let mutation: [String: Any]? = question.baseVersion.map { version in

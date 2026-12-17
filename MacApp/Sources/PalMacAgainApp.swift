@@ -3340,7 +3340,10 @@ final class PalMacState: ObservableObject {
                 }
                 let previous = index.map { self.chatMessages[$0] }
                 var row = payload
-                if row["content"] == nil { row["content"] = row["text"] }
+                if eventName == "message.assistant" || eventName == "delta.message_done",
+                   let text = payload["text"] as? String, !text.isEmpty {
+                    row["content"] = text
+                }
                 let reply = MuseReplyText.update(text: previous?.text ?? "", done: previous?.isStreaming == false,
                                                  name: eventName, key: key, payload: row)
                 if let index {

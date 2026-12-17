@@ -489,7 +489,7 @@ final class MuseChatTimeline {
         if current.done, let sessionID, !sessionID.isEmpty,
            let widgets = payload["widgets"] as? [[String: Any]],
            let widget = widgets.first(where: { $0["kind"] as? String == "option" }),
-           var question = try? MuseReplyQuestion(chatID: sessionID, messageID: messageID,
+           var question = try? MuseReplyQuestion(chatID: sessionID, messageID: rawID,
                                                  widget: widget, fallbackTitle: current.text) {
             let key = questionKey(sessionID, messageID, question.widgetID)
             if let previous = replyQuestions[key] { question.preserveState(from: previous) }

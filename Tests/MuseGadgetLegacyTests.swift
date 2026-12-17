@@ -431,7 +431,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
         let message = [
             "type": "event", "event": "message.assistant",
             "payload": [
-                "message_id": "assistant", "reply_to_message_id": "user",
+                "message_id": "assistant-msg-assistant", "reply_to_message_id": "user",
                 "session_id": "side", "role": "assistant", "display_text": "Choose",
                 "widgets": [[
                     "kind": "option", "id": "w1", "data": ["options": ["A", "B"]],
@@ -445,6 +445,11 @@ final class MuseGadgetLegacyTests: XCTestCase {
         }.first)
         XCTAssertEqual(initial.baseVersion, 1)
         XCTAssertFalse(initial.hasSelection)
+
+        XCTAssertEqual(initial.messageID, "assistant")
+        var gate = MuseReplySelectionGate(question: initial)
+        let selection = try gate.select(index: 0, chatID: "side")
+        XCTAssertEqual(selection.messageOrigin["message_id"] as? String, "assistant-msg-assistant")
 
         let update = timeline.feed([
             "type": "event", "event": "widget.state_updated",
