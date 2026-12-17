@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 import ImageIO
 import os
+import SwiftUI
 #if os(iOS)
 import UIKit
 typealias MusePlatformImage = UIImage
@@ -44,6 +45,30 @@ enum MuseImageScaler {
         return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
         #endif
     }
+}
+
+/// The appearance the owner pins in Settings, overriding the system one for the avatar variants
+/// and the stage backdrop. System keeps following iOS/macOS.
+enum MuseAppearanceMode: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    var id: String { rawValue }
+
+    static let defaultsKey = "PalAgain.appearanceMode"
+
+    static var stored: MuseAppearanceMode {
+        MuseAppearanceMode(rawValue: UserDefaults.standard.string(forKey: defaultsKey) ?? "") ?? .system
+    }
+
+    var preferredColorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    var title: String { PalL10n.text("appearance." + rawValue) }
 }
 
 /// The states the app itself plays. Muse may add any other movements, which it starts by name.
@@ -530,6 +555,7 @@ final class MuseVMImageService {
             return
         }
         let preferDark = Self.currentAppearanceIsDark
+        Self.logger.info("avatar sync preferDark=\(preferDark, privacy: .public) main=\(Thread.isMainThread, privacy: .public)")
         Task { [weak self] in
             guard let self else { return }
             let hasOfficialAvatar = await self.syncGadgetAvatar(using: requestGadgetAPI, preferDark: preferDark)
@@ -541,11 +567,21 @@ final class MuseVMImageService {
 
     /// The system appearance at call time, read on the main thread by the caller.
     static var currentAppearanceIsDark: Bool {
+        switch MuseAppearanceMode.stored {
+        case .light: return false
+        case .dark: return true
+        case .system: break
+        }
+        // UITraitCollection.current is only populated during UIKit trait propagation; in a plain
+        // main-queue block it reads unspecified and used to fetch the light variant, which then
+        // stuck through etag caching. The screen's traits are valid at any time on main.
         #if os(iOS)
-        return UITraitCollection.current.userInterfaceStyle == .dark
+        let read = { UIScreen.main.traitCollection.userInterfaceStyle == .dark }
         #else
-        return NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let read = { NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua }
         #endif
+        if Thread.isMainThread { return read() }
+        return DispatchQueue.main.sync(execute: read)
     }
 
     /// The solid backdrop the avatar art was drawn on, sampled from its top-left pixel the way the

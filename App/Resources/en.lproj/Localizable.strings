@@ -761,6 +761,11 @@
 "settings.interface.classic" = "Classic";
 "settings.interface.modern" = "Modern";
 "settings.interface.hint" = "Classic shows avatar and chat side by side. Modern puts the avatar and video call full-screen with a floating chat overlay.";
+"settings.appearance.title" = "Appearance";
+"settings.appearance.hint" = "Pins the theme for the avatar and its backdrop. System follows the iOS appearance.";
+"appearance.system" = "System";
+"appearance.light" = "Light";
+"appearance.dark" = "Dark";
 "help.interface_modes.title" = "Classic & Modern interface";
 "help.interface_modes.body" = "Choose Classic (avatar and chat side by side) or Modern (full-screen avatar & live video call with a floating chat overlay) in Settings → Interface. In Modern mode, tap empty space to hide or show controls; switching is locked during an active call.";
 "about.user_guide" = "User Guide";

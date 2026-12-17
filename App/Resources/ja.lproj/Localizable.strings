@@ -761,6 +761,11 @@
 "settings.interface.classic" = "クラシック";
 "settings.interface.modern" = "モダン";
 "settings.interface.hint" = "クラシックはアバターとチャットを並べて表示します。モダンはアバターとビデオ通話を全画面表示し、チャットを上に重ねます。";
+"settings.appearance.title" = "外観";
+"settings.appearance.hint" = "アバターと背景のテーマを固定します。「システム」はiOSの外観に従います。";
+"appearance.system" = "システム";
+"appearance.light" = "ライト";
+"appearance.dark" = "ダーク";
 "help.interface_modes.title" = "クラシックとモダンインターフェース";
 "help.interface_modes.body" = "設定 → インターフェースで、クラシック（アバターとチャットを並べて表示）またはモダン（全画面アバターとビデオ通話＋チャットオーバーレイ）を切り替えられます。モダンモードでは画面タップで操作バーの表示/非表示を切り替えられます。";
 "about.user_guide" = "ユーザーガイド";

@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import AVKit
 import Combine
+import os
 import CryptoKit
 import QuickLook
 import UniformTypeIdentifiers
@@ -517,6 +518,13 @@ final class MuseAppModel: ObservableObject {
     /// Минималистичный полноэкранный режим (только аватар и видеозвонок без чата, HUD поверх).
     @Published var minimalMode = UserDefaults.standard.bool(forKey: "PalAgain.minimalMode") {
         didSet { UserDefaults.standard.set(minimalMode, forKey: "PalAgain.minimalMode") }
+    }
+    /// Оформление, зафиксированное владельцем в Настройках; поверх системного.
+    @Published var appearanceMode = MuseAppearanceMode.stored {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: MuseAppearanceMode.defaultsKey)
+            refreshAvatarAppearance()
+        }
     }
     @Published var isVoiceCallOpen = false
     @Published var isUserEndingCall = false {
@@ -1339,8 +1347,10 @@ final class MuseAppModel: ObservableObject {
         if let cg = sampled {
             avatarBackgroundColor = Color(cg)
         } else {
-            avatarBackgroundColor = UITraitCollection.current.userInterfaceStyle == .dark ? .black : .white
+            avatarBackgroundColor = MuseVMImageService.currentAppearanceIsDark ? .black : .white
         }
+        Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "avatar")
+            .info("avatar background dark=\(MuseVMImageService.currentAppearanceIsDark, privacy: .public) sampled=\(sampled != nil, privacy: .public)")
         NotificationCenter.default.post(
             name: .museAvatarBackgroundChanged, object: UIColor(avatarBackgroundColor)
         )
@@ -2444,6 +2454,7 @@ struct MuseAppView: View {
                     }
                 }
                     .onChange(of: colorScheme) { _ in model.refreshAvatarAppearance() }
+                    .preferredColorScheme(model.appearanceMode.preferredColorScheme)
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
                     .alert(
                         model.approvalPrompt?.title ?? "",
@@ -5760,6 +5771,29 @@ private struct MuseSettingsView: View {
                     .pickerStyle(.segmented)
                     .disabled(model.voiceCall.phase.isActive)
                     Text(PalL10n.text("settings.interface.hint"))
+                        .font(.caption)
+                        .foregroundColor(MuseTheme.secondary)
+                    HStack(spacing: 12) {
+                        Text(PalL10n.text("settings.appearance.title"))
+                            .font(.subheadline.weight(.semibold))
+                        Spacer(minLength: 12)
+                        Menu {
+                            Picker(PalL10n.text("settings.appearance.title"), selection: $model.appearanceMode) {
+                                ForEach(MuseAppearanceMode.allCases) { mode in
+                                    Text(mode.title).tag(mode)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(model.appearanceMode.title)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.bold))
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundColor(MuseTheme.accent)
+                        }
+                    }
+                    Text(PalL10n.text("settings.appearance.hint"))
                         .font(.caption)
                         .foregroundColor(MuseTheme.secondary)
                 }

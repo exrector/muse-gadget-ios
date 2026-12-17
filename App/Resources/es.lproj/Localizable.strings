@@ -761,6 +761,11 @@
 "settings.interface.classic" = "Clásica";
 "settings.interface.modern" = "Moderna";
 "settings.interface.hint" = "Clásica muestra el avatar y el chat juntos. Moderna pone el avatar y la videollamada a pantalla completa con chat flotante.";
+"settings.appearance.title" = "Apariencia";
+"settings.appearance.hint" = "Fija el tema del avatar y su fondo. Sistema sigue la apariencia de iOS.";
+"appearance.system" = "Sistema";
+"appearance.light" = "Claro";
+"appearance.dark" = "Oscuro";
 "help.interface_modes.title" = "Interfaz Clásica y Moderna";
 "help.interface_modes.body" = "En Ajustes → Interfaz puedes elegir Clásica (avatar y chat juntos) o Moderna (avatar y videollamada a pantalla completa con chat flotante). En el modo Moderno, toca el fondo para ocultar o mostrar los controles; el cambio se bloquea durante una llamada activa.";
 "about.user_guide" = "Guía de usuario";

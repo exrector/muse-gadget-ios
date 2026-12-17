@@ -1954,6 +1954,15 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertNil(MuseVMImageService.backgroundColor(from: Data("not an image".utf8)))
     }
 
+    func testAppearanceOverrideDecidesDarkRegardlessOfSystem() {
+        UserDefaults.standard.set(MuseAppearanceMode.dark.rawValue, forKey: MuseAppearanceMode.defaultsKey)
+        XCTAssertTrue(MuseVMImageService.currentAppearanceIsDark)
+        UserDefaults.standard.set(MuseAppearanceMode.light.rawValue, forKey: MuseAppearanceMode.defaultsKey)
+        XCTAssertFalse(MuseVMImageService.currentAppearanceIsDark)
+        UserDefaults.standard.removeObject(forKey: MuseAppearanceMode.defaultsKey)
+        XCTAssertEqual(MuseAppearanceMode.stored, .system)
+    }
+
     func testGadgetOriginalSurvivesIdlePoster() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
