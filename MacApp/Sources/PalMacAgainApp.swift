@@ -1821,7 +1821,7 @@ final class PalMacState: ObservableObject {
             self?.appendLog("[HeyMuse] \(line)")
         }
         wakeWord.onWakeWord = { [weak self] in
-            guard let self, !self.voiceCall.phase.isActive else { return }
+            guard let self, self.wakeWordEnabled, !self.voiceCall.isMuted, !self.voiceCall.phase.isActive else { return }
             MacTelemetryService.shared.record("wake_word", detail: "detected")
             self.onWakeWordExpand?()
             self.voiceCall.start(threadID: self.gadgetChatSessionID)
@@ -1866,6 +1866,7 @@ final class PalMacState: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] muted in
                 self?.isMuted = muted
+                self?.syncWakeWordState()
             }
             .store(in: &cancellables)
         voiceCall.$isSpeakerMuted
@@ -2073,7 +2074,7 @@ final class PalMacState: ObservableObject {
 
     private func syncWakeWordState() {
         wakeWord.update(
-            enabled: wakeWordEnabled,
+            enabled: wakeWordEnabled && !voiceCall.isMuted,
             runtimeReady: isOnline,
             callActive: voiceCall.phase.isActive,
             sensitivity: wakeWordSensitivity

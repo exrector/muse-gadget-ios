@@ -164,11 +164,50 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertFalse(MusePictureInPicturePolicy.isEnabled(machine: "iPhone16,2", systemSupported: false))
     }
 
-    func testMenuAndCallMicrophoneStatesAreExactInverses() {
-        XCTAssertFalse(MuseCallMicrophonePolicy.isMuted(microphoneEnabled: true))
-        XCTAssertTrue(MuseCallMicrophonePolicy.isMuted(microphoneEnabled: false))
-        XCTAssertTrue(MuseCallMicrophonePolicy.isMicrophoneEnabled(isMuted: false))
-        XCTAssertFalse(MuseCallMicrophonePolicy.isMicrophoneEnabled(isMuted: true))
+    @MainActor
+    func testHeyMuseTogglePreservesMicrophoneAndMutePreservesPreference() async {
+        let defaults = UserDefaults.standard
+        let wake = defaults.object(forKey: "heyMuseEnabled")
+        let mic = defaults.object(forKey: "callMicrophoneMuted")
+        defer {
+            defaults.set(wake, forKey: "heyMuseEnabled")
+            defaults.set(mic, forKey: "callMicrophoneMuted")
+        }
+        defaults.set(false, forKey: "heyMuseEnabled")
+        defaults.set(false, forKey: "callMicrophoneMuted")
+        let model = MuseAppModel(environment: AppEnvironment())
+        XCTAssertFalse(model.voiceCall.isMuted)
+        for muted in [true, false] {
+            model.voiceCall.isMuted = muted
+            await Task.yield()
+            XCTAssertFalse(model.heyMuseEnabled)
+            model.toggleHeyMuseFromMainScreen()
+            XCTAssertEqual(model.voiceCall.isMuted, muted)
+            XCTAssertEqual(model.heyMuseAvailable, !muted)
+            model.toggleHeyMuseFromMainScreen()
+            XCTAssertEqual(model.voiceCall.isMuted, muted)
+        }
+        model.heyMuseEnabled = true
+        model.voiceCall.isMuted = true
+        await Task.yield()
+        XCTAssertTrue(model.heyMuseEnabled)
+        XCTAssertFalse(model.heyMuseAvailable)
+        model.voiceCall.isMuted = false
+        XCTAssertTrue(model.heyMuseAvailable)
+    }
+
+    func testExpandedChatUsesAvailableHeightAndRestoresFloatingPosition() {
+        for height: CGFloat in [190, 375, 812, 1024] {
+            let area = CGSize(width: 768, height: height)
+            XCTAssertEqual(MusePhoneChatLayout.size(in: area, expanded: true).height, height - 12)
+            var layout = MuseChatPlacement(viewport: area)
+            let position = layout.position(from: CGSize(width: 100, height: 120))
+            layout.expanded = true
+            XCTAssertEqual(layout.size.height, height - 32)
+            XCTAssertEqual(layout.position(from: position), CGSize(width: 100, height: 0))
+            layout.expanded = false
+            XCTAssertEqual(layout.position(from: position), position)
+        }
     }
 
     func testHeyMuseRequiresOptInForegroundReadyRuntimeAndIdleCallState() {
@@ -179,6 +218,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
             voiceCallsEnabled: Bool = true,
             callActive: Bool = false,
             mainScreenVisible: Bool = true,
+            microphoneMuted: Bool = false,
             audioInterrupted: Bool = false
         ) -> Bool {
             MuseWakeWordPolicy.shouldListen(
@@ -188,11 +228,13 @@ final class MuseGadgetLegacyTests: XCTestCase {
                 voiceCallsEnabled: voiceCallsEnabled,
                 callActive: callActive,
                 mainScreenVisible: mainScreenVisible,
-                audioInterrupted: audioInterrupted
+                audioInterrupted: audioInterrupted,
+                microphoneMuted: microphoneMuted
             )
         }
 
         XCTAssertTrue(listens())
+        XCTAssertFalse(listens(microphoneMuted: true))
         XCTAssertFalse(listens(enabled: false))
         XCTAssertFalse(listens(foreground: false))
         XCTAssertFalse(listens(runtimeReady: false))

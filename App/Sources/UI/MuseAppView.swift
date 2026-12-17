@@ -485,8 +485,6 @@ final class MuseAppModel: ObservableObject {
     @Published var heyMuseEnabled = UserDefaults.standard.object(forKey: "heyMuseEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(heyMuseEnabled, forKey: "heyMuseEnabled")
-            let muted = MuseCallMicrophonePolicy.isMuted(microphoneEnabled: heyMuseEnabled)
-            if voiceCall.isMuted != muted { voiceCall.isMuted = muted }
             syncHeyMuse()
         }
     }
@@ -697,7 +695,10 @@ final class MuseAppModel: ObservableObject {
         refreshPermissions()
         refreshVoiceOutbox()
         bindServices()
-        heyMuseService.onWakeWord = { [weak self] in self?.openVoiceCall() }
+        heyMuseService.onWakeWord = { [weak self] in
+            guard let self, self.heyMuseEnabled, !self.voiceCall.isMuted else { return }
+            self.openVoiceCall()
+        }
         heyMuseService.onDiagnostic = { [weak self] detail in
             self?.environment.diagnostics.record("wake_word", detail: detail)
         }
@@ -713,17 +714,17 @@ final class MuseAppModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &heyMuseSubscriptions)
-        // The menu/Settings microphone and the in-call mute control are two views of one
-        // persistent state. Seed the call before subscribing so the publisher's initial value
-        // cannot turn a previously disabled microphone back on during launch.
-        voiceCall.isMuted = MuseCallMicrophonePolicy.isMuted(microphoneEnabled: heyMuseEnabled)
+        voiceCall.isMuted = UserDefaults.standard.bool(forKey: "callMicrophoneMuted")
+        // Hey Muse and the call microphone are independent controls (owner rule 2026-12-18):
+        // muting silences the wake phrase but never disables the feature, and the Hey Muse
+        // toggle never touches the mute state. Only re-gate listening when mute changes.
         voiceCall.$isMuted
-            .receive(on: DispatchQueue.main)
             .removeDuplicates()
+            .dropFirst()
             .sink { [weak self] muted in
-                guard let self else { return }
-                let enabled = MuseCallMicrophonePolicy.isMicrophoneEnabled(isMuted: muted)
-                if self.heyMuseEnabled != enabled { self.heyMuseEnabled = enabled }
+                UserDefaults.standard.set(muted, forKey: "callMicrophoneMuted")
+                // @Published fires before the property is assigned.
+                self?.syncHeyMuse(microphoneMuted: muted)
             }
             .store(in: &heyMuseSubscriptions)
         voiceCall.$phase
@@ -2224,13 +2225,23 @@ final class MuseAppModel: ObservableObject {
         sendChat(PalL10n.format("timer.finished_chat_format", finishedCard.title))
     }
 
-    private func syncHeyMuse() {
+    var heyMuseAvailable: Bool { heyMuseEnabled && !voiceCall.isMuted }
+
+    var heyMuseLabel: String {
+        guard heyMuseEnabled else { return PalL10n.text("Hey Muse выключен") }
+        return heyMuseAvailable && heyMuseListening
+            ? PalL10n.text("Hey Muse слушает")
+            : PalL10n.text("Hey Muse включён, но сейчас не слушает")
+    }
+
+    private func syncHeyMuse(microphoneMuted: Bool? = nil) {
         heyMuseService.configure(
             enabled: heyMuseEnabled,
             runtimeReady: isCallReady && runtimeState == .registered,
             voiceCallsEnabled: anyLiveCallEnabled,
             callActive: voiceCall.phase.isActive || (isVoiceCallOpen && voiceCall.phase == .idle) || isRecordingVoice,
-            mainScreenVisible: !isSettingsOpen
+            mainScreenVisible: !isSettingsOpen,
+            microphoneMuted: microphoneMuted ?? voiceCall.isMuted
         )
     }
 
@@ -2293,9 +2304,6 @@ final class MuseAppModel: ObservableObject {
         case .thread(let id): thread = id
         case .unavailable: return false
         }
-        // Reassert the shared state immediately before transport startup. This also covers a
-        // remote call request arriving in the same run-loop turn as a Settings change.
-        voiceCall.isMuted = MuseCallMicrophonePolicy.isMuted(microphoneEnabled: heyMuseEnabled)
         environment.diagnostics.record("call", detail: thread == nil ? "thread=main" : "thread=side")
         voiceCall.start(threadID: thread)
         return true
@@ -3978,9 +3986,9 @@ private struct MuseCompactChatTools: View {
             .accessibilityLabel(micToolLabel)
 
             Button(action: model.toggleHeyMuseFromMainScreen) {
-                toolIcon(heyMuseIcon, color: heyMuseColor)
+                toolIcon(heyMuseIcon, color: model.heyMuseAvailable ? MuseTheme.mint : .red)
             }
-            .accessibilityLabel(heyMuseLabel)
+            .accessibilityLabel(model.heyMuseLabel)
 
             Button {
                 call.isSpeakerMuted.toggle()
@@ -4037,10 +4045,6 @@ private struct MuseCompactChatTools: View {
         }
     }
 
-    private var heyMuseActiveInSession: Bool {
-        model.heyMuseListening || (model.heyMuseEnabled && (model.isVoiceCallOpen || call.phase.isActive || model.isRecordingVoice))
-    }
-
     private var micToolIcon: String {
         if prominent {
             return call.isMuted ? "mic.slash.fill" : "mic.fill"
@@ -4061,18 +4065,6 @@ private struct MuseCompactChatTools: View {
             return model.heyMuseEnabled ? "waveform" : "waveform.slash"
         }
         return model.heyMuseEnabled ? "waveform.circle.fill" : "waveform.circle"
-    }
-
-    private var heyMuseColor: Color {
-        if heyMuseActiveInSession { return MuseTheme.mint }
-        return model.heyMuseEnabled ? .orange : MuseTheme.secondary
-    }
-
-    private var heyMuseLabel: String {
-        if heyMuseActiveInSession { return PalL10n.text("Hey Muse слушает") }
-        return model.heyMuseEnabled
-            ? PalL10n.text("Hey Muse включён, но сейчас не слушает")
-            : PalL10n.text("Hey Muse выключен")
     }
 }
 
@@ -5122,10 +5114,10 @@ private struct MuseVoiceCallView: View {
             if call.phase.isActive {
                 roundButton(call.isMuted ? "mic.slash.fill" : "mic.fill",
                             label: call.isMuted ? "Включить микрофон" : "Выключить микрофон",
-                            color: MuseTheme.elevated) { call.isMuted.toggle() }
+                            color: call.isMuted ? .red : MuseTheme.elevated) { call.isMuted.toggle() }
                 roundButton(call.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                             label: call.isSpeakerMuted ? "Включить динамик" : "Выключить динамик",
-                            color: MuseTheme.elevated) { call.isSpeakerMuted.toggle() }
+                            color: call.isSpeakerMuted ? .red : MuseTheme.elevated) { call.isSpeakerMuted.toggle() }
                 if !MuseVoiceCall.fullDuplex {
                     roundButton("hand.raised.fill", label: "Перебить", color: MuseTheme.elevated,
                                 enabled: call.phase == .speaking) { call.interrupt() }
@@ -5214,11 +5206,6 @@ private struct MuseVideoSurface: UIViewRepresentable {
 
 private extension Notification.Name {
     static let museStartPictureInPicture = Notification.Name("MuseStartPictureInPicture")
-}
-
-enum MuseCallMicrophonePolicy {
-    static func isMuted(microphoneEnabled: Bool) -> Bool { !microphoneEnabled }
-    static func isMicrophoneEnabled(isMuted: Bool) -> Bool { !isMuted }
 }
 
 enum MusePictureInPicturePolicy {
@@ -6071,7 +6058,7 @@ private struct MuseSettingsView: View {
                         SettingsSubgroup {
                             SettingsToggleRow(
                                 title: "Автоматический запуск по фразе Hey Muse",
-                                detail: model.heyMuseStatus + ". " + PalL10n.text("Слушает только на главном экране. Индикатор под аватаром показывает реальную активность и выключает режим; аудио до обнаружения фразы не отправляется."),
+                                detail: model.heyMuseStatus + ". " + PalL10n.text("Hey Muse слушает только на главном экране и не меняет состояние микрофона. Выключение микрофона приостанавливает распознавание, сохраняя настройку Hey Muse. До обнаружения фразы звук не отправляется."),
                                 isOn: $model.heyMuseEnabled
                             )
                             Divider().overlay(MuseTheme.stroke)
@@ -6316,7 +6303,7 @@ private struct PalHelpView: View {
         (
             "waveform.circle.fill",
             "Автоматический запуск по фразе Hey Muse",
-            "Слушает только на главном экране. Индикатор под аватаром показывает реальную активность и выключает режим; во время звонка эта же кнопка синхронно включает и выключает микрофон звонка."
+            "Hey Muse слушает только на главном экране и не меняет состояние микрофона. Выключение микрофона приостанавливает распознавание, сохраняя настройку Hey Muse. До обнаружения фразы звук не отправляется."
         ),
         (
             "video.fill",
@@ -6947,9 +6934,9 @@ struct MuseOverlayTranscript: View {
 }
 
 enum MusePhoneChatLayout {
-    static func size(in viewport: CGSize) -> CGSize {
+    static func size(in viewport: CGSize, expanded: Bool = false) -> CGSize {
         // Keep room for the title and the two-row attachment review in landscape.
-        let height = min(320, max(248, viewport.height * 0.52))
+        let height = expanded ? viewport.height : min(320, max(248, viewport.height * 0.52))
         return CGSize(width: max(0, viewport.width - 20),
                       height: min(height, max(0, viewport.height - 12)))
     }
@@ -6957,9 +6944,10 @@ enum MusePhoneChatLayout {
 
 struct MuseChatPlacement {
     let viewport: CGSize
+    var expanded = false
     var size: CGSize {
         CGSize(width: min(350, max(0, viewport.width - 32)),
-               height: min(420, max(0, viewport.height - 32)))
+               height: min(expanded ? viewport.height : 420, max(0, viewport.height - 32)))
     }
 
     func position(from origin: CGSize, translation: CGSize = .zero) -> CGSize {
@@ -6994,7 +6982,8 @@ private struct MuseOverlayCard<Header: View, Content: View>: View {
                             point = layout.position(from: offset, translation: value.translation)
                         }
                         .onEnded { value in
-                            offset = layout.position(from: offset, translation: value.translation)
+                            let next = layout.position(from: offset, translation: value.translation)
+                            offset = CGSize(width: next.width, height: layout.expanded ? offset.height : next.height)
                         }
                 })
             content
@@ -7189,6 +7178,7 @@ private struct MuseMinimalStageView: View {
 
     @State private var showHUD = true
     @State private var isChatOverlayOpen = false
+    @State private var isChatExpanded = false
     @State private var chatDraft = ""
     @State private var floatingChatOffset: CGSize = .zero
 
@@ -7294,6 +7284,9 @@ private struct MuseMinimalStageView: View {
                 }
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
+        }
+        .onChange(of: isChatOverlayOpen) { open in
+            if !open { isChatExpanded = false }
         }
         .sheet(isPresented: $model.isSettingsOpen) {
             MuseSettingsCover(model: model)
@@ -7464,19 +7457,18 @@ private struct MuseMinimalStageView: View {
                 .background(call.isMuted ? Color.red.opacity(0.85) : Color.white.opacity(0.16))
                 .clipShape(Circle())
         }
+        .accessibilityLabel(PalL10n.text(call.isMuted ? "Включить микрофон" : "Выключить микрофон"))
 
         // 3. Hey Muse (голосовая активация)
-        Button {
-            model.heyMuseEnabled.toggle()
-        } label: {
-            Image(systemName: "waveform")
+        Button(action: model.toggleHeyMuseFromMainScreen) {
+            Image(systemName: model.heyMuseEnabled ? "waveform" : "waveform.slash")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(.white.opacity(0.95))
                 .frame(width: 46, height: 46)
-                .background(model.heyMuseEnabled ? MuseTheme.mint.opacity(0.85) : Color.white.opacity(0.16))
+                .background((model.heyMuseAvailable ? MuseTheme.mint : Color.red).opacity(0.85))
                 .clipShape(Circle())
         }
-        .accessibilityLabel("Hey Muse")
+        .accessibilityLabel(model.heyMuseLabel)
 
         // 4. Динамик (всегда видим, как на macOS; вне звонка задаёт состояние следующего звонка)
         Button {
@@ -7486,7 +7478,7 @@ private struct MuseMinimalStageView: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(.white.opacity(0.95))
                 .frame(width: 46, height: 46)
-                .background(call.isSpeakerMuted ? Color.orange.opacity(0.85) : Color.white.opacity(0.16))
+                .background(call.isSpeakerMuted ? Color.red.opacity(0.85) : Color.white.opacity(0.16))
                 .clipShape(Circle())
         }
         .accessibilityLabel(call.isSpeakerMuted ? PalL10n.text("Включить динамик") : PalL10n.text("Выключить динамик"))
@@ -7520,6 +7512,17 @@ private struct MuseMinimalStageView: View {
         .accessibilityLabel(PalL10n.text("Настройки"))
     }
 
+    private func chatHeaderIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 12, weight: .bold))
+            .foregroundColor(.white.opacity(0.9))
+            .frame(width: 26, height: 26)
+            .background(Color.white.opacity(0.16))
+            .clipShape(Circle())
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+
     @ViewBuilder
     private func minimalChatOverlay(geo: GeometryProxy) -> some View {
         let items = model.visibleChatItems.lazy.reversed().filter {
@@ -7537,22 +7540,27 @@ private struct MuseMinimalStageView: View {
             Spacer()
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
+                    isChatExpanded.toggle()
+                }
+            } label: {
+                chatHeaderIcon(isChatExpanded ? "chevron.down" : "chevron.up")
+            }
+            .accessibilityLabel(PalL10n.text(isChatExpanded ? "Свернуть чат" : "Развернуть чат"))
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
                     isChatOverlayOpen = false
                 }
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(.white.opacity(0.9))
-                    .frame(width: 26, height: 26)
-                    .background(Color.white.opacity(0.16))
-                    .clipShape(Circle())
+                chatHeaderIcon("xmark")
             }
+            .accessibilityLabel(PalL10n.text("Закрыть"))
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 1)
         .background(Color.black.opacity(0.28))
         let card = MuseOverlayCard(
-            placement: isPad ? MuseChatPlacement(viewport: geo.size) : nil,
+            placement: isPad ? MuseChatPlacement(viewport: geo.size, expanded: isChatExpanded) : nil,
             offset: $floatingChatOffset,
             header: header,
             content: VStack(spacing: 0) {
@@ -7565,7 +7573,7 @@ private struct MuseMinimalStageView: View {
         if isPad {
             card
         } else {
-            let size = MusePhoneChatLayout.size(in: geo.size)
+            let size = MusePhoneChatLayout.size(in: geo.size, expanded: isChatExpanded)
             card
                 .frame(width: size.width, height: size.height)
                 .padding(.bottom, 12)

@@ -41,7 +41,7 @@ In **Settings → Interface**, you can switch between two full-featured layouts 
 - **Modern:** gives the entire screen to Muse's living avatar and live video call in one seamless stage with zero layout shift:
   - **Top-left pill:** online status indicator (green/orange) and **Settings**.
   - **Live status pill:** displays what Muse is doing right now (*Connecting…*, *Thinking…*, *Listening for "Hey Muse"*, *Speaking*).
-  - **Floating control bar** (bottom in portrait, right edge in landscape): **Call / Hang up**, **Microphone mute**, **Hey Muse**, **Speaker mute** (during calls), and **Chat overlay** — a draggable floating glass window on iPad or a compact half-screen translucent panel on iPhone so you can read or type without hiding the avatar. Tap empty space on the avatar to hide or show the controls.
+  - **Floating control bar** (bottom in portrait, right edge in landscape): **Call / Hang up**, **Microphone mute**, **Hey Muse**, **Speaker mute**, **Settings**, and **Chat overlay** — a draggable floating glass window on iPad or a compact half-screen translucent panel on iPhone so you can read or type without hiding the avatar. Tap empty space on the avatar to hide or show the controls. Use the chevron next to Close to expand the chat to the available height or restore its previous size.
   - On iPad, drag the chat window by its title bar.
 
 [View Modern on iPhone 6s and iPad in portrait and landscape](../README.md#modern)
@@ -190,7 +190,7 @@ The gear button opens **Settings**: under the avatar on an iPad, and in the head
 | **Help and Guide** | Explains pairing, chats, attachments, voice recording and permissions inside the app |
 | **Diagnostics** | Technical log, including the result of each command |
 | **Live Voice Calls with Muse (Beta)** | Enables audio-only calls with Muse. Works **independently** of video calls: turning it off keeps avatar video calls working if enabled below. Voice notes keep working as before |
-| **Start a call when you say Hey Muse** | Listens only on the main screen. The indicator button below the avatar is green only while the model is actually receiving audio, orange when enabled but not listening, and gray when off. During a call, the same button synchronously mutes/unmutes the call microphone |
+| **Start a call when you say Hey Muse** | Hey Muse listens only on the main screen and never changes the microphone setting. Muting the microphone pauses detection without changing your Hey Muse preference. No audio is sent before detection. |
 | **Video Calls with Muse's Avatar (Beta)** | Video call through Meta's media server (~1 Mbit/s): Muse shows its face and its lips move as it speaks. Works **independently** of voice calls |
 | **Full duplex — interrupt by voice (Beta)** | Keeps the microphone open while Muse speaks so you can interrupt by voice without tapping a button. Works best with headphones; enables system echo cancellation on the speaker |
 | **Call silence timeout** | How long a call waits in silence before ending automatically (30 sec to 1 hour, 45 sec by default) |
