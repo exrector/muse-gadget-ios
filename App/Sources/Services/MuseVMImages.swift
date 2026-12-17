@@ -529,13 +529,42 @@ final class MuseVMImageService {
             syncLegacyManifest()
             return
         }
+        let preferDark = Self.currentAppearanceIsDark
         Task { [weak self] in
             guard let self else { return }
-            let hasOfficialAvatar = await self.syncGadgetAvatar(using: requestGadgetAPI)
+            let hasOfficialAvatar = await self.syncGadgetAvatar(using: requestGadgetAPI, preferDark: preferDark)
             if !hasOfficialAvatar {
                 self.syncLegacyManifest()
             }
         }
+    }
+
+    /// The system appearance at call time, read on the main thread by the caller.
+    static var currentAppearanceIsDark: Bool {
+        #if os(iOS)
+        return UITraitCollection.current.userInterfaceStyle == .dark
+        #else
+        return NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        #endif
+    }
+
+    /// The solid backdrop the avatar art was drawn on, sampled from its top-left pixel the way the
+    /// SDK's automatic appearance matches the content background. Nil when there is no image.
+    static func backgroundColor(from data: Data) -> CGColor? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let corner = image.cropping(to: CGRect(x: 0, y: 0, width: 1, height: 1)) else { return nil }
+        var pixel: [UInt8] = [0, 0, 0, 0]
+        guard let context = CGContext(
+            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return nil }
+        context.draw(corner, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        // premultipliedFirst + byteOrder32Little lays the bytes out as B, G, R, A.
+        return CGColor(
+            red: CGFloat(pixel[2]) / 255, green: CGFloat(pixel[1]) / 255, blue: CGFloat(pixel[0]) / 255, alpha: 1
+        )
     }
 
     private func syncLegacyManifest(excluding gadgetAnimations: Set<String> = []) {
@@ -562,7 +591,7 @@ final class MuseVMImageService {
         }
     }
 
-    private func syncGadgetAvatar(using request: GadgetRequester) async -> Bool {
+    private func syncGadgetAvatar(using request: GadgetRequester, preferDark: Bool) async -> Bool {
         guard let identityRequest = try? MuseGadgetRequest(method: "GET", path: MuseGadgetRoute.identity) else {
             return false
         }
@@ -570,7 +599,7 @@ final class MuseVMImageService {
             let response = try await request(identityRequest)
             guard (200..<300).contains(response.status),
                   response.body.count <= 64 * 1024,
-                  let identity = MuseGadgetAvatarIdentity.parse(response.body) else {
+                  let identity = MuseGadgetAvatarIdentity.parse(response.body, preferDark: preferDark) else {
                 Self.logger.info("Gadget avatar identity unavailable, HTTP \(response.status, privacy: .public)")
                 return false
             }
@@ -851,6 +880,7 @@ struct MuseAvatarPlayRequest {
 
 extension Notification.Name {
     static let museAvatarPlay = Notification.Name("MuseGadgetLegacy.avatarPlay")
+    static let museAvatarBackgroundChanged = Notification.Name("MuseGadgetLegacy.avatarBackground")
     static let museAvatarPreparing = Notification.Name("MuseGadgetLegacy.avatarPreparing")
     static let museAvatarChanged = Notification.Name("MuseGadgetLegacy.avatarChanged")
     static let museDrawnImageChanged = Notification.Name("MuseGadgetLegacy.drawnImageChanged")

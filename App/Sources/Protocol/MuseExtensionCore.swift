@@ -133,7 +133,7 @@ struct MuseGadgetAvatarIdentity: Equatable {
     let stillPath: String?
     let animationPaths: [String: String]
 
-    static func parse(_ data: Data) -> MuseGadgetAvatarIdentity? {
+    static func parse(_ data: Data, preferDark: Bool = false) -> MuseGadgetAvatarIdentity? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               root["ok"] as? Bool == true,
               let result = root["result"] as? [String: Any] else { return nil }
@@ -147,8 +147,9 @@ struct MuseGadgetAvatarIdentity: Equatable {
         var stillPath: String?
         if let avatar = result["avatar"] as? [String: Any],
            let image = avatar["image"] as? [String: Any] {
-            let candidate = (image["light"] as? String).flatMap(validAvatarPath)
-                ?? (image["dark"] as? String).flatMap(validAvatarPath)
+            let candidate = preferDark
+                ? (image["dark"] as? String).flatMap(validAvatarPath) ?? (image["light"] as? String).flatMap(validAvatarPath)
+                : (image["light"] as? String).flatMap(validAvatarPath) ?? (image["dark"] as? String).flatMap(validAvatarPath)
             if let candidate {
                 #if os(iOS)
                 // Both layouts share a cache. Modern needs the full image even after a mode switch.
@@ -165,8 +166,9 @@ struct MuseGadgetAvatarIdentity: Equatable {
             for (rawName, value) in variants {
                 guard let name = MuseAvatarAnimationName.canonical(rawName),
                       let appearances = value as? [String: Any] else { continue }
-                let path = (appearances["light"] as? String).flatMap(validAvatarPath)
-                    ?? (appearances["dark"] as? String).flatMap(validAvatarPath)
+                let path = preferDark
+                    ? (appearances["dark"] as? String).flatMap(validAvatarPath) ?? (appearances["light"] as? String).flatMap(validAvatarPath)
+                    : (appearances["light"] as? String).flatMap(validAvatarPath) ?? (appearances["dark"] as? String).flatMap(validAvatarPath)
                 if let path { animationPaths[name] = path }
             }
         }

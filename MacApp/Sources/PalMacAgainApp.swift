@@ -1449,6 +1449,11 @@ final class PalMacState: ObservableObject {
     let runtime: MuseRuntime
     let voiceCall: MuseVoiceCall
     let vmImages = MuseVMImageService()
+
+    /// System appearance changed: re-pick the server's light/dark avatar variants.
+    func refreshAvatarAppearance() {
+        vmImages.syncFromVM()
+    }
     let wakeWord = MacWakeWordService()
 
     var avatarAnimationName: String {
@@ -3678,6 +3683,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var pairingWindow: NSWindow?
     private var statusItem: NSStatusItem?
     private var permissionRefreshTimer: Timer?
+    private var appearanceObservation: NSKeyValueObservation?
     private var isAnimatingTransition = false
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -3697,6 +3703,9 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         setupEdgePanel()
         updateStatusItem(visible: state.showMenuBarIcon)
         state.refreshPermissionStatuses()
+        appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            DispatchQueue.main.async { self?.state.refreshAvatarAppearance() }
+        }
         state.onAlwaysOnTopChanged = { [weak self] onTop in
             let level: NSWindow.Level = onTop ? .floating : .normal
             self?.panel?.level = level

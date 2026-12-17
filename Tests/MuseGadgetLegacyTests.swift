@@ -1927,6 +1927,33 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertNil(MuseGadgetAvatarIdentity.parse(Data(#"{"ok":false,"result":{}}"#.utf8)))
     }
 
+    func testGadgetAvatarIdentityPrefersDarkAppearanceWhenAsked() throws {
+        let body = Data(#"{"ok":true,"result":{"avatar":{"image":{"light":"/api/gadget/identity/avatar?variant=still&appearance=light","dark":"/api/gadget/identity/avatar?variant=still&appearance=dark"},"video_variants":{"idle":{"light":"/api/gadget/identity/avatar?variant=idle&media=video&appearance=light","dark":"/api/gadget/identity/avatar?variant=idle&media=video&appearance=dark"},"working":{"light":"/api/gadget/identity/avatar?variant=working&media=video&appearance=light"}}}}}"#.utf8)
+        let identity = try XCTUnwrap(MuseGadgetAvatarIdentity.parse(body, preferDark: true))
+        XCTAssertEqual(identity.stillPath, "/api/gadget/identity/avatar?variant=still&appearance=dark")
+        XCTAssertEqual(identity.animationPaths["idle"], "/api/gadget/identity/avatar?variant=idle&media=video&appearance=dark")
+        // A state with no dark rendition falls back to light instead of disappearing.
+        XCTAssertEqual(identity.animationPaths["thinking"], "/api/gadget/identity/avatar?variant=working&media=video&appearance=light")
+    }
+
+    func testAvatarBackgroundSamplesTheCornerPixel() throws {
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4), format: format).image { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        let data = try XCTUnwrap(image.pngData())
+        let color = try XCTUnwrap(MuseVMImageService.backgroundColor(from: data))
+        let components = try XCTUnwrap(color.components)
+        XCTAssertEqual(components[0], 1, accuracy: 0.02)
+        XCTAssertEqual(components[1], 0, accuracy: 0.02)
+        XCTAssertEqual(components[2], 0, accuracy: 0.02)
+        XCTAssertNil(MuseVMImageService.backgroundColor(from: Data("not an image".utf8)))
+    }
+
     func testGadgetOriginalSurvivesIdlePoster() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

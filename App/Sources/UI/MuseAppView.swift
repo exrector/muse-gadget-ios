@@ -586,8 +586,14 @@ final class MuseAppModel: ObservableObject {
         didSet { publishWidget() }
     }
     @Published var agentAvatar: Data? {
-        didSet { MuseWidgetPublisher.publishAvatar(agentAvatar) }
+        didSet {
+            MuseWidgetPublisher.publishAvatar(agentAvatar)
+            refreshAvatarBackground()
+        }
     }
+    /// The backdrop the current avatar art was drawn on; Modern and the call surface match it so
+    /// the square video never sits on a contrasting field, in light and dark appearance alike.
+    @Published var avatarBackgroundColor: Color = .white
     @Published var avatarFiles: [String: URL] = [:]
     @Published var avatarOneShot: String?
     @Published var avatarsPreparing = 0
@@ -1323,6 +1329,23 @@ final class MuseAppModel: ObservableObject {
     private func reloadAvatarAnimations() {
         avatarFiles = environment.vmImages.avatarVideoFiles()
         avatarVersion = UUID()
+    }
+
+    private func refreshAvatarBackground() {
+        if let data = agentAvatar, let cg = MuseVMImageService.backgroundColor(from: data) {
+            avatarBackgroundColor = Color(cg)
+        } else {
+            avatarBackgroundColor = UITraitCollection.current.userInterfaceStyle == .dark ? .black : .white
+        }
+        NotificationCenter.default.post(
+            name: .museAvatarBackgroundChanged, object: UIColor(avatarBackgroundColor)
+        )
+    }
+
+    /// Appearance changed: re-pick the server's light/dark avatar variants and refresh the backdrop.
+    func refreshAvatarAppearance() {
+        refreshAvatarBackground()
+        environment.vmImages.syncFromVM()
     }
 
     var chatStatus: String {
@@ -2398,6 +2421,7 @@ final class MuseAppModel: ObservableObject {
 struct MuseAppView: View {
     @StateObject private var model: MuseAppModel
     @ObservedObject private var diagnostics: MuseDiagnostics
+    @Environment(\.colorScheme) private var colorScheme
 
     init(environment: AppEnvironment) {
         _model = StateObject(wrappedValue: MuseAppModel(environment: environment))
@@ -2415,6 +2439,7 @@ struct MuseAppView: View {
                         MuseMainTabs(model: model)
                     }
                 }
+                    .onChange(of: colorScheme) { _ in model.refreshAvatarAppearance() }
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
                     .alert(
                         model.approvalPrompt?.title ?? "",
@@ -4957,7 +4982,7 @@ private struct MuseVoiceCallView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Group {
-            if call.hasVideo && !call.isVideoHidden { Color.white } else if inline { MuseTheme.bar } else { MuseTheme.background }
+            if call.hasVideo && !call.isVideoHidden { model.avatarBackgroundColor } else if inline { MuseTheme.bar } else { MuseTheme.background }
         }.ignoresSafeArea())
         // Text and buttons stay readable on the white of Muse's video in dark mode too.
         .environment(\.colorScheme, call.hasVideo ? .light : colorScheme)
@@ -4997,7 +5022,7 @@ private struct MuseVoiceCallView: View {
             if call.phase.isActive && call.isVideoCall {
                 // Keep the display layer attached to the window from the start so the hardware
                 // decoder and initial framing finish behind the scenes before fading in.
-                Color.white.overlay(MuseVideoSurface(renderer: call.video, fills: false,
+                model.avatarBackgroundColor.overlay(MuseVideoSurface(renderer: call.video, fills: false,
                                                      subject: call.videoSubject, videoSize: call.videoSize,
                                                      pictureInPicture: MusePictureInPicturePolicy.isEnabled))
                     .opacity(call.hasVideo && !call.isVideoHidden ? 1 : 0)
@@ -5209,6 +5234,10 @@ private final class MuseVideoPiPContentController: AVPictureInPictureVideoCallVi
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .white
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(applyAvatarBackground(_:)),
+            name: .museAvatarBackgroundChanged, object: nil
+        )
         videoView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(videoView)
         NSLayoutConstraint.activate([
@@ -5218,6 +5247,12 @@ private final class MuseVideoPiPContentController: AVPictureInPictureVideoCallVi
             videoView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
     }
+
+    @objc private func applyAvatarBackground(_ note: Notification) {
+        view.backgroundColor = note.object as? UIColor ?? .white
+    }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -7188,7 +7223,7 @@ private struct MuseMinimalStageView: View {
         GeometryReader { geo in
             let isWide = geo.size.width > geo.size.height * 1.15
             ZStack {
-                Color.white.ignoresSafeArea()
+                model.avatarBackgroundColor.ignoresSafeArea()
 
                 // Полноэкранная сцена: единый контейнер для idle-аватара и видеозвонка без сдвигов
                 stageMedia(size: geo.size)
@@ -7232,7 +7267,7 @@ private struct MuseMinimalStageView: View {
     @ViewBuilder
     private func stageMedia(size: CGSize) -> some View {
         ZStack {
-            Color.white
+            model.avatarBackgroundColor
 
             // В покое (не в звонке): вписываем аватар целиком по экрану без обрезки сверху и снизу
             if !call.hasVideo {
