@@ -7116,6 +7116,10 @@ private struct MuseMinimalStageView: View {
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var isOnline: Bool { model.runtimeState == .registered }
 
+    private var statusRingColor: Color {
+        isOnline ? Color(red: 0.18, green: 0.84, blue: 0.44) : Color.yellow
+    }
+
     private var avatarAnimation: String {
         if call.phase.isActive, call.isVoiceAudible,
            model.avatarFiles[MuseAppModel.callSpeakingAnimation] != nil {
@@ -7266,56 +7270,13 @@ private struct MuseMinimalStageView: View {
 
     @ViewBuilder
     private func hudOverlay(geo: GeometryProxy, isWide: Bool) -> some View {
-        let topPad = max(14, geo.safeAreaInsets.top + 8)
         let bottomPad = max(16, geo.safeAreaInsets.bottom + 12)
         let rightPad = max(14, geo.safeAreaInsets.trailing + 10)
-        let leftPad = max(14, geo.safeAreaInsets.leading + 10)
 
         ZStack {
-            // Левый верхний угол: индикатор сети (размером 34×34 как кнопки) + настройки + возврат (скрыт при звонке)
-            VStack {
-                HStack {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(isOnline ? MuseTheme.mint : Color.orange)
-                            .frame(width: 34, height: 34)
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(Color.white.opacity(0.32), lineWidth: 1.0)
-                            )
-                            .accessibilityLabel(Text(PalL10n.key(isOnline ? "Онлайн" : model.runtimeState.shortTitleKey)))
-
-                        Button {
-                            model.isSettingsOpen = true
-                        } label: {
-                            Image(systemName: "gearshape.fill")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.94))
-                                .frame(width: 34, height: 34)
-                                .background(Color.white.opacity(0.16))
-                                .clipShape(Circle())
-                        }
-                        .accessibilityLabel(PalL10n.text("Настройки"))
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 6)
-                    .background(.ultraThinMaterial)
-                    .background(Color.black.opacity(0.32))
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
-                    )
-
-                    Spacer()
-                }
-                .padding(.leading, leftPad)
-                .padding(.top, topPad)
-
-                Spacer()
-            }
-
-            // Живой статус состояния поверх аватара + пилюля управления
+            // Живой статус состояния поверх аватара + пилюля управления.
+            // Статус сети — тонкая цветная рамка самой пилюли: верхнего меню нет,
+            // чтобы ничего не заползало на системную строку.
             if isWide {
                 // В ландшафте: статус внизу по центру, кнопки вертикальной пилюлей справа
                 VStack {
@@ -7335,8 +7296,9 @@ private struct MuseMinimalStageView: View {
                     .clipShape(Capsule())
                     .overlay(
                         Capsule()
-                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
+                            .strokeBorder(statusRingColor, lineWidth: 2)
                     )
+                    .animation(.easeInOut(duration: 0.35), value: isOnline)
                     .padding(.trailing, rightPad)
                 }
             } else {
@@ -7354,8 +7316,9 @@ private struct MuseMinimalStageView: View {
                     .clipShape(Capsule())
                     .overlay(
                         Capsule()
-                            .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
+                            .strokeBorder(statusRingColor, lineWidth: 2)
                     )
+                    .animation(.easeInOut(duration: 0.35), value: isOnline)
                 }
                 .padding(.bottom, bottomPad)
             }
@@ -7464,6 +7427,19 @@ private struct MuseMinimalStageView: View {
                 .clipShape(Circle())
         }
         .accessibilityLabel("Чат")
+
+        // 6. Настройки (перенесены из верхнего меню, которое убрано)
+        Button {
+            model.isSettingsOpen = true
+        } label: {
+            Image(systemName: "gearshape.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(.white.opacity(0.95))
+                .frame(width: 46, height: 46)
+                .background(Color.white.opacity(0.16))
+                .clipShape(Circle())
+        }
+        .accessibilityLabel(PalL10n.text("Настройки"))
     }
 
     @ViewBuilder
