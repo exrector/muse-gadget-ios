@@ -5184,8 +5184,16 @@ enum MuseCallMicrophonePolicy {
 }
 
 enum MusePictureInPicturePolicy {
+    // Owner decision 2026-12-17: PiP on iPhone 6s is frozen — small screen, Modern stays fullscreen.
+    static func isModelFrozen(_ machine: String) -> Bool { machine == "iPhone8,1" }
+
     static var isEnabled: Bool {
-        AVPictureInPictureController.isPictureInPictureSupported()
+        isEnabled(machine: MuseHapticRoute.machineIdentifier,
+                  systemSupported: AVPictureInPictureController.isPictureInPictureSupported())
+    }
+
+    static func isEnabled(machine: String, systemSupported: Bool) -> Bool {
+        !isModelFrozen(machine) && systemSupported
     }
 
     static func isEnabled(osMajorVersion: Int, systemSupported: Bool) -> Bool {

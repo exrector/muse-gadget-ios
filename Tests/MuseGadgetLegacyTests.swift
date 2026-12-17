@@ -154,6 +154,16 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertTrue(MusePictureInPicturePolicy.isEnabled(osMajorVersion: 18, systemSupported: true))
     }
 
+    func testPictureInPictureFrozenOnIPhone6sEvenWhenAVKitSupportsIt() {
+        XCTAssertTrue(MusePictureInPicturePolicy.isModelFrozen("iPhone8,1"))
+        XCTAssertFalse(MusePictureInPicturePolicy.isEnabled(machine: "iPhone8,1", systemSupported: true))
+        XCTAssertFalse(MusePictureInPicturePolicy.isModelFrozen("iPhone8,2"))
+        XCTAssertFalse(MusePictureInPicturePolicy.isModelFrozen("iPhone8,4"))
+        XCTAssertTrue(MusePictureInPicturePolicy.isEnabled(machine: "iPhone16,2", systemSupported: true))
+        XCTAssertTrue(MusePictureInPicturePolicy.isEnabled(machine: "iPad7,5", systemSupported: true))
+        XCTAssertFalse(MusePictureInPicturePolicy.isEnabled(machine: "iPhone16,2", systemSupported: false))
+    }
+
     func testMenuAndCallMicrophoneStatesAreExactInverses() {
         XCTAssertFalse(MuseCallMicrophonePolicy.isMuted(microphoneEnabled: true))
         XCTAssertTrue(MuseCallMicrophonePolicy.isMuted(microphoneEnabled: false))
