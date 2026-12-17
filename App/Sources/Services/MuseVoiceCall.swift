@@ -328,7 +328,17 @@ final class MuseVoiceCall: ObservableObject {
         }
     }
 
-    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var phase: Phase = .idle {
+        didSet {
+            #if os(iOS)
+            // Permission and audio startup failures can end a call before end() runs.
+            if !phase.isActive && oldValue.isActive {
+                if video.pipCoordinator != nil { video.endPictureInPicture() }
+                if isVideoCall { isVideoCall = false }
+            }
+            #endif
+        }
+    }
     /// What Muse heard the person say last.
     @Published private(set) var heard = ""
     /// What Muse is saying, from its transcript events.

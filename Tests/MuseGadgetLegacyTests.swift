@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import CallKit
 import ImageIO
 import SwiftUI
@@ -109,6 +110,40 @@ final class MuseGadgetLegacyTests: XCTestCase {
         items.append(MuseChatItem(author: .user, text: "Next turn"))
         host.rootView = MuseOverlayTranscript(items: items).frame(width: 350, height: 310)
         _ = try await checkBottom()
+    }
+
+    @MainActor
+    func testHangupDisarmsFullScreenPiPAndIgnoresStaleSurface() throws {
+        let video = MuseVideoRenderer()
+        let first = MuseVideoPiPCoordinator(renderer: video)
+        video.pipCoordinator = first
+        first.sourceView.renderer = video
+        first.update(enabled: false, videoSize: nil, subject: nil)
+        XCTAssertNil(first.controller)
+        first.update(enabled: true, videoSize: nil, subject: nil)
+        let old = first.controller
+        if MusePictureInPicturePolicy.isEnabled {
+            XCTAssertNotNil(old?.contentSource)
+            XCTAssertTrue(old?.canStartPictureInPictureAutomaticallyFromInline == true)
+        }
+        if let old { first.pictureInPictureControllerWillStartPictureInPicture(old) }
+        video.reset()
+        XCTAssertNil(old?.contentSource)
+        XCTAssertNil(old?.delegate)
+        XCTAssertNil(first.controller)
+        XCTAssertNil(first.sourceView.renderer)
+        XCTAssertNil(video.pipCoordinator)
+        XCTAssertFalse(video.pictureInPictureActive)
+        let second = MuseVideoPiPCoordinator(renderer: video)
+        video.pipCoordinator = second
+        second.sourceView.renderer = video
+        second.update(enabled: true, videoSize: nil, subject: nil)
+        first.update(enabled: true, videoSize: nil, subject: nil)
+        if let old { first.pictureInPictureControllerDidStopPictureInPicture(old) }
+        XCTAssertNil(first.controller)
+        XCTAssertTrue(video.layer.superlayer === second.sourceView.layer)
+        if MusePictureInPicturePolicy.isEnabled { XCTAssertNotNil(second.controller?.contentSource) }
+        video.reset()
     }
 
     func testPictureInPictureRequiresIOS15AndSystemSupport() {

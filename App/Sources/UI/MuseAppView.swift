@@ -4994,12 +4994,12 @@ private struct MuseVoiceCallView: View {
                     }
                 }
             }
-            if call.isVideoCall {
+            if call.phase.isActive && call.isVideoCall {
                 // Keep the display layer attached to the window from the start so the hardware
                 // decoder and initial framing finish behind the scenes before fading in.
                 Color.white.overlay(MuseVideoSurface(renderer: call.video, fills: false,
                                                      subject: call.videoSubject, videoSize: call.videoSize,
-                                                     pictureInPicture: call.phase.isActive && MusePictureInPicturePolicy.isEnabled))
+                                                     pictureInPicture: MusePictureInPicturePolicy.isEnabled))
                     .opacity(call.hasVideo && !call.isVideoHidden ? 1 : 0)
             }
         }
@@ -5153,12 +5153,12 @@ private struct MuseVideoSurface: UIViewRepresentable {
         // While the layer lives in the Picture in Picture window, a SwiftUI rebuild must not
         // yank it back into a fresh inline view: the floating window would go black.
         if !renderer.pictureInPictureActive { view.renderer = renderer }
-        context.coordinator.configure(sourceView: view)
         updateUIView(view, context: context)
         return view
     }
 
     func updateUIView(_ view: MuseVideoLayerView, context: Context) {
+        guard renderer.pipCoordinator === context.coordinator else { return }
         if view.renderer !== renderer, !renderer.pictureInPictureActive { view.renderer = renderer }
         view.videoSize = videoSize
         view.subject = subject
@@ -5222,11 +5222,11 @@ private final class MuseVideoPiPContentController: AVPictureInPictureVideoCallVi
     }
 }
 
-private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControllerDelegate {
+final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControllerDelegate, MuseCallPiP {
     let sourceView = MuseVideoLayerView()
     private let renderer: MuseVideoRenderer
     private let contentController = MuseVideoPiPContentController()
-    private var controller: AVPictureInPictureController?
+    private(set) var controller: AVPictureInPictureController?
     private var enabled = false
     private var pictureInPictureStartInProgress = false
     private var startObserver: NSObjectProtocol?
@@ -5254,14 +5254,10 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
     }
 
-    func configure(sourceView: MuseVideoLayerView) {
+    private func installController() {
         guard controller == nil, MusePictureInPicturePolicy.isEnabled else { return }
         contentController.sourceView = sourceView
         contentController.renderer = renderer
-        installController()
-    }
-
-    private func installController() {
         let source = AVPictureInPictureController.ContentSource(
             activeVideoCallSourceView: sourceView,
             contentViewController: contentController
@@ -5273,8 +5269,9 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
     }
 
     func update(enabled: Bool, videoSize: CGSize?, subject: CGRect?) {
+        guard renderer.pipCoordinator === self else { return }
         self.enabled = enabled
-        controller?.canStartPictureInPictureAutomaticallyFromInline = enabled
+        if enabled { installController() } else { detachController() }
         sourceView.videoSize = videoSize
         sourceView.subject = subject
         contentController.videoView.videoSize = videoSize
@@ -5285,24 +5282,36 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
             // own app does, and let the subject framing fill it.
             contentController.preferredContentSize = CGSize(width: videoSize.width, height: videoSize.width)
         }
-        if !enabled {
-            stop()
-            return
-        }
     }
 
-    func stop() {
-        enabled = false
+    private func detachController() {
+        guard let old = controller else { return }
+        controller = nil
+        old.canStartPictureInPictureAutomaticallyFromInline = false
+        old.delegate = nil
+        if old.isPictureInPictureActive || pictureInPictureStartInProgress {
+            old.stopPictureInPicture()
+        }
+        // A full-screen source can still auto-start even with the inline flag off.
+        old.contentSource = nil
         pictureInPictureStartInProgress = false
-        controller?.canStartPictureInPictureAutomaticallyFromInline = false
-        if controller?.isPictureInPictureActive == true { controller?.stopPictureInPicture() }
         renderer.pictureInPictureActive = false
+        contentController.videoView.renderer = nil
         sourceView.renderer = renderer
+    }
+
+    func invalidate() {
+        enabled = false
+        detachController()
+        contentController.sourceView = nil
+        contentController.renderer = nil
+        sourceView.renderer = nil
     }
 
     func pictureInPictureControllerWillStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
+        guard pictureInPictureController === controller, enabled else { return }
         pictureInPictureStartInProgress = true
         renderer.pictureInPictureActive = true
     }
@@ -5310,12 +5319,14 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
     func pictureInPictureControllerDidStartPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
+        guard pictureInPictureController === controller else { return }
         pictureInPictureStartInProgress = false
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(
         _ pictureInPictureController: AVPictureInPictureController
     ) {
+        guard pictureInPictureController === controller else { return }
         pictureInPictureStartInProgress = false
         renderer.pictureInPictureActive = false
         sourceView.renderer = renderer
@@ -5325,13 +5336,14 @@ private final class MuseVideoPiPCoordinator: NSObject, AVPictureInPictureControl
         _ pictureInPictureController: AVPictureInPictureController,
         restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
     ) {
-        completionHandler(true)
+        completionHandler(pictureInPictureController === controller && enabled)
     }
 
     func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,
         failedToStartPictureInPictureWithError error: Error
     ) {
+        guard pictureInPictureController === controller else { return }
         pictureInPictureStartInProgress = false
         renderer.pictureInPictureActive = false
         sourceView.renderer = renderer
@@ -7237,13 +7249,13 @@ private struct MuseMinimalStageView: View {
                 .frame(width: size.width, height: size.height)
             }
 
-            if call.isVideoCall {
+            if call.phase.isActive && call.isVideoCall {
                 MuseVideoSurface(
                     renderer: call.video,
                     fills: false,
                     subject: nil,
                     videoSize: nil,
-                    pictureInPicture: call.phase.isActive && MusePictureInPicturePolicy.isEnabled
+                    pictureInPicture: MusePictureInPicturePolicy.isEnabled
                 )
                 .frame(width: size.width, height: size.height)
                 .opacity(call.hasVideo ? 1 : 0)

@@ -289,12 +289,27 @@ enum MuseSubjectFraming {
     }
 }
 
+#if os(iOS)
+protocol MuseCallPiP: AnyObject {
+    func invalidate()
+}
+#endif
+
 final class MuseVideoRenderer {
     private let lock = NSLock()
     private var _pictureInPictureActive = false
     /// Owns the Picture in Picture coordinator for this call's renderer, so a SwiftUI view
     /// rebuild can never deallocate the PiP controller and kill the floating window.
-    var pipCoordinator: NSObject?
+    #if os(iOS)
+    var pipCoordinator: MuseCallPiP?
+
+    func endPictureInPicture() {
+        let current = pipCoordinator
+        pipCoordinator = nil
+        current?.invalidate()
+        pictureInPictureActive = false
+    }
+    #endif
     var pictureInPictureActive: Bool {
         get {
             lock.lock()
@@ -379,6 +394,10 @@ final class MuseVideoRenderer {
     }
 
     func reset() {
+        #if os(iOS)
+        // Detach AVKit before removing the last frame, outside the renderer lock.
+        endPictureInPicture()
+        #endif
         lock.lock()
         defer { lock.unlock() }
         layer.flushAndRemoveImage()
