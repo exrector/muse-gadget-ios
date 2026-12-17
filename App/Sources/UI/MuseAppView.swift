@@ -1329,10 +1329,14 @@ final class MuseAppModel: ObservableObject {
     private func reloadAvatarAnimations() {
         avatarFiles = environment.vmImages.avatarVideoFiles()
         avatarVersion = UUID()
+        refreshAvatarBackground()
     }
 
     private func refreshAvatarBackground() {
-        if let data = agentAvatar, let cg = MuseVMImageService.backgroundColor(from: data) {
+        let sampled = avatarFiles[MuseAvatarState.idle.rawValue]
+            .flatMap { MuseVMImageService.backgroundColor(ofVideoAt: $0) }
+            ?? agentAvatar.flatMap { MuseVMImageService.backgroundColor(from: $0) }
+        if let cg = sampled {
             avatarBackgroundColor = Color(cg)
         } else {
             avatarBackgroundColor = UITraitCollection.current.userInterfaceStyle == .dark ? .black : .white

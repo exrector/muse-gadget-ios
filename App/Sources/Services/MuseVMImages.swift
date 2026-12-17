@@ -552,8 +552,12 @@ final class MuseVMImageService {
     /// SDK's automatic appearance matches the content background. Nil when there is no image.
     static func backgroundColor(from data: Data) -> CGColor? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-              let corner = image.cropping(to: CGRect(x: 0, y: 0, width: 1, height: 1)) else { return nil }
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+        return backgroundColor(fromCGImage: image)
+    }
+
+    static func backgroundColor(fromCGImage image: CGImage) -> CGColor? {
+        guard let corner = image.cropping(to: CGRect(x: 0, y: 0, width: 1, height: 1)) else { return nil }
         var pixel: [UInt8] = [0, 0, 0, 0]
         guard let context = CGContext(
             data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
@@ -565,6 +569,17 @@ final class MuseVMImageService {
         return CGColor(
             red: CGFloat(pixel[2]) / 255, green: CGFloat(pixel[1]) / 255, blue: CGFloat(pixel[0]) / 255, alpha: 1
         )
+    }
+
+    /// The backdrop of the loop the stage actually shows. The server's dark still can stay light
+    /// while its dark video is drawn on black, so the video wins over the still.
+    static func backgroundColor(ofVideoAt url: URL) -> CGColor? {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        guard let frame = try? generator.copyCGImage(at: .zero, actualTime: nil) else { return nil }
+        return backgroundColor(fromCGImage: frame)
     }
 
     private func syncLegacyManifest(excluding gadgetAnimations: Set<String> = []) {
