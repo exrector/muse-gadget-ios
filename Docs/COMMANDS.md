@@ -153,6 +153,8 @@ Prefer MP4 with H.264, up to 32 MiB: it plays at once. GIF, APNG and WebP also w
 
 Add the movement to `workspace/pal-again/avatars.json` and the owner's other gadgets fetch it themselves when they connect.
 
+On Muse versions that serve their own avatar variants through the Gadget API, those server variants take priority and the manifest is only a fallback for older versions. A direct `display.set_avatar` call always installs, whatever the server serves; a server revision change later replaces the states it owns, while custom movement names stay untouched.
+
 ### `display.draw_file`
 
 Shows an image file from the VM in a panel above the chat, where a tap opens it across the screen. It is not kept in the chat history. Times out after 180 seconds.
