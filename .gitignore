@@ -22,3 +22,10 @@ Secrets.xcconfig
 # macOS
 .DS_Store
 
+
+# Private pairing helper and local recovery artifacts
+/Tools/PhonePair/
+/PalPhonePair-Local/
+*.musetoken
+*.sealed
+*.bundle.backup
