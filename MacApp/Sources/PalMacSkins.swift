@@ -1552,6 +1552,7 @@ struct CharmAvatarCenter: View {
                 subject: state.voiceCall.videoSubject,
                 videoSize: state.voiceCall.videoSize,
                 removeBackground: state.effectiveRemoveCallBackground,
+                backgroundColor: state.avatarBackgroundColor,
                 cornerRadius: cornerRadius
             )
             .frame(width: diameter, height: diameter)
@@ -1583,6 +1584,7 @@ struct CharmAvatarCenter: View {
                 let shape = RoundedRectangle(cornerRadius: r, style: .continuous)
                 let ringShape = RoundedRectangle(cornerRadius: r + 1.5, style: .continuous)
                 avatarMedia
+                    .background(state.avatarBackgroundColor)
                     .clipShape(shape)
 
                 ringShape
@@ -1618,6 +1620,7 @@ struct CharmAvatarCenter: View {
                 }
             } else {
                 avatarMedia
+                    .background(state.avatarBackgroundColor)
                     .clipShape(Circle())
 
                 // Постоянная цветовая полоска статуса сети строго СНАРУЖИ фиксированного диаметра аватара (156pt не трогаем)
@@ -1675,12 +1678,14 @@ struct MacVideoCallView: NSViewRepresentable {
     let subject: CGRect?
     let videoSize: CGSize?
     var removeBackground: Bool = false
+    var backgroundColor: Color = .white
     var cornerRadius: CGFloat? = nil
 
     func makeNSView(context: Context) -> MuseVideoLayerView {
         let view = MuseVideoLayerView()
         view.removeBackground = removeBackground
         view.customCornerRadius = cornerRadius
+        view.layer?.backgroundColor = NSColor(backgroundColor).cgColor
         view.renderer = renderer
         view.subject = subject
         view.videoSize = videoSize
@@ -1690,6 +1695,7 @@ struct MacVideoCallView: NSViewRepresentable {
     func updateNSView(_ view: MuseVideoLayerView, context: Context) {
         view.removeBackground = removeBackground
         view.customCornerRadius = cornerRadius
+        view.layer?.backgroundColor = NSColor(backgroundColor).cgColor
         if view.renderer !== renderer { view.renderer = renderer }
         view.subject = subject
         view.videoSize = videoSize

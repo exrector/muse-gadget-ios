@@ -1370,12 +1370,23 @@ final class PalMacState: ObservableObject {
             } else if avatarImage == nil {
                 avatarCutoutImage = nil
             }
+            refreshAvatarBackground()
         }
     }
     @Published var avatarCutoutImage: NSImage?
     @Published var avatarFiles: [String: URL] = [:]
     @Published var avatarVersion = UUID()
     @Published var avatarOneShot: String?
+    /// Оформление, зафиксированное владельцем в Настройках; поверх системного.
+    @Published var appearanceMode = MuseAppearanceMode.stored {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: MuseAppearanceMode.defaultsKey)
+            applyAppearanceOverride()
+            refreshAvatarAppearance()
+        }
+    }
+    /// The backdrop the current avatar art was drawn on; the avatar square matches it.
+    @Published var avatarBackgroundColor: Color = .white
     @Published var avatarState: MuseAvatarState = .idle
     @Published var avatarsPreparing = 0
     @Published var isSyncingAvatar = false
@@ -1452,7 +1463,28 @@ final class PalMacState: ObservableObject {
 
     /// System appearance changed: re-pick the server's light/dark avatar variants.
     func refreshAvatarAppearance() {
+        refreshAvatarBackground()
         vmImages.syncFromVM()
+    }
+
+    func applyAppearanceOverride() {
+        switch appearanceMode {
+        case .system: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+
+    private func refreshAvatarBackground() {
+        let sampled = avatarFiles[MuseAvatarState.idle.rawValue]
+            .flatMap { MuseVMImageService.backgroundColor(ofVideoAt: $0) }
+            ?? avatarImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+                .flatMap { MuseVMImageService.backgroundColor(fromCGImage: $0) }
+        if let cg = sampled {
+            avatarBackgroundColor = Color(cg)
+        } else {
+            avatarBackgroundColor = MuseVMImageService.currentAppearanceIsDark ? .black : .white
+        }
     }
     let wakeWord = MacWakeWordService()
 
@@ -2195,6 +2227,7 @@ final class PalMacState: ObservableObject {
             if let data = self.vmImages.currentAvatar(), let image = NSImage(data: data) {
                 self.avatarImage = image
             }
+            self.refreshAvatarBackground()
         }
         if Thread.isMainThread {
             apply()
@@ -3703,6 +3736,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         setupEdgePanel()
         updateStatusItem(visible: state.showMenuBarIcon)
         state.refreshPermissionStatuses()
+        state.applyAppearanceOverride()
         appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async { self?.state.refreshAvatarAppearance() }
         }
@@ -4520,6 +4554,20 @@ private struct MacSettingsView: View {
 
                 // Внешний вид, язык и маркер экрана
                 VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text(PalL10n.text("settings.appearance.title"))
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        UniformMacPopUpButton(
+                            items: MuseAppearanceMode.allCases.map { .init(title: $0.title) },
+                            selectedIndex: MuseAppearanceMode.allCases.firstIndex(of: state.appearanceMode) ?? 0,
+                            onSelect: { idx in
+                                state.appearanceMode = MuseAppearanceMode.allCases[idx]
+                            }
+                        )
+                        .frame(width: menuWidth, height: 24)
+                    }
+
                     HStack {
                         Text(PalL10n.text("mac.settings.language"))
                             .font(.subheadline.weight(.medium))
