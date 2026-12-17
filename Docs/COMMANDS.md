@@ -139,6 +139,20 @@ Returns `playing` and `duration_ms`. Errors: `unknown_animation`, or `not_ready`
 
 Removes the picture. Takes no parameters.
 
+#### Custom movements, step by step
+
+The standard states are few. `display.set_avatar` without `state` sets a still picture; with `state` `idle`, `listening`, `thinking` or `speaking` it sets the calm loop the device plays by itself. `call_speaking` is the extra loop played only while Muse's voice is heard in a live call. `display.play_avatar` plays any registered movement once; `display.clear_avatar` removes the avatar entirely.
+
+To add a reaction:
+
+1. Pick a short name for the movement, such as `wave`, `wink`, `laugh`, `surprised` or `sleepy` (lowercase letters, digits, `-` and `_`, up to 32 characters).
+2. Register the file with `display.set_avatar`, passing the VM path and that name as `state`.
+3. Play it with `display.play_avatar` and the same name: it plays once and the avatar returns to its normal state.
+
+Prefer MP4 with H.264, up to 32 MiB: it plays at once. GIF, APNG and WebP also work, but the device first turns them into video, which takes much longer and needs the app on screen.
+
+Add the movement to `workspace/pal-again/avatars.json` and the owner's other gadgets fetch it themselves when they connect.
+
 ### `display.draw_file`
 
 Shows an image file from the VM in a panel above the chat, where a tap opens it across the screen. It is not kept in the chat history. Times out after 180 seconds.
