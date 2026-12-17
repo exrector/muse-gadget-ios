@@ -48,8 +48,9 @@ enum MuseServerHistory {
         if let object = value as? [String: Any] {
             if let role = object["role"] as? String,
                let author = author(role),
-               let id = string(object["id"]) ?? string(object["message_id"]),
-               let text = text(from: object), !text.isEmpty {
+               let rawID = string(object["id"]) ?? string(object["message_id"]),
+               let id = author == .muse ? MuseReplyText.id(rawID) : rawID,
+               let text = text(from: object, assistantID: author == .muse ? id : nil), !text.isEmpty {
                 result.append((author, text, id, sessionID(from: object), date(from: object)))
                 return
             }
@@ -69,9 +70,10 @@ enum MuseServerHistory {
         }
     }
 
-    private static func text(from object: [String: Any]) -> String? {
+    private static func text(from object: [String: Any], assistantID: String?) -> String? {
         var parts: [String] = []
-        for key in ["display_text", "text"] {
+        if let assistantID, let text = MuseReplyText.publicText(object, id: assistantID) { parts.append(text) }
+        for key in ["display_text", "text"] where parts.isEmpty {
             if let value = string(object[key]), !value.isEmpty {
                 parts.append(value)
                 break
@@ -79,7 +81,7 @@ enum MuseServerHistory {
         }
         if let content = object["content"] as? [Any] {
             for item in content {
-                guard let dict = item as? [String: Any] else { continue }
+                guard let dict = item as? [String: Any], !MuseReplyText.isCommentary(dict) else { continue }
                 let type = (dict["type"] as? String ?? "").lowercased()
                 if parts.isEmpty,
                    let text = string(dict["text"]) ?? string(dict["display_text"]) ?? string(dict["fallback_text"]),
@@ -96,21 +98,8 @@ enum MuseServerHistory {
         } else if parts.isEmpty, let value = object["content"] as? String, !value.isEmpty {
             parts.append(value)
         }
-        if parts.isEmpty {
-            if let transcript = string(object["transcript"]) {
-                parts.append(transcript)
-            } else if let transcript = object["transcript"] as? [String: Any],
-                      let messages = transcript["messages"] as? [[String: Any]] {
-                let texts = messages.compactMap { msg -> String? in
-                    guard (msg["role"] as? String)?.lowercased() != "user" else { return nil }
-                    if let blocks = msg["content"] as? [[String: Any]] {
-                        let joined = blocks.compactMap { string($0["text"]) }.joined(separator: "\n")
-                        return joined.isEmpty ? nil : joined
-                    }
-                    return string(msg["text"]) ?? string(msg["display_text"])
-                }
-                if !texts.isEmpty { parts.append(texts.joined(separator: "\n")) }
-            }
+        if parts.isEmpty, assistantID == nil, let transcript = string(object["transcript"]) {
+            parts.append(transcript)
         }
         var extraMedia = MuseChatTimeline.extractImageMarkdown(from: object)
         if let payload = object["payload"] as? [String: Any] {
@@ -118,7 +107,7 @@ enum MuseServerHistory {
             if let data = payload["data"] as? [String: Any] {
                 extraMedia.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: data))
             }
-            if extraMedia.isEmpty {
+            if extraMedia.isEmpty, parts.isEmpty {
                 for fb in [string(payload["fallback_text"]), string((payload["data"] as? [String: Any])?["fallback_text"])] {
                     if let fb {
                         extraMedia.append(fb)
@@ -224,7 +213,7 @@ enum MuseChatMerge {
         server: [MuseServerChatMessage],
         clearedBefore: Date?
     ) -> [MuseChatItem] {
-        var items = local
+        var items = uniqueReplies(local)
         for message in server where clearedBefore.map({ message.createdAt > $0 }) ?? true {
             if let index = items.firstIndex(where: { $0.museMessageID == message.messageID })
                 ?? items.firstIndex(where: { $0.museMessageID?.hasPrefix(message.messageID + "#") == true }) {
@@ -321,7 +310,8 @@ enum MuseChatMerge {
     private static func uniqueReplies(_ items: [MuseChatItem]) -> [MuseChatItem] {
         var firstIndex: [String: Int] = [:]
         var result: [MuseChatItem] = []
-        for item in ordered(items) {
+        for var item in ordered(items) {
+            if item.author == .muse { item.museMessageID = MuseReplyText.id(item.museMessageID) }
             guard let messageID = item.museMessageID else {
                 result.append(item)
                 continue

@@ -1541,6 +1541,16 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(MuseChatMerge.mergeServer(local: merged, server: parsed, clearedBefore: nil).count, 2)
     }
 
+    func testHistoryReconcilesCachedPrefixWithoutExposingCommentary() {
+        let json = #"{"messages":[{"id":"r","role":"assistant","content":"fallback","transcript":{"messages":[{"id":"assistant-msg-r","role":"assistant","content":[{"type":"text","recipient":" Commentary ","text":"private"},{"type":"text","text":"public"}]}]}}]}"#
+        let cached = MuseChatItem(author: .muse, text: "draft", museMessageID: "assistant-msg-r")
+        let parsed = MuseServerHistory.parse(Data(json.utf8))
+        let merged = MuseChatMerge.mergeServer(local: [cached], server: parsed, clearedBefore: nil)
+        XCTAssertEqual(merged.map(\.id), [cached.id])
+        XCTAssertEqual(merged.map(\.text), ["public"])
+        XCTAssertEqual(merged.first?.museMessageID, "r")
+    }
+
     func testServerHistoryKeepsSideChatSession() {
         let json = #"{"result":{"messages":[{"id":"a1","role":"assistant","session_id":"side-1","text":"Hi"}]}}"#
         let parsed = MuseServerHistory.parse(Data(json.utf8))

@@ -481,3 +481,52 @@ enum MuseMirrorInput: Codable, Equatable {
         }
     }
 }
+
+/// Public reply semantics shared by live chat and history (Muse SDK #807).
+enum MuseReplyText {
+    static func id(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let prefix = "assistant-msg-"
+        let key = raw.hasPrefix(prefix) ? String(raw.dropFirst(prefix.count)) : raw
+        return key.isEmpty ? nil : key
+    }
+
+    static func isCommentary(_ block: [String: Any]) -> Bool {
+        (block["recipient"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "commentary"
+    }
+
+    // nil means no update. An explicit empty string clears even a streamed draft.
+    static func publicText(_ payload: [String: Any], id key: String) -> String? {
+        if let display = payload["display_text"] as? String { return display }
+        if let transcript = payload["transcript"] as? String { return transcript }
+        guard let transcript = payload["transcript"] as? [String: Any],
+              let rows = transcript["messages"] as? [Any],
+              let row = rows.compactMap({ $0 as? [String: Any] }).last(where: {
+                  $0["role"] as? String == "assistant" && id($0["id"] as? String) == key
+              }), let blocks = row["content"] as? [Any] else { return nil }
+        return blocks.compactMap { item -> String? in
+            guard let block = item as? [String: Any], block["type"] as? String == "text",
+                  !isCommentary(block), let text = block["text"] as? String, !text.isEmpty else { return nil }
+            return text
+        }.joined(separator: "\n")
+    }
+
+    static func update(text: String, done: Bool, name: String, key: String,
+                       payload: [String: Any]) -> (text: String, done: Bool) {
+        if name == "delta.text_append", !done, let delta = payload["text"] as? String {
+            return (text + clean(delta), false)
+        }
+        guard name == "message.assistant" || (name == "delta.message_done" && !done) else { return (text, done) }
+        let ready = name == "delta.message_done" || payload["display_text_ready"] as? Bool != false
+        let content = payload["content"] as? String
+        let final = publicText(payload, id: key) ?? content.flatMap { $0.isEmpty ? nil : $0 }
+        if let final, ready || (!done && !final.isEmpty) { return (clean(final), ready) }
+        return (text, ready || done)
+    }
+
+    static func clean(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.filter { scalar in
+            scalar == "\t" || scalar == "\n" || (scalar.value >= 0x20 && !(0x7f...0x9f).contains(scalar.value))
+        }))
+    }
+}

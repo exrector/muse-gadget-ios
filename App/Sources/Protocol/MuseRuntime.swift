@@ -111,6 +111,16 @@ struct MuseRotatedTokens: Equatable {
     let refreshToken: String
 }
 
+private final class RefreshRedirectGuard: NSObject, URLSessionTaskDelegate {
+    static let shared = RefreshRedirectGuard()
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 final class MuseAPIClient {
     private let session: URLSession
 
@@ -149,7 +159,7 @@ final class MuseAPIClient {
     func wakeVM(
         vmID: String,
         credentials: DeviceCredentials,
-        completion: @escaping (Result<Int, Error>) -> Void
+        completion: @escaping (Result<HTTPURLResponse, Error>) -> Void
     ) {
         let cleanID = vmID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanID.isEmpty, !credentials.accessToken.isEmpty else {
@@ -175,10 +185,7 @@ final class MuseAPIClient {
             guard let http = response as? HTTPURLResponse else {
                 completion(.failure(MuseAPIError.invalidResponse)); return
             }
-            if http.statusCode == 401 || http.statusCode == 403 {
-                completion(.failure(MuseAPIError.unauthorized)); return
-            }
-            completion(.success(http.statusCode))
+            completion(.success(http))
         }.resume()
     }
 
@@ -204,7 +211,7 @@ final class MuseAPIClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(MuseAppVersion.userAgent, forHTTPHeaderField: "User-Agent")
 
-        session.dataTask(with: request) { data, response, error in
+        let task = session.dataTask(with: request) { data, response, error in
             if let error { completion(.failure(error)); return }
             guard let http = response as? HTTPURLResponse else {
                 completion(.failure(MuseAPIError.invalidResponse)); return
@@ -215,7 +222,9 @@ final class MuseAPIClient {
                 completion(.failure(MuseAPIError.server(http.statusCode))); return
             }
             completion(.success(tokens))
-        }.resume()
+        }
+        task.delegate = RefreshRedirectGuard.shared
+        task.resume()
     }
 
     /// Stored refresh tokens may already carry the `hatch_refresh:` prefix; doubling it is rejected.
@@ -541,26 +550,60 @@ final class MuseChatDeliveryFence {
     }
 }
 
-enum MuseVMWakePolicy {
-    static let minimumInterval: TimeInterval = 30
+/// Owned by a pairing, independent of WebSocket reconnects.
+final class MuseVMWakeSchedule {
+    private struct Hold {
+        var until: TimeInterval = 0
+        var backoff: TimeInterval = 0
+        var reported: Set<Int> = []
+    }
+    private var holds: [String: Hold] = [:]
+    private var next: TimeInterval = 0
+    private var inFlight = false
 
-    static func isVMUnreachable(httpStatus: Int?, resolutionHeader: String?) -> Bool {
-        if let httpStatus, (500...599).contains(httpStatus) { return true }
-        if resolutionHeader == "fail_ip_registry_not_found" { return true }
-        return false
+    func begin(_ id: String, status: Int?, now: TimeInterval, jitter: Double = .random(in: 0...0.25)) -> Bool {
+        guard !id.isEmpty, !inFlight, let status, [502, 503, 504].contains(status),
+              now >= next, now >= (holds[id]?.until ?? 0) else { return false }
+        inFlight = true
+        next = now + 30 * (1 + jitter)
+        return true
     }
 
-    static func shouldWake(
-        vmID: String?,
-        httpStatus: Int?,
-        resolutionHeader: String?,
-        inFlight: Bool,
-        nowUptime: TimeInterval,
-        lastWakeUptime: TimeInterval
-    ) -> Bool {
-        guard let vmID, !vmID.isEmpty, !inFlight else { return false }
-        guard isVMUnreachable(httpStatus: httpStatus, resolutionHeader: resolutionHeader) else { return false }
-        return lastWakeUptime < 0 || (nowUptime - lastWakeUptime) >= minimumInterval
+    /// Returns whether the response should be logged.
+    @discardableResult
+    func finish(_ id: String, response: HTTPURLResponse?, now: TimeInterval,
+                jitter: Double = .random(in: 0...0.25)) -> Bool {
+        inFlight = false
+        guard let response else { return true }
+        let status = response.statusCode
+        var hold = holds[id] ?? Hold()
+        let retry = Self.retryAfter(response)
+        var report = true
+        if status == 429 || (status == 503 && retry != nil) {
+            if retry == nil { hold.backoff = min(3600, max(30, hold.backoff) * 2) }
+            hold.until = now + min(3600, max(30, retry ?? hold.backoff)) * (1 + jitter)
+        } else if [401, 403, 404].contains(status) {
+            hold.backoff = 0
+            hold.until = now + 600 * (1 + jitter)
+            report = hold.reported.insert(status == 404 ? 404 : 403).inserted
+        } else if (200..<300).contains(status) {
+            hold = Hold()
+        }
+        holds[id] = hold
+        return report
+    }
+
+    static func retryAfter(_ response: HTTPURLResponse, now: Date = Date()) -> TimeInterval? {
+        guard let value = response.value(forHTTPHeaderField: "Retry-After")?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        if value.utf8.allSatisfy({ (48...57).contains($0) }) { return Double(value) }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        guard let date = formatter.date(from: value) else { return nil }
+        let server = response.value(forHTTPHeaderField: "Date").flatMap { formatter.date(from: $0) }
+        return max(0, date.timeIntervalSince(server ?? now))
     }
 }
 
@@ -608,6 +651,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private var isSendingMessage = false
     private var reconnectFailures = 0
     private var registeredAt: Date?
+    private var rotationInFlight = false
     private var lastRefreshAttempt: Date?
     private var tokenRejected = false
     #if DEBUG
@@ -661,10 +705,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     var deviceNodeID: String { identity.nodeID }
 
     private var currentVMID: String?
-    private var vmWakeInFlight = false
-    private var lastVMWakeUptime: TimeInterval = -1
-    private var vmWakeRefusedUntilUptime: TimeInterval = 0
-    private var vmWakeRefusalLogged = false
+    private var wakeSchedule = MuseVMWakeSchedule()
 
     private(set) var state: MuseRuntimeState = .idle {
         didSet { DispatchQueue.main.async { self.onStateChange?(self.state) } }
@@ -737,7 +778,16 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
 
     func start(credentials: DeviceCredentials) {
         queue.async {
-            self.credentials = credentials
+            guard let saved = self.credentialStore.loadDeviceCredentials(),
+                  saved.username == credentials.username else {
+                self.log("Pairing changed or unavailable at startup")
+                return
+            }
+            if self.credentials != saved {
+                self.wakeSchedule = MuseVMWakeSchedule()
+                self.lastRefreshAttempt = nil
+            }
+            self.credentials = saved
             self.generation += 1
             self.reconnectFailures = 0
             self.tokenRejected = false
@@ -769,6 +819,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     func stop() {
         queue.async {
             self.credentials = nil
+            self.wakeSchedule = MuseVMWakeSchedule()
             self.generation += 1
             self.resetConnection()
             self.recycleSession()
@@ -1191,6 +1242,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
 
     private func fetchVM(generation: Int) {
         guard let credentials, generation == self.generation else { return }
+        guard !rotationInFlight else { return } // The rotation callback resumes the latest generation.
         state = .fetchingVM
         connectivity.note("vm_fetch")
         if Date().timeIntervalSince(credentials.savedAt) >= Self.tokenRefreshAge, refreshAllowed() {
@@ -1203,6 +1255,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     }
 
     private func refreshAllowed() -> Bool {
+        guard credentials?.canRotate(at: Date()) == true else { return false }
         guard let last = lastRefreshAttempt else { return true }
         return Date().timeIntervalSince(last) >= Self.tokenRetryInterval
     }
@@ -1251,6 +1304,12 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     }
 
     private func handleRejectedAccessToken(generation: Int) {
+        guard !rotationInFlight else { return }
+        guard credentials?.canRotate(at: Date()) == true, !tokenRejected || refreshAllowed() else {
+            fail(.deviceTokenRejected, "Waiting before retrying device token rotation",
+                 reconnect: true, floor: Self.authBackoffFloor)
+            return
+        }
         log("Device token rejected by Muse; refreshing")
         connectivity.note("token_refresh")
         // Allow one immediate retry with the refreshed token; repeated rejection must back off.
@@ -1269,36 +1328,88 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     /// Completes on `queue`. Credentials are kept when Muse revokes them, so nothing is lost if the
     /// rejection was wrong; the user decides whether to remove the pairing and pair again.
     private func refreshTokens(generation: Int, completion: @escaping (Bool) -> Void) {
-        guard let current = credentials else { completion(false); return }
-        lastRefreshAttempt = Date()
-        api.refreshTokens(
-            credentials: current,
-            deviceID: identity.nodeID,
-            sdkToken: credentialStore.loadSDKToken()
-        ) { [weak self] result in
-            self?.queue.async {
-                guard let self, generation == self.generation, self.credentials == current else { return }
-                switch result {
-                case .success(let tokens):
-                    let rotated = current.rotatingTokens(
-                        accessToken: tokens.accessToken,
-                        refreshToken: tokens.refreshToken,
-                        savedAt: Date()
-                    )
-                    self.credentials = rotated
-                    do {
-                        try self.credentialStore.saveDeviceCredentials(rotated)
-                        self.log("Device token rotated")
-                    } catch {
-                        self.log("Rotated device token could not be saved: \(self.safeError(error))")
+        guard let current = credentials, !rotationInFlight else { completion(false); return }
+        var journal = current
+        journal.rotationStartedAt = Date()
+        let marked = journal
+        lastRefreshAttempt = marked.rotationStartedAt
+        do {
+            guard try credentialStore.replaceCredentials(current, with: marked) else {
+                fail(.deviceTokenRejected, "Pairing changed or unavailable before rotation", reconnect: false)
+                return
+            }
+        } catch {
+            log("Cannot journal device rotation; no request sent")
+            completion(false)
+            return
+        }
+        credentials = marked
+        rotationInFlight = true
+        api.refreshTokens(credentials: marked, deviceID: identity.nodeID,
+                          sdkToken: credentialStore.loadSDKToken()) { [self] result in
+            // Save before checking socket generation. Even stop() must not discard a rotated pair.
+            let replacement: DeviceCredentials
+            switch result {
+            case .success(let tokens):
+                replacement = marked.rotatingTokens(accessToken: tokens.accessToken, refreshToken: tokens.refreshToken)
+            case .failure(let error):
+                replacement = Self.mayHaveRotated(error) ? marked : current
+            }
+            persistRotation(marked, replacement: replacement, attempt: 0) { saved in
+                self.queue.async {
+                    self.rotationInFlight = false
+                    guard let active = self.credentials else { return }
+                    if active == marked {
+                        guard saved else {
+                            self.fail(.deviceTokenRejected, "Could not safely store device rotation", reconnect: false)
+                            return
+                        }
+                        self.credentials = replacement
                     }
-                    completion(true)
-                case .failure(MuseAPIError.unauthorized):
-                    self.fail(.pairingRevoked, "Muse revoked this pairing; pair the device again", reconnect: false)
-                case .failure(let error):
-                    self.log("Device token refresh failed: \(self.safeError(error))")
-                    completion(false)
+                    guard generation == self.generation else {
+                        self.fetchVM(generation: self.generation)
+                        return
+                    }
+                    switch result {
+                    case .success:
+                        self.log("Device token rotated")
+                        completion(true)
+                    case .failure(MuseAPIError.unauthorized):
+                        if current.rotationStartedAt != nil {
+                            self.fail(.deviceTokenRejected, "Refresh rejected after interrupted rotation; pair again", reconnect: false)
+                        } else {
+                            self.fail(.pairingRevoked, "Muse revoked this pairing; pair the device again", reconnect: false)
+                        }
+                    case .failure:
+                        self.log("Device token refresh failed")
+                        completion(false)
+                    }
                 }
+            }
+        }
+    }
+
+    static func mayHaveRotated(_ error: Error) -> Bool {
+        switch error {
+        case MuseAPIError.unauthorized, MuseAPIError.invalidURL: return false
+        case MuseAPIError.server(let status):
+            return (200..<300).contains(status) || ((500..<600).contains(status) && status != 503)
+        default: return true
+        }
+    }
+
+    private func persistRotation(_ marked: DeviceCredentials, replacement: DeviceCredentials,
+                                 attempt: Int, completion: @escaping (Bool) -> Void) {
+        do {
+            if marked == replacement {
+                completion(credentialStore.loadDeviceCredentials() == marked)
+            } else {
+                completion(try credentialStore.replaceCredentials(marked, with: replacement))
+            }
+        } catch {
+            guard attempt < 3 else { completion(false); return }
+            queue.asyncAfter(deadline: .now() + 1) {
+                self.persistRotation(marked, replacement: replacement, attempt: attempt + 1, completion: completion)
             }
         }
     }
@@ -1310,7 +1421,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             .replacingOccurrences(of: "https://", with: "")
             .split(separator: "/").first.map(String.init) ?? rawHost
         let vmID = vm.identifier.isEmpty ? vm.name : vm.identifier
-        currentVMID = vmID
+        currentVMID = vm.identifier
         var components = URLComponents()
         components.scheme = "wss"
         components.host = host
@@ -2459,54 +2570,29 @@ extension MuseRuntime: URLSessionWebSocketDelegate {
             }
             if let error { detail += ": \(self.safeError(error))" }
             self.connectivity.note(http.map { "ws_http_\($0.statusCode)" } ?? "ws_error")
-            self.triggerVMWakeIfNeeded(httpStatus: http?.statusCode, resolutionHeader: resolution)
+            self.triggerVMWakeIfNeeded(httpStatus: http?.statusCode)
             self.recycleSession()
             self.fail(.webSocketFailed, detail, reconnect: true)
             self.checkInternet()
         }
     }
 
-    private func triggerVMWakeIfNeeded(httpStatus: Int?, resolutionHeader: String?) {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard now >= vmWakeRefusedUntilUptime else { return }
-        guard let credentials,
-              let vmID = currentVMID,
-              MuseVMWakePolicy.shouldWake(
-                  vmID: vmID,
-                  httpStatus: httpStatus,
-                  resolutionHeader: resolutionHeader,
-                  inFlight: vmWakeInFlight,
-                  nowUptime: now,
-                  lastWakeUptime: lastVMWakeUptime
-              ) else {
-            return
-        }
-        vmWakeInFlight = true
-        lastVMWakeUptime = now
-        let expectedGeneration = generation
-        log("VM \(vmID) unreachable; asking API to wake it")
+    private func triggerVMWakeIfNeeded(httpStatus: Int?) {
+        let schedule = wakeSchedule
+        guard let credentials, let vmID = currentVMID,
+              schedule.begin(vmID, status: httpStatus, now: ProcessInfo.processInfo.systemUptime) else { return }
         connectivity.note("vm_wake")
         api.wakeVM(vmID: vmID, credentials: credentials) { [weak self] result in
             self?.queue.async {
-                guard let self else { return }
-                self.vmWakeInFlight = false
-                guard self.generation == expectedGeneration else { return }
-                switch result {
-                case .success(let status):
-                    self.vmWakeRefusedUntilUptime = 0
-                    self.vmWakeRefusalLogged = false
-                    self.log("VM wake: HTTP \(status)")
-                case .failure(MuseAPIError.unauthorized):
-                    self.vmWakeRefusedUntilUptime = ProcessInfo.processInfo.systemUptime + 600
-                    if !self.vmWakeRefusalLogged {
-                        self.vmWakeRefusalLogged = true
-                        self.log("API refused to wake VM (401/403); pausing /vm/wake for 10m — opening the Muse app wakes it")
-                    }
-                case .failure(let error):
-                    self.log("VM wake failed: \(self.safeError(error))")
+                guard let self, self.wakeSchedule === schedule else { return }
+                let response = try? result.get()
+                guard schedule.finish(vmID, response: response, now: ProcessInfo.processInfo.systemUptime) else { return }
+                if let response {
+                    self.log("VM wake: HTTP \(response.statusCode)")
+                } else {
+                    self.log("VM wake failed")
                 }
             }
         }
     }
 }
-

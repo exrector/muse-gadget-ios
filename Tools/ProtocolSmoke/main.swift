@@ -135,3 +135,28 @@ precondition(policy.evaluate("system.run", registered: []) == .block)
 precondition(policy.evaluate("device.health", registered: ["device.health"]) == .allow)
 precondition(!MuseMirrorInput.tap(x: 1.1, y: 0).valid)
 print("GADGET_EXTENSION_CORE_SMOKE_OK")
+
+// Meta Muse Gadget SDK PR #807, protocols/test-vectors/reply-text-v1.json (Apache-2.0).
+let vectorData = try Data(contentsOf: URL(fileURLWithPath: "Tools/ProtocolSmoke/reply-text-v1.json"))
+let vectors = try JSONSerialization.jsonObject(with: vectorData) as! [String: Any]
+let scenarios = vectors["cases"] as! [[String: Any]]
+precondition(scenarios.count == 17)
+for scenario in scenarios {
+    let timeline = MuseChatTimeline()
+    _ = timeline.acknowledge(["message_id": "note"])
+    var order: [String] = []
+    var replies: [String: String] = [:]
+    var finished = Set<String>()
+    for var event in scenario["events"] as! [[String: Any]] {
+        event["type"] = "event"
+        for update in timeline.feed(event) {
+            guard case let .reply(key, text, done) = update else { continue }
+            if replies[key] == nil { order.append(key) }
+            replies[key] = text
+            if done { finished.insert(key) } else { finished.remove(key) }
+        }
+    }
+    precondition(order.map { replies[$0]! } == (scenario["replies"] as! [String]) && finished == Set(order),
+                 scenario["name"] as! String)
+}
+print("Muse public replies: \(scenarios.count) scenarios passed")

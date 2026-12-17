@@ -138,8 +138,9 @@ enum MacServerHistoryParser {
         if let object = value as? [String: Any] {
             if let role = object["role"] as? String,
                let author = mapAuthor(role),
-               let id = nonEmpty(object["id"]) ?? nonEmpty(object["message_id"]),
-               let text = extractText(from: object), !text.isEmpty {
+               let rawID = nonEmpty(object["id"]) ?? nonEmpty(object["message_id"]),
+               let id = author == .muse ? MuseReplyText.id(rawID) : rawID,
+               let text = extractText(from: object, assistantID: author == .muse ? id : nil), !text.isEmpty {
                 result.append((author, text, id, extractSessionID(from: object), extractDate(from: object)))
                 return
             }
@@ -187,7 +188,8 @@ enum MacServerHistoryParser {
         return nil
     }
 
-    private static func extractText(from obj: [String: Any]) -> String? {
+    private static func extractText(from obj: [String: Any], assistantID: String?) -> String? {
+        if let assistantID, let text = MuseReplyText.publicText(obj, id: assistantID) { return text }
         for key in ["display_text", "text"] {
             if let s = nonEmpty(obj[key]) { return s }
         }
@@ -196,6 +198,7 @@ enum MacServerHistoryParser {
         }
         if let blocks = obj["content"] as? [[String: Any]] {
             let parts = blocks.compactMap { block -> String? in
+                guard !MuseReplyText.isCommentary(block) else { return nil }
                 let type = (block["type"] as? String ?? "").lowercased()
                 guard type.isEmpty || type == "text" || type == "markdown" || type == "rich_text" else { return nil }
                 return nonEmpty(block["text"]) ?? nonEmpty(block["display_text"]) ?? nonEmpty(block["fallback_text"])

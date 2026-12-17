@@ -10,6 +10,16 @@ struct DeviceCredentials: Codable, Equatable {
     let apiURLV2: String
     let noiseHost: String
     let savedAt: Date
+    // Stored in the same Keychain item as the exact pair it describes. Replacing the
+    // credentials atomically removes the journal, including on a new provisioning.
+    var rotationStartedAt: Date?
+
+    func canRotate(at now: Date) -> Bool {
+        guard let rotationStartedAt else { return true }
+        let elapsed = now.timeIntervalSince(rotationStartedAt)
+        return elapsed >= 300 || elapsed < -300
+    }
+
     /// The VM the Muse app was connected to during setup (provision_v2's preferred_vm_id).
     /// Pairings saved before the field existed decode as empty and fall back to the default VM.
     let preferredVMID: String
@@ -36,6 +46,7 @@ struct DeviceCredentials: Codable, Equatable {
         apiURL = try c.decode(String.self, forKey: .apiURL)
         apiURLV2 = try c.decode(String.self, forKey: .apiURLV2)
         noiseHost = try c.decode(String.self, forKey: .noiseHost)
+        rotationStartedAt = try c.decodeIfPresent(Date.self, forKey: .rotationStartedAt)
         savedAt = try c.decode(Date.self, forKey: .savedAt)
         preferredVMID = try c.decodeIfPresent(String.self, forKey: .preferredVMID) ?? ""
     }
@@ -66,7 +77,12 @@ enum CredentialStoreError: Error {
 }
 
 final class CredentialStore {
-    private let service = "com.exrector.MuseGadgetLegacy"
+    private let service: String
+
+    init(service: String = "com.exrector.MuseGadgetLegacy") {
+        self.service = service
+    }
+
     private let sdkTokenAccount = "sdk-token"
     private let deviceCredentialsAccount = "device-credentials"
     private let voiceOutboxKeyAccount = "voice-outbox-key"
@@ -88,7 +104,24 @@ final class CredentialStore {
         load(account: sdkTokenAccount).flatMap { String(data: $0, encoding: .utf8) }
     }
 
+    private static let pairingLock = NSLock()
+
     func saveDeviceCredentials(_ credentials: DeviceCredentials) throws {
+        Self.pairingLock.lock()
+        defer { Self.pairingLock.unlock() }
+        try writeCredentials(credentials)
+    }
+
+    /// Serialize the compare and write with provisioning and forget, across store instances.
+    func replaceCredentials(_ expected: DeviceCredentials, with replacement: DeviceCredentials) throws -> Bool {
+        Self.pairingLock.lock()
+        defer { Self.pairingLock.unlock() }
+        guard loadDeviceCredentials() == expected else { return false }
+        try writeCredentials(replacement)
+        return true
+    }
+
+    private func writeCredentials(_ credentials: DeviceCredentials) throws {
         guard let data = try? JSONEncoder().encode(credentials) else {
             throw CredentialStoreError.encoding
         }
@@ -115,6 +148,8 @@ final class CredentialStore {
     }
 
     func clearPairing() throws {
+        Self.pairingLock.lock()
+        defer { Self.pairingLock.unlock() }
         let status = SecItemDelete(baseQuery(account: deviceCredentialsAccount) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw CredentialStoreError.keychain(status)
@@ -123,6 +158,8 @@ final class CredentialStore {
 
     /// Removes the SDK token and the pairing. Used when the app has been installed again.
     func clearAll() {
+        Self.pairingLock.lock()
+        defer { Self.pairingLock.unlock() }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service

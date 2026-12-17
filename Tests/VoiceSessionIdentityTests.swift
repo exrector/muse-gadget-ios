@@ -445,46 +445,57 @@ final class MediaTransportAndAudioCoordinatorTests: XCTestCase {
         XCTAssertTrue(MuseLiveActivitySupport.isAvailable(osMajorVersion: 17, systemEnabled: true))
     }
 
-    func testVMWakePolicyTriggersOn5xxOrResolutionHeaderAndRateLimits() {
-        XCTAssertTrue(MuseVMWakePolicy.shouldWake(
-            vmID: "vm-123",
-            httpStatus: 502,
-            resolutionHeader: "fail_ip_registry_not_found",
-            inFlight: false,
-            nowUptime: 100,
-            lastWakeUptime: -1
-        ))
-        XCTAssertFalse(MuseVMWakePolicy.shouldWake(
-            vmID: "vm-123",
-            httpStatus: 401,
-            resolutionHeader: nil,
-            inFlight: false,
-            nowUptime: 100,
-            lastWakeUptime: -1
-        ))
-        XCTAssertFalse(MuseVMWakePolicy.shouldWake(
-            vmID: "vm-123",
-            httpStatus: 502,
-            resolutionHeader: nil,
-            inFlight: false,
-            nowUptime: 115,
-            lastWakeUptime: 100
-        ))
-        XCTAssertTrue(MuseVMWakePolicy.shouldWake(
-            vmID: "vm-123",
-            httpStatus: 502,
-            resolutionHeader: nil,
-            inFlight: false,
-            nowUptime: 130,
-            lastWakeUptime: 100
-        ))
-        XCTAssertFalse(MuseVMWakePolicy.shouldWake(
-            vmID: "vm-123",
-            httpStatus: 502,
-            resolutionHeader: nil,
-            inFlight: true,
-            nowUptime: 200,
-            lastWakeUptime: 100
-        ))
+    private func response(_ status: Int, _ headers: [String: String] = [:]) -> HTTPURLResponse {
+        HTTPURLResponse(url: URL(string: "https://example.test/vm/wake")!, statusCode: status,
+                        httpVersion: nil, headerFields: headers)!
+    }
+
+    func testWakeOnlyForUnreachableVMAndGlobalFloor() {
+        for status in [401, 403, 429, 500, 501, 502, 503, 504, 505, 599] {
+            let schedule = MuseVMWakeSchedule()
+            XCTAssertEqual(schedule.begin("A", status: status, now: 0), [502, 503, 504].contains(status))
+        }
+        let schedule = MuseVMWakeSchedule()
+        XCTAssertFalse(schedule.begin("", status: 502, now: 0))
+        XCTAssertTrue(schedule.begin("A", status: 502, now: 0, jitter: 0))
+        XCTAssertFalse(schedule.begin("B", status: 502, now: 32))
+        schedule.finish("A", response: nil, now: 1)
+        XCTAssertFalse(schedule.begin("B", status: 502, now: 29))
+        XCTAssertTrue(schedule.begin("B", status: 502, now: 30))
+    }
+
+    func testRefusalIsLocalToOneVM() {
+        for status in [401, 403, 404] {
+            let schedule = MuseVMWakeSchedule()
+            XCTAssertTrue(schedule.begin("A", status: 503, now: 0, jitter: 0))
+            XCTAssertTrue(schedule.finish("A", response: response(status), now: 1, jitter: 0))
+            XCTAssertTrue(schedule.begin("B", status: 503, now: 30))
+            schedule.finish("B", response: response(204), now: 31)
+            XCTAssertFalse(schedule.begin("A", status: 503, now: 600))
+            XCTAssertTrue(schedule.begin("A", status: 503, now: 601))
+            XCTAssertFalse(schedule.finish("A", response: response(status), now: 602))
+        }
+    }
+
+    func testWakeBackoffSurvivesServerErrorAndResetsOnSuccess() {
+        let schedule = MuseVMWakeSchedule()
+        for (now, status, wait) in [(0, 429, 60), (60, 500, 30), (90, 429, 120),
+                                    (210, 204, 30), (240, 429, 60)] {
+            XCTAssertTrue(schedule.begin("A", status: 502, now: Double(now), jitter: 0))
+            schedule.finish("A", response: response(status), now: Double(now), jitter: 0)
+            XCTAssertFalse(schedule.begin("A", status: 502, now: Double(now + wait - 1)))
+        }
+    }
+
+    func testWakeRetryAfterUsesServerClockAndBounds() {
+        let headers = ["Date": "Wed, 21 Oct 2015 07:28:00 GMT", "Retry-After": "Wed, 21 Oct 2015 07:30:00 GMT"]
+        XCTAssertEqual(MuseVMWakeSchedule.retryAfter(response(503, headers)), 120)
+        for (value, wait) in [("0", 30), ("90", 90), ("86400", 3600), ("invalid", 30)] {
+            let schedule = MuseVMWakeSchedule()
+            XCTAssertTrue(schedule.begin("A", status: 503, now: 0, jitter: 0))
+            schedule.finish("A", response: response(503, ["Retry-After": value]), now: 0, jitter: 0)
+            XCTAssertFalse(schedule.begin("A", status: 503, now: Double(wait - 1)))
+            XCTAssertTrue(schedule.begin("A", status: 503, now: Double(wait)))
+        }
     }
 }

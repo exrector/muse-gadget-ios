@@ -229,7 +229,7 @@ final class MuseChatTimeline {
             ?? Self.nonEmpty(payload["text"])
             ?? Self.nonEmpty(payload["content"])
         guard let rawText else { return [] }
-        let clean = Self.stripControls(rawText).trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = MuseReplyText.clean(rawText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return [] }
         let text = Self.safeTruncateUTF8(clean, maxBytes: Self.maxTextBytes)
         if sessionID == nil, let eventSession, !eventSession.isEmpty {
@@ -260,7 +260,7 @@ final class MuseChatTimeline {
     private func presentation(event: [String: Any], payload: [String: Any], inActiveSession: Bool) -> [MuseChatUpdate] {
         let data = payload["data"] as? [String: Any] ?? [:]
         let parent = Self.parent(of: payload) ?? Self.parent(of: data)
-        let messageID = Self.nonEmpty(payload["message_id"]) ?? Self.nonEmpty(event["message_id"])
+        let messageID = MuseReplyText.id(Self.nonEmpty(payload["message_id"]) ?? Self.nonEmpty(event["message_id"]))
         let late = isLate(parent) || isLate(messageID)
         let current: Bool
         if inActiveSession {
@@ -277,7 +277,7 @@ final class MuseChatTimeline {
                      ("image", "image"), ("html", "form")]
             .filter { data[$0.0] != nil || payload[$0.0] != nil }.map(\.1)
         let kind = kinds.first ?? "attachment"
-        let fallback = Self.stripControls(
+        let fallback = MuseReplyText.clean(
             (data["fallback_text"] as? String) ?? (payload["fallback_text"] as? String) ?? ""
         ).trimmingCharacters(in: .whitespacesAndNewlines)
         let key = (Self.nonEmpty(payload["id"]) ?? messageID ?? parent ?? "") + "#" + kind
@@ -418,7 +418,7 @@ final class MuseChatTimeline {
         if parent != nil, !linked { return [] }
         if name == "task.status" {
             let status = (payload["status"] as? String) ?? ""
-            let detail = Self.stripControls((payload["activity_text"] as? String) ?? (payload["status_text"] as? String) ?? "")
+            let detail = MuseReplyText.clean((payload["activity_text"] as? String) ?? (payload["status_text"] as? String) ?? "")
             let isTerminal = (payload["is_terminal"] as? Bool == true)
                 || (payload["done"] as? Bool == true)
                 || Self.terminalStatuses.contains(status)
@@ -435,7 +435,7 @@ final class MuseChatTimeline {
         }
         if name == "agent.status", linked || (inActiveSession && parent == nil) {
             let code = (payload["activity_code"] as? String) ?? ""
-            let detail = Self.stripControls(payload["activity_text"] as? String ?? "")
+            let detail = MuseReplyText.clean(payload["activity_text"] as? String ?? "")
             let isIdle = code.isEmpty || code == "online" || code == "idle"
             isMuseWorking = !isIdle
             return [.activity(isIdle ? nil : detail)]
@@ -453,11 +453,13 @@ final class MuseChatTimeline {
     }
 
     private func message(name: String, event: [String: Any], payload: [String: Any], inActiveSession: Bool) -> [MuseChatUpdate] {
-        guard let messageID = Self.nonEmpty(payload["message_id"])
+        guard let rawID = Self.nonEmpty(payload["message_id"])
                 ?? Self.nonEmpty(event["message_id"])
                 ?? Self.nonEmpty(payload["id"]),
+              let messageID = MuseReplyText.id(rawID),
               payload["role"] as? String != "user" else { return [] }
         let parent = Self.parent(of: payload)
+        if parent == messageID, replies[messageID] == nil, !inActiveSession { return [] }
         if replies[messageID]?.late == true || (replies[messageID] == nil && isLate(parent)) {
             return lateMessage(name: name, messageID: messageID, payload: payload)
         }
@@ -498,7 +500,7 @@ final class MuseChatTimeline {
     }
 
     private func widgetStateUpdated(_ payload: [String: Any]) -> [MuseChatUpdate] {
-        let hostMessageID = Self.nonEmpty(payload["host_message_id"]) ?? Self.nonEmpty(payload["message_id"])
+        let hostMessageID = MuseReplyText.id(Self.nonEmpty(payload["host_message_id"]) ?? Self.nonEmpty(payload["message_id"]))
         let widgetID = Self.nonEmpty(payload["widget_id"])
         guard let sessionID, !sessionID.isEmpty, let hostMessageID, let widgetID,
               let state = payload["state"] as? [String: Any] else { return [] }
@@ -523,17 +525,9 @@ final class MuseChatTimeline {
 
     private static func updated(_ reply: Reply, name: String, messageID: String, payload: [String: Any]) -> Reply {
         var current = reply
-        if name == "delta.text_append", !current.done, let delta = payload["text"] as? String {
-            current.text += Self.stripControls(delta)
-        }
-        if name == "delta.message_done" || name == "message.assistant" {
-            if let completed = Self.completedText(payload: payload, messageID: messageID) {
-                current.text = Self.stripControls(completed)
-            }
-            if name == "delta.message_done" || payload["display_text_ready"] as? Bool != false {
-                current.done = true
-            }
-        }
+        (current.text, current.done) = MuseReplyText.update(
+            text: reply.text, done: reply.done, name: name, key: messageID, payload: payload
+        )
         if current.text.utf8.count > Self.maxTextBytes {
             current.text = Self.safeTruncateUTF8(current.text, maxBytes: Self.maxTextBytes)
         }
@@ -564,7 +558,7 @@ final class MuseChatTimeline {
         replies[messageID] = current
         late?.ids.insert(messageID)
         if current.done { late = nil; onNote?("late_reply_done") }
-        guard !current.text.isEmpty else { return [] }
+        guard current.done || !current.text.isEmpty else { return [] }
         return [.lateReply(messageID: messageID, text: current.text, done: current.done)]
     }
 
@@ -584,7 +578,7 @@ final class MuseChatTimeline {
     }
 
     private static func parent(of payload: [String: Any]) -> String? {
-        nonEmpty(payload["reply_to_message_id"]) ?? nonEmpty(payload["parent_message_id"])
+        MuseReplyText.id(nonEmpty(payload["reply_to_message_id"]) ?? nonEmpty(payload["parent_message_id"]))
     }
 
     private static func nonEmpty(_ value: Any?) -> String? {
@@ -592,33 +586,4 @@ final class MuseChatTimeline {
         return value
     }
 
-    private static func completedText(payload: [String: Any], messageID: String) -> String? {
-        if let text = payload["display_text"] as? String { return text }
-        if let text = payload["transcript"] as? String { return text }
-        let structured = transcriptText(payload["transcript"], messageID: messageID)
-        if !structured.isEmpty { return structured }
-        return payload["content"] as? String
-    }
-
-    /// Reads only assistant text from Muse's structured transcript.
-    private static func transcriptText(_ value: Any?, messageID: String) -> String {
-        guard let transcript = value as? [String: Any],
-              let messages = transcript["messages"] as? [[String: Any]],
-              let last = messages.last(where: {
-                  $0["role"] as? String == "assistant" && $0["id"] as? String == messageID
-              }),
-              let content = last["content"] as? [[String: Any]] else { return "" }
-        return content
-            .filter { $0["type"] as? String == "text" }
-            .compactMap { $0["text"] as? String }
-            .joined(separator: "\n")
-    }
-
-    /// Removes C0 and C1 controls except tab and newline.
-    private static func stripControls(_ text: String) -> String {
-        String(String.UnicodeScalarView(text.unicodeScalars.filter { scalar in
-            if scalar == "\t" || scalar == "\n" { return true }
-            return !(scalar.value < 0x20 || (0x7f...0x9f).contains(scalar.value))
-        }))
-    }
 }

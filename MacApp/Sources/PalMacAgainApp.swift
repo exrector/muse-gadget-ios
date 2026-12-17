@@ -1215,6 +1215,7 @@ final class PalMacState: ObservableObject {
     var visibleChatMessages: [MacChatMessage] {
         let targetSession = activeChatSessionID
         return chatMessages.filter { msg in
+            if msg.author == .muse && msg.text.isEmpty && !msg.isStreaming { return false }
             if let cleared = chatClearedBefore, msg.timestamp < cleared { return false }
             if targetSession == nil {
                 return msg.sessionID == nil || msg.sessionID?.isEmpty == true
@@ -3171,12 +3172,9 @@ final class PalMacState: ObservableObject {
     }
 
     private func mergeServerChatMessages(_ server: [MacChatMessage]) {
-        var byID: [String: MacChatMessage] = [:]
-        var ordered: [MacChatMessage] = []
-        for local in chatMessages {
-            let key = local.museMessageID ?? local.id
-            byID[key] = local
-            ordered.append(local)
+        var ordered = chatMessages
+        for index in ordered.indices where ordered[index].author == .muse {
+            ordered[index].museMessageID = MuseReplyText.id(ordered[index].museMessageID ?? ordered[index].id)
         }
         for remote in server {
             if let cleared = chatClearedBefore, remote.timestamp < cleared { continue }
@@ -3334,48 +3332,31 @@ final class PalMacState: ObservableObject {
                 ?? (record["message_id"] as? String)
                 ?? (payload["id"] as? String)
                 ?? ""
-            guard !messageID.isEmpty else { return }
-            let delta = (eventName == "delta.text_append") ? (payload["text"] as? String) : nil
-            let finalText: String? = (eventName == "delta.message_done" || eventName == "message.assistant")
-                ? ((payload["display_text"] as? String) ?? (payload["text"] as? String) ?? (payload["content"] as? String))
-                : nil
-            let isDone = (eventName == "delta.message_done")
-                || (eventName == "message.assistant" && (payload["display_text_ready"] as? Bool != false))
-
+            guard let key = MuseReplyText.id(messageID) else { return }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                if let idx = self.chatMessages.firstIndex(where: { $0.museMessageID == messageID || $0.id == messageID }) {
-                    if let d = delta, self.chatMessages[idx].isStreaming {
-                        self.chatMessages[idx].text += d
-                        self.setChatThinking(true, activity: self.chatActivity)
-                    }
-                    if let f = finalText, !f.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        self.chatMessages[idx].text = f
-                    }
-                    if isDone {
-                        self.chatMessages[idx].isStreaming = false
-                        self.setChatThinking(false)
-                        MacChatLocalStore.shared.save(messages: self.chatMessages, clearedBefore: self.chatClearedBefore)
-                    }
+                let index = self.chatMessages.firstIndex {
+                    $0.author == .muse && MuseReplyText.id($0.museMessageID ?? $0.id) == key
+                }
+                let previous = index.map { self.chatMessages[$0] }
+                var row = payload
+                if row["content"] == nil { row["content"] = row["text"] }
+                let reply = MuseReplyText.update(text: previous?.text ?? "", done: previous?.isStreaming == false,
+                                                 name: eventName, key: key, payload: row)
+                if let index {
+                    self.chatMessages[index].text = reply.text
+                    self.chatMessages[index].isStreaming = !reply.done
                 } else {
-                    let initial = finalText ?? delta ?? ""
-                    guard !initial.isEmpty || eventName == "delta.message_start" else { return }
-                    let msg = MacChatMessage(
-                        id: messageID,
-                        museMessageID: messageID,
-                        author: .muse,
-                        text: initial,
-                        timestamp: Date(),
-                        isStreaming: !isDone,
-                        sessionID: eventSession ?? targetSession
-                    )
-                    self.chatMessages.append(msg)
-                    if isDone {
-                        self.setChatThinking(false)
-                        MacChatLocalStore.shared.save(messages: self.chatMessages, clearedBefore: self.chatClearedBefore)
-                    } else {
-                        self.setChatThinking(true, activity: self.chatActivity)
-                    }
+                    self.chatMessages.append(MacChatMessage(
+                        id: key, museMessageID: key, author: .muse, text: reply.text,
+                        timestamp: Date(), isStreaming: !reply.done, sessionID: eventSession ?? targetSession
+                    ))
+                }
+                if reply.done {
+                    self.setChatThinking(false)
+                    MacChatLocalStore.shared.save(messages: self.chatMessages, clearedBefore: self.chatClearedBefore)
+                } else {
+                    self.setChatThinking(true, activity: self.chatActivity)
                 }
             }
         default:

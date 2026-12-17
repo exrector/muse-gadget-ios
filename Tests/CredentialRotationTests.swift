@@ -53,4 +53,47 @@ final class CredentialRotationTests: XCTestCase {
         XCTAssertEqual(rotated.noiseHost, current.noiseHost)
         XCTAssertEqual(rotated.preferredVMID, current.preferredVMID)
     }
+
+    func testInterruptedRotationSurvivesReloadAndNewPairClearsMarker() throws {
+        let now = Date()
+        var pair = DeviceCredentials(accessToken: "a", refreshToken: "r", username: "test",
+                                     apiURL: "", apiURLV2: "", noiseHost: "", savedAt: now)
+        let legacy = try JSONEncoder().encode(pair)
+        XCTAssertNil(try JSONDecoder().decode(DeviceCredentials.self, from: legacy).rotationStartedAt)
+        pair.rotationStartedAt = now
+        let loaded = try JSONDecoder().decode(DeviceCredentials.self, from: JSONEncoder().encode(pair))
+        XCTAssertEqual(pair, loaded)
+        XCTAssertFalse(loaded.canRotate(at: now.addingTimeInterval(299)))
+        XCTAssertTrue(loaded.canRotate(at: now.addingTimeInterval(300)))
+        XCTAssertNil(loaded.rotatingTokens(accessToken: "b", refreshToken: "s").rotationStartedAt)
+    }
+
+    func testAmbiguousRefreshIncludesTruncatedSuccessAndLostResponse() {
+        for status in [200, 204, 500, 502, 504] {
+            XCTAssertTrue(MuseRuntime.mayHaveRotated(MuseAPIError.server(status)))
+        }
+        XCTAssertTrue(MuseRuntime.mayHaveRotated(URLError(.networkConnectionLost)))
+        XCTAssertFalse(MuseRuntime.mayHaveRotated(MuseAPIError.server(503)))
+        XCTAssertFalse(MuseRuntime.mayHaveRotated(MuseAPIError.unauthorized))
+    }
+
+    func testLateRotationCannotReplaceNewPairingOrUndoForget() throws {
+        let store = CredentialStore(service: "test.rotation." + UUID().uuidString)
+        defer { try? store.clearPairing() }
+        let old = DeviceCredentials(accessToken: "a", refreshToken: "r", username: "test",
+                                    apiURL: "", apiURLV2: "", noiseHost: "", savedAt: Date())
+        try store.saveDeviceCredentials(old)
+        var marked = old
+        marked.rotationStartedAt = Date()
+        XCTAssertTrue(try store.replaceCredentials(old, with: marked))
+        XCTAssertFalse(try store.replaceCredentials(old, with: marked))
+        let rotated = old.rotatingTokens(accessToken: "b", refreshToken: "s")
+        let new = old.rotatingTokens(accessToken: "c", refreshToken: "t")
+        try store.saveDeviceCredentials(new)
+        XCTAssertFalse(try store.replaceCredentials(marked, with: rotated))
+        XCTAssertTrue(store.loadDeviceCredentials() == new)
+        try store.clearPairing()
+        XCTAssertFalse(try store.replaceCredentials(marked, with: rotated))
+        XCTAssertNil(store.loadDeviceCredentials())
+    }
 }
