@@ -57,6 +57,10 @@ final class MuseChatTimeline {
     private var replyOrder: [String] = []
     private var ignored: Set<String> = []
     private var ignoredOrder: [String] = []
+    // A row can name another chat while its subsequent deltas omit the session.
+    // Keep the observed ownership separate from request-level ignored replies.
+    private var foreignChatIDs: Set<String> = []
+    private var foreignChatOrder: [String] = []
     private var pending: [[String: Any]] = []
     private var holding = false
     private var late: LateRequest?
@@ -74,6 +78,10 @@ final class MuseChatTimeline {
     /// (video/voice calls, proactive greetings, or other devices in the same chat) stream
     /// directly without waiting for a local `/chat/stream` request.
     func setActiveSession(_ id: String?) {
+        if id != currentSessionID {
+            foreignChatIDs.removeAll()
+            foreignChatOrder.removeAll()
+        }
         activeSessionID = id
         sessionID = id
     }
@@ -188,7 +196,24 @@ final class MuseChatTimeline {
             onNote?("ev:\(name.prefix(40)):p=\(whom):s=\(chat)")
         }
         let targetSession = activeSessionID ?? sessionID
-        if let eventSession, !eventSession.isEmpty, let targetSession, eventSession != targetSession { return [] }
+        let eventName = event["event"] as? String ?? ""
+        let messageEvent = eventName == "message.user" || eventName == "message.assistant"
+            || eventName == "delta.message_start" || eventName == "delta.text_append"
+            || eventName == "delta.message_done"
+        let messageID = messageEvent ? MuseReplyText.id(Self.nonEmpty(payload["message_id"])
+            ?? Self.nonEmpty(event["message_id"]) ?? Self.nonEmpty(payload["id"])) : nil
+        if let eventSession, !eventSession.isEmpty, let targetSession, eventSession != targetSession {
+            if let messageID { rememberForeignChatID(messageID) }
+            return []
+        }
+        // Explicit current-session events remain authoritative. Only suppress ambiguous
+        // follow-ups when an earlier event actually identified the other chat.
+        if eventSession?.isEmpty != false, messageEvent,
+           (messageID.map { foreignChatIDs.contains($0) } == true
+             || Self.parent(of: payload).map { foreignChatIDs.contains($0) } == true) {
+            if let messageID { rememberForeignChatID(messageID) }
+            return []
+        }
         if holding {
             if pending.count < Self.maxPendingEvents { pending.append(event) }
             return []
@@ -566,6 +591,14 @@ final class MuseChatTimeline {
         replyOrder.append(messageID)
         if replyOrder.count > Self.maxTrackedMessages {
             replies.removeValue(forKey: replyOrder.removeFirst())
+        }
+    }
+
+    private func rememberForeignChatID(_ messageID: String) {
+        guard foreignChatIDs.insert(messageID).inserted else { return }
+        foreignChatOrder.append(messageID)
+        if foreignChatOrder.count > Self.maxTrackedMessages {
+            foreignChatIDs.remove(foreignChatOrder.removeFirst())
         }
     }
 

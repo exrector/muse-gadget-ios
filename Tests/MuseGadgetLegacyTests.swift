@@ -1092,6 +1092,41 @@ final class MuseGadgetLegacyTests: XCTestCase {
         ])).isEmpty)
     }
 
+    func testTimelineDropsUnscopedFollowupsToKnownForeignChatRows() {
+        let timeline = acknowledgedTimeline()
+        XCTAssertTrue(timeline.feed(chatEvent("message.user", [
+            "session_id": "other-chat", "message_id": "foreign-user", "display_text": "other"
+        ])).isEmpty)
+        XCTAssertTrue(timeline.feed(chatEvent("delta.message_start", [
+            "message_id": "foreign-reply", "reply_to_message_id": "foreign-user"
+        ])).isEmpty)
+        XCTAssertTrue(timeline.feed(chatEvent("delta.text_append", [
+            "message_id": "foreign-reply", "text": "not ours"
+        ])).isEmpty)
+        XCTAssertTrue(timeline.feed(chatEvent("message.assistant", [
+            "message_id": "assistant-msg-foreign-reply", "display_text": "not ours"
+        ])).isEmpty)
+        XCTAssertEqual(timeline.feed(chatEvent("delta.text_append", [
+            "message_id": "ours", "reply_to_message_id": "user-1", "text": "valid"
+        ])), [.reply(messageID: "ours", text: "valid", done: false)])
+    }
+
+    func testTimelineReplaysHeldForeignChatRowsWithoutShowingTheirUnscopedDeltas() {
+        let timeline = MuseChatTimeline()
+        timeline.expectRequest()
+        XCTAssertTrue(timeline.feed(chatEvent("message.assistant", [
+            "session_id": "other-chat", "message_id": "assistant-msg-other", "display_text": "foreign"
+        ])).isEmpty)
+        XCTAssertTrue(timeline.feed(chatEvent("delta.text_append", [
+            "message_id": "other", "text": "foreign follow-up"
+        ])).isEmpty)
+        XCTAssertTrue(timeline.feed(chatEvent("delta.text_append", [
+            "message_id": "ours", "reply_to_message_id": "user-1", "text": "valid"
+        ])).isEmpty)
+        XCTAssertEqual(timeline.acknowledge(["message_id": "user-1", "session_id": "main"]),
+                       [.reply(messageID: "ours", text: "valid", done: false)])
+    }
+
     func testTimelineShowsNoReplyBeforeTheFirstRequestButAsksForHistory() {
         XCTAssertEqual(MuseChatTimeline().feed(chatEvent("message.assistant", [
             "message_id": "old", "display_text": "history"
