@@ -2235,16 +2235,9 @@ final class MuseAppModel: ObservableObject {
     }
 
     func toggleHeyMuseFromMainScreen() {
-        if voiceCall.phase.isActive {
-            voiceCall.isMuted.toggle()
-            return
-        }
-        if heyMuseEnabled {
-            heyMuseEnabled = false
-        } else {
-            if !anyLiveCallEnabled { liveVoiceCalls = true }
-            heyMuseEnabled = true
-        }
+        // Hey Muse is an independent feature toggle: it never touches the microphone mute state
+        // nor the live-call setting, during a call or outside one (owner rule 2026-12-18).
+        heyMuseEnabled.toggle()
     }
 
     func openVoiceCall() {
@@ -3977,10 +3970,25 @@ private struct MuseCompactChatTools: View {
 
     @ViewBuilder
     private var tools: some View {
-            Button(action: model.toggleHeyMuseFromMainScreen) {
+            Button {
+                call.isMuted.toggle()
+            } label: {
                 toolIcon(micToolIcon, color: micToolColor)
             }
             .accessibilityLabel(micToolLabel)
+
+            Button(action: model.toggleHeyMuseFromMainScreen) {
+                toolIcon(heyMuseIcon, color: heyMuseColor)
+            }
+            .accessibilityLabel(heyMuseLabel)
+
+            Button {
+                call.isSpeakerMuted.toggle()
+            } label: {
+                toolIcon(call.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                         color: call.isSpeakerMuted ? .red : MuseTheme.mint)
+            }
+            .accessibilityLabel(call.isSpeakerMuted ? PalL10n.text("Включить динамик") : PalL10n.text("Выключить динамик"))
 
             Button {
                 isChatSwitcherOpen = true
@@ -4034,35 +4042,25 @@ private struct MuseCompactChatTools: View {
     }
 
     private var micToolIcon: String {
-        if call.phase.isActive {
-            if prominent {
-                return call.isMuted ? "mic.slash.fill" : "mic.fill"
-            }
-            return call.isMuted ? "mic.slash.circle.fill" : "mic.circle.fill"
+        if prominent {
+            return call.isMuted ? "mic.slash.fill" : "mic.fill"
         }
-        return heyMuseIcon
+        return call.isMuted ? "mic.slash.circle.fill" : "mic.circle.fill"
     }
 
     private var micToolColor: Color {
-        if call.phase.isActive {
-            return call.isMuted ? .red : MuseTheme.mint
-        }
-        return heyMuseColor
+        call.isMuted ? .red : MuseTheme.mint
     }
 
     private var micToolLabel: String {
-        if call.phase.isActive {
-            return call.isMuted ? PalL10n.text("Включить микрофон") : PalL10n.text("Выключить микрофон")
-        }
-        return heyMuseLabel
+        call.isMuted ? PalL10n.text("Включить микрофон") : PalL10n.text("Выключить микрофон")
     }
 
     private var heyMuseIcon: String {
         if prominent {
-            return (heyMuseActiveInSession || model.heyMuseEnabled) ? "waveform" : "mic.slash.fill"
+            return model.heyMuseEnabled ? "waveform" : "waveform.slash"
         }
-        if heyMuseActiveInSession { return "waveform.circle.fill" }
-        return model.heyMuseEnabled ? "waveform.circle" : "mic.slash.circle"
+        return model.heyMuseEnabled ? "waveform.circle.fill" : "waveform.circle"
     }
 
     private var heyMuseColor: Color {
@@ -7480,19 +7478,18 @@ private struct MuseMinimalStageView: View {
         }
         .accessibilityLabel("Hey Muse")
 
-        // 4. Динамик (только во время звонка)
-        if call.phase.isActive {
-            Button {
-                call.isSpeakerMuted.toggle()
-            } label: {
-                Image(systemName: call.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.95))
-                    .frame(width: 46, height: 46)
-                    .background(call.isSpeakerMuted ? Color.orange.opacity(0.85) : Color.white.opacity(0.16))
-                    .clipShape(Circle())
-            }
+        // 4. Динамик (всегда видим, как на macOS; вне звонка задаёт состояние следующего звонка)
+        Button {
+            call.isSpeakerMuted.toggle()
+        } label: {
+            Image(systemName: call.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(.white.opacity(0.95))
+                .frame(width: 46, height: 46)
+                .background(call.isSpeakerMuted ? Color.orange.opacity(0.85) : Color.white.opacity(0.16))
+                .clipShape(Circle())
         }
+        .accessibilityLabel(call.isSpeakerMuted ? PalL10n.text("Включить динамик") : PalL10n.text("Выключить динамик"))
 
         // 5. Плавающий / компактный оверлей чата поверх аватара
         Button {
