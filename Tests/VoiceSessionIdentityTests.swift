@@ -154,6 +154,53 @@ final class VoiceReplyIdentityGateTests: XCTestCase {
 }
 
 final class InvocationLifecycleTests: XCTestCase {
+    private final class TestDispatcher: MuseCommandDispatching {
+        var commandSpecs: [String: Any] = ["device.health": [:] as [String: Any]]
+        var executed: [String] = []
+        func dispatchCommand(name: String, arguments: [String: Any], timeoutMS: Int?,
+                             onWorkerFinished: @escaping () -> Void,
+                             completion: @escaping (Bool, [String: Any]) -> Void) {
+            executed.append(name)
+            completion(true, arguments)
+            onWorkerFinished()
+        }
+    }
+
+    func testUnadvertisedOrRevokedCommandsNeverReachDispatcher() {
+        let dispatcher = TestDispatcher()
+        let denied: [(String, Set<String>)] = [
+            ("system.run", ["device.health"]),
+            ("device.health", []),
+            ("computer.click", ["computer.click"])
+        ]
+        for (name, advertised) in denied {
+            var callbacks: [String] = []
+            dispatcher.dispatchRegisteredCommand(name: name, advertised: advertised, arguments: [:],
+                                                 timeoutMS: nil, onWorkerFinished: {
+                callbacks.append("finished")
+            }) { ok, value in
+                XCTAssertFalse(ok)
+                XCTAssertEqual(value["error"] as? String, "unsupported_command")
+                callbacks.append("result")
+            }
+            XCTAssertEqual(callbacks, ["result", "finished"])
+        }
+        XCTAssertTrue(dispatcher.executed.isEmpty)
+    }
+
+    func testAdvertisedEnabledCommandPreservesDispatcherAndCallbacks() {
+        let dispatcher = TestDispatcher()
+        var callbacks: [String] = []
+        dispatcher.dispatchRegisteredCommand(name: "device.health", advertised: ["device.health"],
+                                             arguments: ["test": 42], timeoutMS: 100,
+                                             onWorkerFinished: { callbacks.append("finished") }) { ok, value in
+            XCTAssertTrue(ok)
+            XCTAssertEqual(value["test"] as? Int, 42)
+            callbacks.append("result")
+        }
+        XCTAssertEqual(dispatcher.executed, ["device.health"])
+        XCTAssertEqual(callbacks, ["result", "finished"])
+    }
     func testDisconnectedInvocationKeepsSlotUntilWorkerFinishes() throws {
         let book = MuseInvocationBook(maxConcurrent: 1)
         let old = try accepted(book.begin(id: "old", ownerGeneration: 7, timeoutMS: 5_000))
