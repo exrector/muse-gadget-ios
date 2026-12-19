@@ -795,3 +795,10 @@
 
 "voice.auto_speak.title" = "Leer respuestas a notas de voz";
 "voice.auto_speak.hint" = "Lee respuestas breves y relacionadas en este dispositivo. No lee el historial ni las llamadas.";
+
+/* Inbound Share */
+"Общий материал" = "Contenido compartido";
+"Отправить в чат" = "Enviar al chat";
+"Не удалось удалить общий материал." = "No se pudo eliminar el contenido compartido.";
+"Общий материал больше недоступен." = "El contenido compartido ya no está disponible.";
+"Не удалось открыть изображение." = "No se pudo abrir la imagen.";

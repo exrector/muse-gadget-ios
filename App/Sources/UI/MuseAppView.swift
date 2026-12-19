@@ -4,6 +4,7 @@ import AVKit
 import Combine
 import os
 import CryptoKit
+import ImageIO
 import QuickLook
 import UniformTypeIdentifiers
 
@@ -385,6 +386,63 @@ final class MuseAppModel: ObservableObject {
     @Published var permissionStates: [AppPermission: PermissionState] = [:]
     @Published var networkName: String
     @Published var caption = ""
+    @Published private(set) var pendingSharedDraft: MuseSharedDraft?
+
+    func refreshSharedDraft() {
+        guard let inbox = MuseShareInbox.shared() else { pendingSharedDraft = nil; return }
+        do { pendingSharedDraft = try inbox.pending() }
+        catch { pendingSharedDraft = nil }
+    }
+
+    func discardSharedDraft(_ id: UUID) {
+        guard let inbox = MuseShareInbox.shared() else { return }
+        do { _ = try inbox.consume(id: id) }
+        catch { alertMessage = PalL10n.text("Не удалось удалить общий материал.") }
+        refreshSharedDraft()
+    }
+
+    var canSendSharedDraft: Bool {
+        isPaired && canSendToMuse && !isAwaitingReply && !isVoiceCallOpen &&
+            !voiceCall.phase.isActive && !isRecordingVoice && !isSettingsOpen
+    }
+
+    func sendSharedDraft(_ draft: MuseSharedDraft, to sessionID: String?) {
+        guard canSendSharedDraft, sessionID == activeChatSessionID,
+              pendingSharedDraft?.id == draft.id, let inbox = MuseShareInbox.shared() else { return }
+        // Prepare an image without decompressing the full original in memory.
+        var image: UIImage?
+        if draft.kind == .image {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1600,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            if let source = CGImageSourceCreateWithData(draft.bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+               let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                image = UIImage(cgImage: thumbnail)
+            }
+            guard image != nil else {
+                alertMessage = PalL10n.text("Не удалось открыть изображение.")
+                return
+            }
+        }
+        do {
+            // Consume before dispatch. A dropped or ambiguous ACK must not silently send twice.
+            let claimed = try inbox.consume(id: draft.id)
+            pendingSharedDraft = nil
+            guard claimed == draft else { throw MuseShareInbox.Error.stale }
+            switch claimed.kind {
+            case .text, .link: if let text = claimed.text { sendChat(text) }
+            case .image: if let image { sendPhoto(image, caption: "") }
+            case .document:
+                if let name = claimed.filename { sendDocumentData(claimed.bytes, filename: name) }
+            }
+        } catch {
+            refreshSharedDraft()
+            alertMessage = PalL10n.text("Общий материал больше недоступен.")
+        }
+    }
     @Published private(set) var modernChatSubtitle = MuseModernSubtitle()
 
     private func clearModernChatSubtitle() {
@@ -1614,7 +1672,12 @@ final class MuseAppModel: ObservableObject {
             return
         }
         let filename = url.lastPathComponent.isEmpty ? "document" : url.lastPathComponent
-        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        sendDocumentData(data, filename: filename)
+    }
+
+    private func sendDocumentData(_ data: Data, filename: String) {
+        guard canSendToMuse, !data.isEmpty, data.count <= 2 * 1024 * 1024 else { return }
+        let mime = UTType(filenameExtension: (filename as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         let item = MuseChatItem(
             author: .user,
             text: "📎 " + filename,
@@ -2541,6 +2604,7 @@ struct MuseAppView: View {
     @StateObject private var model: MuseAppModel
     @ObservedObject private var diagnostics: MuseDiagnostics
     @Environment(\.colorScheme) private var colorScheme
+    @State private var sharedDraftExpanded = false
 
     init(environment: AppEnvironment) {
         _model = StateObject(wrappedValue: MuseAppModel(environment: environment))
@@ -2579,6 +2643,22 @@ struct MuseAppView: View {
             } else {
                 MuseOnboarding(model: model)
                     .transition(.opacity)
+            }
+        }
+        .onAppear { model.refreshSharedDraft() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            model.refreshSharedDraft()
+            sharedDraftExpanded = false
+        }
+        .onChange(of: model.pendingSharedDraft?.id) { _ in sharedDraftExpanded = false }
+        .overlay(alignment: .top) {
+            if let draft = model.pendingSharedDraft, model.isPaired,
+               !model.isVoiceCallOpen, !model.voiceCall.phase.isActive,
+               !model.isRecordingVoice, !model.isSettingsOpen,
+               model.approvalPrompt == nil, !model.isConnectChatOpen {
+                shareReview(draft)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
             }
         }
         .alert("Pal Again", isPresented: Binding(
@@ -2649,6 +2729,57 @@ struct MuseAppView: View {
             }
         }
     }
+
+    @ViewBuilder private func shareReview(_ draft: MuseSharedDraft) -> some View {
+        if sharedDraftExpanded {
+            let destination = model.activeChatSessionID
+            VStack(alignment: .leading, spacing: 12) {
+                Text(PalL10n.text("Общий материал")).font(.headline)
+                ScrollView {
+                    VStack(alignment: .leading) {
+                        if draft.kind == .image, let image = UIImage(data: draft.bytes) {
+                            Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 100)
+                        }
+                        Text(verbatim: draft.text ?? (draft.filename ?? ""))
+                            .font(.body)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .frame(maxHeight: 130)
+                if draft.filename != nil {
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(draft.bytes.count), countStyle: .file))
+                        .font(.footnote).foregroundColor(.secondary)
+                }
+                Text(PalL10n.text("Отправить в чат") + ": " + model.activeChatTitle)
+                    .font(.subheadline)
+                HStack {
+                    Button(PalL10n.text("Удалить"), role: .destructive) { model.discardSharedDraft(draft.id) }
+                    Spacer()
+                    Button(PalL10n.text("Не сейчас")) { sharedDraftExpanded = false }
+                    Button(PalL10n.text("Отправить")) {
+                        model.sendSharedDraft(draft, to: destination)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.canSendSharedDraft)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: 460)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+            .shadow(radius: 8)
+        } else {
+            Button {
+                sharedDraftExpanded = true
+            } label: {
+                Label(PalL10n.text("Общий материал"), systemImage: "square.and.arrow.down")
+                    .padding(10)
+                    .background(.regularMaterial, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
 }
 
 private enum MuseTheme {

@@ -1307,6 +1307,48 @@ final class MuseGadgetLegacyTests: XCTestCase {
         ]))
     }
 
+    func testShareInboxClaimsExactlyOneDraftAndRejectsOverwrite() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let inbox = MuseShareInbox(root: root)
+        let now = Date(timeIntervalSince1970: 100)
+        let first = try MuseSharedDraft(kind: .link, bytes: Data("https://example.com/article".utf8), now: now)
+        let second = try MuseSharedDraft(kind: .text, bytes: Data("other".utf8), now: now)
+        try inbox.stage(first, now: now)
+        XCTAssertThrowsError(try inbox.stage(second, now: now))
+        XCTAssertEqual(try inbox.pending(now: now), first)
+        XCTAssertThrowsError(try inbox.consume(id: second.id, now: now))
+        XCTAssertEqual(try inbox.consume(id: first.id, now: now), first)
+        XCTAssertThrowsError(try inbox.consume(id: first.id, now: now))
+        XCTAssertNil(try inbox.pending(now: now))
+    }
+
+    func testShareDraftRejectsUnboundedAndUnsafeInputs() throws {
+        for invalid in ["file:///tmp/private", "https://user:password@example.com", "javascript:alert(1)"] {
+            XCTAssertThrowsError(try MuseSharedDraft(kind: .link, bytes: Data(invalid.utf8)))
+        }
+        XCTAssertThrowsError(try MuseSharedDraft(kind: .text, bytes: Data(repeating: 1, count: MuseSharedDraft.maxTextBytes + 1)))
+        XCTAssertThrowsError(try MuseSharedDraft(kind: .document, bytes: Data(repeating: 0, count: MuseSharedDraft.maxFileBytes + 1), filename: "file.pdf"))
+        XCTAssertThrowsError(try MuseSharedDraft(kind: .document, bytes: Data([1]), filename: "../file.pdf"))
+        XCTAssertThrowsError(try MuseSharedDraft(kind: .text, bytes: Data(" ".utf8)))
+        XCTAssertNoThrow(try MuseSharedDraft(kind: .document, bytes: Data([1, 2, 3]), filename: "file.pdf"))
+    }
+
+    func testShareInboxExpiresWithoutSendingAndSupportsBinaryData() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let inbox = MuseShareInbox(root: root)
+        let now = Date(timeIntervalSince1970: 100)
+        let first = try MuseSharedDraft(kind: .document, bytes: Data([0, 128, 255]), filename: "file.pdf", now: now)
+        try inbox.stage(first, now: now)
+        let expiry = now.addingTimeInterval(MuseSharedDraft.lifetime)
+        XCTAssertNil(try inbox.pending(now: expiry))
+        XCTAssertThrowsError(try inbox.consume(id: first.id, now: expiry))
+        let second = try MuseSharedDraft(kind: .document, bytes: Data([0, 128, 255]), filename: "file.pdf", now: expiry)
+        try inbox.stage(second, now: expiry)
+        XCTAssertEqual(try inbox.consume(id: second.id, now: expiry).bytes, second.bytes)
+    }
+
     func testModernSubtitleOnlyShowsRecentBoundedText() {
         let start = Date(timeIntervalSince1970: 100)
         var subtitle = MuseModernSubtitle()

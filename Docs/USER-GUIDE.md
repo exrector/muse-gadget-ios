@@ -48,6 +48,8 @@ In **Settings → Interface**, you can switch between two full-featured layouts 
 
 ## Chat
 
+**Share into Pal Again (experimental):** in Safari, Photos, Files or another app, select a single item and choose **Pal Again** in the iOS Share menu. Tap **Save to Pal Again**, then open Pal Again. Tap the shared-item banner, review the content and the named destination chat, and tap **Send** (or discard it). Nothing is transmitted by the extension. A single pending item expires after 24 hours; files are limited to 2 MB, and images up to 32 MB are downsampled before storing. This requires the app and extension to be signed for the same App Group. The DeviceTest variant does not share that group.
+
 In either mode, tap **+**, choose a document up to 2 MB or a photo, then review the filename or thumbnail. Tap **Send** or **Cancel**. Your draft becomes the photo caption. Sending a document or cancelling leaves your draft in the text field.
 
 The chat is the main screen. Messages you send here go into your main Muse chat, marked as coming from this device.
