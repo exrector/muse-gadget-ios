@@ -377,7 +377,9 @@ final class MuseAppModel: ObservableObject {
     @Published var isEditingToken = false
     @Published var pairingState: PairingCoordinator.State
     @Published var runtimeState: MuseRuntimeState
-    @Published var isPaired: Bool
+    @Published var isPaired: Bool {
+        didSet { if !isPaired { localPixelAvatar = nil } }
+    }
     @Published var permissionStates: [AppPermission: PermissionState] = [:]
     @Published var networkName: String
     @Published var caption = ""
@@ -602,6 +604,8 @@ final class MuseAppModel: ObservableObject {
     /// The backdrop the current avatar art was drawn on; Modern and the call surface match it so
     /// the square video never sits on a contrasting field, in light and dark appearance alike.
     @Published var avatarBackgroundColor: Color = .white
+    /// Local, explicitly imported appearance for this paired session only. Never synced or uploaded.
+    @Published private(set) var localPixelAvatar: MusePixelAvatarPack?
     @Published var avatarFiles: [String: URL] = [:]
     @Published var avatarOneShot: String?
     @Published var avatarsPreparing = 0
@@ -1030,6 +1034,7 @@ final class MuseAppModel: ObservableObject {
         }
         environment.pairing.onNewPairing = { [weak self] in
             guard let self else { return }
+            self.localPixelAvatar = nil
             do {
                 try self.environment.voiceOutbox.clear()
                 self.refreshVoiceOutbox()
@@ -1333,6 +1338,45 @@ final class MuseAppModel: ObservableObject {
         if deviceAudio == .listening || isRecordingVoice { return .listening }
         return isAwaitingReply || isMuseThinking || museActivity != nil ? .thinking : .idle
     }
+
+    var pixelAvatarAction: MusePixelAvatarAction {
+        switch runtimeState {
+        case .failed: return .error
+        case .idle: return .off
+        case .registered: break
+        default: return .boot
+        }
+        switch avatarState {
+        case .listening: return .listening
+        case .speaking: return .speaking
+        case .thinking: return museActivity == nil ? .thinking : .working
+        case .idle:
+            if avatarOneShot == "tap" { return .tap }
+            if avatarOneShot == "happy" { return .happy }
+            return .idle
+        }
+    }
+
+    func importLocalPixelAvatar(_ url: URL) {
+        guard isPaired, url.pathExtension.lowercased() == "mspix" else {
+            alertMessage = PalL10n.text("pixel_avatar.invalid")
+            return
+        }
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            // Never map an arbitrary-sized file. Only validated local data enters the renderer.
+            let data = try handle.read(upToCount: MusePixelAvatarPack.maxBytes + 1) ?? Data()
+            localPixelAvatar = try MusePixelAvatarPack.parse(data)
+        } catch {
+            // An invalid replacement never discards the current local or server avatar.
+            alertMessage = PalL10n.text("pixel_avatar.invalid")
+        }
+    }
+
+    func removeLocalPixelAvatar() { localPixelAvatar = nil }
 
     private func reloadAvatarAnimations() {
         avatarFiles = environment.vmImages.avatarVideoFiles()
@@ -3791,14 +3835,19 @@ private struct MuseAvatarFace: View {
     @ObservedObject var model: MuseAppModel
 
     var body: some View {
-        ZStack {
-            if let data = model.agentAvatar, let avatar = UIImage(data: data) {
-                Image(uiImage: avatar).resizable().scaledToFit()
-            } else if model.avatarFiles.isEmpty {
-                MuseAvatarSyncPlaceholder()
-            }
-            if !model.avatarFiles.isEmpty && !model.voiceCall.phase.isActive {
-                MuseAvatarPlayer(files: model.avatarFiles, name: model.avatarAnimationName, version: model.avatarVersion)
+        if let pack = model.localPixelAvatar, !model.isVoiceCallOpen, !model.voiceCall.phase.isActive {
+            MusePixelAvatarView(pack: pack, action: model.pixelAvatarAction)
+                .accessibilityLabel(PalL10n.text("pixel_avatar.title"))
+        } else {
+            ZStack {
+                if let data = model.agentAvatar, let avatar = UIImage(data: data) {
+                    Image(uiImage: avatar).resizable().scaledToFit()
+                } else if model.avatarFiles.isEmpty {
+                    MuseAvatarSyncPlaceholder()
+                }
+                if !model.avatarFiles.isEmpty && !model.voiceCall.phase.isActive {
+                    MuseAvatarPlayer(files: model.avatarFiles, name: model.avatarAnimationName, version: model.avatarVersion)
+                }
             }
         }
     }
@@ -5739,6 +5788,8 @@ private struct MuseSettingsView: View {
     @State private var showShortcuts = false
     @State private var showLocalDevices = false
 
+    @State private var importsPixelAvatar = false
+
     private var reportText: String {
         MuseProblemReport.text(
             appVersion: MuseAppVersion.display,
@@ -5794,6 +5845,19 @@ private struct MuseSettingsView: View {
                     Text(PalL10n.text("settings.appearance.hint"))
                         .font(.caption)
                         .foregroundColor(MuseTheme.secondary)
+                }
+                .museCard()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    SettingsSectionLabel(title: PalL10n.text("pixel_avatar.title"))
+                    Text(PalL10n.text("pixel_avatar.hint"))
+                        .font(.caption)
+                        .foregroundColor(MuseTheme.secondary)
+                    Button(PalL10n.text("pixel_avatar.import")) { importsPixelAvatar = true }
+                        .disabled(!model.isPaired || model.voiceCall.phase.isActive)
+                    if model.localPixelAvatar != nil {
+                        Button(PalL10n.text("pixel_avatar.remove"), action: model.removeLocalPixelAvatar)
+                    }
                 }
                 .museCard()
 
@@ -6201,6 +6265,12 @@ private struct MuseSettingsView: View {
         }
         .background(MuseTheme.background.ignoresSafeArea())
         .navigationBarHidden(true)
+        .fileImporter(isPresented: $importsPixelAvatar, allowedContentTypes: [.data]) { result in
+            switch result {
+            case .success(let url): model.importLocalPixelAvatar(url)
+            case .failure: model.alertMessage = PalL10n.text("pixel_avatar.invalid")
+            }
+        }
         .onAppear { model.refreshPermissions() }
         .sheet(isPresented: $showAbout) {
             PalAboutView()
@@ -7307,29 +7377,35 @@ private struct MuseMinimalStageView: View {
 
             // В покое (не в звонке): вписываем аватар целиком по экрану без обрезки сверху и снизу
             if !call.hasVideo {
-                ZStack {
-                    if let data = model.agentAvatar, let image = UIImage(data: data) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(maxWidth: size.width, maxHeight: size.height)
-                    }
-                    if !model.avatarFiles.isEmpty {
-                        MuseAvatarPlayer(
-                            files: model.avatarFiles,
-                            name: avatarAnimation,
-                            version: model.avatarVersion
-                        )
+                if let pack = model.localPixelAvatar, !model.isVoiceCallOpen, !call.phase.isActive {
+                    MusePixelAvatarView(pack: pack, action: model.pixelAvatarAction)
                         .frame(width: size.width, height: size.height)
-                    } else if model.agentAvatar == nil {
-                        Image(systemName: "person.wave.2.fill")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: min(size.width, size.height) * 0.36)
-                            .foregroundColor(MuseTheme.accent.opacity(0.65))
+                        .accessibilityLabel(PalL10n.text("pixel_avatar.title"))
+                } else {
+                    ZStack {
+                        if let data = model.agentAvatar, let image = UIImage(data: data) {
+                            Image(uiImage: image)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(maxWidth: size.width, maxHeight: size.height)
+                        }
+                        if !model.avatarFiles.isEmpty {
+                            MuseAvatarPlayer(
+                                files: model.avatarFiles,
+                                name: avatarAnimation,
+                                version: model.avatarVersion
+                            )
+                            .frame(width: size.width, height: size.height)
+                        } else if model.agentAvatar == nil {
+                            Image(systemName: "person.wave.2.fill")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: min(size.width, size.height) * 0.36)
+                                .foregroundColor(MuseTheme.accent.opacity(0.65))
+                        }
                     }
+                    .frame(width: size.width, height: size.height)
                 }
-                .frame(width: size.width, height: size.height)
             }
 
             if call.phase.isActive && call.isVideoCall {

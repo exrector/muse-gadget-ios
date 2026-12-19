@@ -786,3 +786,9 @@
 "Чат" = "聊天";
 "Сообщение…" = "消息…";
 "Напишите сообщение Muse…" = "给 Muse 发消息…";
+
+"pixel_avatar.title" = "像素头像（实验功能）";
+"pixel_avatar.hint" = "为当前会话导入本地 .mspix 皮肤。原有 Muse 头像和通话不受影响。";
+"pixel_avatar.import" = "导入 .mspix";
+"pixel_avatar.remove" = "恢复原有头像";
+"pixel_avatar.invalid" = "无效或无法读取的 .mspix 文件（最大 64 KB）。";

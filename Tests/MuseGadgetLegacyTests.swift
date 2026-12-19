@@ -809,6 +809,71 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(MuseRuntime.spokenTurnHint["device"] as? String, "mcu-wearable")
     }
 
+    // Fixed fixtures independently validated by the SDK's Python validate_pack.
+    private func sdkPixelFixtures() throws -> (Data, Data) {
+        (try XCTUnwrap(Data(base64Encoded: "TVNQSVgwMQBEAgAAEAAQAAIAAAAPAAAAAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh/MKpTrynmFqgD4AAAAAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBgAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////w==")),
+         try XCTUnwrap(Data(base64Encoded: "TVNQSVgwMgCABgAAEAAQAAIAAAAPAAAAAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh99zlKY2zL1NAAAAQABAAAAZAACAAQCAADMKpTrAPgAAAABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AwAAAAIAAAAUAAIABAIAAMwqlOsA+AAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAYAA///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////0AQIABAIAAMwqlOsA+AAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAYAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8=")))
+    }
+
+    private func repairPixelPackCRC(_ data: inout Data) {
+        func le32(_ n: UInt32) -> [UInt8] {
+            (0..<4).map { UInt8(truncatingIfNeeded: n >> (8 * $0)) }
+        }
+        data.replaceSubrange(8..<12, with: le32(UInt32(data.count)))
+        data.replaceSubrange(56..<60, with: le32(MuseSTUN.crc32(Data(data.dropFirst(64)))))
+        data.replaceSubrange(60..<64, with: le32(MuseSTUN.crc32(Data(data.prefix(60)))))
+    }
+
+    func testPixelAvatarStaticAndAnimatedSDKPacks() throws {
+        let (v1, v2) = try sdkPixelFixtures()
+        let still = try MusePixelAvatarPack.parse(v1)
+        XCTAssertEqual(still.width, 16)
+        XCTAssertEqual(still.height, 16)
+        XCTAssertEqual(still.sourceKey, Data((0..<32).map { UInt8($0) }))
+        let rgba = try XCTUnwrap(still.actions[.idle]?.frames.first?.rgba)
+        XCTAssertEqual(Array(rgba.prefix(12)), [128, 0, 0, 128, 0, 0, 0, 0, 0, 0, 0, 255])
+        XCTAssertEqual(still.resolvedAction(.speaking), .idle)
+        let animated = try MusePixelAvatarPack.parse(v2)
+        XCTAssertEqual(animated.actions[.idle]?.loops, true)
+        XCTAssertEqual(animated.actions[.working]?.loops, false)
+        XCTAssertEqual(animated.actions[.working]?.frames.map(\.durationMS), [20, 500])
+        XCTAssertEqual(animated.resolvedAction(.thinking), .working)
+        XCTAssertEqual(animated.resolvedAction(.listening), .idle)
+    }
+
+    func testPixelAvatarRejectsCorruptLengthCRCAndPalette() throws {
+        let (v1, v2) = try sdkPixelFixtures()
+        XCTAssertThrowsError(try MusePixelAvatarPack.parse(Data(v1.dropLast())))
+        XCTAssertThrowsError(try MusePixelAvatarPack.parse(Data(count: 65_537)))
+        var corrupt = v1
+        corrupt[64] ^= 1
+        XCTAssertThrowsError(try MusePixelAvatarPack.parse(corrupt))
+        // Invalid index even on the transparent second pixel, with valid pack CRCs.
+        corrupt = v1
+        corrupt[69] = 2
+        repairPixelPackCRC(&corrupt)
+        XCTAssertThrowsError(try MusePixelAvatarPack.parse(corrupt))
+        corrupt = v2
+        corrupt[84] ^= 1
+        repairPixelPackCRC(&corrupt)
+        XCTAssertThrowsError(try MusePixelAvatarPack.parse(corrupt)) // inner frame CRC
+    }
+
+    func testPixelAvatarRejectsInvalidActionsDurationsAndTrailingBytes() throws {
+        let (_, v2) = try sdkPixelFixtures()
+        let mutations: [(Int, UInt8)] = [(64, 1), (66, 0), (72, 19), (70, 1)]
+        for (offset, value) in mutations {
+            var corrupt = v2
+            corrupt[offset] = value
+            repairPixelPackCRC(&corrupt)
+            XCTAssertThrowsError(try MusePixelAvatarPack.parse(corrupt))
+        }
+        var trailing = v2
+        trailing.append(0)
+        repairPixelPackCRC(&trailing)
+        XCTAssertThrowsError(try MusePixelAvatarPack.parse(trailing))
+    }
+
     func testNDJSONDropsOversizedLinesWithoutReadingTheirSuffix() {
         var lines = MuseNDJSONLines(maxLine: 24)
         XCTAssertTrue(lines.feed(Data(repeating: 0x78, count: 25)).isEmpty)

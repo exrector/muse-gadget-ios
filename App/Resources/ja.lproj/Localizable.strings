@@ -786,3 +786,9 @@
 "Чат" = "チャット";
 "Сообщение…" = "メッセージ…";
 "Напишите сообщение Muse…" = "Museにメッセージを入力…";
+
+"pixel_avatar.title" = "ピクセルアバター（実験的）";
+"pixel_avatar.hint" = "このセッション用にローカルの .mspix スキンを読み込みます。元の Muse アバターと通話には影響しません。";
+"pixel_avatar.import" = ".mspix を読み込む";
+"pixel_avatar.remove" = "元のアバターに戻す";
+"pixel_avatar.invalid" = "無効または読み取れない .mspix ファイルです（最大64 KB）。";

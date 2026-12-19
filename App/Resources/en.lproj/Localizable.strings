@@ -786,3 +786,9 @@
 "Чат" = "Chat";
 "Сообщение…" = "Message…";
 "Напишите сообщение Muse…" = "Write a message to Muse…";
+
+"pixel_avatar.title" = "Pixel avatar (experimental)";
+"pixel_avatar.hint" = "Import a local .mspix skin for this session. The original Muse avatar and calls are unaffected.";
+"pixel_avatar.import" = "Import .mspix";
+"pixel_avatar.remove" = "Return to original avatar";
+"pixel_avatar.invalid" = "Invalid or unreadable .mspix file (maximum 64 KB).";
