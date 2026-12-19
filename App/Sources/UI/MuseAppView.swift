@@ -379,12 +379,18 @@ final class MuseAppModel: ObservableObject {
     @Published var runtimeState: MuseRuntimeState
     @Published var isPaired: Bool {
         didSet {
-            if !isPaired { localPixelAvatar = nil; cancelAutomaticSpeech() }
+            if !isPaired { localPixelAvatar = nil; cancelAutomaticSpeech(); clearModernChatSubtitle() }
         }
     }
     @Published var permissionStates: [AppPermission: PermissionState] = [:]
     @Published var networkName: String
     @Published var caption = ""
+    @Published private(set) var modernChatSubtitle = MuseModernSubtitle()
+
+    private func clearModernChatSubtitle() {
+        modernChatSubtitle.clear()
+        chatTimeline.cancelCaptionReply()
+    }
     @Published var diagnostics: [String] = []
     @Published var alertMessage: String?
     @Published var chatItems: [MuseChatItem] {
@@ -834,6 +840,7 @@ final class MuseAppModel: ObservableObject {
         guard !isSendingChat, !isAwaitingReply, activeChatSessionID != sessionID else { return }
         clearExperimentalOptions()
         cancelAutomaticSpeech()
+        clearModernChatSubtitle()
         activeChatSessionID = sessionID
         if let sessionID { UserDefaults.standard.set(sessionID, forKey: Self.activeChatSessionKey) }
         else { UserDefaults.standard.removeObject(forKey: Self.activeChatSessionKey) }
@@ -1068,7 +1075,10 @@ final class MuseAppModel: ObservableObject {
         environment.runtime.onStateChange = { [weak self] state in
             guard let self else { return }
             self.runtimeState = state
-            if state != .registered { self.cancelAutomaticSpeech() }
+            if state != .registered {
+                self.cancelAutomaticSpeech()
+                self.clearModernChatSubtitle()
+            }
             switch state {
             case .failed:
                 // The runtime reports the cause at the failure site, before the state can change again.
@@ -1204,6 +1214,7 @@ final class MuseAppModel: ObservableObject {
         for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.cancelAutomaticSpeech()
+                self?.clearModernChatSubtitle()
                 self?.environment.chatStore.flush()
                 self?.environment.chatCloud.flush()
                 self?.environment.chatPeers.stop()
@@ -1528,7 +1539,8 @@ final class MuseAppModel: ObservableObject {
             )
             chatItems.append(item)
             pendingUserItemID = item.id
-            let generation = beginRequest(speakVoiceReply: (entry.chatID.isEmpty ? nil : entry.chatID) == activeChatSessionID)
+            let sameChat = (entry.chatID.isEmpty ? nil : entry.chatID) == activeChatSessionID
+            let generation = beginRequest(speakVoiceReply: sameChat, captionReply: sameChat)
             environment.runtime.sendVoiceNote(
                 wav: entry.wav,
                 sessionID: entry.chatID.isEmpty ? nil : entry.chatID,
@@ -1836,12 +1848,15 @@ final class MuseAppModel: ObservableObject {
     }
 
     @discardableResult
-    private func beginRequest(speakVoiceReply: Bool = false) -> Int {
+    private func beginRequest(speakVoiceReply: Bool = false, captionReply: Bool = true) -> Int {
         cancelAutomaticSpeech()
+        clearModernChatSubtitle()
         clearExperimentalOptions()
         requestGeneration += 1
         chatTimeline.expectRequest(speakReply: speakVoiceReply && speaksVoiceReplies &&
-            !isVoiceCallOpen && !voiceCall.phase.isActive && UIApplication.shared.applicationState == .active)
+            !isVoiceCallOpen && !voiceCall.phase.isActive && UIApplication.shared.applicationState == .active,
+            captionReply: captionReply && !isVoiceCallOpen && !voiceCall.phase.isActive &&
+                UIApplication.shared.applicationState == .active)
         isSendingChat = true
         isAwaitingReply = true
         museActivity = nil
@@ -1866,6 +1881,7 @@ final class MuseAppModel: ObservableObject {
             environment.diagnostics.record("request_finish", detail: MuseDiagnostics.requestFailureDetail(error))
             pendingUserItemID = nil
             chatTimeline.abandonRequest()
+            clearModernChatSubtitle()
             finishWaitingForReply()
             chatItems.append(MuseChatItem(
                 author: .system,
@@ -1913,6 +1929,10 @@ final class MuseAppModel: ObservableObject {
                     chatItems.append(item)
                 }
             case .reply(let messageID, let text, let done):
+                if !voiceCall.phase.isActive, chatTimeline.ownsCaptionReply(messageID),
+                   Self.resourceKeys(in: text).isEmpty {
+                    modernChatSubtitle.replace(text)
+                }
                 if let itemID = replyItemIDs[messageID],
                    let index = chatItems.firstIndex(where: { $0.id == itemID }) {
                     chatItems[index].text = text
@@ -2026,6 +2046,7 @@ final class MuseAppModel: ObservableObject {
     func stopCurrentReply() {
         guard isSendingChat || isAwaitingReply else { return }
         cancelAutomaticSpeech()
+        clearModernChatSubtitle()
         requestGeneration += 1
         pendingUserItemID = nil
         isSendingChat = false
@@ -2229,7 +2250,10 @@ final class MuseAppModel: ObservableObject {
     }
 
     private func handleVoiceCallPhaseChange(_ phase: MuseVoiceCall.Phase) {
-        if phase.isActive { cancelAutomaticSpeech() }
+        if phase.isActive {
+            cancelAutomaticSpeech()
+            clearModernChatSubtitle()
+        }
         callAutoDismissWork?.cancel()
         callAutoDismissWork = nil
         syncHeyMuse()
@@ -2467,6 +2491,7 @@ final class MuseAppModel: ObservableObject {
     }
 
     func clearChatHistory() {
+        clearModernChatSubtitle()
         environment.chatCloud.clearedBefore = Date()
         chatItems.removeAll()
         replyItemIDs.removeAll()
@@ -7399,6 +7424,14 @@ private struct MuseMinimalStageView: View {
                 if showHUD {
                     hudOverlay(geo: geo, isWide: isWide)
                         .transition(.opacity)
+                } else if !isChatOverlayOpen {
+                    VStack {
+                        Spacer()
+                        subtitlePanel(isWide: isWide)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, max(16, geo.safeAreaInsets.bottom + 12))
+                    .allowsHitTesting(false)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -7472,6 +7505,33 @@ private struct MuseMinimalStageView: View {
         .animation(.easeOut(duration: 0.2), value: call.hasVideo)
     }
 
+    /// Uses the same authenticated transcript as Classic. A chat response is shown only when
+    /// linked to this device's acknowledged request; history and late replies are never captions.
+    @ViewBuilder
+    private func subtitlePanel(isWide: Bool) -> some View {
+        if !isChatOverlayOpen && model.isPaired &&
+            (call.phase.isActive ? !call.modernSubtitle.text.isEmpty : !model.modernChatSubtitle.text.isEmpty) {
+            TimelineView(.periodic(from: Date(), by: 1)) { _ in
+                if let text = call.phase.isActive
+                    ? call.subtitle(for: model.activeChatSessionID, now: Date())
+                    : model.modernChatSubtitle.visibleText() {
+                    Text(verbatim: text)
+                        .font(.body.weight(.medium))
+                        .foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(isWide ? 2 : 3)
+                        .truncationMode(.head)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Color.black.opacity(0.76))
+                        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .frame(maxWidth: 620)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private func hudOverlay(geo: GeometryProxy, isWide: Bool) -> some View {
         let bottomPad = max(16, geo.safeAreaInsets.bottom + 12)
@@ -7483,8 +7543,10 @@ private struct MuseMinimalStageView: View {
             // чтобы ничего не заползало на системную строку.
             if isWide {
                 // В ландшафте: статус внизу по центру, кнопки вертикальной пилюлей справа
-                VStack {
+                VStack(spacing: 8) {
                     Spacer()
+                    subtitlePanel(isWide: true)
+                        .padding(.horizontal, max(74, rightPad + 55))
                     statusPill
                         .padding(.bottom, bottomPad)
                 }
@@ -7509,6 +7571,8 @@ private struct MuseMinimalStageView: View {
                 // В портрете: статус аккуратно над нижней пилюлей управления
                 VStack(spacing: 10) {
                     Spacer()
+                    subtitlePanel(isWide: false)
+                        .padding(.horizontal, 20)
                     statusPill
                     HStack(spacing: 10) {
                         minimalControlButtons

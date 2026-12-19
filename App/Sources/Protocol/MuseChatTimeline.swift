@@ -68,6 +68,10 @@ final class MuseChatTimeline {
     private var wantsSpokenReply = false
     private var spokenRequestIDs: Set<String> = []
     private var spokenReplyIDs: Set<String> = []
+    // Optional subtitles have independent ownership and do not enable audio synthesis.
+    private var wantsCaptionReply = false
+    private var captionRequestIDs: Set<String> = []
+    private var captionReplyIDs: Set<String> = []
     private var late: LateRequest?
     private var presented: Set<String> = []
     private var presentedOrder: [String] = []
@@ -85,6 +89,7 @@ final class MuseChatTimeline {
     func setActiveSession(_ id: String?) {
         if id != currentSessionID {
             cancelSpokenReply()
+            cancelCaptionReply()
             foreignChatIDs.removeAll()
             foreignChatOrder.removeAll()
         }
@@ -101,9 +106,11 @@ final class MuseChatTimeline {
     var hasBoundRequest: Bool { !userIDs.isEmpty }
 
     /// Holds events until `acknowledge` binds the next user message.
-    func expectRequest(speakReply: Bool = false) {
+    func expectRequest(speakReply: Bool = false, captionReply: Bool = false) {
         cancelSpokenReply()
+        cancelCaptionReply()
         wantsSpokenReply = speakReply
+        wantsCaptionReply = captionReply
         holding = true
         isMuseWorking = false
     }
@@ -114,8 +121,19 @@ final class MuseChatTimeline {
         spokenReplyIDs.removeAll()
     }
 
+    func cancelCaptionReply() {
+        wantsCaptionReply = false
+        captionRequestIDs.removeAll()
+        captionReplyIDs.removeAll()
+    }
+
+    func ownsCaptionReply(_ id: String) -> Bool {
+        captionReplyIDs.contains(id)
+    }
+
     func abandonRequest() {
         cancelSpokenReply()
+        cancelCaptionReply()
         holding = false
         pending.removeAll()
     }
@@ -130,6 +148,7 @@ final class MuseChatTimeline {
     @discardableResult
     func detachCurrentRequest() -> Bool {
         cancelSpokenReply()
+        cancelCaptionReply()
         holding = false
         pending.removeAll()
         isMuseWorking = false
@@ -180,6 +199,7 @@ final class MuseChatTimeline {
            returnedSession != activeSessionID {
             onNote?("ack_session_mismatch")
             cancelSpokenReply()
+            cancelCaptionReply()
             holding = false
             pending.removeAll()
             return []
@@ -191,6 +211,7 @@ final class MuseChatTimeline {
                 userIDs.insert(value)
                 acknowledgedUserIDs.insert(value)
                 if wantsSpokenReply, let id = MuseReplyText.id(value) { spokenRequestIDs.insert(id) }
+                if wantsCaptionReply, let id = MuseReplyText.id(value) { captionRequestIDs.insert(id) }
             }
         }
         if let session = result["session_id"] as? String, !session.isEmpty { sessionID = session }
@@ -507,6 +528,9 @@ final class MuseChatTimeline {
         if let parent, parent != messageID, !spokenRequestIDs.contains(parent) {
             spokenReplyIDs.remove(messageID)
         }
+        if let parent, parent != messageID, !captionRequestIDs.contains(parent) {
+            captionReplyIDs.remove(messageID)
+        }
         if parent == messageID, replies[messageID] == nil, !inActiveSession { return [] }
         if replies[messageID]?.late == true || (replies[messageID] == nil && isLate(parent)) {
             return lateMessage(name: name, messageID: messageID, payload: payload)
@@ -533,6 +557,11 @@ final class MuseChatTimeline {
 
         current = Self.updated(current, name: name, messageID: messageID, payload: payload)
         replies[messageID] = current
+        if wantsCaptionReply, !captionRequestIDs.contains(messageID),
+           let parent, parent != messageID, captionRequestIDs.contains(parent),
+           captionReplyIDs.count < Self.maxTrackedMessages {
+            captionReplyIDs.insert(messageID)
+        }
         var updates: [MuseChatUpdate] = [.reply(messageID: messageID, text: current.text, done: current.done)]
         // Only a canonical public answer explicitly linked to this local voice request, or a
         // previously linked delta ID. Never read arbitrary proactive, late or history messages.

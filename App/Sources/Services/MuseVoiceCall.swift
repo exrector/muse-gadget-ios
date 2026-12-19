@@ -330,6 +330,7 @@ final class MuseVoiceCall: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle {
         didSet {
+            if !phase.isActive && oldValue.isActive { clearModernSubtitle() }
             #if os(iOS)
             // Permission and audio startup failures can end a call before end() runs.
             if !phase.isActive && oldValue.isActive {
@@ -343,6 +344,18 @@ final class MuseVoiceCall: ObservableObject {
     @Published private(set) var heard = ""
     /// What Muse is saying, from its transcript events.
     @Published private(set) var reply = ""
+    @Published private(set) var modernSubtitle = MuseModernSubtitle()
+    private var subtitleReplyBuffer = ""
+
+    private func clearModernSubtitle() {
+        subtitleReplyBuffer = ""
+        modernSubtitle.clear()
+    }
+
+    func subtitle(for sessionID: String?, now: Date) -> String? {
+        guard phase.isActive, requestedThread == sessionID, !isUserSpeaking else { return nil }
+        return modernSubtitle.visibleText(now: now)
+    }
     /// Each finished sentence of a voice call, yours (`true`) or Muse's, for the chat to show at
     /// once: Muse posts the call to the chat only after it ends (muse-gadget-sdk#330).
     var onTranscript: ((_ fromUser: Bool, _ text: String) -> Void)?
@@ -620,6 +633,7 @@ final class MuseVoiceCall: ObservableObject {
         requestedThread = threadID?.isEmpty == false ? threadID : nil
         heard = ""
         reply = ""
+        clearModernSubtitle()
         phase = .connecting
         trace("start thread=\(requestedThread ?? "main")")
         #if os(iOS)
@@ -1322,6 +1336,7 @@ final class MuseVoiceCall: ObservableObject {
                 end(PalL10n.text("Muse не смог начать разговор"), cause: .connectFailed)
             }
         case "input_audio_buffer.speech_started":
+            clearModernSubtitle()
             isUserSpeaking = true
             withGate { gateFenced = true; gateFenceQuietSince = nil }
             lastActivity = Date()
@@ -1335,7 +1350,10 @@ final class MuseVoiceCall: ObservableObject {
             }
         case "response.audio_transcript.done", "response.output_audio_transcript.done":
             let text = ((event["transcript"] as? String) ?? reply).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !withGate({ gateFenced }), !text.isEmpty { onTranscript?(false, text) }
+            if !withGate({ gateFenced }), !text.isEmpty {
+                modernSubtitle.replace((event["transcript"] as? String) ?? subtitleReplyBuffer)
+                onTranscript?(false, text)
+            }
         case "hatch.voice.turn_started":
             isMuseReady = true
             missedSentence = false
@@ -1343,10 +1361,15 @@ final class MuseVoiceCall: ObservableObject {
                 withGate { gateFenced = false; gateFenceQuietSince = nil }
             }
             reply = ""
+            clearModernSubtitle()
             lastActivity = Date()
             if phase == .listening { phase = .thinking }
         case "response.audio_transcript.delta", "response.output_audio_transcript.delta":
-            if !withGate({ gateFenced }), let delta = event["delta"] as? String { reply += delta }
+            if !withGate({ gateFenced }), let delta = event["delta"] as? String {
+                reply += delta
+                subtitleReplyBuffer = String((subtitleReplyBuffer + delta).suffix(360))
+                modernSubtitle.replace(subtitleReplyBuffer)
+            }
         case "response.output_audio.start", "response.created":
             replyAudioOpen = true
         case "response.output_audio.done", "response.done":

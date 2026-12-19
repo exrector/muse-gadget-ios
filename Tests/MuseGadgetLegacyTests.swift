@@ -1307,6 +1307,73 @@ final class MuseGadgetLegacyTests: XCTestCase {
         ]))
     }
 
+    func testModernSubtitleOnlyShowsRecentBoundedText() {
+        let start = Date(timeIntervalSince1970: 100)
+        var subtitle = MuseModernSubtitle()
+        XCTAssertNil(subtitle.visibleText(now: start))
+        subtitle.replace("  Hello!", now: start)
+        XCTAssertEqual(subtitle.visibleText(now: start.addingTimeInterval(14)), "Hello!")
+        subtitle.replace("Hello!", now: start.addingTimeInterval(14))
+        XCTAssertNil(subtitle.visibleText(now: start.addingTimeInterval(15)))
+        let long = String(repeating: "👩‍💻", count: 400)
+        subtitle.replace(long, now: start.addingTimeInterval(20))
+        XCTAssertEqual(subtitle.text.count, 360)
+        XCTAssertTrue(subtitle.text.hasSuffix("👩‍💻"))
+        subtitle.clear()
+        XCTAssertNil(subtitle.visibleText(now: start.addingTimeInterval(21)))
+    }
+
+    func testModernCaptionOwnershipDoesNotIncludeOtherClientsOrProactiveReplies() {
+        let timeline = MuseChatTimeline()
+        timeline.setActiveSession("chat")
+        timeline.expectRequest(captionReply: true)
+        _ = timeline.acknowledge(["message_id": "local", "session_id": "chat"])
+        _ = timeline.feed(chatEvent("message.user", [
+            "session_id": "chat", "message_id": "foreign", "display_text": "another question"
+        ]))
+        for payload in [
+            ["session_id": "chat", "message_id": "other", "reply_to_message_id": "foreign", "display_text": "foreign"],
+            ["session_id": "chat", "message_id": "proactive", "display_text": "proactive"],
+            ["session_id": "side", "message_id": "different", "reply_to_message_id": "local", "display_text": "side"]
+        ] {
+            _ = timeline.feed(chatEvent("message.assistant", payload))
+            XCTAssertFalse(timeline.ownsCaptionReply(payload["message_id"]!))
+        }
+        _ = timeline.feed(chatEvent("delta.text_append", [
+            "session_id": "chat", "message_id": "answer", "reply_to_message_id": "local", "text": "hi"
+        ]))
+        XCTAssertTrue(timeline.ownsCaptionReply("answer"))
+        let updates = timeline.feed(chatEvent("message.assistant", [
+            "session_id": "chat", "message_id": "assistant-msg-answer", "display_text": "hello"
+        ]))
+        XCTAssertTrue(timeline.ownsCaptionReply("answer"))
+        XCTAssertFalse(updates.contains { if case .spokenReply = $0 { return true }; return false })
+        _ = timeline.feed(chatEvent("message.assistant", [
+            "session_id": "chat", "message_id": "answer", "reply_to_message_id": "foreign", "display_text": "other"
+        ]))
+        XCTAssertFalse(timeline.ownsCaptionReply("answer"))
+    }
+
+    func testModernCaptionOwnershipClearsWhenStoppedOrChatChanges() {
+        for action in 0...3 {
+            let timeline = MuseChatTimeline()
+            timeline.setActiveSession("chat")
+            timeline.expectRequest(captionReply: true)
+            _ = timeline.acknowledge(["message_id": "local", "session_id": "chat"])
+            _ = timeline.feed(chatEvent("delta.text_append", [
+                "session_id": "chat", "message_id": "answer", "reply_to_message_id": "local", "text": "hi"
+            ]))
+            XCTAssertTrue(timeline.ownsCaptionReply("answer"))
+            switch action {
+            case 0: timeline.stopCurrentReply()
+            case 1: timeline.setActiveSession("side")
+            case 2: timeline.expectRequest()
+            default: timeline.cancelCaptionReply()
+            }
+            XCTAssertFalse(timeline.ownsCaptionReply("answer"))
+        }
+    }
+
     func testVoiceReplySpeechRequiresCanonicalOwnedAnswerAndConsumesOnce() {
         let timeline = MuseChatTimeline()
         timeline.setActiveSession("main")

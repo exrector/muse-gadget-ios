@@ -538,3 +538,31 @@ enum MuseReplyText {
         }))
     }
 }
+
+/// Ephemeral display-only subtitle, never persisted to chat history or sent to Muse.
+struct MuseModernSubtitle: Equatable {
+    private(set) var text = ""
+    private var updatedAt: Date?
+    static let lifetime: TimeInterval = 15
+
+    mutating func replace(_ raw: String, now: Date = Date()) {
+        // Keep the latest words; preserve complete Unicode graphemes and bound the overlay.
+        let clean = MuseReplyText.clean(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        let next = String(clean.suffix(360))
+        guard next != text else { return } // Duplicate final packets must not revive old subtitles.
+        text = next
+        updatedAt = next.isEmpty ? nil : now
+    }
+
+    mutating func clear() {
+        text = ""
+        updatedAt = nil
+    }
+
+    func visibleText(now: Date = Date()) -> String? {
+        guard let updatedAt, !text.isEmpty,
+              now.timeIntervalSince(updatedAt) >= 0,
+              now.timeIntervalSince(updatedAt) < Self.lifetime else { return nil }
+        return text
+    }
+}
