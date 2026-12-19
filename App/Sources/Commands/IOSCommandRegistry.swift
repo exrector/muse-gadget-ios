@@ -173,6 +173,16 @@ enum MuseDeviceCapabilities {
 final class IOSCommandRegistry {
     private var definitions: [String: CommandDefinition] = [:]
     private var handlers: [String: CommandHandler] = [:]
+    private let scheduleTimeout: (Int, DispatchWorkItem) -> Void
+
+    /// Production uses the same dispatch deadline; tests can drive it without wall-clock races.
+    init(scheduleTimeout: @escaping (Int, DispatchWorkItem) -> Void = { milliseconds, work in
+        DispatchQueue.global(qos: .utility).asyncAfter(
+            deadline: .now() + .milliseconds(milliseconds), execute: work
+        )
+    }) {
+        self.scheduleTimeout = scheduleTimeout
+    }
 
     var commandSpecs: [String: Any] {
         Dictionary(uniqueKeysWithValues: definitions.values.map { definition in
@@ -234,10 +244,7 @@ final class IOSCommandRegistry {
             finish(CommandResult(success: false, value: ["error": "command_timeout"]), true)
         }
         let timeoutMS = requestedTimeoutMS.map { min(max($0, 1), 600_000) } ?? definition.timeoutMS
-        DispatchQueue.global(qos: .utility).asyncAfter(
-            deadline: .now() + .milliseconds(timeoutMS),
-            execute: timeout!
-        )
+        scheduleTimeout(timeoutMS, timeout!)
         handler(arguments) { result in
             finish(result, false)
         }
