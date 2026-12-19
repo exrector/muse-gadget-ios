@@ -6,24 +6,106 @@ import Foundation
 /// line that grows past the limit is dropped instead of buffering without end.
 struct MuseNDJSONLines {
     private var buffer = Data()
+    private var discardingLine = false
     private let maxLine: Int
 
     init(maxLine: Int = 1024 * 1024) {
-        self.maxLine = maxLine
+        self.maxLine = max(0, maxLine)
     }
 
     mutating func feed(_ data: Data) -> [[String: Any]] {
-        buffer.append(data)
         var records: [[String: Any]] = []
-        while let newline = buffer.firstIndex(of: 0x0A) {
-            let line = buffer[buffer.startIndex..<newline]
-            buffer.removeSubrange(buffer.startIndex...newline)
-            if let object = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] {
-                records.append(object)
+        var cursor = data.startIndex
+        while cursor < data.endIndex {
+            let newline = data[cursor...].firstIndex(of: 0x0A)
+            let end = newline ?? data.endIndex
+            if !discardingLine {
+                if end - cursor <= maxLine - buffer.count {
+                    buffer.append(contentsOf: data[cursor..<end])
+                    if newline != nil,
+                       let object = try? JSONSerialization.jsonObject(with: buffer) as? [String: Any] {
+                        records.append(object)
+                    }
+                } else {
+                    // Do not parse the suffix of an oversized record as a new JSON event.
+                    discardingLine = true
+                    buffer.removeAll()
+                }
             }
+            guard let newline else { break }
+            buffer.removeAll()
+            discardingLine = false
+            cursor = data.index(after: newline)
         }
-        if buffer.count > maxLine { buffer.removeAll() }
         return records
+    }
+}
+
+/// Transcript semantics of the SDK's dictation-field stream. Final events commit a segment,
+/// not the whole turn; the stream must close successfully after the request is half-closed.
+/// Independent of the chat timeline and microphone capture: never sends a chat message.
+struct MuseDictationTranscript {
+    private let maxBytes: Int
+    private var committed = ""
+    private var partial = ""
+    private var full = false
+    private(set) var hasError = false
+    private(set) var isFinished = false
+    private(set) var isFinal = false
+
+    init(maxBytes: Int = 16 * 1024) {
+        self.maxBytes = max(0, maxBytes)
+    }
+
+    var text: String {
+        bounded(join(committed, partial))
+    }
+
+    mutating func receive(_ event: [String: Any]) {
+        guard !isFinished else { return }
+        switch event["type"] as? String {
+        case "partial":
+            if !full, let text = event["text"] as? String {
+                partial = bounded(text)
+            }
+        case "final":
+            guard !full else { return }
+            let next = join(committed, event["text"] as? String ?? "")
+            committed = bounded(next)
+            partial = ""
+            full = next.utf8.count >= maxBytes
+        case "error":
+            hasError = true
+        default:
+            break
+        }
+    }
+
+    mutating func finish(status: Int?, requestEnded: Bool, transportSucceeded: Bool) {
+        guard !isFinished else { return }
+        isFinished = true
+        isFinal = requestEnded && transportSucceeded && !hasError
+            && status.map { (200..<300).contains($0) } == true
+    }
+
+    private func join(_ left: String, _ right: String) -> String {
+        if left.isEmpty { return right }
+        if right.isEmpty { return left }
+        return left + " " + right
+    }
+
+    /// Keep complete Swift Characters, including multi-scalar emoji and combining marks.
+    private func bounded(_ value: String) -> String {
+        guard value.utf8.count > maxBytes else { return value }
+        var result = ""
+        var remaining = maxBytes
+        for character in value {
+            let size = String(character).utf8.count
+            guard size <= remaining else { break }
+            result.append(character)
+            remaining -= size
+        }
+        return result
     }
 }
 

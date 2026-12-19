@@ -809,6 +809,69 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(MuseRuntime.spokenTurnHint["device"] as? String, "mcu-wearable")
     }
 
+    func testNDJSONDropsOversizedLinesWithoutReadingTheirSuffix() {
+        var lines = MuseNDJSONLines(maxLine: 24)
+        XCTAssertTrue(lines.feed(Data(repeating: 0x78, count: 25)).isEmpty)
+        let next = lines.feed(Data("{\"type\":\"bogus\"}\n{\"type\":\"final\"}\n".utf8))
+        XCTAssertEqual(next.compactMap { $0["type"] as? String }, ["final"])
+
+        let tooLong = "{\"text\":\"12345678901234567890123456\"}\n{\"type\":\"partial\"}\n"
+        XCTAssertEqual(lines.feed(Data(tooLong.utf8)).compactMap { $0["type"] as? String }, ["partial"])
+        var exact = MuseNDJSONLines(maxLine: 2)
+        XCTAssertTrue(exact.feed(Data("{}".utf8)).isEmpty)
+        XCTAssertEqual(exact.feed(Data("\n".utf8)).count, 1)
+    }
+
+    func testDictationCommitsSegmentsAndWaitsForSuccessfulStreamEnd() {
+        var transcript = MuseDictationTranscript()
+        transcript.receive(["type": "session", "session_id": "dictation"])
+        transcript.receive(["type": "partial", "text": "hel"])
+        transcript.receive(["type": "partial", "text": "hello"])
+        XCTAssertEqual(transcript.text, "hello")
+        transcript.receive(["type": "final", "text": "Hello."])
+        XCTAssertFalse(transcript.isFinal)
+        transcript.receive(["type": "partial", "text": "how"])
+        XCTAssertEqual(transcript.text, "Hello. how")
+        transcript.receive(["type": "final", "text": "How are you?"])
+        XCTAssertEqual(transcript.text, "Hello. How are you?")
+        XCTAssertFalse(transcript.isFinal)
+        transcript.finish(status: 200, requestEnded: true, transportSucceeded: true)
+        XCTAssertTrue(transcript.isFinal)
+        transcript.receive(["type": "final", "text": "stale"])
+        XCTAssertEqual(transcript.text, "Hello. How are you?")
+    }
+
+    func testDictationKeepsLastPartialOnCleanEndButRejectsErrorsAndEarlyClose() {
+        var clean = MuseDictationTranscript()
+        clean.receive(["type": "partial", "text": "almost there"])
+        clean.finish(status: 200, requestEnded: true, transportSucceeded: true)
+        XCTAssertTrue(clean.isFinal)
+        XCTAssertEqual(clean.text, "almost there")
+
+        for (status, ended, transport, error) in [(200, false, true, false),
+                                                  (503, true, true, false),
+                                                  (200, true, false, false),
+                                                  (200, true, true, true)] {
+            var failed = MuseDictationTranscript()
+            failed.receive(["type": "partial", "text": "incomplete"])
+            if error { failed.receive(["type": "error", "code": "unavailable"]) }
+            failed.finish(status: status, requestEnded: ended, transportSucceeded: transport)
+            XCTAssertTrue(failed.isFinished)
+            XCTAssertFalse(failed.isFinal)
+            XCTAssertEqual(failed.text, "incomplete")
+        }
+    }
+
+    func testDictationTranscriptLimitKeepsWholeCharactersAndDoesNotAppendAfterFull() {
+        var transcript = MuseDictationTranscript(maxBytes: 5)
+        transcript.receive(["type": "final", "text": "ééé"])
+        XCTAssertEqual(transcript.text, "éé")
+        transcript.receive(["type": "final", "text": "a"])
+        XCTAssertEqual(transcript.text, "éé")
+        transcript.finish(status: 200, requestEnded: true, transportSucceeded: true)
+        XCTAssertTrue(transcript.isFinal)
+    }
+
     func testDiagnosticsLogStatesWithoutGadgetNamesOrErrorText() {
         XCTAssertEqual(MuseDiagnostics.label(PairingCoordinator.State.advertising("MuseGadgetA1B2C3")), "advertising")
         XCTAssertEqual(MuseDiagnostics.label(PairingCoordinator.State.failed("token mgst_secret")), "failed")
