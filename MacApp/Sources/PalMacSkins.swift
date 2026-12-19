@@ -41,6 +41,7 @@ struct PalMacDialAction: Identifiable {
     ) -> [PalMacDialAction] {
         let greenOn = Color(red: 0.18, green: 0.80, blue: 0.42)
         let redOff = Color(red: 0.96, green: 0.28, blue: 0.26)
+        let wakeAvailable = state.wakeWordEnabled && !state.isMuted
         let blueWake = Color(red: 0.16, green: 0.58, blue: 1.0)
         return [
             PalMacDialAction(
@@ -79,8 +80,8 @@ struct PalMacDialAction: Identifiable {
                 id: "wakeword",
                 icon: "waveform",
                 help: state.wakeWordEnabled ? PalL10n.text("mac.action.hey_muse_off") : PalL10n.text("mac.action.hey_muse_on"),
-                iconColor: state.wakeWordEnabled ? blueWake : redOff,
-                activeTint: state.wakeWordEnabled ? blueWake : nil,
+                iconColor: wakeAvailable ? blueWake : redOff,
+                activeTint: wakeAvailable ? blueWake : nil,
                 action: { state.wakeWordEnabled.toggle() }
             ),
             PalMacDialAction(

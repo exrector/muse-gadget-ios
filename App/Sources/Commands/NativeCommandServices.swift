@@ -207,6 +207,15 @@ final class NativeCommandServices {
         }
     }
 
+    private let motionEnvironment = PalMotionEnvironment()
+    func environmentSnapshot(completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            guard Self.requireForeground(completion),
+                  self.requirePermission(.motion, completion: completion) else { return }
+            self.motionEnvironment.read(completion)
+        }
+    }
+
     func motionSnapshot(completion: @escaping (CommandResult) -> Void) {
         onMain {
             guard Self.requireForeground(completion),
@@ -1196,6 +1205,9 @@ private final class NativeLocationService: NSObject, CLLocationManagerDelegate {
             "horizontal_accuracy_m": location.horizontalAccuracy,
             "timestamp": ISO8601DateFormatter().string(from: location.timestamp)
         ]
+        if location.speed >= 0 { payload["speed_m_s"] = location.speed }
+        if location.course >= 0 { payload["course_deg"] = location.course }
+        if let floor = location.floor { payload["floor"] = floor.level }
         if location.verticalAccuracy >= 0 {
             payload["altitude_m"] = location.altitude
             payload["vertical_accuracy_m"] = location.verticalAccuracy
@@ -1241,7 +1253,9 @@ private final class NativeMotionService {
         let work = DispatchWorkItem { [weak self] in self?.finish(.failure("timeout")) }
         timeout = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
-        manager.startDeviceMotionUpdates(to: .main) { [weak self] data, error in
+        let frame: CMAttitudeReferenceFrame = CMMotionManager.availableAttitudeReferenceFrames().contains(.xMagneticNorthZVertical)
+            ? .xMagneticNorthZVertical : .xArbitraryZVertical
+        manager.startDeviceMotionUpdates(using: frame, to: .main) { [weak self] data, error in
             guard let self else { return }
             if error != nil {
                 self.finish(.failure("motion_failed"))
@@ -1253,6 +1267,11 @@ private final class NativeMotionService {
             let attitude = data.attitude
             self.finish(CommandResult(success: true, value: [
                 "timestamp_s": data.timestamp,
+                "magnetic_accuracy": data.magneticField.accuracy.rawValue,
+                "magnetic_field_uT": data.magneticField.accuracy == .uncalibrated ? [] : [
+                    data.magneticField.field.x, data.magneticField.field.y, data.magneticField.field.z
+                ],
+                "heading_deg": data.heading >= 0 ? data.heading : -1.0,
                 "gravity": Self.vector(data.gravity),
                 "user_acceleration": Self.vector(data.userAcceleration),
                 "rotation_rate": Self.vector(data.rotationRate),
@@ -1415,6 +1434,8 @@ private final class NativePedometerService {
                         "duration_seconds": request.durationSeconds,
                         "steps": data.numberOfSteps.intValue
                     ]
+                    if let pace = data.averageActivePace { value["pace_s_per_m"] = pace.doubleValue }
+                    if let cadence = data.currentCadence { value["cadence_steps_s"] = cadence.doubleValue }
                     if let distance = data.distance { value["distance_m"] = distance.doubleValue }
                     if let floors = data.floorsAscended { value["floors_ascended"] = floors.intValue }
                     if let floors = data.floorsDescended { value["floors_descended"] = floors.intValue }

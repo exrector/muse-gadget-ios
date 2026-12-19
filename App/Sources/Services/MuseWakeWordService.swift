@@ -12,9 +12,10 @@ enum MuseWakeWordPolicy {
         voiceCallsEnabled: Bool,
         callActive: Bool,
         mainScreenVisible: Bool = true,
-        audioInterrupted: Bool = false
+        audioInterrupted: Bool = false,
+        microphoneMuted: Bool = false
     ) -> Bool {
-        enabled && foreground && runtimeReady && voiceCallsEnabled && mainScreenVisible && !callActive && !audioInterrupted
+        enabled && !microphoneMuted && foreground && runtimeReady && voiceCallsEnabled && mainScreenVisible && !callActive && !audioInterrupted
     }
 }
 
@@ -46,6 +47,7 @@ final class MuseWakeWordService: ObservableObject {
         interleaved: false
     )!
     private var enabled = false
+    private var microphoneMuted = false
     private var runtimeReady = false
     private var voiceCallsEnabled = false
     private var callActive = false
@@ -135,9 +137,11 @@ final class MuseWakeWordService: ObservableObject {
         }
     }
 
-    func configure(enabled: Bool, runtimeReady: Bool, voiceCallsEnabled: Bool, callActive: Bool, mainScreenVisible: Bool) {
+    func configure(enabled: Bool, runtimeReady: Bool, voiceCallsEnabled: Bool, callActive: Bool, mainScreenVisible: Bool,
+                   microphoneMuted: Bool = false) {
         let wasCallActive = self.callActive
         self.enabled = enabled
+        self.microphoneMuted = microphoneMuted
         self.runtimeReady = runtimeReady
         self.voiceCallsEnabled = voiceCallsEnabled
         self.callActive = callActive
@@ -156,7 +160,8 @@ final class MuseWakeWordService: ObservableObject {
             voiceCallsEnabled: voiceCallsEnabled,
             callActive: callActive,
             mainScreenVisible: mainScreenVisible,
-            audioInterrupted: audioInterrupted
+            audioInterrupted: audioInterrupted,
+            microphoneMuted: microphoneMuted
         )
     }
 

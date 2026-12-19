@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import SwiftUI
 import UIKit
 
@@ -29,6 +30,14 @@ final class MuseAvatarPlayerView: UIView {
             selector: #selector(resume),
             name: UIApplication.didBecomeActiveNotification,
             object: nil
+        )
+        // A call deactivates the audio session on hangup and pauses the looping players. The state
+        // name often stays the same afterwards, so show() alone would never restart them.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleInterruption(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance()
         )
     }
 
@@ -65,6 +74,7 @@ final class MuseAvatarPlayerView: UIView {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        playerObservation?.invalidate()
         tracks.values.forEach { $0.player.pause() }
     }
 
@@ -89,6 +99,8 @@ final class MuseAvatarPlayerView: UIView {
     }
 
     private func removeTracks() {
+        playerObservation?.invalidate()
+        playerObservation = nil
         Array(tracks.keys).forEach(removeTrack)
         current = nil
         lastNamedMovement = nil
@@ -102,7 +114,12 @@ final class MuseAvatarPlayerView: UIView {
     }
 
     private func show(_ name: String) {
-        guard name != current else { return }
+        guard name != current else {
+            if let track = tracks[name], track.player.rate == 0, window != nil {
+                track.player.play()
+            }
+            return
+        }
         prepareNamedMovement(name)
         guard let next = tracks[name] else { return }
         CATransaction.begin()
@@ -114,13 +131,48 @@ final class MuseAvatarPlayerView: UIView {
         }
         CATransaction.commit()
         current = name
-        next.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+        // Only a named one-shot reaction must start from its first frame. Seeking a looping
+        // player to zero on every state switch can stall the looper after quick call cycles.
+        if MuseAvatarState(rawValue: name) == nil {
+            next.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+        }
         if window != nil { next.player.play() }
+        observeCurrentPlayer()
+    }
+
+    private var playerObservation: NSKeyValueObservation?
+
+    private func observeCurrentPlayer() {
+        playerObservation?.invalidate()
+        guard let current, let player = tracks[current]?.player else { return }
+        playerObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            guard player.timeControlStatus == .paused else { return }
+            DispatchQueue.main.async {
+                guard let self, self.window != nil,
+                      UIApplication.shared.applicationState == .active,
+                      self.current == self.name(of: player) else { return }
+                Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "avatar")
+                    .info("avatar player paused while on screen, resuming")
+                player.play()
+            }
+        }
+    }
+
+    private func name(of player: AVQueuePlayer) -> String? {
+        tracks.first(where: { $0.value.player === player })?.key
     }
 
     @objc private func resume() {
         guard window != nil, let current else { return }
         tracks[current]?.player.play()
+    }
+
+    @objc private func handleInterruption(_ note: Notification) {
+        guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              raw == AVAudioSession.InterruptionType.ended.rawValue else { return }
+        Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "avatar")
+            .info("audio interruption ended, resuming avatar loop")
+        resume()
     }
 }
 

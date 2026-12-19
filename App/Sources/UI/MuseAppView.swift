@@ -485,8 +485,9 @@ final class MuseAppModel: ObservableObject {
     @Published var heyMuseEnabled = UserDefaults.standard.object(forKey: "heyMuseEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(heyMuseEnabled, forKey: "heyMuseEnabled")
-            let muted = MuseCallMicrophonePolicy.isMuted(microphoneEnabled: heyMuseEnabled)
-            if voiceCall.isMuted != muted { voiceCall.isMuted = muted }
+            if heyMuseEnabled {
+                if UIApplication.shared.applicationState == .active { startDockIfAvailable() }
+            } else { stopDock() }
             syncHeyMuse()
         }
     }
@@ -604,6 +605,19 @@ final class MuseAppModel: ObservableObject {
     @Published var avatarBackgroundColor: Color = .white
     @Published var avatarFiles: [String: URL] = [:]
     @Published var avatarOneShot: String?
+    private var avatarPlayGeneration = 0
+    /// DockKit stand controller, alive only while the app is active on iOS 17+; nil elsewhere.
+    private var dockController: AnyObject?
+    private var dockWaiting = MuseDockWaitingPolicy()
+    @Published private(set) var dockReady = false
+    @Published private(set) var dockFixed = false
+    func toggleDockFollow() {
+        environment.commands.invoke(name: "dock.look", arguments: ["direction": dockFixed ? "follow" : "hold"]) { [weak self] result in
+            if !result.success {
+                self?.alertMessage = "DockKit · " + (result.value["error"] as? String ?? "unavailable")
+            }
+        }
+    }
     @Published var avatarsPreparing = 0
     @Published var isSettingsOpen = false {
         didSet { syncHeyMuse() }
@@ -697,7 +711,10 @@ final class MuseAppModel: ObservableObject {
         refreshPermissions()
         refreshVoiceOutbox()
         bindServices()
-        heyMuseService.onWakeWord = { [weak self] in self?.openVoiceCall() }
+        heyMuseService.onWakeWord = { [weak self] in
+            guard let self, self.heyMuseEnabled, !self.voiceCall.isMuted else { return }
+            self.openVoiceCall()
+        }
         heyMuseService.onDiagnostic = { [weak self] detail in
             self?.environment.diagnostics.record("wake_word", detail: detail)
         }
@@ -713,17 +730,17 @@ final class MuseAppModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &heyMuseSubscriptions)
-        // The menu/Settings microphone and the in-call mute control are two views of one
-        // persistent state. Seed the call before subscribing so the publisher's initial value
-        // cannot turn a previously disabled microphone back on during launch.
-        voiceCall.isMuted = MuseCallMicrophonePolicy.isMuted(microphoneEnabled: heyMuseEnabled)
+        voiceCall.isMuted = UserDefaults.standard.bool(forKey: "callMicrophoneMuted")
+        // Hey Muse and the call microphone are independent controls (owner rule 2026-12-18):
+        // muting silences the wake phrase but never disables the feature, and the Hey Muse
+        // toggle never touches the mute state. Only re-gate listening when mute changes.
         voiceCall.$isMuted
-            .receive(on: DispatchQueue.main)
             .removeDuplicates()
+            .dropFirst()
             .sink { [weak self] muted in
-                guard let self else { return }
-                let enabled = MuseCallMicrophonePolicy.isMicrophoneEnabled(isMuted: muted)
-                if self.heyMuseEnabled != enabled { self.heyMuseEnabled = enabled }
+                UserDefaults.standard.set(muted, forKey: "callMicrophoneMuted")
+                // @Published fires before the property is assigned.
+                self?.syncHeyMuse(microphoneMuted: muted)
             }
             .store(in: &heyMuseSubscriptions)
         voiceCall.$phase
@@ -1014,6 +1031,8 @@ final class MuseAppModel: ObservableObject {
                 "mic_muted": self.voiceCall.isMuted,
                 "speaker_muted": self.voiceCall.isSpeakerMuted,
                 "video_hidden": self.voiceCall.isVideoHidden,
+                "dock": self.currentDockStatus,
+                "avatar_is_camera_input": false,
                 "wake_word_enabled": self.heyMuseEnabled,
                 "wake_word_listening": self.heyMuseListening,
             ]
@@ -1166,9 +1185,17 @@ final class MuseAppModel: ObservableObject {
             queue: .main
         ) { [weak self] note in
             guard let request = note.object as? MuseAvatarPlayRequest else { return }
-            self?.avatarOneShot = request.name
-            DispatchQueue.main.asyncAfter(deadline: .now() + request.duration) {
-                if self?.avatarOneShot == request.name { self?.avatarOneShot = nil }
+            #if canImport(DockKit)
+            if #available(iOS 17.0, *), let dock = self?.dockController as? MuseDockController {
+                dock.performMotion(for: request.name)
+            }
+            #endif
+            guard let self else { return }
+            self.avatarPlayGeneration += 1
+            let token = self.avatarPlayGeneration
+            self.avatarOneShot = request.name
+            DispatchQueue.main.asyncAfter(deadline: .now() + request.duration) { [weak self] in
+                if self?.avatarPlayGeneration == token { self?.avatarOneShot = nil }
             }
         }
         applyIdleTimerPolicy()
@@ -1202,12 +1229,20 @@ final class MuseAppModel: ObservableObject {
             self?.caption = note.object as? String ?? ""
         }
         NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.stopDock()
+        }
+        NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
             self.environment.runtime.resumeIfNeeded()
+            self.startDockIfAvailable()
             if self.voiceCall.phase.isActive {
                 if self.callIsInline, !self.isVoiceCallOpen {
                     self.isVoiceCallOpen = true
@@ -2224,13 +2259,23 @@ final class MuseAppModel: ObservableObject {
         sendChat(PalL10n.format("timer.finished_chat_format", finishedCard.title))
     }
 
-    private func syncHeyMuse() {
+    var heyMuseAvailable: Bool { heyMuseEnabled && !voiceCall.isMuted }
+
+    var heyMuseLabel: String {
+        guard heyMuseEnabled else { return PalL10n.text("Hey Muse выключен") }
+        return heyMuseAvailable && heyMuseListening
+            ? PalL10n.text("Hey Muse слушает")
+            : PalL10n.text("Hey Muse включён, но сейчас не слушает")
+    }
+
+    private func syncHeyMuse(microphoneMuted: Bool? = nil) {
         heyMuseService.configure(
             enabled: heyMuseEnabled,
             runtimeReady: isCallReady && runtimeState == .registered,
             voiceCallsEnabled: anyLiveCallEnabled,
             callActive: voiceCall.phase.isActive || (isVoiceCallOpen && voiceCall.phase == .idle) || isRecordingVoice,
-            mainScreenVisible: !isSettingsOpen
+            mainScreenVisible: !isSettingsOpen,
+            microphoneMuted: microphoneMuted ?? voiceCall.isMuted
         )
     }
 
@@ -2238,6 +2283,116 @@ final class MuseAppModel: ObservableObject {
         // Hey Muse is an independent feature toggle: it never touches the microphone mute state
         // nor the live-call setting, during a call or outside one (owner rule 2026-12-18).
         heyMuseEnabled.toggle()
+    }
+
+    // MARK: Motorized stand (DockKit)
+
+    private func setDockOff() {
+        environment.commands.dockHandler = { direction, done in
+            if direction == nil { done(CommandResult(success: true, value: ["enabled":false,"mode":"off"])) }
+            else { done(CommandResult(success: false, value: ["error":"hey_muse_off"])) }
+        }
+        environment.commands.dockInspectHandler = { _, done in done(CommandResult(success: false, value: ["error":"hey_muse_off"])) }
+        environment.commands.dockExtra = { _, _, done in done(CommandResult(success: false, value: ["error":"hey_muse_off"])) }
+    }
+
+    private var currentDockStatus: [String: Any] {
+        #if canImport(DockKit)
+        if #available(iOS 17.0, *), let dock = dockController as? MuseDockController { return dock.status() }
+        #endif
+        return ["enabled":heyMuseEnabled, "mode":heyMuseEnabled ? "inactive" : "off"]
+    }
+
+    private func startDockIfAvailable() {
+        #if canImport(DockKit)
+        guard #available(iOS 17.0, *), dockController == nil else { return }
+        guard heyMuseEnabled else { setDockOff(); return }
+        let dock = MuseDockController()
+        dock.onPresence = { [weak self] present in self?.handleDockPresence(present) }
+        dock.onExpression = { [weak self] name in
+            guard let self, self.heyMuseEnabled, self.avatarFiles[name] != nil,
+                  !self.voiceCall.hasVideo else { return }
+            self.environment.vmImages.playAvatar(name: name) { _ in }
+        }
+        dock.onMode = { [weak self] ready, fixed in
+            if #available(iOS 18, *) {
+                self?.dockReady = ready
+                self?.dockFixed = fixed
+            }
+        }
+        dock.onDisconnect = { [weak self] in self?.dockWaiting.reset() }
+        environment.commands.dockHandler = { [weak self, weak dock] direction, done in
+            guard let self, let dock, UIApplication.shared.applicationState == .active else {
+                done(CommandResult(success: false, value: ["error": "foreground_required"]))
+                return
+            }
+            if let direction {
+                dock.look(direction) { [weak dock] result in
+                    var value = result.value
+                    value["dock"] = dock?.status()
+                    done(CommandResult(success: result.success, value: value))
+                }
+            }
+            else {
+                var status = dock.status()
+                status["look_up_available"] = self.avatarFiles["look_up"] != nil
+                done(CommandResult(success: true, value: status))
+            }
+        }
+        if #available(iOS 18, *) {
+            environment.commands.dockExtra = { [weak dock] name, args, done in
+                guard let dock, UIApplication.shared.applicationState == .active else {
+                    done(CommandResult(success: false, value: ["error":"foreground_required"])); return
+                }
+                dock.extra(name, args) { [weak dock] result in
+                    var value = result.value
+                    if name != "dock.watch" { value["dock"] = dock?.status() }
+                    done(CommandResult(success: result.success, value: value))
+                }
+            }
+            environment.commands.dockInspectHandler = { [weak self, weak dock] direction, done in
+                guard let self, let dock, UIApplication.shared.applicationState == .active else {
+                    done(CommandResult(success: false, value: ["error": "foreground_required"]))
+                    return
+                }
+                let native = self.environment.nativeServices
+                dock.inspect(direction, capture: { callback in
+                    native.capturePhoto(lens: .front, maxBytes: 96 * 1024, maxDimension: 800, completion: callback)
+                }, completion: { [weak dock] result in
+                    var value = result.value
+                    value["dock"] = dock?.status()
+                    done(CommandResult(success: result.success, value: value))
+                })
+            }
+        }
+        dock.onButton = { [weak self] in
+            guard let self else { return }
+            if self.voiceCall.phase.isActive { self.endCall() } else { self.openVoiceCall() }
+        }
+        dockController = dock
+        dock.start()
+        #endif
+    }
+
+    private func stopDock() {
+        #if canImport(DockKit)
+        guard #available(iOS 17.0, *), let dock = dockController as? MuseDockController else { return }
+        environment.commands.dockExtra = nil
+        environment.commands.dockHandler = nil
+        environment.commands.dockInspectHandler = nil
+        dock.stop()
+        dockController = nil
+        if !heyMuseEnabled { setDockOff() }
+        dockWaiting.reset()
+        #endif
+    }
+
+    private func handleDockPresence(_ present: Bool) {
+        let reaction = dockWaiting.update(facePresent: present, inCall: voiceCall.phase.isActive || avatarOneShot != nil,
+                                          now: Date(), available: Set(avatarFiles.keys))
+        guard let reaction else { return }
+        // Same path as display.play_avatar: a stored movement plays once, then the state returns.
+        environment.vmImages.playAvatar(name: reaction) { _ in }
     }
 
     func openVoiceCall() {
@@ -2293,9 +2448,6 @@ final class MuseAppModel: ObservableObject {
         case .thread(let id): thread = id
         case .unavailable: return false
         }
-        // Reassert the shared state immediately before transport startup. This also covers a
-        // remote call request arriving in the same run-loop turn as a Settings change.
-        voiceCall.isMuted = MuseCallMicrophonePolicy.isMuted(microphoneEnabled: heyMuseEnabled)
         environment.diagnostics.record("call", detail: thread == nil ? "thread=main" : "thread=side")
         voiceCall.start(threadID: thread)
         return true
@@ -3978,9 +4130,9 @@ private struct MuseCompactChatTools: View {
             .accessibilityLabel(micToolLabel)
 
             Button(action: model.toggleHeyMuseFromMainScreen) {
-                toolIcon(heyMuseIcon, color: heyMuseColor)
+                toolIcon(heyMuseIcon, color: model.heyMuseAvailable ? MuseTheme.mint : .red)
             }
-            .accessibilityLabel(heyMuseLabel)
+            .accessibilityLabel(model.heyMuseLabel)
 
             Button {
                 call.isSpeakerMuted.toggle()
@@ -4037,10 +4189,6 @@ private struct MuseCompactChatTools: View {
         }
     }
 
-    private var heyMuseActiveInSession: Bool {
-        model.heyMuseListening || (model.heyMuseEnabled && (model.isVoiceCallOpen || call.phase.isActive || model.isRecordingVoice))
-    }
-
     private var micToolIcon: String {
         if prominent {
             return call.isMuted ? "mic.slash.fill" : "mic.fill"
@@ -4061,18 +4209,6 @@ private struct MuseCompactChatTools: View {
             return model.heyMuseEnabled ? "waveform" : "waveform.slash"
         }
         return model.heyMuseEnabled ? "waveform.circle.fill" : "waveform.circle"
-    }
-
-    private var heyMuseColor: Color {
-        if heyMuseActiveInSession { return MuseTheme.mint }
-        return model.heyMuseEnabled ? .orange : MuseTheme.secondary
-    }
-
-    private var heyMuseLabel: String {
-        if heyMuseActiveInSession { return PalL10n.text("Hey Muse слушает") }
-        return model.heyMuseEnabled
-            ? PalL10n.text("Hey Muse включён, но сейчас не слушает")
-            : PalL10n.text("Hey Muse выключен")
     }
 }
 
@@ -4901,6 +5037,7 @@ private struct MuseVoiceCallView: View {
     /// A call has two looks, as in Muse's own voice mode: at rest, and moving its lips while its
     /// voice is heard. The chat's listening, thinking and gesturing movements are not used here.
     private var avatarAnimation: String {
+        if let clip = model.avatarOneShot, model.avatarFiles[clip] != nil { return clip }
         if call.phase.isActive, call.isVoiceAudible,
            model.avatarFiles[MuseAppModel.callSpeakingAnimation] != nil {
             return MuseAppModel.callSpeakingAnimation
@@ -5122,10 +5259,10 @@ private struct MuseVoiceCallView: View {
             if call.phase.isActive {
                 roundButton(call.isMuted ? "mic.slash.fill" : "mic.fill",
                             label: call.isMuted ? "Включить микрофон" : "Выключить микрофон",
-                            color: MuseTheme.elevated) { call.isMuted.toggle() }
+                            color: call.isMuted ? .red : MuseTheme.elevated) { call.isMuted.toggle() }
                 roundButton(call.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                             label: call.isSpeakerMuted ? "Включить динамик" : "Выключить динамик",
-                            color: MuseTheme.elevated) { call.isSpeakerMuted.toggle() }
+                            color: call.isSpeakerMuted ? .red : MuseTheme.elevated) { call.isSpeakerMuted.toggle() }
                 if !MuseVoiceCall.fullDuplex {
                     roundButton("hand.raised.fill", label: "Перебить", color: MuseTheme.elevated,
                                 enabled: call.phase == .speaking) { call.interrupt() }
@@ -5214,11 +5351,6 @@ private struct MuseVideoSurface: UIViewRepresentable {
 
 private extension Notification.Name {
     static let museStartPictureInPicture = Notification.Name("MuseStartPictureInPicture")
-}
-
-enum MuseCallMicrophonePolicy {
-    static func isMuted(microphoneEnabled: Bool) -> Bool { !microphoneEnabled }
-    static func isMicrophoneEnabled(isMuted: Bool) -> Bool { !isMuted }
 }
 
 enum MusePictureInPicturePolicy {
@@ -5725,6 +5857,21 @@ private struct CognitiveLabsLockup: View {
     }
 }
 
+private struct MuseDockFollowButton: View {
+    @ObservedObject var model: MuseAppModel
+    var body: some View {
+        Button(action: model.toggleDockFollow) {
+            Label(PalL10n.text(model.dockFixed ? "dock.follow" : "dock.hold"),
+                  systemImage: model.dockFixed ? "viewfinder" : "pause.circle")
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(model.dockFixed ? .orange : MuseTheme.mint)
+    }
+}
+
 private struct MuseSettingsView: View {
     @ObservedObject var model: MuseAppModel
     @ObservedObject var diagnostics: MuseDiagnostics
@@ -5738,6 +5885,7 @@ private struct MuseSettingsView: View {
     @State private var showReport = false
     @State private var showShortcuts = false
     @State private var showLocalDevices = false
+    @State private var showCommandBook = false
 
     private var reportText: String {
         MuseProblemReport.text(
@@ -5761,6 +5909,13 @@ private struct MuseSettingsView: View {
                 )
 
                 VStack(alignment: .leading, spacing: 10) {
+                    Button { showCommandBook = true } label: {
+                        Label("Команды Muse", systemImage: "book")
+                    }
+                    .sheet(isPresented: $showCommandBook) { PalCommandBrowser(registry: model.environment.commands) }
+                    if model.dockReady {
+                        MuseDockFollowButton(model: model)
+                    }
                     SettingsSectionLabel(title: PalL10n.text("settings.interface.section"))
                     Picker(PalL10n.text("settings.interface.title"), selection: $model.minimalMode) {
                         Text(PalL10n.text("settings.interface.classic")).tag(false)
@@ -6071,7 +6226,7 @@ private struct MuseSettingsView: View {
                         SettingsSubgroup {
                             SettingsToggleRow(
                                 title: "Автоматический запуск по фразе Hey Muse",
-                                detail: model.heyMuseStatus + ". " + PalL10n.text("Слушает только на главном экране. Индикатор под аватаром показывает реальную активность и выключает режим; аудио до обнаружения фразы не отправляется."),
+                                detail: model.heyMuseStatus + ". " + PalL10n.text("Hey Muse слушает только на главном экране и не меняет состояние микрофона. Выключение микрофона приостанавливает распознавание, сохраняя настройку Hey Muse. До обнаружения фразы звук не отправляется."),
                                 isOn: $model.heyMuseEnabled
                             )
                             Divider().overlay(MuseTheme.stroke)
@@ -6316,7 +6471,7 @@ private struct PalHelpView: View {
         (
             "waveform.circle.fill",
             "Автоматический запуск по фразе Hey Muse",
-            "Слушает только на главном экране. Индикатор под аватаром показывает реальную активность и выключает режим; во время звонка эта же кнопка синхронно включает и выключает микрофон звонка."
+            "Hey Muse слушает только на главном экране и не меняет состояние микрофона. Выключение микрофона приостанавливает распознавание, сохраняя настройку Hey Muse. До обнаружения фразы звук не отправляется."
         ),
         (
             "video.fill",
@@ -6947,9 +7102,9 @@ struct MuseOverlayTranscript: View {
 }
 
 enum MusePhoneChatLayout {
-    static func size(in viewport: CGSize) -> CGSize {
+    static func size(in viewport: CGSize, expanded: Bool = false) -> CGSize {
         // Keep room for the title and the two-row attachment review in landscape.
-        let height = min(320, max(248, viewport.height * 0.52))
+        let height = expanded ? viewport.height : min(320, max(248, viewport.height * 0.52))
         return CGSize(width: max(0, viewport.width - 20),
                       height: min(height, max(0, viewport.height - 12)))
     }
@@ -6957,9 +7112,10 @@ enum MusePhoneChatLayout {
 
 struct MuseChatPlacement {
     let viewport: CGSize
+    var expanded = false
     var size: CGSize {
         CGSize(width: min(350, max(0, viewport.width - 32)),
-               height: min(420, max(0, viewport.height - 32)))
+               height: min(expanded ? viewport.height : 420, max(0, viewport.height - 32)))
     }
 
     func position(from origin: CGSize, translation: CGSize = .zero) -> CGSize {
@@ -6994,7 +7150,8 @@ private struct MuseOverlayCard<Header: View, Content: View>: View {
                             point = layout.position(from: offset, translation: value.translation)
                         }
                         .onEnded { value in
-                            offset = layout.position(from: offset, translation: value.translation)
+                            let next = layout.position(from: offset, translation: value.translation)
+                            offset = CGSize(width: next.width, height: layout.expanded ? offset.height : next.height)
                         }
                 })
             content
@@ -7189,6 +7346,7 @@ private struct MuseMinimalStageView: View {
 
     @State private var showHUD = true
     @State private var isChatOverlayOpen = false
+    @State private var isChatExpanded = false
     @State private var chatDraft = ""
     @State private var floatingChatOffset: CGSize = .zero
 
@@ -7200,6 +7358,7 @@ private struct MuseMinimalStageView: View {
     }
 
     private var avatarAnimation: String {
+        if let clip = model.avatarOneShot, model.avatarFiles[clip] != nil { return clip }
         if call.phase.isActive, call.isVoiceAudible,
            model.avatarFiles[MuseAppModel.callSpeakingAnimation] != nil {
             return MuseAppModel.callSpeakingAnimation
@@ -7294,6 +7453,9 @@ private struct MuseMinimalStageView: View {
                 }
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
+        }
+        .onChange(of: isChatOverlayOpen) { open in
+            if !open { isChatExpanded = false }
         }
         .sheet(isPresented: $model.isSettingsOpen) {
             MuseSettingsCover(model: model)
@@ -7406,6 +7568,11 @@ private struct MuseMinimalStageView: View {
 
     private var statusPill: some View {
         HStack(spacing: 7) {
+            if model.dockReady {
+                MuseDockFollowButton(model: model)
+                    .padding(.vertical, -6)
+                Divider().frame(height: 16)
+            }
             if isBusyStatus {
                 ProgressView()
                     .progressViewStyle(.circular)
@@ -7464,19 +7631,18 @@ private struct MuseMinimalStageView: View {
                 .background(call.isMuted ? Color.red.opacity(0.85) : Color.white.opacity(0.16))
                 .clipShape(Circle())
         }
+        .accessibilityLabel(PalL10n.text(call.isMuted ? "Включить микрофон" : "Выключить микрофон"))
 
         // 3. Hey Muse (голосовая активация)
-        Button {
-            model.heyMuseEnabled.toggle()
-        } label: {
-            Image(systemName: "waveform")
+        Button(action: model.toggleHeyMuseFromMainScreen) {
+            Image(systemName: model.heyMuseEnabled ? "waveform" : "waveform.slash")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(.white.opacity(0.95))
                 .frame(width: 46, height: 46)
-                .background(model.heyMuseEnabled ? MuseTheme.mint.opacity(0.85) : Color.white.opacity(0.16))
+                .background((model.heyMuseAvailable ? MuseTheme.mint : Color.red).opacity(0.85))
                 .clipShape(Circle())
         }
-        .accessibilityLabel("Hey Muse")
+        .accessibilityLabel(model.heyMuseLabel)
 
         // 4. Динамик (всегда видим, как на macOS; вне звонка задаёт состояние следующего звонка)
         Button {
@@ -7486,7 +7652,7 @@ private struct MuseMinimalStageView: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(.white.opacity(0.95))
                 .frame(width: 46, height: 46)
-                .background(call.isSpeakerMuted ? Color.orange.opacity(0.85) : Color.white.opacity(0.16))
+                .background(call.isSpeakerMuted ? Color.red.opacity(0.85) : Color.white.opacity(0.16))
                 .clipShape(Circle())
         }
         .accessibilityLabel(call.isSpeakerMuted ? PalL10n.text("Включить динамик") : PalL10n.text("Выключить динамик"))
@@ -7520,6 +7686,17 @@ private struct MuseMinimalStageView: View {
         .accessibilityLabel(PalL10n.text("Настройки"))
     }
 
+    private func chatHeaderIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 12, weight: .bold))
+            .foregroundColor(.white.opacity(0.9))
+            .frame(width: 26, height: 26)
+            .background(Color.white.opacity(0.16))
+            .clipShape(Circle())
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+
     @ViewBuilder
     private func minimalChatOverlay(geo: GeometryProxy) -> some View {
         let items = model.visibleChatItems.lazy.reversed().filter {
@@ -7537,22 +7714,27 @@ private struct MuseMinimalStageView: View {
             Spacer()
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
+                    isChatExpanded.toggle()
+                }
+            } label: {
+                chatHeaderIcon(isChatExpanded ? "chevron.down" : "chevron.up")
+            }
+            .accessibilityLabel(PalL10n.text(isChatExpanded ? "Свернуть чат" : "Развернуть чат"))
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
                     isChatOverlayOpen = false
                 }
             } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(.white.opacity(0.9))
-                    .frame(width: 26, height: 26)
-                    .background(Color.white.opacity(0.16))
-                    .clipShape(Circle())
+                chatHeaderIcon("xmark")
             }
+            .accessibilityLabel(PalL10n.text("Закрыть"))
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 1)
         .background(Color.black.opacity(0.28))
         let card = MuseOverlayCard(
-            placement: isPad ? MuseChatPlacement(viewport: geo.size) : nil,
+            placement: isPad ? MuseChatPlacement(viewport: geo.size, expanded: isChatExpanded) : nil,
             offset: $floatingChatOffset,
             header: header,
             content: VStack(spacing: 0) {
@@ -7565,7 +7747,7 @@ private struct MuseMinimalStageView: View {
         if isPad {
             card
         } else {
-            let size = MusePhoneChatLayout.size(in: geo.size)
+            let size = MusePhoneChatLayout.size(in: geo.size, expanded: isChatExpanded)
             card
                 .frame(width: size.width, height: size.height)
                 .padding(.bottom, 12)

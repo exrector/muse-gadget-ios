@@ -66,7 +66,7 @@
 	<key>NSHomeKitUsageDescription</key>
 	<string>Apple Home access lets you choose lights and control them on this device.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Camera access lets you send a photo, and lets your paired Muse take a photo while this app is open on screen.</string>
+	<string>Camera access lets you send a photo, lets your paired Muse take a photo while this app is open on screen, and, while the iPhone sits on a motorized stand, keeps you in frame with on-device face detection only.</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>Calendar access lets Muse read and create events when you ask.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
