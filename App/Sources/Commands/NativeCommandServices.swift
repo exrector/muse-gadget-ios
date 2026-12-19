@@ -460,19 +460,23 @@ final class NativeCommandServices {
         lens: MuseCameraLens = .back,
         maxBytes: Int = 1_048_576,
         maxDimension: Int = 1_600,
+        cancellation: MuseDockCommandCancellation? = nil,
         completion: @escaping (CommandResult) -> Void
     ) {
         onMain { [weak self] in
             guard let self else { return }
+            guard cancellation?.isCancelled != true else { completion(.failure("interrupted")); return }
             guard Self.requireForeground(completion),
                   self.requirePermission(.camera, completion: completion) else { return }
             let bytes = min(max(maxBytes, 64 * 1024), 2 * 1024 * 1024)
             let dimension = min(max(maxDimension, 320), 1_600)
-            self.camera.capture(lens: lens, maxBytes: bytes, maxDimension: dimension) { [weak self] result in
+            self.camera.capture(lens: lens, maxBytes: bytes, maxDimension: dimension, cancellation: cancellation) { [weak self] result in
+                guard cancellation?.isCancelled != true else { completion(.failure("interrupted")); return }
                 if result.success,
                    let base64 = result.value["data_base64"] as? String,
                    let jpeg = Data(base64Encoded: base64), !jpeg.isEmpty {
                     DispatchQueue.main.async {
+                        guard cancellation?.isCancelled != true else { return }
                         self?.onCameraPhotoCaptured?(jpeg)
                     }
                 }
@@ -1550,6 +1554,7 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
     private var isTrackingOrientation = false
     private var outputAdded = false
     private var gate: NativeCompletionGate?
+    private var photoID: Int64?
     private var timeout: DispatchWorkItem?
     private var maxBytes = 1_048_576
     private var maxDimension = 1_600
@@ -1572,6 +1577,7 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
         lens: MuseCameraLens,
         maxBytes: Int,
         maxDimension: Int,
+        cancellation: MuseDockCommandCancellation? = nil,
         completion: @escaping (CommandResult) -> Void
     ) {
         dispatchPrecondition(condition: .onQueue(.main))
@@ -1587,12 +1593,25 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
                 return
             }
 
+            guard cancellation?.isCancelled != true else {
+                DispatchQueue.main.async { self.endOrientationTrackingIfNeeded() }
+                NativeCommandServices.deliver(.failure("interrupted"), to: completion)
+                return
+            }
             let gate = NativeCompletionGate(completion)
             self.gate = gate
+            cancellation?.onCancel { [weak self, weak gate] in
+                guard let self, let gate else { return }
+                self.sessionQueue.async { self.finish(.failure("interrupted"), gate: gate) }
+            }
             self.maxBytes = maxBytes
             self.maxDimension = maxDimension
             do {
                 try self.configureIfNeeded(lens: lens)
+                guard cancellation?.isCancelled != true else {
+                    self.finish(.failure("interrupted"), gate: gate)
+                    return
+                }
                 self.session.startRunning()
                 guard self.session.isRunning else { throw NativeServiceError.unavailable }
                 let settings: AVCapturePhotoSettings
@@ -1627,10 +1646,15 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
                         }
                         self.sessionQueue.async { [weak self, weak gate] in
                             guard let self, let gate, self.gate === gate else { return }
+                            guard cancellation?.isCancelled != true else {
+                                self.finish(.failure("interrupted"), gate: gate)
+                                return
+                            }
                             self.applyCaptureOrientation(
                                 horizonAngle: horizonAngle,
                                 fallbackOrientation: fallbackOrientation
                             )
+                            self.photoID = settings.uniqueID
                             self.output.capturePhoto(with: settings, delegate: self)
                         }
                     }
@@ -1713,7 +1737,7 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
         error: Error?
     ) {
         sessionQueue.async {
-            guard let gate = self.gate else { return }
+            guard let gate = self.gate, self.photoID == photo.resolvedSettings.uniqueID else { return }
             guard error == nil, let original = photo.fileDataRepresentation(),
                   let encoded = MuseJPEG.bounded(
                     original,
@@ -1744,6 +1768,7 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
         timeout = nil
         if session.isRunning { session.stopRunning() }
         self.gate = nil
+        photoID = nil
         DispatchQueue.main.async { [weak self] in
             self?.endOrientationTrackingIfNeeded()
         }

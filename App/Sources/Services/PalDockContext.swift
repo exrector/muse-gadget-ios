@@ -158,6 +158,8 @@ struct PalScene {
     private var history: [[String: Any]] = []
     private let session = UUID().uuidString
     var cursor: String { "\(session)-\(version)" }
+    func watchBaseline(_ suppliedCursor: String?) -> String { suppliedCursor ?? cursor }
+    func changed(since baseline: String) -> Bool { cursor != baseline }
 
     static func lightBand(ev: Double) -> String {
         ev < 3 ? "dim" : ev < 8 ? "indoor" : "bright"

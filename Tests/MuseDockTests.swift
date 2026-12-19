@@ -95,7 +95,7 @@ final class MuseDockTests: XCTestCase {
     func testDockRegistryRejectsInvalidCommandsBeforeHardware() {
         let registry = IOSCommandRegistry()
         registry.registerDockCommands()
-        registry.dockHandler = { _, _ in XCTFail("Unexpected motor request") }
+        registry.dockHandler = { _, _, _ in XCTFail("Unexpected motor request") }
         for args: [String: Any] in [[:], ["direction": "spin"], ["direction": 0],
                                    ["direction": "right", "speed": 10]] {
             registry.invoke(name: "dock.look", arguments: args) { reply in
@@ -110,7 +110,7 @@ final class MuseDockTests: XCTestCase {
         registry.registerDockCommands()
         let done = expectation(description: "status and look")
         done.expectedFulfillmentCount = 2
-        registry.dockHandler = { direction, reply in
+        registry.dockHandler = { direction, _, reply in
             XCTAssertTrue(Thread.isMainThread)
             reply(CommandResult(success: true, value: ["action": direction?.rawValue ?? "status"]))
         }
@@ -121,6 +121,66 @@ final class MuseDockTests: XCTestCase {
             }
         }
         wait(for: [done], timeout: 2)
+    }
+
+    func testWatchWithoutCursorStartsAtCurrentScene() {
+        var scene = PalScene()
+        scene.note("previous_event", at: 1)
+        let baseline = scene.watchBaseline(nil)
+        XCTAssertFalse(scene.changed(since: baseline))
+        scene.note("new_event", at: 2)
+        XCTAssertTrue(scene.changed(since: baseline))
+        XCTAssertEqual(scene.watchBaseline(baseline), baseline)
+    }
+
+    func testDockRegistryTimeoutSignalsCancellationAndIgnoresLateReply() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        let response = expectation(description: "single timeout response")
+        let worker = expectation(description: "worker finishes after cancellation")
+        let cancelled = expectation(description: "stand receives cancellation")
+        registry.dockExtra = { _, _, cancellation, done in
+            cancellation.onCancel {
+                XCTAssertTrue(cancellation.isCancelled)
+                cancelled.fulfill()
+                done(CommandResult(success: true, value: [:]))
+            }
+        }
+        registry.invoke(name: "dock.find", arguments: [:], timeoutMS: 250,
+                        onWorkerFinished: { worker.fulfill() }) { reply in
+            XCTAssertEqual(reply.value["error"] as? String, "command_timeout")
+            response.fulfill()
+        }
+        wait(for: [response, cancelled, worker], timeout: 3)
+    }
+
+    @MainActor
+    func testExpiredDockCommandDoesNotReachHardware() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        let response = DispatchSemaphore(value: 0)
+        let worker = expectation(description: "queued worker is discarded")
+        registry.dockHandler = { _, _, done in
+            XCTFail("An expired command must not reach the stand")
+            done(CommandResult(success: false, value: [:]))
+        }
+        registry.invoke(name: "dock.look", arguments: ["direction": "right"], timeoutMS: 10,
+                        onWorkerFinished: { worker.fulfill() }) { reply in
+            XCTAssertEqual(reply.value["error"] as? String, "command_timeout")
+            response.signal()
+        }
+        // Deliberately hold the main-queue handoff until the timer fires.
+        XCTAssertEqual(response.wait(timeout: .now() + 2), .success)
+        wait(for: [worker], timeout: 2)
+    }
+
+    func testCancellationRegisteredAfterTimeoutStillRuns() {
+        let cancellation = MuseDockCommandCancellation()
+        cancellation.cancel()
+        var count = 0
+        cancellation.onCancel { count += 1 }
+        cancellation.cancel()
+        XCTAssertEqual(count, 1)
     }
 
     func testDockRegistryFailsClosedWithoutForegroundController() {
@@ -148,7 +208,7 @@ final class MuseDockTests: XCTestCase {
     func testInspectRequiresCardinalDirection() {
         let registry = IOSCommandRegistry()
         registry.registerDockCommands()
-        registry.dockInspectHandler = { _, _ in XCTFail("Unexpected capture") }
+        registry.dockInspectHandler = { _, _, _ in XCTFail("Unexpected capture") }
         for raw in ["hold", "follow", "spin", ""] {
             registry.invoke(name: "dock.inspect", arguments: ["direction": raw]) { result in
                 XCTAssertEqual(result.value["error"] as? String, "invalid_direction")

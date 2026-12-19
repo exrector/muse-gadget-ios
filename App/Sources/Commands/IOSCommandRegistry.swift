@@ -17,6 +17,48 @@ struct CommandResult {
 
 typealias CommandHandler = ([String: Any], @escaping (CommandResult) -> Void) -> Void
 
+/// A per-invocation cancellation signal. Actions registered after a timeout run immediately.
+final class MuseDockCommandCancellation {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var callbacks: [() -> Void] = []
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func onCancel(_ callback: @escaping () -> Void) {
+        lock.lock()
+        if !cancelled {
+            callbacks.append(callback)
+            lock.unlock()
+        } else {
+            lock.unlock()
+            callback()
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        guard !cancelled else { lock.unlock(); return }
+        cancelled = true
+        let callbacks = self.callbacks
+        self.callbacks.removeAll()
+        lock.unlock()
+        callbacks.forEach { $0() }
+    }
+
+    func finish() {
+        lock.lock()
+        callbacks.removeAll()
+        lock.unlock()
+    }
+}
+
+private typealias DockCommandHandler = ([String: Any], MuseDockCommandCancellation, @escaping (CommandResult) -> Void) -> Void
+
 /// How this gadget describes itself to Muse, as the SDK's protocols/DEVICE.md asks: device_family
 /// "gadget", a stable model_id with a prefix of our own, a model name people know, and the
 /// Markdown guide that `device.guide` returns.
@@ -173,10 +215,10 @@ enum MuseDeviceCapabilities {
 }
 
 final class IOSCommandRegistry {
-    var dockInspectHandler: ((MuseDockDirection, @escaping (CommandResult) -> Void) -> Void)?
-    var dockHandler: ((MuseDockDirection?, @escaping (CommandResult) -> Void) -> Void)?
+    var dockInspectHandler: ((MuseDockDirection, MuseDockCommandCancellation, @escaping (CommandResult) -> Void) -> Void)?
+    var dockHandler: ((MuseDockDirection?, MuseDockCommandCancellation, @escaping (CommandResult) -> Void) -> Void)?
 
-    var dockExtra: ((String, [String: Any], @escaping (CommandResult) -> Void) -> Void)?
+    var dockExtra: ((String, [String: Any], MuseDockCommandCancellation, @escaping (CommandResult) -> Void) -> Void)?
 
     private func registerDockExtras() {
         let extras: [(String, String, String, String)] = [
@@ -193,16 +235,17 @@ final class IOSCommandRegistry {
             if name == "dock.watch" { optional["cursor"] = ["type":"string", "description":"Previous event cursor"] }
             let required: [String: Any] = field.isEmpty ? [:] : [field: ["type":"string", "description":hint]]
             let keys = Set(required.keys).union(optional.keys)
-            register(CommandDefinition(name: name, summary: summary, parameters: required, optional: optional)) { [weak self] args, done in
+            registerDock(CommandDefinition(name: name, summary: summary, parameters: required, optional: optional)) { [weak self] args, cancellation, done in
                 guard Set(args.keys).isSubset(of: keys), field.isEmpty || args[field] != nil,
                       args.values.allSatisfy({ ($0 as? String).map { !$0.isEmpty && $0.utf8.count <= 96 } ?? false }) else {
                     done(CommandResult(success: false, value: ["error":"invalid_arguments"])); return
                 }
                 DispatchQueue.main.async { [weak self] in
+                    guard !cancellation.isCancelled else { done(CommandResult(success: false, value: ["error": "interrupted"])); return }
                     guard let handler = self?.dockExtra else {
                         done(CommandResult(success: false, value: ["error":"dock_inactive"])); return
                     }
-                    handler(name, args, done)
+                    handler(name, args, cancellation, done)
                 }
             }
         }
@@ -229,50 +272,59 @@ final class IOSCommandRegistry {
 
     func registerDockCommands() {
         registerDockExtras()
-        func perform(_ direction: MuseDockDirection?, _ done: @escaping (CommandResult) -> Void) {
+        func perform(_ direction: MuseDockDirection?, _ cancellation: MuseDockCommandCancellation, _ done: @escaping (CommandResult) -> Void) {
             DispatchQueue.main.async { [weak self] in
+                guard !cancellation.isCancelled else { done(CommandResult(success: false, value: ["error": "interrupted"])); return }
                 guard let handler = self?.dockHandler else {
                     done(CommandResult(success: false, value: ["error": "foreground_required"]))
                     return
                 }
-                handler(direction, done)
+                handler(direction, cancellation, done)
             }
         }
-        register(CommandDefinition(name: "dock.status",
+        registerDock(CommandDefinition(name: "dock.status",
             summary: "Check stand connection, tracking mode, supported axes and recent angles in degrees. No image.",
-            parameters: [:])) { args, done in
+            parameters: [:])) { args, cancellation, done in
             guard args.isEmpty else { done(CommandResult(success: false, value: ["error": "invalid_arguments"])); return }
-            perform(nil, done)
+            perform(nil, cancellation, done)
         }
-        register(CommandDefinition(name: "dock.inspect",
+        registerDock(CommandDefinition(name: "dock.inspect",
             summary: "Only on explicit request to see something: turn, take one front-camera JPEG for Muse, return to the starting pose, then restore prior tracking. Do not combine with dock.look or camera.capture.",
-            parameters: ["direction": ["type": "string", "description": "right, left, up or down from the viewer's perspective"]])) { [weak self] args, done in
+            parameters: ["direction": ["type": "string", "description": "right, left, up or down from the viewer's perspective"]])) { [weak self] args, cancellation, done in
             guard args.count == 1, let raw = args["direction"] as? String,
                   let direction = MuseDockDirection.parse(raw), direction.degrees != 0 else {
                 done(CommandResult(success: false, value: ["error": "invalid_direction"]))
                 return
             }
             DispatchQueue.main.async { [weak self] in
+                guard !cancellation.isCancelled else { done(CommandResult(success: false, value: ["error": "interrupted"])); return }
                 guard let handler = self?.dockInspectHandler else {
                     done(CommandResult(success: false, value: ["error": "foreground_required"]))
                     return
                 }
-                handler(direction, done)
+                handler(direction, cancellation, done)
             }
         }
-        register(CommandDefinition(name: "dock.look",
+        registerDock(CommandDefinition(name: "dock.look",
             summary: "Only when asked, turn once from viewer perspective. Вправо, налево, подними или опусти голову, замри, следи за мной. Remains fixed until follow. Never auto-resume. No photo. Check result before claiming motion.",
-            parameters: ["direction": ["type": "string", "description": "right, left, up, down, hold to pause face tracking, follow to resume it"]])) { args, done in
+            parameters: ["direction": ["type": "string", "description": "right, left, up, down, hold to pause face tracking, follow to resume it"]])) { args, cancellation, done in
             guard args.count == 1, let raw = args["direction"] as? String, let direction = MuseDockDirection.parse(raw) else {
                 done(CommandResult(success: false, value: ["error": "invalid_direction"]))
                 return
             }
-            perform(direction, done)
+            perform(direction, cancellation, done)
         }
     }
 
     private var definitions: [String: CommandDefinition] = [:]
     private var handlers: [String: CommandHandler] = [:]
+    private var dockHandlers: [String: DockCommandHandler] = [:]
+
+    private func registerDock(_ definition: CommandDefinition, handler: @escaping DockCommandHandler) {
+        precondition(definitions[definition.name] == nil, "Duplicate command \(definition.name)")
+        definitions[definition.name] = definition
+        dockHandlers[definition.name] = handler
+    }
 
     var commandSpecs: [String: Any] {
         Dictionary(uniqueKeysWithValues: definitions.values.map { definition in
@@ -310,11 +362,14 @@ final class IOSCommandRegistry {
         onWorkerFinished: (() -> Void)? = nil,
         completion: @escaping (CommandResult) -> Void
     ) {
-        guard let handler = handlers[name], let definition = definitions[name] else {
+        let dockHandler = dockHandlers[name]
+        let handler = handlers[name]
+        guard let definition = definitions[name], dockHandler != nil || handler != nil else {
             onWorkerFinished?()
             completion(CommandResult(success: false, value: ["error": "unsupported_command"]))
             return
         }
+        let cancellation = dockHandler.map { _ in MuseDockCommandCancellation() }
         let lock = NSLock()
         var completed = false
         var workerFinished = false
@@ -327,6 +382,10 @@ final class IOSCommandRegistry {
             if shouldFinishWorker { workerFinished = true }
             lock.unlock()
             if !isTimeout { timeout?.cancel() }
+            if shouldDeliver {
+                if isTimeout { cancellation?.cancel() }
+                else { cancellation?.finish() }
+            }
             if shouldDeliver { completion(result) }
             if shouldFinishWorker { onWorkerFinished?() }
         }
@@ -338,8 +397,10 @@ final class IOSCommandRegistry {
             deadline: .now() + .milliseconds(timeoutMS),
             execute: timeout!
         )
-        handler(arguments) { result in
-            finish(result, false)
+        if let dockHandler, let cancellation {
+            dockHandler(arguments, cancellation) { finish($0, false) }
+        } else {
+            handler?(arguments) { finish($0, false) }
         }
     }
 

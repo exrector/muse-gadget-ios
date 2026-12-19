@@ -182,6 +182,8 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var ready = false
     private var buttonEnabled = false
     private var busy = false
+    private var activeCommand: MuseDockCommandCancellation?
+    private var operationTask: Task<Void, Never>?
     var onMode: ((Bool, Bool) -> Void)?
     private var gaze: MuseDockGaze = .follow {
         didSet {
@@ -247,6 +249,9 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
 
     private func pause() {
         generation += 1
+        activeCommand = nil
+        operationTask?.cancel()
+        operationTask = nil
         depthReader?.cancel()
         depthReader = nil
         if ready { scene.note("paused", at: clock) }
@@ -368,7 +373,9 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         }
     }
 
-    func look(_ direction: MuseDockDirection, gesture: Bool = false, completion: @escaping (CommandResult) -> Void) {
+    func look(_ direction: MuseDockDirection, gesture: Bool = false,
+              cancellation: MuseDockCommandCancellation? = nil, completion: @escaping (CommandResult) -> Void) {
+        guard cancellation?.isCancelled != true else { completion(failure("interrupted")); return }
         guard ready else { completion(failure(accessory == nil ? "not_docked" : "tracking_disabled")); return }
         if direction == .hold && searching {
             cancelSearch = true
@@ -406,7 +413,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             return
         }
         guard #available(iOS 18, *) else { completion(failure("requires_ios18")); return }
-        move(name: direction.rawValue, gesture: gesture) { [weak self] dock in
+        move(name: direction.rawValue, gesture: gesture, cancellation: cancellation) { [weak self] dock in
             guard let self, let point = self.position, self.clock - self.sampledAt < 2 else {
                 throw Rejection.no_position
             }
@@ -427,8 +434,42 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         case no_position, unsupported_axis, at_limit, not_settled, interrupted, unsafe_return, motor_timeout
     }
 
+    /// Expire only the operation that owns the stand. Invalidate its generation
+    /// before releasing busy so late SDK results cannot update a newer operation.
+    private func beginCommand(_ cancellation: MuseDockCommandCancellation?) -> Int {
+        busy = true
+        activeCommand = cancellation
+        let token = generation
+        cancellation?.onCancel { [weak self, weak cancellation] in
+            DispatchQueue.main.async { [weak self, weak cancellation] in
+                guard let self, let cancellation, self.activeCommand === cancellation,
+                      self.generation == token, self.busy else { return }
+                self.generation += 1
+                self.activeCommand = nil
+                self.operationTask?.cancel()
+                self.operationTask = nil
+                self.cancelSearch = true
+                self.searching = false
+                self.awaitingReturn = false
+                self.moveProgress?.cancel()
+                self.moveProgress = nil
+                self.trackingTask?.cancel()
+                self.trackingTask = nil
+                self.depthReader?.cancel()
+                self.depthReader = nil
+                self.gaze = .fixed
+                self.stopCamera()
+                self.busy = false
+                self.lastResult = "command_timeout"
+                self.scene.note("command_timeout", at: self.clock)
+            }
+        }
+        return token
+    }
+
     private func checkSession(_ token: Int) throws {
-        guard ready, generation == token, UIApplication.shared.applicationState == .active,
+        guard !Task.isCancelled, ready, generation == token, activeCommand?.isCancelled != true,
+              UIApplication.shared.applicationState == .active,
               !DockAccessoryManager.shared.isSystemTrackingEnabled else { throw Rejection.interrupted }
     }
 
@@ -469,9 +510,12 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         lastMotion = clock
         let progress = try await dock.setOrientation(Vector3D(x: delta.pitch, y: delta.yaw, z: 0),
                                                      duration: .seconds(duration), relative: true)
-        guard generation == token else { progress.cancel(); throw Rejection.interrupted }
+        guard generation == token, activeCommand?.isCancelled != true else { progress.cancel(); throw Rejection.interrupted }
         moveProgress = progress
-        defer { if token == generation { moveProgress = nil } }
+        defer {
+            if !progress.isFinished && !progress.isCancelled { progress.cancel() }
+            if token == generation { moveProgress = nil }
+        }
         let deadline = clock + 3
         while !progress.isFinished && !progress.isCancelled && clock < deadline {
             try await Task.sleep(nanoseconds: 80_000_000)
@@ -484,7 +528,8 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     }
 
     @available(iOS 18, *)
-    func inspect(_ direction: MuseDockDirection, capture: @escaping (@escaping (CommandResult) -> Void) -> Void,
+    func inspect(_ direction: MuseDockDirection, cancellation: MuseDockCommandCancellation? = nil,
+                 capture: @escaping (@escaping (CommandResult) -> Void) -> Void,
                  completion: @escaping (CommandResult) -> Void) {
         guard let dock = accessory, ready else { completion(failure("dock_unavailable")); return }
         guard direction.degrees != 0 else { completion(failure("invalid_direction")); return }
@@ -492,12 +537,11 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
             completion(failure("permission_required")); return
         }
-        busy = true
-        let token = generation
+        let token = beginCommand(cancellation)
         let restoreFollow = gaze != .fixed
         lastAction = "inspect_" + direction.rawValue
         lastResult = "preparing"
-        Task { @MainActor in
+        operationTask = Task { @MainActor in
             var origin: MuseDockPose?
             var frame: CommandResult?
             var issue = "capture_failed"
@@ -535,7 +579,9 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             }
 
             // A failed exposure must still return home. Never act on a replacement stand.
-            guard token == generation, ready else { completion(failure("interrupted")); return }
+            guard token == generation, ready, cancellation?.isCancelled != true else {
+                completion(failure("interrupted")); return
+            }
             if let home = origin {
                 do {
                     let current = try await settled(token)
@@ -548,7 +594,9 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                     reportInfo("inspect restored=\(final.pitch),\(final.yaw)")
                 } catch { reportInfo("return failed: \(error.localizedDescription)") }
             }
-            guard token == generation, ready else { completion(failure("interrupted")); return }
+            guard token == generation, ready, cancellation?.isCancelled != true else {
+                completion(failure("interrupted")); return
+            }
             busy = false
             if (restored || origin == nil) && restoreFollow {
                 lastTrackingUpdate = -.infinity
@@ -574,15 +622,15 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         return CommandResult(success: false, value: ["error": reason])
     }
 
-    private func move(name: String, gesture: Bool = true, action: @escaping @MainActor (DockAccessory) async throws -> Progress,
+    private func move(name: String, gesture: Bool = true, cancellation: MuseDockCommandCancellation? = nil,
+                      action: @escaping @MainActor (DockAccessory) async throws -> Progress,
                       completion: @escaping (CommandResult) -> Void) {
         guard ready, let dock = accessory else { completion(failure("not_docked")); return }
         guard !busy, clock - lastMotion >= 0.6 else { completion(failure("dock_busy")); return }
-        busy = true
+        let token = beginCommand(cancellation)
         lastMotion = clock
-        let token = generation
-        Task { @MainActor in
-            defer { if token == generation { busy = false } }
+        operationTask = Task { @MainActor in
+            defer { if token == generation && cancellation?.isCancelled != true { busy = false } }
             // Drain the last in-flight face update before changing who owns the motors.
             await trackingTask?.value
             // Let the last tracking command settle before sampling the reference angle.
@@ -593,7 +641,9 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 let initial = position
                 let started = clock
                 let progress = try await action(dock)
-                guard token == generation else { progress.cancel(); completion(failure("interrupted")); return }
+                guard token == generation, cancellation?.isCancelled != true else {
+                    progress.cancel(); completion(failure("interrupted")); return
+                }
                 moveProgress = progress
                 lastAction = name
                 lastResult = "moving"
@@ -608,9 +658,12 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 repeat {
                     try await Task.sleep(nanoseconds: 100_000_000)
                 } while token == generation && !progress.isFinished && !progress.isCancelled && clock < deadline
-                guard token == generation else { completion(failure("interrupted")); return }
+                guard token == generation, cancellation?.isCancelled != true else {
+                    progress.cancel(); completion(failure("interrupted")); return
+                }
                 moveProgress = nil
                 let result = progress.isCancelled ? "cancelled" : progress.isFinished ? "finished" : "unconfirmed"
+                if result == "unconfirmed" { progress.cancel() }
                 reportInfo("\(name) \(result) pitch=\(position?.x ?? .nan) yaw=\(position?.y ?? .nan)")
                 busy = false
                 lastResult = result
@@ -675,30 +728,41 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         sessionQueue.async { [weak self] in
             guard let self else { return }
             if !self.cameraConfigured {
-                self.session.beginConfiguration()
-                self.session.sessionPreset = .hd1280x720
-                if let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front),
-                   let input = try? AVCaptureDeviceInput(device: device),
-                   self.session.canAddInput(input) {
-                    self.session.addInput(input)
-                }
-                if self.session.canAddOutput(self.metadataOutput) {
-                    self.session.addOutput(self.metadataOutput)
-                    if self.metadataOutput.availableMetadataObjectTypes.contains(.face) {
-                        self.metadataOutput.metadataObjectTypes = [.face]
-                        self.metadataOutput.setMetadataObjectsDelegate(self, queue: self.sessionQueue)
-                    }
-                }
-                if self.session.canAddOutput(self.heartbeat) {
-                    self.heartbeat.alwaysDiscardsLateVideoFrames = true
-                    self.session.addOutput(self.heartbeat)
-                    self.heartbeat.setSampleBufferDelegate(self, queue: self.sessionQueue)
-                }
-                self.session.commitConfiguration()
-                self.cameraConfigured = true
+                self.cameraConfigured = self.configureTrackingCamera()
             }
+            guard self.cameraConfigured else { return }
             if !self.session.isRunning { self.session.startRunning() }
         }
+    }
+
+    // Runs on sessionQueue. Roll back a partial configuration so the next
+    // start (including after an interruption) can retry all required components.
+    private func configureTrackingCamera() -> Bool {
+        session.beginConfiguration()
+        var complete = false
+        defer {
+            if !complete {
+                session.inputs.forEach { session.removeInput($0) }
+                session.outputs.forEach { session.removeOutput($0) }
+            }
+            session.commitConfiguration()
+        }
+        session.sessionPreset = .hd1280x720
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front),
+              let input = try? AVCaptureDeviceInput(device: device),
+              session.canAddInput(input) else { return false }
+        session.addInput(input)
+        guard session.canAddOutput(metadataOutput) else { return false }
+        session.addOutput(metadataOutput)
+        guard metadataOutput.availableMetadataObjectTypes.contains(.face),
+              session.canAddOutput(heartbeat) else { return false }
+        session.addOutput(heartbeat)
+        metadataOutput.metadataObjectTypes = [.face]
+        metadataOutput.setMetadataObjectsDelegate(self, queue: sessionQueue)
+        heartbeat.alwaysDiscardsLateVideoFrames = true
+        heartbeat.setSampleBufferDelegate(self, queue: sessionQueue)
+        complete = true
+        return true
     }
 
     private func stopCamera() {
@@ -894,25 +958,30 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
         }
     }
 
-    private func watch(_ cursor: String?, _ done: @escaping (CommandResult) -> Void) {
+    private func watch(_ cursor: String?, cancellation: MuseDockCommandCancellation?, _ done: @escaping (CommandResult) -> Void) {
         guard !waiting else { done(failure("watch_busy")); return }
         waiting = true
-        Task { @MainActor in
+        let baseline = scene.watchBaseline(cursor)
+        let task = Task { @MainActor in
             defer { waiting = false }
             let deadline = clock + 12
-            while running, cursor == scene.cursor, clock < deadline {
+            while running, !Task.isCancelled, !scene.changed(since: baseline), clock < deadline {
                 try? await Task.sleep(nanoseconds: 200_000_000)
             }
+            guard !Task.isCancelled, cancellation?.isCancelled != true else { done(failure("interrupted")); return }
             guard running else { done(failure("dock_inactive")); return }
             var data = status()
-            data["changed"] = scene.cursor != cursor
+            data["changed"] = scene.changed(since: baseline)
             done(CommandResult(success: true, value: data))
         }
+        cancellation?.onCancel { task.cancel() }
     }
 
     @available(iOS 18, *)
-    func extra(_ name: String, _ args: [String: Any], _ done: @escaping (CommandResult) -> Void) {
-        if name == "dock.watch" { watch(args["cursor"] as? String, done); return }
+    func extra(_ name: String, _ args: [String: Any], cancellation: MuseDockCommandCancellation? = nil,
+               _ done: @escaping (CommandResult) -> Void) {
+        guard cancellation?.isCancelled != true else { done(failure("interrupted")); return }
+        if name == "dock.watch" { watch(args["cursor"] as? String, cancellation: cancellation, done); return }
         guard ready, let dock = accessory else { done(failure("dock_unavailable")); return }
         guard !busy else { done(failure("dock_busy")); return }
         switch name {
@@ -923,23 +992,22 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
                 done(failure("permission_required")); return
             }
-            let token = generation
+            let token = beginCommand(cancellation)
             let resume = gaze != .fixed
-            busy = true
             let reader = PalDepthReader()
             depthReader = reader
             stopCamera()
-            Task { @MainActor in
+            operationTask = Task { @MainActor in
                 await trackingTask?.value
                 await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
                     sessionQueue.async { waiter.resume() }
                 }
-                guard generation == token, UIApplication.shared.applicationState == .active else {
-                    if generation == token { busy = false; depthReader = nil }
+                guard generation == token, cancellation?.isCancelled != true, UIApplication.shared.applicationState == .active else {
+                    if generation == token && cancellation?.isCancelled != true { busy = false; depthReader = nil }
                     done(failure("interrupted")); return
                 }
                 reader.sample(front: side == "front") { [self] result in
-                    guard self.generation == token else {
+                    guard self.generation == token, cancellation?.isCancelled != true else {
                         done(CommandResult(success: false, value: ["error":"interrupted"])); return
                     }
                     self.busy = false
@@ -962,8 +1030,8 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             default: done(failure("invalid_gesture")); return
             }
             onExpression?(["yes":"nod", "no":"shake", "wakeup":"wake", "kapow":"surprise"][key] ?? key)
-            move(name: key, action: { try await $0.animate(motion: gesture) }, completion: done)
-        case "dock.find": find(done)
+            move(name: key, cancellation: cancellation, action: { try await $0.animate(motion: gesture) }, completion: done)
+        case "dock.find": find(cancellation: cancellation, done)
         case "dock.focus":
             guard following, clock - targetsAt < 1.5, !targets.isEmpty else {
                 done(failure("subjects_unavailable")); return
@@ -976,10 +1044,9 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             default: done(failure("invalid_target")); return
             }
             guard let target else { done(failure("no_speaker_confidence")); return }
-            let token = generation
-            busy = true
-            Task { @MainActor in
-                defer { if token == generation { busy = false } }
+            let token = beginCommand(cancellation)
+            operationTask = Task { @MainActor in
+                defer { if token == generation && cancellation?.isCancelled != true { busy = false } }
                 do {
                     try checkSession(token)
                     try await dock.selectSubjects([target.id])
@@ -1004,20 +1071,19 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                 places[key] = pose
                 done(CommandResult(success: true, value: ["saved": key,"yaw_deg":pose.yaw * 180 / .pi,"pitch_deg":pose.pitch * 180 / .pi]))
             } else if action == "go", let target = places[key] {
-                travel(target, done)
+                travel(target, cancellation: cancellation, done)
             } else { done(failure("unknown_place")) }
         default: done(failure("unsupported_command"))
         }
     }
 
     @available(iOS 18, *)
-    private func travel(_ target: MuseDockPose, _ done: @escaping (CommandResult) -> Void) {
+    private func travel(_ target: MuseDockPose, cancellation: MuseDockCommandCancellation?, _ done: @escaping (CommandResult) -> Void) {
         guard let dock = accessory else { done(failure("not_docked")); return }
-        let token = generation
-        busy = true
+        let token = beginCommand(cancellation)
         gaze = .fixed
         stopCamera()
-        Task { @MainActor in
+        operationTask = Task { @MainActor in
             await trackingTask?.value
             do {
                 let deadline = clock + 19
@@ -1034,20 +1100,19 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                 scene.note("at_place", at: clock)
                 done(CommandResult(success: true, value: status()))
             } catch {
-                if generation == token { busy = false; scene.note("place_unconfirmed", at: clock) }
+                if generation == token && cancellation?.isCancelled != true { busy = false; scene.note("place_unconfirmed", at: clock) }
                 done(failure("place_unconfirmed"))
             }
         }
     }
 
     @available(iOS 18, *)
-    private func find(_ done: @escaping (CommandResult) -> Void) {
+    private func find(cancellation: MuseDockCommandCancellation? = nil, _ done: @escaping (CommandResult) -> Void) {
         guard let dock = accessory, ready, !busy, !searching, clock - lastSearch >= 3 else { done(failure("dock_busy")); return }
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { done(failure("camera_unavailable")); return }
-        let token = generation
+        let token = beginCommand(cancellation)
         awaitingReturn = false
         searching = true
-        busy = true
         cancelSearch = false
         lastSearch = clock
         let deadline = lastSearch + 18
@@ -1061,7 +1126,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             self.cancelSearch = true
             self.moveProgress?.cancel()
         }
-        Task { @MainActor in
+        operationTask = Task { @MainActor in
             await trackingTask?.value
             var outcome = "not_found"
             var steps = 0
@@ -1102,7 +1167,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                     } while !current.near(goal)
                 }
             } catch { outcome = "search_interrupted" }
-            guard token == generation else { done(failure("interrupted")); return }
+            guard token == generation, cancellation?.isCancelled != true else { done(failure("interrupted")); return }
             if cancelSearch { outcome = clock >= deadline ? "search_timeout" : "stopped" }
             searching = false
             busy = false

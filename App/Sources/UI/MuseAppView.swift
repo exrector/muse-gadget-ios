@@ -2288,12 +2288,12 @@ final class MuseAppModel: ObservableObject {
     // MARK: Motorized stand (DockKit)
 
     private func setDockOff() {
-        environment.commands.dockHandler = { direction, done in
+        environment.commands.dockHandler = { direction, _, done in
             if direction == nil { done(CommandResult(success: true, value: ["enabled":false,"mode":"off"])) }
             else { done(CommandResult(success: false, value: ["error":"hey_muse_off"])) }
         }
-        environment.commands.dockInspectHandler = { _, done in done(CommandResult(success: false, value: ["error":"hey_muse_off"])) }
-        environment.commands.dockExtra = { _, _, done in done(CommandResult(success: false, value: ["error":"hey_muse_off"])) }
+        environment.commands.dockInspectHandler = { _, _, done in done(CommandResult(success: false, value: ["error":"hey_muse_off"])) }
+        environment.commands.dockExtra = { _, _, _, done in done(CommandResult(success: false, value: ["error":"hey_muse_off"])) }
     }
 
     private var currentDockStatus: [String: Any] {
@@ -2321,13 +2321,13 @@ final class MuseAppModel: ObservableObject {
             }
         }
         dock.onDisconnect = { [weak self] in self?.dockWaiting.reset() }
-        environment.commands.dockHandler = { [weak self, weak dock] direction, done in
+        environment.commands.dockHandler = { [weak self, weak dock] direction, cancellation, done in
             guard let self, let dock, UIApplication.shared.applicationState == .active else {
                 done(CommandResult(success: false, value: ["error": "foreground_required"]))
                 return
             }
             if let direction {
-                dock.look(direction) { [weak dock] result in
+                dock.look(direction, cancellation: cancellation) { [weak dock] result in
                     var value = result.value
                     value["dock"] = dock?.status()
                     done(CommandResult(success: result.success, value: value))
@@ -2340,24 +2340,24 @@ final class MuseAppModel: ObservableObject {
             }
         }
         if #available(iOS 18, *) {
-            environment.commands.dockExtra = { [weak dock] name, args, done in
+            environment.commands.dockExtra = { [weak dock] name, args, cancellation, done in
                 guard let dock, UIApplication.shared.applicationState == .active else {
                     done(CommandResult(success: false, value: ["error":"foreground_required"])); return
                 }
-                dock.extra(name, args) { [weak dock] result in
+                dock.extra(name, args, cancellation: cancellation) { [weak dock] result in
                     var value = result.value
                     if name != "dock.watch" { value["dock"] = dock?.status() }
                     done(CommandResult(success: result.success, value: value))
                 }
             }
-            environment.commands.dockInspectHandler = { [weak self, weak dock] direction, done in
+            environment.commands.dockInspectHandler = { [weak self, weak dock] direction, cancellation, done in
                 guard let self, let dock, UIApplication.shared.applicationState == .active else {
                     done(CommandResult(success: false, value: ["error": "foreground_required"]))
                     return
                 }
                 let native = self.environment.nativeServices
-                dock.inspect(direction, capture: { callback in
-                    native.capturePhoto(lens: .front, maxBytes: 96 * 1024, maxDimension: 800, completion: callback)
+                dock.inspect(direction, cancellation: cancellation, capture: { callback in
+                    native.capturePhoto(lens: .front, maxBytes: 96 * 1024, maxDimension: 800, cancellation: cancellation, completion: callback)
                 }, completion: { [weak dock] result in
                     var value = result.value
                     value["dock"] = dock?.status()
