@@ -1255,6 +1255,83 @@ final class MuseGadgetLegacyTests: XCTestCase {
                        [.reply(messageID: "ours", text: "valid", done: false)])
     }
 
+    func testVoiceReplySpeechRequiresCanonicalOwnedAnswerAndConsumesOnce() {
+        let timeline = MuseChatTimeline()
+        timeline.setActiveSession("main")
+        timeline.expectRequest(speakReply: true)
+        // The early delta waits for ACK, which authorizes only this voice note.
+        XCTAssertTrue(timeline.feed(chatEvent("delta.text_append", [
+            "message_id": "answer", "reply_to_message_id": "voice-1", "text": "draft"
+        ])).isEmpty)
+        XCTAssertEqual(timeline.acknowledge(["message_id": "voice-1", "session_id": "main"]),
+                       [.reply(messageID: "answer", text: "draft", done: false)])
+        XCTAssertEqual(timeline.feed(chatEvent("delta.message_done", [
+            "message_id": "answer", "content": "draft"
+        ])), [.reply(messageID: "answer", text: "draft", done: true)])
+        let final = chatEvent("message.assistant", [
+            "message_id": "assistant-msg-answer", "display_text": "Final"
+        ])
+        XCTAssertEqual(timeline.feed(final),
+                       [.reply(messageID: "answer", text: "Final", done: true), .spokenReply(text: "Final")])
+        XCTAssertEqual(timeline.feed(final), [.reply(messageID: "answer", text: "Final", done: true)])
+    }
+
+    func testVoiceReplySpeechRejectsOtherClientAndUnscopedProactiveMessages() {
+        let timeline = MuseChatTimeline()
+        timeline.setActiveSession("main")
+        timeline.expectRequest(speakReply: true)
+        _ = timeline.acknowledge(["message_id": "voice-1", "session_id": "main"])
+        _ = timeline.feed(chatEvent("message.user", [
+            "session_id": "main", "message_id": "foreign", "display_text": "question"
+        ]))
+        for payload in [
+            ["session_id": "main", "message_id": "other", "reply_to_message_id": "foreign", "display_text": "foreign reply"],
+            ["session_id": "main", "message_id": "proactive", "display_text": "proactive"],
+            ["session_id": "different", "message_id": "side", "reply_to_message_id": "voice-1", "display_text": "side"]
+        ] {
+            XCTAssertFalse(timeline.feed(chatEvent("message.assistant", payload)).contains {
+                if case .spokenReply = $0 { return true }; return false
+            })
+        }
+        XCTAssertEqual(timeline.feed(chatEvent("message.assistant", [
+            "session_id": "main", "message_id": "ours", "reply_to_message_id": "voice-1", "display_text": "ours"
+        ])), [.reply(messageID: "ours", text: "ours", done: true), .spokenReply(text: "ours")])
+    }
+
+    func testVoiceReplySpeechNeverArmsForTextOrAfterCancelOrChatSwitch() {
+        for mode in 0..<4 {
+            let timeline = MuseChatTimeline()
+            timeline.setActiveSession("main")
+            timeline.expectRequest(speakReply: mode != 0)
+            _ = timeline.acknowledge(["message_id": "voice-1", "session_id": "main"])
+            if mode == 1 { timeline.cancelSpokenReply() }
+            if mode == 2 { timeline.stopCurrentReply() }
+            if mode == 3 { timeline.setActiveSession("other") }
+            let updates = timeline.feed(chatEvent("message.assistant", [
+                "message_id": "reply", "reply_to_message_id": "voice-1", "display_text": "answer"
+            ]))
+            XCTAssertFalse(updates.contains { if case .spokenReply = $0 { return true }; return false })
+        }
+    }
+
+    func testVoiceReplySpeechRejectsChangedParentAndUnreadyPayload() {
+        let timeline = MuseChatTimeline()
+        timeline.expectRequest(speakReply: true)
+        _ = timeline.acknowledge(["message_id": "voice-1", "session_id": "main"])
+        _ = timeline.feed(chatEvent("delta.text_append", [
+            "message_id": "reply", "reply_to_message_id": "voice-1", "text": "draft"
+        ]))
+        XCTAssertFalse(timeline.feed(chatEvent("message.assistant", [
+            "message_id": "reply", "display_text": "draft", "display_text_ready": false
+        ])).contains(.spokenReply(text: "draft")))
+        XCTAssertFalse(timeline.feed(chatEvent("message.assistant", [
+            "session_id": "main", "message_id": "reply", "reply_to_message_id": "other", "display_text": "foreign"
+        ])).contains(.spokenReply(text: "foreign")))
+        XCTAssertFalse(timeline.feed(chatEvent("message.assistant", [
+            "message_id": "reply", "display_text": "foreign"
+        ])).contains(.spokenReply(text: "foreign")))
+    }
+
     func testTimelineShowsNoReplyBeforeTheFirstRequestButAsksForHistory() {
         XCTAssertEqual(MuseChatTimeline().feed(chatEvent("message.assistant", [
             "message_id": "old", "display_text": "history"

@@ -132,6 +132,11 @@ final class NativeCommandServices {
         }
     }
 
+    /// Stops only the specific locally requested utterance, never a later command's speech.
+    func stopSpeech(id: String) {
+        onMain { self.speech.stop(id: id) }
+    }
+
     func setBrightness(_ level: Double, completion: @escaping (CommandResult) -> Void) {
         onMain {
             guard Self.requireForeground(completion) else { return }
@@ -1092,6 +1097,7 @@ private final class NativeSpeechService: NSObject, AVSpeechSynthesizerDelegate, 
     private let synthesizer = AVSpeechSynthesizer()
     private let activity: NativeAudioActivity
     private var speechID: String?
+    private var activeUtterance: AVSpeechUtterance?
 
     init(activity: NativeAudioActivity) {
         self.activity = activity
@@ -1129,6 +1135,7 @@ private final class NativeSpeechService: NSObject, AVSpeechSynthesizerDelegate, 
         speechID = identifier
         let utterance = AVSpeechUtterance(string: value)
         utterance.volume = Float(MuseSpeechVolume.current) / 100
+        activeUtterance = utterance
         synthesizer.speak(utterance)
         NotificationCenter.default.post(name: .museDeviceAudioChanged, object: MuseDeviceAudio.speaking)
         NativeCommandServices.deliver(CommandResult(success: true, value: [
@@ -1138,15 +1145,25 @@ private final class NativeSpeechService: NSObject, AVSpeechSynthesizerDelegate, 
         ]), to: completion)
     }
 
+    func stop(id: String) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard speechID == id else { return }
+        synthesizer.stopSpeaking(at: .immediate)
+        if speechID == id { finishAudioSession() }
+    }
+
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        guard activeUtterance === utterance else { return }
         finishAudioSession()
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        guard activeUtterance === utterance else { return }
         finishAudioSession()
     }
 
     private func finishAudioSession() {
+        activeUtterance = nil
         speechID = nil
         NotificationCenter.default.post(name: .museDeviceAudioChanged, object: nil)
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])

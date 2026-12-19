@@ -792,3 +792,6 @@
 "pixel_avatar.import" = "导入 .mspix";
 "pixel_avatar.remove" = "恢复原有头像";
 "pixel_avatar.invalid" = "无效或无法读取的 .mspix 文件（最大 64 KB）。";
+
+"voice.auto_speak.title" = "朗读语音留言回复";
+"voice.auto_speak.hint" = "在本设备上朗读直接相关的简短回复，不朗读聊天历史或通话。";

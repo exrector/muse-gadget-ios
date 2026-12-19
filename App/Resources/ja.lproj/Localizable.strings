@@ -792,3 +792,6 @@
 "pixel_avatar.import" = ".mspix を読み込む";
 "pixel_avatar.remove" = "元のアバターに戻す";
 "pixel_avatar.invalid" = "無効または読み取れない .mspix ファイルです（最大64 KB）。";
+
+"voice.auto_speak.title" = "ボイスメモへの返信を読み上げる";
+"voice.auto_speak.hint" = "この端末でボイスメモに直接対応する短い返信を読み上げます。履歴や通話は対象外です。";

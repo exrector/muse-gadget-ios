@@ -792,3 +792,6 @@
 "pixel_avatar.import" = "Importar .mspix";
 "pixel_avatar.remove" = "Volver al avatar original";
 "pixel_avatar.invalid" = "Archivo .mspix no válido o ilegible (máximo 64 KB).";
+
+"voice.auto_speak.title" = "Leer respuestas a notas de voz";
+"voice.auto_speak.hint" = "Lee respuestas breves y relacionadas en este dispositivo. No lee el historial ni las llamadas.";

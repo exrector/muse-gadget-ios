@@ -792,3 +792,6 @@
 "pixel_avatar.import" = "Import .mspix";
 "pixel_avatar.remove" = "Return to original avatar";
 "pixel_avatar.invalid" = "Invalid or unreadable .mspix file (maximum 64 KB).";
+
+"voice.auto_speak.title" = "Speak voice-note replies";
+"voice.auto_speak.hint" = "Read short, directly related replies aloud on this device. Never reads chat history or calls.";

@@ -378,7 +378,9 @@ final class MuseAppModel: ObservableObject {
     @Published var pairingState: PairingCoordinator.State
     @Published var runtimeState: MuseRuntimeState
     @Published var isPaired: Bool {
-        didSet { if !isPaired { localPixelAvatar = nil } }
+        didSet {
+            if !isPaired { localPixelAvatar = nil; cancelAutomaticSpeech() }
+        }
     }
     @Published var permissionStates: [AppPermission: PermissionState] = [:]
     @Published var networkName: String
@@ -472,6 +474,14 @@ final class MuseAppModel: ObservableObject {
     @Published var shortVoiceReplies = UserDefaults.standard.object(forKey: "shortVoiceReplies") as? Bool ?? true {
         didSet { UserDefaults.standard.set(shortVoiceReplies, forKey: "shortVoiceReplies") }
     }
+    @Published var speaksVoiceReplies = UserDefaults.standard.bool(forKey: "PalAgain.speaksVoiceReplies") {
+        didSet {
+            UserDefaults.standard.set(speaksVoiceReplies, forKey: "PalAgain.speaksVoiceReplies")
+            if !speaksVoiceReplies { cancelAutomaticSpeech() }
+        }
+    }
+    private var automaticSpeechID: String?
+
     /// Version 2.0: a live voice call with Muse beside voice notes. Independent of video calls.
     @Published var liveVoiceCalls = UserDefaults.standard.bool(forKey: MuseRuntime.liveVoiceCallsKey) {
         didSet {
@@ -528,7 +538,9 @@ final class MuseAppModel: ObservableObject {
             refreshAvatarAppearance()
         }
     }
-    @Published var isVoiceCallOpen = false
+    @Published var isVoiceCallOpen = false {
+        didSet { if isVoiceCallOpen { cancelAutomaticSpeech() } }
+    }
     @Published var isUserEndingCall = false {
         didSet { syncHeyMuse() }
     }
@@ -623,7 +635,10 @@ final class MuseAppModel: ObservableObject {
     @Published var approvedShortcuts: [String] = []
     @Published var approvedDevices: [MuseLANGrant] = []
     @Published var isRecordingVoice = false {
-        didSet { syncHeyMuse() }
+        didSet {
+            if isRecordingVoice { cancelAutomaticSpeech() }
+            syncHeyMuse()
+        }
     }
     @Published var recordingSeconds = 0
     @Published var keepScreenAwake: Bool {
@@ -818,6 +833,7 @@ final class MuseAppModel: ObservableObject {
     func selectChat(_ sessionID: String?) {
         guard !isSendingChat, !isAwaitingReply, activeChatSessionID != sessionID else { return }
         clearExperimentalOptions()
+        cancelAutomaticSpeech()
         activeChatSessionID = sessionID
         if let sessionID { UserDefaults.standard.set(sessionID, forKey: Self.activeChatSessionKey) }
         else { UserDefaults.standard.removeObject(forKey: Self.activeChatSessionKey) }
@@ -1035,6 +1051,7 @@ final class MuseAppModel: ObservableObject {
         environment.pairing.onNewPairing = { [weak self] in
             guard let self else { return }
             self.localPixelAvatar = nil
+            self.cancelAutomaticSpeech()
             do {
                 try self.environment.voiceOutbox.clear()
                 self.refreshVoiceOutbox()
@@ -1051,6 +1068,7 @@ final class MuseAppModel: ObservableObject {
         environment.runtime.onStateChange = { [weak self] state in
             guard let self else { return }
             self.runtimeState = state
+            if state != .registered { self.cancelAutomaticSpeech() }
             switch state {
             case .failed:
                 // The runtime reports the cause at the failure site, before the state can change again.
@@ -1146,7 +1164,11 @@ final class MuseAppModel: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            self?.deviceAudio = note.object as? MuseDeviceAudio
+            guard let self else { return }
+            self.deviceAudio = note.object as? MuseDeviceAudio
+            // A remote audio.speak command may already have voiced this answer.
+            if self.deviceAudio == .speaking { self.chatTimeline.cancelSpokenReply() }
+            if self.deviceAudio == nil { self.automaticSpeechID = nil }
         }
         NotificationCenter.default.addObserver(
             forName: .museAvatarChanged,
@@ -1181,6 +1203,7 @@ final class MuseAppModel: ObservableObject {
         MuseWidgetPublisher.publishAvatar(environment.vmImages.currentAvatar())
         for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.cancelAutomaticSpeech()
                 self?.environment.chatStore.flush()
                 self?.environment.chatCloud.flush()
                 self?.environment.chatPeers.stop()
@@ -1505,7 +1528,7 @@ final class MuseAppModel: ObservableObject {
             )
             chatItems.append(item)
             pendingUserItemID = item.id
-            let generation = beginRequest()
+            let generation = beginRequest(speakVoiceReply: (entry.chatID.isEmpty ? nil : entry.chatID) == activeChatSessionID)
             environment.runtime.sendVoiceNote(
                 wav: entry.wav,
                 sessionID: entry.chatID.isEmpty ? nil : entry.chatID,
@@ -1750,7 +1773,7 @@ final class MuseAppModel: ObservableObject {
         )
         chatItems.append(item)
         pendingUserItemID = item.id
-        let generation = beginRequest()
+        let generation = beginRequest(speakVoiceReply: true)
         environment.runtime.sendVoiceNote(
             wav: note.wav,
             sessionID: activeChatSessionID,
@@ -1813,10 +1836,12 @@ final class MuseAppModel: ObservableObject {
     }
 
     @discardableResult
-    private func beginRequest() -> Int {
+    private func beginRequest(speakVoiceReply: Bool = false) -> Int {
+        cancelAutomaticSpeech()
         clearExperimentalOptions()
         requestGeneration += 1
-        chatTimeline.expectRequest()
+        chatTimeline.expectRequest(speakReply: speakVoiceReply && speaksVoiceReplies &&
+            !isVoiceCallOpen && !voiceCall.phase.isActive && UIApplication.shared.applicationState == .active)
         isSendingChat = true
         isAwaitingReply = true
         museActivity = nil
@@ -1923,6 +1948,14 @@ final class MuseAppModel: ObservableObject {
                     isMuseThinking = false
                     museActivity = nil
                 }
+            case .spokenReply(let text):
+                guard speaksVoiceReplies, runtimeState == .registered, !isVoiceCallOpen,
+                      !voiceCall.phase.isActive, !isRecordingVoice, deviceAudio == nil,
+                      UIApplication.shared.applicationState == .active,
+                      Self.resourceKeys(in: text).isEmpty else { break }
+                environment.nativeServices.speak(text: text) { [weak self] result in
+                    if result.success { self?.automaticSpeechID = result.value["speech_id"] as? String }
+                }
             case .lateReply(let messageID, let text, let done):
                 if let itemID = replyItemIDs[messageID],
                    let index = chatItems.firstIndex(where: { $0.id == itemID }) {
@@ -1981,9 +2014,18 @@ final class MuseAppModel: ObservableObject {
         }
     }
 
+    private func cancelAutomaticSpeech() {
+        chatTimeline.cancelSpokenReply()
+        if let id = automaticSpeechID {
+            automaticSpeechID = nil
+            environment.nativeServices.stopSpeech(id: id)
+        }
+    }
+
     /// Stops waiting, not Muse: Muse has no cancel route for chat, so its reply still arrives over `/chat/subscribe`.
     func stopCurrentReply() {
         guard isSendingChat || isAwaitingReply else { return }
+        cancelAutomaticSpeech()
         requestGeneration += 1
         pendingUserItemID = nil
         isSendingChat = false
@@ -2187,6 +2229,7 @@ final class MuseAppModel: ObservableObject {
     }
 
     private func handleVoiceCallPhaseChange(_ phase: MuseVoiceCall.Phase) {
+        if phase.isActive { cancelAutomaticSpeech() }
         callAutoDismissWork?.cancel()
         callAutoDismissWork = nil
         syncHeyMuse()
@@ -6094,6 +6137,12 @@ private struct MuseSettingsView: View {
                         title: "Короткие ответы на голос",
                         detail: PalL10n.text("Muse отвечает на голосовые заметки коротко и простыми фразами, как на гаджетах с микрофоном. Выключите, чтобы получать полные ответы, как раньше"),
                         isOn: $model.shortVoiceReplies
+                    )
+                    Divider().overlay(MuseTheme.stroke)
+                    SettingsToggleRow(
+                        title: PalL10n.text("voice.auto_speak.title"),
+                        detail: PalL10n.text("voice.auto_speak.hint"),
+                        isOn: $model.speaksVoiceReplies
                     )
                     Divider().overlay(MuseTheme.stroke)
                     SettingsToggleRow(
