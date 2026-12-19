@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import CallKit
+import CryptoKit
 import ImageIO
 import SwiftUI
 import XCTest
@@ -1253,6 +1254,57 @@ final class MuseGadgetLegacyTests: XCTestCase {
         ])).isEmpty)
         XCTAssertEqual(timeline.acknowledge(["message_id": "user-1", "session_id": "main"]),
                        [.reply(messageID: "ours", text: "valid", done: false)])
+    }
+
+    /// Public synthetic community_app_v6 vector, SDK commit 9b17187.
+    /// No real credentials; these keys must never be used for provisioning.
+    func testPairingV6CommunityTranscriptAndHybridKeySchedule() throws {
+        let identity = DeviceIdentity(mac: "02:00:00:00:00:01", nodeID: "homelink-000001")
+        let mobile = try Base64URL.decode("BCTNw0Q5UFvSd-siZcM2J4SQJwFRPPb1VEBt1hXPXaUgEn7TNRzYmJwFyXYsKONPa7BIaqAk6gKY_UbysgHLrAylIQDE-RmFJQEvvPXH65PGnSI8bgnn4lNxCO3nB-eQ2Q")
+        let device = try Base64URL.decode("BELgLbf-MK3XQvOiVcRvYpN_XRxHNgIVuItt4e9f9ht8E6aB7Z7KWcRzYeIC2o4yBMfuyffrUO0N7j9huFH_4soDHlZBBR1wCmqsjmI8Q_E0cSB_EmJwTMGN6cnOfLHAxA")
+        let kemPublic = try Base64URL.decode("KtcnTKpFO_gL36di5Ul5QgATrBHNh5CwClQyDPaYM2BZFnmoI4ErmqpN4fU5ZXN23rUorvqTPgR3Awai1RIHCfYlFke3ISBgjzUbBiNCw_AASfOjEUSnsve1BKkBzxMmmvUkD8Fc1uaePimIWnu5sixvVfMbl6NvJ1Ir5okCkchKxaanhjhPRSZFWBuw3RQEsTwJzuGw6uDMlxfFskuMpjoyffeEy2uJDpUOyLZoKKm-rVm7yfcFgYbA0nUqfuXG0MYC_vAtIhqJs5uaEzlvuPMnpjIdL_OZkOBT3IwA7IoQ6Mgy_hsJmxSvGIWpe_xNfWG1F_RVNSCXb3x49qJflwQru9MLt2IpiYyEn8Kcc1yNWWF39ex5GHU6d6gnGMtZi0lhEzqFhbELrmt75BFo4pyY06S8cJKHr-QrC-IlwXZYiCwSwrGxz8u8tAhm-PLKLqG1MCI-jNYGdPs-QxC73_urHEkLjUtjcoKYALYk95YjjEawd0AJgwa5T3QmeCOcHIUGFoQVlhQ4KmYJMYwaKddquuW7DxU0KkQ965OnKukwT3Vl14BG6BRk7Ctj70iCBnB7UMBAuEkIyqa7uqOG36KePxeo6vtOwmcGT1XGa2BOIFkshXKDJbkEcSdAqTd4BZzJh1uanRIw-WMwS-e0SnQzqaRsbGNj6AAsrekhxkk3TtocN2tCl1EjwEbCfRHF3nc80-VLSYXIlWRKoxi3wdhvRKGsz1uSBPC8wgxj3gd9nRon-MzJ9SeKr-cbbEBoVJoXtcZJI_t_B0c_cMoVM4hDfQStBtiZWZVmpyO9PNRlu9QND7sdZPF2Cgk3sJaDCVIiAlsOqekJudE7kaGoOnt5Tgg3JhAoAAm_CQgi-BFSP2qztrixlVsp50IRY4q7R8ZIrAkyZ6FdsRYBdXxExFl8kNCOipGfXCWep5YIebU8EsuauVyAZwBeINCn3QqLX-y5VoKrTtQHLEgpkqrCn1wFVqRTfvhoq7GuEfQ4YwecxbnEAsuMcktq3uGVN5efnAVo32m7Q4KzZyrOG8JqoDkJ62WIRYvPebtuyGplJYiv-KGtVwNMjfDMllWHk3MG1xauOnSekfFkADOm7_wn64GOtvY_PdEMB1ip5bAhsFKc56xsssUCdFRLScZdgsUE5bMh2QhKOUl1r7Y1cdzKSuxtS_Z5RBg1AOehx6RWELYW5tmMjevNwTIuy5V0TARRiYsEvFJ9viPGe2Vor1u--igq1gm4ZeWYM2UEqzIXhZwgqnZzsqFuE2msbSN4EgIoPVcaGCFI_pFxVgt-WBskc_sOiEGYy7KJnvsSITGbdLvJoBKfVdRGFzB_xQAcyveKYMsW8jR8qCGdgTZf6SZiwpUoWNqs4WmcV5N3_kemwGK4yycNgrbFI_V79vde6AzBlESMzGlk8COHBKEVDIJboNMLnXGeUTdKShI5rtPONXALXtyiUashcGmUwFB5ojc9WysNogFZJoJf7Xhb9HE886mKb2ATB_epp_hFz5RN9mYZdlRIGwnH-idBeQE0U0WXmvBRSOSxPaw1SeIhhuQlecmF_3rIsSRC7fxsClCIWco9WXyeRIKbc3BT_uRKPDwGkTECPMnLASwcfvu5EDQ-jGTBa_YN6pxNNnLCXlgULpZhfwaVUEQFN2iUR_SVSwbBvVw-gYcMegKbnAnHtlx9cSkPHTOYr0IIkQuzRQSpd4e5YEZqbIeIhDcnJCA_7zYjCfrHbIQYCWttiPaVv2KFgsqumOyq0AWiTQfD25ouXWo86uKSj1GJnUpwnRzFFPpyWDIe75BsOgM9ZVFpdzSHBgRECCGBonAt56ll2uFikLcYvrth3Buu8cU_RBW3LyB1bFBFgbU_5SaPqbAxaOAuOpJHRdIRXSJXp_JYcmdZhkQ-jLVCFIIbOOukSrqp1cbBYVNQcrVUDpcs8smhSHUdZIt99nVlG2da3vN0O6Os_3UKg-MINqrBnYlPmcit4ZZxP7G4mvWNnXVGspma4vcXrmcr_xU13dsKmDaydVUM2luRFbU_Nvm8wzB7QZNWYDVHXnG-t3D9yijJDgH_dj8AdkjY473HjeGqV5kdBEmBD2A")
+        let ciphertext = try Base64URL.decode("EmFm23YFOO0bj6CaQf0X7Zoq4NDIDWZGddAaBSQUb7RHB6D7rJQpAQHexaK7xPOI7SUdTiJYKjeFXe_ddq9joSvbAsoWXjPxaRDW1sebckHB-Fwcm7NUMgcauiq5c9_PuRDWtWwKD-9UPdhSmSd8SEdhFlaPeh8dlAlgJ0AB-vXFwRZH4CpQV5GSVg1mETMjXluNw3ALliEr5N4L7F52vUj6hU7-OT02O13D80c4YF5ag9EYS4LGpYLy6AH3-gBPzYhYLAVovg1lOjkEq2leUNeUhjsFgLNr0vNwFAs5NE8q3EYxG_9JKWocd62HgKoyTVaAxHgftdWwSROnT7SgQA5IHkHvEgG9rmUQqKkqXWn9SuEVDO4XNMivWDx_IzwK49dj5-U_7Ey-zauPclIrwq6Zbv2YHeSoUetoOJMY0MVyjPXDvyWXUmN_tZxWptFVufEorzEA6Hw9Ilm4kqchIHqgyoVs2vVvrvUFdexwtQsYj3ufI7AW0D0gBXR8tMUXqyKiu5WGfcCJ2NEONhDDGFUPNi5lSfEotqHcnGq2dPnyNttLrz4C6Uj3Exe-8dEj74EWY7IfZleARiJvA6biRIi_3BDbJPH_Luu43-zzYQXJ4d_swcXrpWgekdyj2GBC3MpIljiWvSyvBlBLc6oUzeLYLuN-TayuVwKkSdEpDt4L3UxsqVDqbXABfq7MUPlIkyt6CEFqQpiykG10OzWnx56PrS2uUOLxbp3KQAV8YmfD2LUMvL6013jRfbzzU_nNVlEx3MmI42sb78cx3De8zkkDCsTQfk5g3bPFlb8V3j5f3RIcM_8-zFergehVqifFqXEfLXaf8MlKY3oQ3wa4xX1aHM187Xkyph7XdrfcGAPf97VQoVY_VhO66Jv9AcJwirOqt3cFClA5UoM8SpjLN1I2rCKWTL5GMZnG88bkfeX0-OEsCkgDQ3CavsgdngLEm2ulKNORKy3NtP_9nERMRc0ZhO3MHrLKvl0fTUSZzVrdLZ3P3EmXtK7gS9tYCM4m28lJb8c9roXgJ_o6NuhhU1p6H9sY-PlfWh3J7Ve1SJgphdPB3VPT4k4x1XjwPaICT62G_MlJ7lxNK70TvNf4nO-uVgo125Aw7XO20kA6mgvXAjxEeO-EcaInG9bKlM6KCNiObvRVse6SzVz7zdoWhb0OTxutPBXyn9-b-8wLaZbw89dnbgCysPWodBFtjyOxJWUVhQgsj3lXhqmE3Nni7-OzEsUMYo4LgFQJ2jPnnbnXGSZOextrKsME6JHLHUl3E2j_VekHs0tPpAwqFWZTw7dYUu1QihZz8dBp-X2K-8viXQQlJBkMv0tLjiv9twlFJzHZOGUsCGYec8e12AjMlpIxtpL8n2__Y1XuuLX3p1xf2haN0Qt1asZYh6bOmDSTlF_PKQcBssMyu-7zvNpe7zpybW1PRG8XM5RjCytiJx429yf1LcJQsaUvgNeUojgvUyN2uHZ1XKwp6sbakTr3cP0AaJ1cpLG17ySv7DYaqUWg82CIVQuLlxcXlhyB9RTmwir1IuTN5e3s0ImezF5lm1tcprYvR42UPFqWN94RQaYrRYSZj0AX3v5zNRUfZuisBaMPaUlb7NwQ5OnKD3ejLV-_L5Oj3KfXDiUle8OnNMAQo6IZvAEtB_O5nbcvBS-FgT10Xig0HSKp5zC2pbIUEnFswTAan8ua4Y6rMUrgBFd47EEjIzY04D3-y0-OoSeMyvWSXpI2aP6PVfFMcJi8_Zp2C6KRS25cYd0hcLUI-FHlVC-03a8z6BjLz0zqM9Obe00ykv2Nl2SdtTO2K0eI592bVTj_jzmgld8KXQ0URZR2577Hlzgu0y66g3wTQokbS7AOgOGNoFpv8rv_dhBwatUUj74H4WTPuBRJEDpNBB2il1USiGa9y5FgVAGbdXN_-to4OxNB5m-gxjwcH0PQSyCLvu3uEIycLUHSKSJXwX7NcHZyguJMaVuOslcc4LHxJO9aoX4HFSfmUj4KY3mldQYA0OrYAVTajitOKJrYDYNFz--yfSJI6zRwilw-XTeKmxIUYzXoMa_Ef1VIscN_hIzonptJ6PfjYFcan3GoGMk")
+        let mobileNonce = try Base64URL.decode("AAECAwQFBgcICQoLDA0ODw")
+        let deviceNonce = try Base64URL.decode("EBESExQVFhcYGRobHB0eHw")
+        let transcript = try PairingV6Codec.transcriptHash(
+            identity: identity, firmwareVersion: "1.0.0",
+            mobilePublic: mobile, devicePublic: device,
+            mobileKEMPublic: kemPublic, kemCiphertext: ciphertext,
+            mobileNonce: mobileNonce, deviceNonce: deviceNonce
+        )
+        XCTAssertEqual(Base64URL.encode(transcript), "7U-tk95UhhrBsumPjkwOFo8hR8wfb0EZ9Di8rhJ8UtkQiNrmP_o30k-r0QRLeWns")
+        // Real P-384 ECDH using the upstream public synthetic mobile scalar.
+        let privateKey = try P384.KeyAgreement.PrivateKey(rawRepresentation: Base64URL.decode("bjqDlFbBW14QIOALXla0btEMiA0snspYxSaKkbw1ARzOKfWvYjHu-l-k05Cf37Ft"))
+        let shared = try privateKey.sharedSecretFromKeyAgreement(
+            with: P384.KeyAgreement.PublicKey(x963Representation: device)
+        ).withUnsafeBytes { Data($0) }
+        XCTAssertEqual(Base64URL.encode(shared), "_1k8GCM9eHVTZy8G-kQbGvZe-g3GsYEgnoutzr7xqinxsDTjxl48v9omMzeSjoB6")
+        // ML-KEM encapsulation is deliberately not faked by the app; this is the
+        // known FIPS 203 secret from the upstream fixture, solely for the KDF test.
+        let kemSecret = try Base64URL.decode("J3iGbIPQIoQFWfOoPq3rQ6-6KshGjlYNYd5Eegw0Vo0")
+        let keys = try PairingV6Codec.derive(
+            ecdhSecret: shared, kemSecret: kemSecret,
+            mobileNonce: mobileNonce, deviceNonce: deviceNonce, transcriptHash: transcript
+        )
+        XCTAssertEqual(keys.mobileToDevice.withUnsafeBytes { Base64URL.encode(Data($0)) }, "ACFmmwEJcuo2c628YSVq-2dDz1fmA470JnIYYrLDPn8")
+        XCTAssertEqual(keys.deviceToMobile.withUnsafeBytes { Base64URL.encode(Data($0)) }, "s0swaDvZJZw0aSwK_UKDA56G82icDbik6ylvivZvcfs")
+        XCTAssertEqual(Base64URL.encode(keys.sessionID), "L86lyEbwBAZse3DXsmjLmQ")
+        XCTAssertThrowsError(try PairingV6Codec.derive(
+            ecdhSecret: shared, kemSecret: Data(), mobileNonce: mobileNonce,
+            deviceNonce: deviceNonce, transcriptHash: transcript
+        ))
+        XCTAssertThrowsError(try PairingV6Codec.transcriptHash(
+            identity: identity, firmwareVersion: "1.0.0",
+            mobilePublic: mobile, devicePublic: device,
+            mobileKEMPublic: Data(kemPublic.dropLast()), kemCiphertext: ciphertext,
+            mobileNonce: mobileNonce, deviceNonce: deviceNonce
+        ))
+        // The new codec must not affect advertised production pairing.
+        let legacy = PairingSession(identity: identity, firmwareVersion: "test", sdkToken: "synthetic")
+        XCTAssertEqual(legacy.deviceInfo["pairing_protocol"] as? Int, 5)
+        XCTAssertThrowsError(try legacy.handleHello([
+            "version": 6, "pairing_auth": "none", "pairing_policy": "confirm_app"
+        ]))
     }
 
     func testVoiceReplySpeechRequiresCanonicalOwnedAnswerAndConsumesOnce() {
