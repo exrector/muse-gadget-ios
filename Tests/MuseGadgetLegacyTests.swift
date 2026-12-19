@@ -1279,9 +1279,18 @@ final class MuseGadgetLegacyTests: XCTestCase {
             with: P384.KeyAgreement.PublicKey(x963Representation: device)
         ).withUnsafeBytes { Data($0) }
         XCTAssertEqual(Base64URL.encode(shared), "_1k8GCM9eHVTZy8G-kQbGvZe-g3GsYEgnoutzr7xqinxsDTjxl48v9omMzeSjoB6")
-        // ML-KEM encapsulation is deliberately not faked by the app; this is the
-        // known FIPS 203 secret from the upstream fixture, solely for the KDF test.
-        let kemSecret = try Base64URL.decode("J3iGbIPQIoQFWfOoPq3rQ6-6KshGjlYNYd5Eegw0Vo0")
+        let expectedKEMSecret = try Base64URL.decode("J3iGbIPQIoQFWfOoPq3rQ6-6KshGjlYNYd5Eegw0Vo0")
+        #if DEBUG
+        // Public deterministic fixture randomness, never used for provisioning.
+        let encapsulation = try MusePortableMLKEM.encapsulateFixture(
+            publicKey: kemPublic, coins: Data((0x60...0x7f).map(UInt8.init))
+        )
+        XCTAssertEqual(encapsulation.ciphertext, ciphertext)
+        XCTAssertEqual(encapsulation.sharedSecret, expectedKEMSecret)
+        let kemSecret = encapsulation.sharedSecret
+        #else
+        let kemSecret = expectedKEMSecret
+        #endif
         let keys = try PairingV6Codec.derive(
             ecdhSecret: shared, kemSecret: kemSecret,
             mobileNonce: mobileNonce, deviceNonce: deviceNonce, transcriptHash: transcript
@@ -1305,6 +1314,16 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertThrowsError(try legacy.handleHello([
             "version": 6, "pairing_auth": "none", "pairing_policy": "confirm_app"
         ]))
+    }
+
+    func testPortableMLKEMRejectsMalformedPublicKeys() {
+        XCTAssertThrowsError(try MusePortableMLKEM.encapsulate(publicKey: Data(count: 1567))) { error in
+            XCTAssertEqual(error as? MusePortableMLKEM.Error, .invalidPublicKey)
+        }
+        // This intentionally malformed fixture has out-of-range coefficients.
+        XCTAssertThrowsError(try MusePortableMLKEM.encapsulate(publicKey: Data(repeating: 255, count: 1568))) { error in
+            XCTAssertEqual(error as? MusePortableMLKEM.Error, .invalidPublicKey)
+        }
     }
 
     func testShareInboxClaimsExactlyOneDraftAndRejectsOverwrite() throws {

@@ -336,8 +336,7 @@ enum PairingV6Codec {
         return Data(SHA384.hash(data: Data(transcript.utf8)))
     }
 
-    /// The ML-KEM secret must come from a real FIPS 203 implementation once a
-    /// native, availability-gated backend is verified. This helper never
+    /// The ML-KEM secret must come from a FIPS 203 backend. This helper never
     /// substitutes P-384 alone for it. Inputs here are exercised by SDK vectors.
     static func derive(
         ecdhSecret: Data, kemSecret: Data, mobileNonce: Data,
