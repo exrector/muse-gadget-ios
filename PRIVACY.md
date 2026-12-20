@@ -2,7 +2,7 @@
 
 Last updated: November 15, 2026
 
-Pal Again is an independent, open-source iOS and iPadOS client. It contains no advertising SDK and does not track people across apps or websites.
+Pal Again is an independent iOS and iPadOS client. Its source is publicly available under the terms described in the [licensing scope](LICENSE-SCOPE.md). It contains no advertising SDK and does not track people across apps or websites.
 
 ## Optional testing statistics and crash diagnostics
 
@@ -51,7 +51,7 @@ Pal Again has no developer-operated user-account database. For questions, bug re
 
 Обновлено: 15 ноября 2026 года
 
-Pal Again — независимый клиент с открытым исходным кодом для iOS и iPadOS. В приложении нет рекламных SDK и отслеживания человека между приложениями или сайтами.
+Pal Again — независимый клиент для iOS и iPadOS. Исходный код доступен публично на [указанных в репозитории условиях](LICENSE-SCOPE.md). В приложении нет рекламных SDK и отслеживания человека между приложениями или сайтами.
 
 После создания пары приложение один раз спрашивает разрешение на отправку статистики тестирования; до согласия она выключена. При согласии периодически отправляются случайный анонимный идентификатор установки, новый случайный идентификатор каждого запуска, время, версия приложения и сборки, модель устройства, версия системы, язык, признак TestFlight и короткие технические события: этапы настройки и подключения, используемые функции, результаты команд, ошибки, длительность и параметры связи звонков. Когда iOS предоставляет отчёты Apple MetricKit о сбоях и зависаниях, они также отправляются.
 

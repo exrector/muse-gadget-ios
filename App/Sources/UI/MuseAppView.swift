@@ -7374,7 +7374,7 @@ private struct PalAboutView: View {
 
                     VStack(alignment: .leading, spacing: 12) {
                         SettingsSectionLabel(title: "ЛИЦЕНЗИИ И ПРАВОВЫЕ СВЕДЕНИЯ")
-                        Text("Pal Again — независимый проект сообщества с открытым исходным кодом. Muse и связанные товарные знаки принадлежат их правообладателям.")
+                        Text("about.licensing.summary")
                             .font(.subheadline)
                             .fixedSize(horizontal: false, vertical: true)
                         Text("Каждый пользователь вводит собственный SDK Token. Pal Again не содержит общего токена и не продаёт доступ к Muse.")
@@ -7387,7 +7387,13 @@ private struct PalAboutView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Divider().overlay(MuseTheme.stroke)
                         NavigationLink {
-                            BundledLegalDocumentView(title: "Apache License 2.0", resourceName: "LICENSE")
+                            BundledLegalDocumentView(title: "MIT + NO CLAUDE (MITNC-1.0)", resourceName: "LICENSE")
+                        } label: {
+                            AboutNavigationRow(title: "MIT + NO CLAUDE (MITNC-1.0)")
+                        }
+                        Divider().overlay(MuseTheme.stroke)
+                        NavigationLink {
+                            BundledLegalDocumentView(title: "Apache License 2.0", resourceName: "Apache-2.0", resourceExtension: "txt")
                         } label: {
                             AboutNavigationRow(title: "Apache License 2.0")
                         }
@@ -7464,6 +7470,7 @@ private struct AboutNavigationRow: View {
 private struct BundledLegalDocumentView: View {
     let title: String
     let resourceName: String
+    var resourceExtension: String? = nil
 
     var body: some View {
         ScrollView {
@@ -7480,7 +7487,7 @@ private struct BundledLegalDocumentView: View {
     }
 
     private var documentText: String {
-        guard let url = Bundle.main.url(forResource: resourceName, withExtension: nil),
+        guard let url = Bundle.main.url(forResource: resourceName, withExtension: resourceExtension),
               let text = try? String(contentsOf: url) else {
             return PalL10n.text("Документ не найден в сборке.")
         }
