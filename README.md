@@ -101,7 +101,7 @@ Mount your iPhone on a compatible stand and open **Settings → Enable DockKit**
 - **Test hardware** — iPhone 15 Pro Max with Belkin Auto-Tracking Stand Pro (MMA008, firmware 2.10.8) and Insta360 Flow 2 Pro (5.50.80). The two stands have different limits. On Flow, one 120° sweep detected a person but did not confirm centering. The latest switch behavior still needs hardware verification.
 - **Debug only** — capability inspection, learned motion recipes and dedicated Flow status/orientation tools. Autonomous room mapping is a research project. The phone must remain on its stand throughout a future scan.
 
-[Project overview (RU)](Docs/PROJECT.ru.md) · [Setup, commands and limitations](Docs/DOCKKIT-GUIDE.md) · [Hardware tests](Docs/DOCKKIT-TESTS.md) · [Руководство на русском](Docs/DOCKKIT-GUIDE.ru.md)
+[DockKit guide](Docs/DOCKKIT-GUIDE.md)
 
 ## A new role for an old device
 
