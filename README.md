@@ -1,6 +1,6 @@
 # Muse Gadgets for Apple — Pal Again & Pal Mac Again
 
-Open-source native Swift clients for [Muse Gadgets](https://gadgets.muse.ai/) by **Cognitive Labs** — one repository, shared Noise/BLE/Voice core, two independent Apple apps:
+Native Swift clients with publicly available source for [Muse Gadgets](https://gadgets.muse.ai/) by **Cognitive Labs** — one repository, shared Noise/BLE/Voice core, two independent Apple apps:
 
 | App | Platform | Version | Status | Documentation |
 |---|---|---|---|---|
@@ -63,7 +63,7 @@ See [`MacApp/USER-GUIDE.md`](MacApp/USER-GUIDE.md) and [`MacApp/README.md`](MacA
 
 - **Stable: [Pal Again on the App Store](https://apps.apple.com/us/app/pal-again/id6830354776)** — a one-time $1 purchase, with automatic updates.
 - **Beta: [Pal Again on TestFlight](https://testflight.apple.com/join/C3nYXZ7W)** — free, with early access to new features and fixes. It replaces the App Store build on that device; you can switch back at any time. New TestFlight installations require iOS/iPadOS 16 or newer. Keep an existing TestFlight installation on iOS 15, or use the App Store version.
-- **Open source:** [Build it yourself](Docs/BUILDING.md) with a Mac, Xcode, your own Apple team and bundle ID.
+- **Source available:** [Build it yourself](Docs/BUILDING.md) with a Mac, Xcode, your own Apple team and bundle ID.
 
 ## Features — version 2.2
 
@@ -173,7 +173,9 @@ Please [report device compatibility](https://github.com/exrector/muse-gadget-ios
 git clone --recurse-submodules https://github.com/exrector/muse-gadget-ios.git
 ```
 
-Apache License 2.0; see `LICENSE` and `NOTICE`. Upstream source retains its own notices. This is an independent open-source community project; Muse and related marks belong to their respective owners. Muse service and token access are governed separately by the [Muse Gadget SDK Token Terms](https://gadgets.muse.ai/sdk-terms).
+[![Pal Again licensing: MIT + NO CLAUDE](https://img.shields.io/badge/Pal_Again-MITNC--1.0-red.svg)](LICENSE-SCOPE.md)
+
+Pal Again for iOS and iPadOS participates in the [MIT + NO CLAUDE initiative](https://github.com/the-shop/mitnc). [MITNC-1.0](LICENSE) applies to original Pal Again material as described in the [licensing scope](LICENSE-SCOPE.md). Upstream and other excluded files retain their existing terms and [notices](NOTICE). Muse and related marks belong to their respective owners. Muse service and token access are governed separately by the [Muse Gadget SDK Token Terms](https://gadgets.muse.ai/sdk-terms).
 
 ## Support development
 

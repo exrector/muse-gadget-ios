@@ -6,7 +6,8 @@ Platforms, Inc. and affiliates: facebookincubator/muse-gadget-sdk, licensed
 under the Apache License, Version 2.0.
 
 Muse and related marks belong to their respective owners. Pal Again is an
-independent open-source community project.
+independent project. See LICENSE-SCOPE.md for the distinction between
+original Pal Again material and the components that retain existing licenses.
 
 
 The experimental Vendor/mlkem-native-v6 directory contains an unmodified
