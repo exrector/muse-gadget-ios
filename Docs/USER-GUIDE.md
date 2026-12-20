@@ -268,4 +268,4 @@ In Pal Again settings, tap Connect next to Health. On iPhone and iPad running iP
 
 On iPhone with iOS 17 or later, mount the phone on a compatible stand. In **Settings → Enable DockKit**, the switch is gray only until Pal Again first detects a mounted stand. It stays available after disconnection and app restarts. You can change the setting before reconnecting. Leave room for movement. An attached stand can pause tracking using its hardware button. Tracking uses the front camera while the app is active and does not require a call.
 
-On iOS 18 or later, ask Muse to check the stand status or find a person. Search is local. Asking Muse to look and take a photo with `dock.inspect` sends a JPEG. Detailed telemetry has a separate switch. See [tested stands and limitations (RU)](DOCKKIT-GUIDE.ru.md).
+On iOS 18 or later, ask Muse to check the stand status or find a person. Search is local. Asking Muse to look and take a photo with `dock.inspect` sends a JPEG. Detailed telemetry has a separate switch. See [tested stands and limitations](DOCKKIT-GUIDE.md).

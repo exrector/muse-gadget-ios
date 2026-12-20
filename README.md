@@ -101,7 +101,7 @@ Mount your iPhone on a compatible stand and open **Settings → Enable DockKit**
 - **Test hardware** — iPhone 15 Pro Max with Belkin Auto-Tracking Stand Pro (MMA008, firmware 2.10.8) and Insta360 Flow 2 Pro (5.50.80). The two stands have different limits. On Flow, one 120° sweep detected a person but did not confirm centering. The latest switch behavior still needs hardware verification.
 - **Debug only** — capability inspection, learned motion recipes and dedicated Flow status/orientation tools. Autonomous room mapping is a research project. The phone must remain on its stand throughout a future scan.
 
-[Project overview (RU)](Docs/PROJECT.ru.md) · [Setup, commands and limitations (RU)](Docs/DOCKKIT-GUIDE.ru.md) · [Hardware tests (RU)](Docs/DOCKKIT-TESTS.ru.md)
+[Project overview (RU)](Docs/PROJECT.ru.md) · [Setup, commands and limitations](Docs/DOCKKIT-GUIDE.md) · [Hardware tests](Docs/DOCKKIT-TESTS.md) · [Руководство на русском](Docs/DOCKKIT-GUIDE.ru.md)
 
 ## A new role for an old device
 
@@ -154,7 +154,7 @@ Please [report device compatibility](https://github.com/exrector/muse-gadget-ios
 | Document | For |
 |---|---|
 | [Project overview (RU)](Docs/PROJECT.ru.md) | Architecture, platform differences and integration checks |
-| [DockKit (RU)](Docs/DOCKKIT-GUIDE.ru.md) | Stand setup, tested hardware, commands and experimental limits |
+| [DockKit](Docs/DOCKKIT-GUIDE.md) | Stand setup, tested hardware, commands and experimental limits |
 | [User guide (iOS/iPadOS)](Docs/USER-GUIDE.md) ([на русском](Docs/USER-GUIDE.ru.md)) | Setting up and using Pal Again on iPhone & iPad |
 | [User guide (macOS)](MacApp/USER-GUIDE.md) ([на русском](MacApp/README.md)) | Setting up and using Pal Again for macOS |
 | [Building and installing](Docs/BUILDING.md) | Getting the app onto your device |
