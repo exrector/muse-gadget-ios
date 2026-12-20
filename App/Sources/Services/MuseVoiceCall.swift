@@ -8,6 +8,8 @@ import Foundation
 import os.lock
 #if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 #if !os(iOS)
@@ -355,6 +357,9 @@ final class MuseVoiceCall: ObservableObject {
         #if os(iOS)
         let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize, weight: .medium)
         return (text as NSString).size(withAttributes: [.font: font]).width <= captionWidth
+        #elseif os(macOS)
+        let font = NSFont.systemFont(ofSize: 18, weight: .medium)
+        return (text as NSString).size(withAttributes: [.font: font]).width <= captionWidth
         #else
         return text.count <= 36
         #endif
@@ -370,8 +375,22 @@ final class MuseVoiceCall: ObservableObject {
             modernSubtitle.replace(answer, now: now)
         }
     }
-    #if os(iOS)
-    // Only the iOS chat timeline delivers these server video caption events.
+    #if os(macOS)
+    // The floating chat may be browsing another room during a gadget call.
+    private var captionTimeline = MuseChatTimeline()
+    func ingestVideoCaption(_ record: [String: Any]) {
+        guard phase.isActive, isVideoCall else { return }
+        captionTimeline.setActiveSession(requestedThread)
+        let updates = captionTimeline.feed(record)
+        applyVideoCaption(record, updates: updates, visibleThread: requestedThread,
+                          subscribedThread: captionTimeline.currentSessionID)
+    }
+
+    func macCaptionLines(now: Date) -> (caller: String?, answer: String?) {
+        (callerLine(for: requestedThread, now: now), subtitle(for: requestedThread, now: now))
+    }
+    #endif
+
     private var serverCallCaptionGate = MuseServerCallCaptionGate()
     private var videoChatObservedShapes: Set<String> = []
 
@@ -464,7 +483,6 @@ final class MuseVoiceCall: ObservableObject {
         }.joined(separator: ",")
     }
     #endif
-    #endif
 
     func callerLine(for sessionID: String?, now: Date) -> String? {
         guard phase.isActive, requestedThread == sessionID else { return nil }
@@ -477,9 +495,10 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     private func clearModernSubtitle() {
-        #if os(iOS)
-        serverCallCaptionGate = MuseServerCallCaptionGate()
+        #if os(macOS)
+        captionTimeline = MuseChatTimeline()
         #endif
+        serverCallCaptionGate = MuseServerCallCaptionGate()
         callerBand = MuseCallBand()
         answerBand = MuseCallBand()
         callerSubtitle.clear()
@@ -767,9 +786,7 @@ final class MuseVoiceCall: ObservableObject {
     func start(threadID: String? = nil) {
         guard !phase.isActive else { return }
         requestedThread = threadID?.isEmpty == false ? threadID : nil
-        #if os(iOS)
         videoChatObservedShapes.removeAll()
-        #endif
         heard = ""
         reply = ""
         clearModernSubtitle()

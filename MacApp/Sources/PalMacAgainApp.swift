@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import Combine
+import Darwin
 import CoreBluetooth
 import os
 import SwiftUI
@@ -1004,9 +1005,36 @@ final class MacCommandRegistry: MuseCommandDispatching {
     }
 }
 
+// Acquire before creating PalMacState. Two launchd/Launch Services requests
+// can race before either process appears in NSWorkspace. Never unlink the lock.
+private enum PalInstance {
+    static func acquire(in directory: URL) throws -> Int32? {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = directory.appendingPathComponent("instance.lock").path
+        let fd = Darwin.open(path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 { return fd }
+        let code = errno
+        close(fd)
+        if code == EWOULDBLOCK { return nil }
+        throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+    }
+}
+
 @main
 struct PalMacAgainEntry {
     static func main() {
+        let lock: Int32
+        do {
+            let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                      appropriateFor: nil, create: true)
+            guard let fd = try PalInstance.acquire(in: support.appendingPathComponent("PalMacAgain")) else { return }
+            lock = fd
+        } catch {
+            NSLog("Pal Again: cannot lock the application directory (%ld)", (error as NSError).code)
+            return
+        }
+        defer { close(lock) }
         let app = NSApplication.shared
         let delegate = PalMacAppDelegate()
         app.delegate = delegate
@@ -1102,6 +1130,12 @@ final class PalMacState: ObservableObject {
     private static let chatAlwaysOnTopKey = "PalMacAgain.chatAlwaysOnTop"
 
     @Published var gadgetChatSessionID: String
+    @Published var captionFontSize = CaptionFont.load() {
+        didSet { UserDefaults.standard.set(Double(captionFontSize), forKey: CaptionFont.key) }
+    }
+    @Published var callCaptionsEnabled = UserDefaults.standard.bool(forKey: "PalMacAgain.callCaptions") {
+        didSet { UserDefaults.standard.set(callCaptionsEnabled, forKey: "PalMacAgain.callCaptions") }
+    }
     @Published var isInCall = false
     @Published var isMuted = false
     @Published var isCallVideoVisible = false
@@ -1587,7 +1621,6 @@ final class PalMacState: ObservableObject {
         let initialChatID: String
         if let existingChat = defaults.string(forKey: Self.gadgetChatKey), !existingChat.isEmpty {
             initialChatID = existingChat
-            Self.saveChatSessionIDToKeychain(existingChat)
         } else if let keychainChat = Self.loadChatSessionIDFromKeychain(), !keychainChat.isEmpty {
             initialChatID = keychainChat
             defaults.set(keychainChat, forKey: Self.gadgetChatKey)
@@ -2159,7 +2192,9 @@ final class PalMacState: ObservableObject {
             kSecAttrService as String: chatSessionKeychainService,
             kSecAttrAccount as String: chatSessionKeychainAccount,
         ]
-        SecItemDelete(query as CFDictionary)
+        let value = [kSecValueData as String: data]
+        // Preserve the existing access controls, including on denied access.
+        guard SecItemUpdate(query as CFDictionary, value as CFDictionary) == errSecItemNotFound else { return }
         var add = query
         add[kSecValueData as String] = data
         SecItemAdd(add as CFDictionary, nil)
@@ -3407,6 +3442,7 @@ final class PalMacState: ObservableObject {
     }
 
     private func handleIncomingChatRecord(_ record: [String: Any]) {
+        voiceCall.ingestVideoCaption(record)
         updateLiveCompactChat(from: record)
         let role = (record["role"] as? String) ?? (record["sender"] as? String) ?? ""
         if !role.isEmpty {
@@ -3535,6 +3571,85 @@ final class PalMacState: ObservableObject {
             self?.lastSavedDownloadURL = target
         }
         return target
+    }
+}
+
+private enum CaptionFont {
+    static let key = "PalMacAgain.captionFontSize"
+    static let standard: CGFloat = 18
+    static let range: ClosedRange<CGFloat> = 12...36
+
+    static func load(from defaults: UserDefaults = .standard) -> CGFloat {
+        let value = CGFloat(defaults.double(forKey: key))
+        return range.contains(value) ? value.rounded() : standard
+    }
+
+    // Scale the panel with the text, keeping the call's timed segments intact.
+    static func lineWidth(size: CGFloat, screenWidth: CGFloat) -> CGFloat {
+        min(screenWidth - 90, 480 * max(1, size / standard))
+    }
+}
+
+private struct CallCaptionView: View {
+    let caller: String?
+    let answer: String?
+    let width: CGFloat
+    let fontSize: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
+    var body: some View {
+        VStack(spacing: 5) {
+            if let caller = caller { line(caller, symbol: "mic.fill", tint: Color(red: 0.70, green: 0.94, blue: 1)) }
+            if let answer = answer { line(answer, symbol: "waveform", tint: .white) }
+        }
+        .fixedSize()
+    }
+
+    private func line(_ text: String, symbol: String, tint: Color) -> some View {
+        let font = NSFont.systemFont(ofSize: fontSize, weight: .medium)
+        let natural = (text as NSString).size(withAttributes: [.font: font]).width
+        return HStack(spacing: 9) {
+            Image(systemName: symbol).font(.system(size: max(11, fontSize * 0.78), weight: .medium))
+            Text(verbatim: text)
+                .font(.system(size: fontSize, weight: .medium))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: min(width, ceil(natural) + 2))
+        }
+        .foregroundColor(tint)
+        .shadow(color: .black, radius: 2, y: 1)
+        .padding(.horizontal, 14).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(Color.black.opacity(reduceTransparency ? 0.94 : 0.42)))
+    }
+}
+
+private final class CallCaptionPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    init() {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: false)
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        backgroundColor = .clear
+        isOpaque = false
+        hasShadow = false
+        hidesOnDeactivate = false
+        ignoresMouseEvents = true
+        animationBehavior = .none
+    }
+
+    func show(caller: String?, answer: String?, fontSize: CGFloat, in area: NSRect) {
+        let width = CaptionFont.lineWidth(size: fontSize, screenWidth: area.width)
+        let view = NSHostingView(rootView: CallCaptionView(caller: caller, answer: answer,
+                                                           width: width, fontSize: fontSize))
+        let size = view.fittingSize
+        contentView = view
+        setFrame(NSRect(x: round(area.midX - size.width / 2), y: area.minY + 54,
+                        width: ceil(size.width), height: ceil(size.height)), display: true)
+        if !isVisible { orderFrontRegardless() }
     }
 }
 
@@ -3710,6 +3825,43 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
 
     private let state = PalMacState()
     private var panel: FloatingCharmPanel?
+    private var captionPanel: CallCaptionPanel?
+    private var captionSubscription: AnyCancellable?
+
+    private struct CaptionLines: Equatable {
+        let fontSize: CGFloat
+        let caller: String?
+        let answer: String?
+    }
+
+    private func observeCaptions() {
+        let call = state.voiceCall
+        call.captionWidth = 460
+        captionSubscription = Publishers.CombineLatest4(call.$phase, call.$callerSubtitle,
+                                                        call.$modernSubtitle, call.$isUserSpeaking)
+            .combineLatest(state.$callCaptionsEnabled, state.$captionFontSize)
+            .receive(on: DispatchQueue.main)
+            .map { [weak self] _ -> CaptionLines? in
+                guard let self = self, self.state.callCaptionsEnabled else { return nil }
+                let lines = self.state.voiceCall.macCaptionLines(now: Date())
+                guard lines.caller != nil || lines.answer != nil else { return nil }
+                return CaptionLines(fontSize: self.state.captionFontSize, caller: lines.caller, answer: lines.answer)
+            }
+            .removeDuplicates()
+            .sink { [weak self] lines in
+                guard let self = self else { return }
+                guard let lines = lines, let screen = self.panel?.screen ?? NSScreen.main else {
+                    self.captionPanel?.orderOut(nil)
+                    self.captionPanel = nil
+                    return
+                }
+                let window = self.captionPanel ?? CallCaptionPanel()
+                self.captionPanel = window
+                window.show(caller: lines.caller, answer: lines.answer,
+                            fontSize: lines.fontSize, in: screen.visibleFrame)
+            }
+    }
+
     private var scannerPanel: MedicalScannerPanel?
     private var edgePanel: EdgeDockPanel?
     private var chatPanel: FloatingChatPanel?
@@ -3734,6 +3886,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         MacTelemetryService.shared.record("skin_change", detail: state.selectedSkin.rawValue)
         setupEditMenuForShortcuts()
         setupFloatingPanel()
+        observeCaptions()
         setupEdgePanel()
         updateStatusItem(visible: state.showMenuBarIcon)
         state.refreshPermissionStatuses()
@@ -4421,6 +4574,39 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 }
 
+private struct CaptionFontControl: View {
+    @Binding var size: CGFloat
+    let sliderWidth: CGFloat
+    let previewWidth: CGFloat
+
+    var body: some View {
+        let title = PalL10n.text("mac.captions.size")
+        let reset = PalL10n.text("mac.captions.reset")
+        VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Text(title).font(.subheadline)
+                Spacer()
+                Slider(value: $size, in: CaptionFont.range, step: 1)
+                    .frame(width: sliderWidth)
+                    .accessibilityLabel(Text(title))
+                    .accessibilityValue(Text("\(Int(size)) pt"))
+                Text("\(Int(size)) pt")
+                    .font(.caption.monospacedDigit())
+                    .frame(width: 38, alignment: .trailing)
+                Button { size = CaptionFont.standard } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                }
+                .buttonStyle(.borderless)
+                .disabled(size == CaptionFont.standard)
+                .help(reset)
+                .accessibilityLabel(Text(reset))
+            }
+            CallCaptionView(caller: nil, answer: PalL10n.text("mac.captions.preview"),
+                            width: previewWidth, fontSize: size)
+        }
+    }
+}
+
 private struct MacSettingsView: View {
     @ObservedObject var state: PalMacState
 
@@ -4805,6 +4991,14 @@ private struct MacSettingsView: View {
                         )
                         .frame(width: menuWidth, height: 24)
                     }
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    rightToggle(PalL10n.text("mac.captions.title"), isOn: $state.callCaptionsEnabled)
+                    CaptionFontControl(size: $state.captionFontSize, sliderWidth: sliderWidth,
+                                       previewWidth: max(100, proxy.size.width - 140))
                 }
 
                 Divider()

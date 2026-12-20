@@ -817,5 +817,9 @@
 "settings.dock_telemetry.title" = "Museにスタンドのデータ読み取りを許可";
 "settings.dock_telemetry.hint" = "Pal Again を開いている間、Muse は台の動き、端末の傾き、ストリームの状態、人物の枠と顔の角度を取得できます。画像や音声は送りません。診断ログは端末内に残ります。";
 
+"mac.captions.title" = "通話の字幕";
+"mac.captions.size" = "字幕の文字サイズ";
+"mac.captions.reset" = "18 pt に戻す";
+"mac.captions.preview" = "聞こえます。";
 "cc.enable" = "字幕をオンにする";
 "cc.disable" = "字幕をオフにする";

@@ -6,15 +6,15 @@ enum PalMacLayout {
     static let avatarDiameter: CGFloat = 156
 
     /// Располагает отдельные кнопки (в безеле или снаружи корпуса) в верхней правой дуге
-    /// (для ≤4 кнопок: 12–15 часов; для 5 кнопок: ~11:45–15:15, для 6+: 11:30–15:30).
+    /// (для ≤4 кнопок: 12–15 часов; для 5 кнопок: ~11:45–15:15, для 6: 11:30–15:30, для 7: 11–16).
     static func quadrantButtonAngle(
         index: Int,
         count: Int,
         startDegrees: Double? = nil,
         endDegrees: Double? = nil
     ) -> Double {
-        let defaultStart: Double = count <= 4 ? -90.0 : (count == 5 ? -96.0 : -105.0)
-        let defaultEnd: Double = count <= 4 ? 0.0 : (count == 5 ? 6.0 : 15.0)
+        let defaultStart: Double = count <= 4 ? -90.0 : (count == 5 ? -96.0 : (count == 6 ? -105.0 : -120.0))
+        let defaultEnd: Double = count <= 4 ? 0.0 : (count == 5 ? 6.0 : (count == 6 ? 15.0 : 30.0))
         let start = startDegrees ?? defaultStart
         let end = endDegrees ?? defaultEnd
         guard count > 1 else { return (start + end) * 0.5 }
@@ -91,6 +91,14 @@ struct PalMacDialAction: Identifiable {
                 iconColor: state.isChatOpen ? blueWake : nil,
                 activeTint: state.isChatOpen ? blueWake : nil,
                 action: { state.toggleChatWindow() }
+            ),
+            PalMacDialAction(
+                id: "captions",
+                icon: state.callCaptionsEnabled ? "captions.bubble.fill" : "captions.bubble",
+                help: PalL10n.text(state.callCaptionsEnabled ? "cc.disable" : "cc.enable"),
+                iconColor: state.callCaptionsEnabled ? blueWake : nil,
+                activeTint: state.callCaptionsEnabled ? blueWake : nil,
+                action: { state.callCaptionsEnabled.toggle() }
             ),
         ]
     }
@@ -524,6 +532,16 @@ struct CharmSkinHostView: View {
             width: state.selectedSkin.baseCanvasSize.width,
             height: state.selectedSkin.baseCanvasSize.height
         )
+        .overlay(alignment: .bottomLeading) {
+            // These four skins draw their own controls instead of iterating over the dial.
+            if [.ancientDial, .wastelandTerminal, .federationCommunicator, .medicalTricorder].contains(state.selectedSkin),
+               let cc = actions.first(where: { $0.id == "captions" }) {
+                SmokedBezelButton(icon: cc.icon, iconColor: cc.iconColor, activeTint: cc.activeTint, action: cc.action)
+                    .help(cc.help)
+                    .accessibilityLabel(Text(cc.help))
+                    .padding(state.selectedSkin == .ancientDial ? 59 : 14)
+            }
+        }
         .scaleEffect(state.skinScale)
         .frame(
             width: state.selectedSkin.baseCanvasSize.width * state.skinScale,
@@ -570,6 +588,9 @@ struct CharmSkinHostView: View {
                         state.toggleVideoHidden()
                     }
                 }
+            }
+            Button(PalL10n.text(state.callCaptionsEnabled ? "cc.disable" : "cc.enable")) {
+                state.callCaptionsEnabled.toggle()
             }
             if let lastFile = state.lastSavedDownloadURL {
                 Divider()

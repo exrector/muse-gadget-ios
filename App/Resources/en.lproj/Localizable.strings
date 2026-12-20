@@ -817,5 +817,9 @@
 "settings.dock_telemetry.title" = "Let Muse read stand telemetry";
 "settings.dock_telemetry.hint" = "While Pal Again is open, Muse can request stand motion, phone tilt, stream health, person boxes and face angles. No images or sound. Diagnostic logs stay on device.";
 
+"mac.captions.title" = "Call captions";
+"mac.captions.size" = "Caption font size";
+"mac.captions.reset" = "Reset to 18 pt";
+"mac.captions.preview" = "I can hear you.";
 "cc.enable" = "Enable captions";
 "cc.disable" = "Disable captions";

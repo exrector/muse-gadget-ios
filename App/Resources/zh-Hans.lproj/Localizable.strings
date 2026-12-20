@@ -817,5 +817,9 @@
 "settings.dock_telemetry.title" = "允许 Muse 读取支架数据";
 "settings.dock_telemetry.hint" = "Pal Again 打开时，Muse 可按需读取支架运动、手机倾斜、数据流状态、人体边框和面部角度。不传输图像或音频。诊断日志保留在设备上。";
 
+"mac.captions.title" = "通话字幕";
+"mac.captions.size" = "字幕字号";
+"mac.captions.reset" = "恢复为 18 磅";
+"mac.captions.preview" = "我能听见。";
 "cc.enable" = "开启字幕";
 "cc.disable" = "关闭字幕";

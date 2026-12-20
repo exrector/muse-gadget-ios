@@ -817,5 +817,9 @@
 "settings.dock_telemetry.title" = "Permitir que Muse lea datos del soporte";
 "settings.dock_telemetry.hint" = "Con Pal Again abierto, Muse puede consultar el movimiento del soporte, la inclinación del teléfono, el estado de los flujos, los recuadros de personas y ángulos faciales. Sin imágenes ni audio. Los registros quedan en el dispositivo.";
 
+"mac.captions.title" = "Subtítulos de llamadas";
+"mac.captions.size" = "Tamaño de los subtítulos";
+"mac.captions.reset" = "Restablecer a 18 pt";
+"mac.captions.preview" = "Te escucho.";
 "cc.enable" = "Activar subtítulos";
 "cc.disable" = "Desactivar subtítulos";

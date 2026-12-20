@@ -63,56 +63,52 @@ enum MacNativeCapabilities {
 
     @discardableResult
     static func setLaunchAtLogin(_ enabled: Bool) -> Bool {
-        if !isSandboxed {
-            // На macOS 12 Monterey или при включённом KeepAlive всегда управляем LaunchAgent plist
-            if enabled {
-                if #available(macOS 13.0, *), !UserDefaults.standard.bool(forKey: keepAliveDefaultsKey) {
-                    if (try? SMAppService.mainApp.register()) != nil {
-                        return true
-                    }
-                }
-                return installLaunchAgent(keepAlive: UserDefaults.standard.bool(forKey: keepAliveDefaultsKey))
-            } else {
-                UserDefaults.standard.set(false, forKey: keepAliveDefaultsKey)
-                removeLaunchAgent()
-                if #available(macOS 13.0, *) {
-                    try? SMAppService.mainApp.unregister()
-                }
+        if isSandboxed {
+            guard #available(macOS 13.0, *) else { return false }
+            do {
+                if enabled { try SMAppService.mainApp.register() }
+                else { try SMAppService.mainApp.unregister() }
                 return true
-            }
+            } catch { return false }
         }
-        guard #available(macOS 13.0, *) else { return false }
-        do {
-            if enabled {
-                try SMAppService.mainApp.register()
-            } else {
-                try SMAppService.mainApp.unregister()
+
+        if enabled {
+            if #available(macOS 13.0, *) {
+                // Never fall back to a second registration when approval is pending.
+                if SMAppService.mainApp.status == .enabled { return true }
+                if SMAppService.mainApp.status == .requiresApproval { return false }
+                do {
+                    try SMAppService.mainApp.register()
+                    return SMAppService.mainApp.status == .enabled
+                } catch { return false }
             }
-            return true
-        } catch {
-            return false
+            return installLaunchAgent(keepAlive: false)
         }
+
+        if #available(macOS 13.0, *), !unregisterLoginItem() { return false }
+        guard removeLaunchAgent() else { return false }
+        UserDefaults.standard.set(false, forKey: keepAliveDefaultsKey)
+        return true
+    }
+
+    @available(macOS 13.0, *)
+    private static func unregisterLoginItem() -> Bool {
+        let service = SMAppService.mainApp
+        guard service.status == .enabled || service.status == .requiresApproval else { return true }
+        do { try service.unregister(); return true } catch { return false }
     }
 
     @discardableResult
     static func setKeepAlive(_ enabled: Bool) -> Bool {
         guard !isSandboxed else { return false }
-        UserDefaults.standard.set(enabled, forKey: keepAliveDefaultsKey)
-        if enabled {
-            if #available(macOS 13.0, *) {
-                // Убираем дублирующий SMAppService, чтобы macOS не запускала дважды
-                try? SMAppService.mainApp.unregister()
-            }
-            return installLaunchAgent(keepAlive: true)
-        } else {
-            // Если автозапуск всё ещё нужен — перезаписываем plist без KeepAlive (или переводим на SMAppService)
-            let wasLaunchEnabled = isLaunchAtLoginEnabled
-            removeLaunchAgent()
-            if wasLaunchEnabled {
-                return setLaunchAtLogin(true)
-            }
-            return true
+        // Keep the same login agent when switching its restart policy.
+        guard installLaunchAgent(keepAlive: enabled) else { return false }
+        if #available(macOS 13.0, *), !unregisterLoginItem() {
+            if !isKeepAliveEnabled { _ = removeLaunchAgent() }
+            return false
         }
+        UserDefaults.standard.set(enabled, forKey: keepAliveDefaultsKey)
+        return true
     }
 
     @discardableResult
@@ -141,48 +137,21 @@ enum MacNativeCapabilities {
         }
         do {
             try data.write(to: plistURL, options: .atomic)
-            let uid = getuid()
-            let domain = "gui/\(uid)"
-            // Перезагружаем агент аккуратно в фоне
-            DispatchQueue.global(qos: .utility).async {
-                _ = runLaunchctl(["bootout", "\(domain)/\(launchAgentLabel)"])
-                let ok = runLaunchctl(["bootstrap", domain, plistURL.path])
-                if !ok {
-                    _ = runLaunchctl(["load", "-w", plistURL.path])
-                }
-            }
+            // launchd reads this at next login. Bootstrapping RunAtLoad here
+            // would immediately start a second app. Bootout can kill our own process.
             return true
         } catch {
             return false
         }
     }
 
-    private static func removeLaunchAgent() {
-        let plistURL = launchAgentPlistURL
-        guard FileManager.default.fileExists(atPath: plistURL.path) else { return }
-        let uid = getuid()
-        let domain = "gui/\(uid)"
-        DispatchQueue.global(qos: .utility).async {
-            _ = runLaunchctl(["bootout", "\(domain)/\(launchAgentLabel)"])
-            _ = runLaunchctl(["unload", "-w", plistURL.path])
-            try? FileManager.default.removeItem(at: plistURL)
-        }
-    }
-
-    @discardableResult
-    private static func runLaunchctl(_ args: [String]) -> Bool {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/bin/launchctl")
-        proc.arguments = args
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
+    private static func removeLaunchAgent() -> Bool {
+        let url = launchAgentPlistURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return true }
         do {
-            try proc.run()
-            proc.waitUntilExit()
-            return proc.terminationStatus == 0
-        } catch {
-            return false
-        }
+            try FileManager.default.removeItem(at: url)
+            return true
+        } catch { return false }
     }
 
     /// Быстрая проверка доступности сервера Muse перед сопряжением и в Doctor.

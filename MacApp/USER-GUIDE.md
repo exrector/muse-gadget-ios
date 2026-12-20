@@ -60,6 +60,9 @@ In section **3. macOS System Permissions**, click **Allow** next to each item (o
 
 ## 3. Daily Controls & Gestures
 
+### Launch at login
+Pal Again runs once per user. On Monterey and when using KeepAlive, changes to the login agent take effect the next time you sign in. Enabling launch at login leaves the current session running. The first update from a locally signed build to a Developer ID build may prompt for permissions again.
+
 ### Moving & Minimizing
 - **Move anywhere:** click and drag the orb anywhere on your desktop. Its position (and the Settings window position) is saved automatically.
 - **Minimize to screen edge:** **single-click the avatar's face/nose** to fold the orb into a compact **Screen Marker** docked at the edge of your display.
@@ -67,8 +70,8 @@ In section **3. macOS System Permissions**, click **Allow** next to each item (o
   - Drag the Screen Marker along any of the 4 screen edges to place it where you like.
   - Click the Screen Marker to expand the orb back out.
 
-### The 5 Quick Buttons
-Every skin shares the same 5 controls (arranged neatly along the upper-right arc, or as equal segments/petals on segmented skins):
+### Quick Buttons
+The layout depends on the skin. Right-click the avatar for additional controls.
 
 | Icon | Control | Action |
 |---|---|---|
@@ -77,6 +80,12 @@ Every skin shares the same 5 controls (arranged neatly along the upper-right arc
 | 🎙️ `mic` | **Microphone** | Mute or unmute your microphone (turns **orange** when muted) |
 | 🔊 `speaker.wave.2` | **Speaker** | Mute or unmute Muse's voice (turns **orange** when muted) |
 | 〰️ `waveform` | **Hey Muse** | Toggle hands-free **"Hey Muse"** voice wake word (turns **green** when active) |
+| ⌨️ Keyboard | **Chat** | Show or hide the chat window |
+| CC | **Call captions** | Toggle floating captions for voice and video calls |
+
+### Floating call captions
+Click CC before or during a call. In **Settings → Call captions**, drag the font slider from 12 to 36 pt. The example and any live captions update immediately. The curved arrow restores 18 pt. Chat text has a separate size setting. Captions start off and the app remembers your choice. Your words appear in light blue with a microphone, and Muse’s reply appears in white with a waveform. The panel sits near the bottom of the avatar’s display, lets clicks pass through and disappears when there is no text. Video captions depend on the server delivering transcript events for this call.
+
 
 ### Online Status Ring
 A thin colored ring sits right outside the circular avatar on every skin:
