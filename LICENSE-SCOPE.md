@@ -14,7 +14,6 @@ The following material **does not switch to MITNC**:
 | [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk), referenced by `Vendor/muse-gadget-sdk` | Upstream Apache-2.0 and accompanying notices |
 | [Vendored portable implementation](Vendor/mlkem-native-v6/UPSTREAM.md) | The licenses and notices documented in the vendored directory |
 | Meta-derived ports: `MuseCallJoin.swift`, `MuseH264.swift`, `MuseMediaSession.swift`, `MuseSRTP.swift`, and `MuseSTUN.swift` in `App/Sources/Protocol/` | [Apache-2.0](LICENSES/Apache-2.0.txt); this exception covers the listed files in full |
-| `App/Sources/UI/MainViewController.swift` and `App/Sources/UI/PermissionsViewController.swift` | [Apache-2.0](LICENSES/Apache-2.0.txt); these files are excluded in full to preserve existing contribution terms |
 | Standalone macOS material in `MacApp/` and diagnostics service material in `DiagnosticsBackend/` | Unchanged: [Apache-2.0](LICENSES/Apache-2.0.txt) where no separate terms apply |
 | Other third-party contributions, assets and dependencies, including any with separate notices | Their existing terms; MITNC grants no rights in those materials and does not replace their notices |
 
