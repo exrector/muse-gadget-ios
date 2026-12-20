@@ -132,6 +132,11 @@ final class NativeCommandServices {
         }
     }
 
+    /// Stops only the specific locally requested utterance, never a later command's speech.
+    func stopSpeech(id: String) {
+        onMain { self.speech.stop(id: id) }
+    }
+
     func setBrightness(_ level: Double, completion: @escaping (CommandResult) -> Void) {
         onMain {
             guard Self.requireForeground(completion) else { return }
@@ -204,6 +209,15 @@ final class NativeCommandServices {
             guard Self.requireForeground(completion),
                   self.requirePermission(.location, completion: completion) else { return }
             self.location.request(completion: completion)
+        }
+    }
+
+    private let motionEnvironment = PalMotionEnvironment()
+    func environmentSnapshot(completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            guard Self.requireForeground(completion),
+                  self.requirePermission(.motion, completion: completion) else { return }
+            self.motionEnvironment.read(completion)
         }
     }
 
@@ -448,22 +462,26 @@ final class NativeCommandServices {
     }
 
     func capturePhoto(
-        lens: MuseCameraLens = .back,
+        lens: MuseCameraLens = .front,
         maxBytes: Int = 1_048_576,
         maxDimension: Int = 1_600,
+        cancellation: MuseDockCommandCancellation? = nil,
         completion: @escaping (CommandResult) -> Void
     ) {
         onMain { [weak self] in
             guard let self else { return }
+            guard cancellation?.isCancelled != true else { completion(.failure("interrupted")); return }
             guard Self.requireForeground(completion),
                   self.requirePermission(.camera, completion: completion) else { return }
             let bytes = min(max(maxBytes, 64 * 1024), 2 * 1024 * 1024)
             let dimension = min(max(maxDimension, 320), 1_600)
-            self.camera.capture(lens: lens, maxBytes: bytes, maxDimension: dimension) { [weak self] result in
+            self.camera.capture(lens: lens, maxBytes: bytes, maxDimension: dimension, cancellation: cancellation) { [weak self] result in
+                guard cancellation?.isCancelled != true else { completion(.failure("interrupted")); return }
                 if result.success,
                    let base64 = result.value["data_base64"] as? String,
                    let jpeg = Data(base64Encoded: base64), !jpeg.isEmpty {
                     DispatchQueue.main.async {
+                        guard cancellation?.isCancelled != true else { return }
                         self?.onCameraPhotoCaptured?(jpeg)
                     }
                 }
@@ -1092,6 +1110,7 @@ private final class NativeSpeechService: NSObject, AVSpeechSynthesizerDelegate, 
     private let synthesizer = AVSpeechSynthesizer()
     private let activity: NativeAudioActivity
     private var speechID: String?
+    private var activeUtterance: AVSpeechUtterance?
 
     init(activity: NativeAudioActivity) {
         self.activity = activity
@@ -1129,6 +1148,7 @@ private final class NativeSpeechService: NSObject, AVSpeechSynthesizerDelegate, 
         speechID = identifier
         let utterance = AVSpeechUtterance(string: value)
         utterance.volume = Float(MuseSpeechVolume.current) / 100
+        activeUtterance = utterance
         synthesizer.speak(utterance)
         NotificationCenter.default.post(name: .museDeviceAudioChanged, object: MuseDeviceAudio.speaking)
         NativeCommandServices.deliver(CommandResult(success: true, value: [
@@ -1138,15 +1158,25 @@ private final class NativeSpeechService: NSObject, AVSpeechSynthesizerDelegate, 
         ]), to: completion)
     }
 
+    func stop(id: String) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard speechID == id else { return }
+        synthesizer.stopSpeaking(at: .immediate)
+        if speechID == id { finishAudioSession() }
+    }
+
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        guard activeUtterance === utterance else { return }
         finishAudioSession()
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        guard activeUtterance === utterance else { return }
         finishAudioSession()
     }
 
     private func finishAudioSession() {
+        activeUtterance = nil
         speechID = nil
         NotificationCenter.default.post(name: .museDeviceAudioChanged, object: nil)
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
@@ -1196,6 +1226,9 @@ private final class NativeLocationService: NSObject, CLLocationManagerDelegate {
             "horizontal_accuracy_m": location.horizontalAccuracy,
             "timestamp": ISO8601DateFormatter().string(from: location.timestamp)
         ]
+        if location.speed >= 0 { payload["speed_m_s"] = location.speed }
+        if location.course >= 0 { payload["course_deg"] = location.course }
+        if let floor = location.floor { payload["floor"] = floor.level }
         if location.verticalAccuracy >= 0 {
             payload["altitude_m"] = location.altitude
             payload["vertical_accuracy_m"] = location.verticalAccuracy
@@ -1241,7 +1274,9 @@ private final class NativeMotionService {
         let work = DispatchWorkItem { [weak self] in self?.finish(.failure("timeout")) }
         timeout = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
-        manager.startDeviceMotionUpdates(to: .main) { [weak self] data, error in
+        let frame: CMAttitudeReferenceFrame = CMMotionManager.availableAttitudeReferenceFrames().contains(.xMagneticNorthZVertical)
+            ? .xMagneticNorthZVertical : .xArbitraryZVertical
+        manager.startDeviceMotionUpdates(using: frame, to: .main) { [weak self] data, error in
             guard let self else { return }
             if error != nil {
                 self.finish(.failure("motion_failed"))
@@ -1253,6 +1288,11 @@ private final class NativeMotionService {
             let attitude = data.attitude
             self.finish(CommandResult(success: true, value: [
                 "timestamp_s": data.timestamp,
+                "magnetic_accuracy": data.magneticField.accuracy.rawValue,
+                "magnetic_field_uT": data.magneticField.accuracy == .uncalibrated ? [] : [
+                    data.magneticField.field.x, data.magneticField.field.y, data.magneticField.field.z
+                ],
+                "heading_deg": data.heading >= 0 ? data.heading : -1.0,
                 "gravity": Self.vector(data.gravity),
                 "user_acceleration": Self.vector(data.userAcceleration),
                 "rotation_rate": Self.vector(data.rotationRate),
@@ -1415,6 +1455,8 @@ private final class NativePedometerService {
                         "duration_seconds": request.durationSeconds,
                         "steps": data.numberOfSteps.intValue
                     ]
+                    if let pace = data.averageActivePace { value["pace_s_per_m"] = pace.doubleValue }
+                    if let cadence = data.currentCadence { value["cadence_steps_s"] = cadence.doubleValue }
                     if let distance = data.distance { value["distance_m"] = distance.doubleValue }
                     if let floors = data.floorsAscended { value["floors_ascended"] = floors.intValue }
                     if let floors = data.floorsDescended { value["floors_descended"] = floors.intValue }
@@ -1529,6 +1571,7 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
     private var isTrackingOrientation = false
     private var outputAdded = false
     private var gate: NativeCompletionGate?
+    private var photoID: Int64?
     private var timeout: DispatchWorkItem?
     private var maxBytes = 1_048_576
     private var maxDimension = 1_600
@@ -1551,6 +1594,7 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
         lens: MuseCameraLens,
         maxBytes: Int,
         maxDimension: Int,
+        cancellation: MuseDockCommandCancellation? = nil,
         completion: @escaping (CommandResult) -> Void
     ) {
         dispatchPrecondition(condition: .onQueue(.main))
@@ -1566,12 +1610,25 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
                 return
             }
 
+            guard cancellation?.isCancelled != true else {
+                DispatchQueue.main.async { self.endOrientationTrackingIfNeeded() }
+                NativeCommandServices.deliver(.failure("interrupted"), to: completion)
+                return
+            }
             let gate = NativeCompletionGate(completion)
             self.gate = gate
+            cancellation?.onCancel { [weak self, weak gate] in
+                guard let self, let gate else { return }
+                self.sessionQueue.async { self.finish(.failure("interrupted"), gate: gate) }
+            }
             self.maxBytes = maxBytes
             self.maxDimension = maxDimension
             do {
                 try self.configureIfNeeded(lens: lens)
+                guard cancellation?.isCancelled != true else {
+                    self.finish(.failure("interrupted"), gate: gate)
+                    return
+                }
                 self.session.startRunning()
                 guard self.session.isRunning else { throw NativeServiceError.unavailable }
                 let settings: AVCapturePhotoSettings
@@ -1606,10 +1663,15 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
                         }
                         self.sessionQueue.async { [weak self, weak gate] in
                             guard let self, let gate, self.gate === gate else { return }
+                            guard cancellation?.isCancelled != true else {
+                                self.finish(.failure("interrupted"), gate: gate)
+                                return
+                            }
                             self.applyCaptureOrientation(
                                 horizonAngle: horizonAngle,
                                 fallbackOrientation: fallbackOrientation
                             )
+                            self.photoID = settings.uniqueID
                             self.output.capturePhoto(with: settings, delegate: self)
                         }
                     }
@@ -1692,7 +1754,7 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
         error: Error?
     ) {
         sessionQueue.async {
-            guard let gate = self.gate else { return }
+            guard let gate = self.gate, self.photoID == photo.resolvedSettings.uniqueID else { return }
             guard error == nil, let original = photo.fileDataRepresentation(),
                   let encoded = MuseJPEG.bounded(
                     original,
@@ -1723,6 +1785,7 @@ private final class NativeCameraService: NSObject, AVCapturePhotoCaptureDelegate
         timeout = nil
         if session.isRunning { session.stopRunning() }
         self.gate = nil
+        photoID = nil
         DispatchQueue.main.async { [weak self] in
             self?.endOrientationTrackingIfNeeded()
         }
@@ -1890,15 +1953,15 @@ enum MuseCameraLens: String {
     init?(arguments: [String: Any]) {
         guard Set(arguments.keys).isSubset(of: ["camera"]) else { return nil }
         guard let raw = arguments["camera"] else {
-            self = .back
+            self = .front
             return
         }
         guard let text = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
             return nil
         }
         switch text {
-        case "", "back", "rear", "environment": self = .back
-        case "front", "selfie", "user": self = .front
+        case "back", "rear", "environment", "задняя", "основная": self = .back
+        case "", "front", "selfie", "user", "передняя", "фронтальная", "селфи": self = .front
         default: return nil
         }
     }

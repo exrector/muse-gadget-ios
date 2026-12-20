@@ -4,8 +4,12 @@ import AVKit
 import Combine
 import os
 import CryptoKit
+import ImageIO
 import QuickLook
 import UniformTypeIdentifiers
+#if canImport(DockKit)
+import DockKit
+#endif
 
 struct MuseChatItem: Identifiable {
     enum Author: Equatable { case user, muse, system }
@@ -377,10 +381,77 @@ final class MuseAppModel: ObservableObject {
     @Published var isEditingToken = false
     @Published var pairingState: PairingCoordinator.State
     @Published var runtimeState: MuseRuntimeState
-    @Published var isPaired: Bool
+    @Published var isPaired: Bool {
+        didSet {
+            if !isPaired { localPixelAvatar = nil; cancelAutomaticSpeech(); clearModernChatSubtitle() }
+        }
+    }
     @Published var permissionStates: [AppPermission: PermissionState] = [:]
     @Published var networkName: String
     @Published var caption = ""
+    @Published private(set) var pendingSharedDraft: MuseSharedDraft?
+
+    func refreshSharedDraft() {
+        guard let inbox = MuseShareInbox.shared() else { pendingSharedDraft = nil; return }
+        do { pendingSharedDraft = try inbox.pending() }
+        catch { pendingSharedDraft = nil }
+    }
+
+    func discardSharedDraft(_ id: UUID) {
+        guard let inbox = MuseShareInbox.shared() else { return }
+        do { _ = try inbox.consume(id: id) }
+        catch { alertMessage = PalL10n.text("Не удалось удалить общий материал.") }
+        refreshSharedDraft()
+    }
+
+    var canSendSharedDraft: Bool {
+        isPaired && canSendToMuse && !isAwaitingReply && !isVoiceCallOpen &&
+            !voiceCall.phase.isActive && !isRecordingVoice && !isSettingsOpen
+    }
+
+    func sendSharedDraft(_ draft: MuseSharedDraft, to sessionID: String?) {
+        guard canSendSharedDraft, sessionID == activeChatSessionID,
+              pendingSharedDraft?.id == draft.id, let inbox = MuseShareInbox.shared() else { return }
+        // Prepare an image without decompressing the full original in memory.
+        var image: UIImage?
+        if draft.kind == .image {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1600,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            if let source = CGImageSourceCreateWithData(draft.bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+               let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                image = UIImage(cgImage: thumbnail)
+            }
+            guard image != nil else {
+                alertMessage = PalL10n.text("Не удалось открыть изображение.")
+                return
+            }
+        }
+        do {
+            // Consume before dispatch. A dropped or ambiguous ACK must not silently send twice.
+            let claimed = try inbox.consume(id: draft.id)
+            pendingSharedDraft = nil
+            guard claimed == draft else { throw MuseShareInbox.Error.stale }
+            switch claimed.kind {
+            case .text, .link: if let text = claimed.text { sendChat(text) }
+            case .image: if let image { sendPhoto(image, caption: "") }
+            case .document:
+                if let name = claimed.filename { sendDocumentData(claimed.bytes, filename: name) }
+            }
+        } catch {
+            refreshSharedDraft()
+            alertMessage = PalL10n.text("Общий материал больше недоступен.")
+        }
+    }
+    @Published private(set) var modernChatSubtitle = MuseModernSubtitle()
+
+    private func clearModernChatSubtitle() {
+        modernChatSubtitle.clear()
+        chatTimeline.cancelCaptionReply()
+    }
     @Published var diagnostics: [String] = []
     @Published var alertMessage: String?
     @Published var chatItems: [MuseChatItem] {
@@ -470,6 +541,14 @@ final class MuseAppModel: ObservableObject {
     @Published var shortVoiceReplies = UserDefaults.standard.object(forKey: "shortVoiceReplies") as? Bool ?? true {
         didSet { UserDefaults.standard.set(shortVoiceReplies, forKey: "shortVoiceReplies") }
     }
+    @Published var speaksVoiceReplies = UserDefaults.standard.bool(forKey: "PalAgain.speaksVoiceReplies") {
+        didSet {
+            UserDefaults.standard.set(speaksVoiceReplies, forKey: "PalAgain.speaksVoiceReplies")
+            if !speaksVoiceReplies { cancelAutomaticSpeech() }
+        }
+    }
+    private var automaticSpeechID: String?
+
     /// Version 2.0: a live voice call with Muse beside voice notes. Independent of video calls.
     @Published var liveVoiceCalls = UserDefaults.standard.bool(forKey: MuseRuntime.liveVoiceCallsKey) {
         didSet {
@@ -524,7 +603,9 @@ final class MuseAppModel: ObservableObject {
             refreshAvatarAppearance()
         }
     }
-    @Published var isVoiceCallOpen = false
+    @Published var isVoiceCallOpen = false {
+        didSet { if isVoiceCallOpen { cancelAutomaticSpeech() } }
+    }
     @Published var isUserEndingCall = false {
         didSet { syncHeyMuse() }
     }
@@ -600,8 +681,74 @@ final class MuseAppModel: ObservableObject {
     /// The backdrop the current avatar art was drawn on; Modern and the call surface match it so
     /// the square video never sits on a contrasting field, in light and dark appearance alike.
     @Published var avatarBackgroundColor: Color = .white
+    /// Local, explicitly imported appearance for this paired session only. Never synced or uploaded.
+    @Published private(set) var localPixelAvatar: MusePixelAvatarPack?
     @Published var avatarFiles: [String: URL] = [:]
     @Published var avatarOneShot: String?
+    private var avatarPlayGeneration = 0
+    /// DockKit stand controller, alive only while the app is active on iOS 17+; nil elsewhere.
+    private var dockController: AnyObject?
+    private static let dockTelemetryPermissionKey = "dockTelemetryShareEnabledLocal"
+    // Save permission on this device, but the live grant only exists while active.
+    @Published var dockTelemetryShareEnabled = UserDefaults.standard.bool(forKey: MuseAppModel.dockTelemetryPermissionKey) {
+        didSet {
+            guard oldValue != dockTelemetryShareEnabled else { return }
+            UserDefaults.standard.set(dockTelemetryShareEnabled, forKey: Self.dockTelemetryPermissionKey)
+            #if canImport(DockKit)
+            if #available(iOS 17.0, *), let dock = dockController as? MuseDockController {
+                dock.setLiveTelemetryEnabled(dockTelemetryShareEnabled && dockTrackingEnabled
+                    && UIApplication.shared.applicationState == .active)
+            }
+            #endif
+        }
+    }
+
+    @Published var dockTrackingEnabled = UserDefaults.standard.bool(forKey: "dockTrackingEnabled") {
+        didSet {
+            guard oldValue != dockTrackingEnabled else { return }
+            UserDefaults.standard.set(dockTrackingEnabled, forKey: "dockTrackingEnabled")
+            if dockTrackingEnabled { startDockIfAvailable() }
+            else { stopDock() }
+        }
+    }
+
+    private var dockWaiting = MuseDockWaitingPolicy()
+    @Published private(set) var dockPreviouslyDetected = DockDetectionHistory.load()
+    @Published private(set) var dockConnected = false
+
+    private func rememberDock() {
+        guard !dockPreviouslyDetected else { return }
+        DockDetectionHistory.record()
+        dockPreviouslyDetected = true
+    }
+
+    // Observe the first dock even when Settings is closed. No camera or motor access.
+    @MainActor
+    func discoverFirstDock() async {
+        #if canImport(DockKit)
+        guard #available(iOS 17, *), UIDevice.current.userInterfaceIdiom == .phone,
+              !dockPreviouslyDetected, !dockTrackingEnabled else { return }
+        do {
+            for await event in try DockAccessoryManager.shared.accessoryStateChanges {
+                guard !Task.isCancelled, !dockTrackingEnabled else { return }
+                if event.state == .docked {
+                    rememberDock()
+                    return
+                }
+            }
+        } catch { /* Retry next time the app becomes active. */ }
+        #endif
+    }
+
+    @Published private(set) var dockReady = false
+    @Published private(set) var dockFixed = false
+    func toggleDockFollow() {
+        environment.commands.invoke(name: "dock.look", arguments: ["direction": dockFixed ? "follow" : "hold"]) { [weak self] result in
+            if !result.success {
+                self?.alertMessage = "DockKit · " + (result.value["error"] as? String ?? "unavailable")
+            }
+        }
+    }
     @Published var avatarsPreparing = 0
     @Published var isSettingsOpen = false {
         didSet { syncHeyMuse() }
@@ -617,7 +764,10 @@ final class MuseAppModel: ObservableObject {
     @Published var approvedShortcuts: [String] = []
     @Published var approvedDevices: [MuseLANGrant] = []
     @Published var isRecordingVoice = false {
-        didSet { syncHeyMuse() }
+        didSet {
+            if isRecordingVoice { cancelAutomaticSpeech() }
+            syncHeyMuse()
+        }
     }
     @Published var recordingSeconds = 0
     @Published var keepScreenAwake: Bool {
@@ -681,6 +831,21 @@ final class MuseAppModel: ObservableObject {
         tokenSaved = hasToken
         isPaired = hasPairing
         #if DEBUG
+        // One-time local deployment for the test device's owner; normal installs remain opt-in.
+        if hasPairing, ProcessInfo.processInfo.arguments.contains("--pal-grant-dock-telemetry-once") {
+            UserDefaults.standard.set(true, forKey: Self.dockTelemetryPermissionKey)
+            dockTelemetryShareEnabled = true
+        } else if !hasPairing {
+            UserDefaults.standard.removeObject(forKey: Self.dockTelemetryPermissionKey)
+            dockTelemetryShareEnabled = false
+        }
+        #else
+        if !hasPairing {
+            UserDefaults.standard.removeObject(forKey: Self.dockTelemetryPermissionKey)
+            dockTelemetryShareEnabled = false
+        }
+        #endif
+        #if DEBUG
         // Lets a device that cannot be paired right now show the chat, to check iCloud history.
         if ProcessInfo.processInfo.arguments.contains("--history-only") {
             UserDefaults.standard.set(true, forKey: "debugHistoryOnly")
@@ -732,6 +897,7 @@ final class MuseAppModel: ObservableObject {
             .sink { [weak self] phase in self?.handleVoiceCallPhaseChange(phase) }
             .store(in: &heyMuseSubscriptions)
         syncHeyMuse()
+        startDockIfAvailable()
         refreshDocuments()
         chatTimeline.setActiveSession(activeChatSessionID)
         environment.runtime.setChatSession(activeChatSessionID)
@@ -815,6 +981,8 @@ final class MuseAppModel: ObservableObject {
     func selectChat(_ sessionID: String?) {
         guard !isSendingChat, !isAwaitingReply, activeChatSessionID != sessionID else { return }
         clearExperimentalOptions()
+        cancelAutomaticSpeech()
+        clearModernChatSubtitle()
         activeChatSessionID = sessionID
         if let sessionID { UserDefaults.standard.set(sessionID, forKey: Self.activeChatSessionKey) }
         else { UserDefaults.standard.removeObject(forKey: Self.activeChatSessionKey) }
@@ -1015,6 +1183,8 @@ final class MuseAppModel: ObservableObject {
                 "mic_muted": self.voiceCall.isMuted,
                 "speaker_muted": self.voiceCall.isSpeakerMuted,
                 "video_hidden": self.voiceCall.isVideoHidden,
+                "dock": self.currentDockStatus,
+                "avatar_is_camera_input": false,
                 "wake_word_enabled": self.heyMuseEnabled,
                 "wake_word_listening": self.heyMuseListening,
             ]
@@ -1031,6 +1201,8 @@ final class MuseAppModel: ObservableObject {
         }
         environment.pairing.onNewPairing = { [weak self] in
             guard let self else { return }
+            self.localPixelAvatar = nil
+            self.cancelAutomaticSpeech()
             do {
                 try self.environment.voiceOutbox.clear()
                 self.refreshVoiceOutbox()
@@ -1047,6 +1219,10 @@ final class MuseAppModel: ObservableObject {
         environment.runtime.onStateChange = { [weak self] state in
             guard let self else { return }
             self.runtimeState = state
+            if state != .registered {
+                self.cancelAutomaticSpeech()
+                self.clearModernChatSubtitle()
+            }
             switch state {
             case .failed:
                 // The runtime reports the cause at the failure site, before the state can change again.
@@ -1093,7 +1269,10 @@ final class MuseAppModel: ObservableObject {
         }
         environment.runtime.onChatRecord = { [weak self] record in
             guard let self else { return }
-            self.apply(self.chatTimeline.feed(record))
+            let updates = self.chatTimeline.feed(record)
+            self.voiceCall.applyVideoCaption(record, updates: updates, visibleThread: self.activeChatSessionID,
+                                             subscribedThread: self.chatTimeline.currentSessionID)
+            self.apply(updates)
         }
         environment.runtime.onAgentIdentity = { [weak self] identity in
             self?.agentIdentity = identity
@@ -1142,7 +1321,11 @@ final class MuseAppModel: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            self?.deviceAudio = note.object as? MuseDeviceAudio
+            guard let self else { return }
+            self.deviceAudio = note.object as? MuseDeviceAudio
+            // A remote audio.speak command may already have voiced this answer.
+            if self.deviceAudio == .speaking { self.chatTimeline.cancelSpokenReply() }
+            if self.deviceAudio == nil { self.automaticSpeechID = nil }
         }
         NotificationCenter.default.addObserver(
             forName: .museAvatarChanged,
@@ -1167,9 +1350,17 @@ final class MuseAppModel: ObservableObject {
             queue: .main
         ) { [weak self] note in
             guard let request = note.object as? MuseAvatarPlayRequest else { return }
-            self?.avatarOneShot = request.name
-            DispatchQueue.main.asyncAfter(deadline: .now() + request.duration) {
-                if self?.avatarOneShot == request.name { self?.avatarOneShot = nil }
+            #if canImport(DockKit)
+            if #available(iOS 17.0, *), let dock = self?.dockController as? MuseDockController {
+                dock.performMotion(for: request.name)
+            }
+            #endif
+            guard let self else { return }
+            self.avatarPlayGeneration += 1
+            let token = self.avatarPlayGeneration
+            self.avatarOneShot = request.name
+            DispatchQueue.main.asyncAfter(deadline: .now() + request.duration) { [weak self] in
+                if self?.avatarPlayGeneration == token { self?.avatarOneShot = nil }
             }
         }
         applyIdleTimerPolicy()
@@ -1177,6 +1368,8 @@ final class MuseAppModel: ObservableObject {
         MuseWidgetPublisher.publishAvatar(environment.vmImages.currentAvatar())
         for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.cancelAutomaticSpeech()
+                self?.clearModernChatSubtitle()
                 self?.environment.chatStore.flush()
                 self?.environment.chatCloud.flush()
                 self?.environment.chatPeers.stop()
@@ -1203,12 +1396,20 @@ final class MuseAppModel: ObservableObject {
             self?.caption = note.object as? String ?? ""
         }
         NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.stopDock()
+        }
+        NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
             self.environment.runtime.resumeIfNeeded()
+            self.startDockIfAvailable()
             if self.voiceCall.phase.isActive {
                 if self.callIsInline, !self.isVoiceCallOpen {
                     self.isVoiceCallOpen = true
@@ -1335,6 +1536,45 @@ final class MuseAppModel: ObservableObject {
         return isAwaitingReply || isMuseThinking || museActivity != nil ? .thinking : .idle
     }
 
+    var pixelAvatarAction: MusePixelAvatarAction {
+        switch runtimeState {
+        case .failed: return .error
+        case .idle: return .off
+        case .registered: break
+        default: return .boot
+        }
+        switch avatarState {
+        case .listening: return .listening
+        case .speaking: return .speaking
+        case .thinking: return museActivity == nil ? .thinking : .working
+        case .idle:
+            if avatarOneShot == "tap" { return .tap }
+            if avatarOneShot == "happy" { return .happy }
+            return .idle
+        }
+    }
+
+    func importLocalPixelAvatar(_ url: URL) {
+        guard isPaired, url.pathExtension.lowercased() == "mspix" else {
+            alertMessage = PalL10n.text("pixel_avatar.invalid")
+            return
+        }
+        let accessing = url.startAccessingSecurityScopedResource()
+        defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            // Never map an arbitrary-sized file. Only validated local data enters the renderer.
+            let data = try handle.read(upToCount: MusePixelAvatarPack.maxBytes + 1) ?? Data()
+            localPixelAvatar = try MusePixelAvatarPack.parse(data)
+        } catch {
+            // An invalid replacement never discards the current local or server avatar.
+            alertMessage = PalL10n.text("pixel_avatar.invalid")
+        }
+    }
+
+    func removeLocalPixelAvatar() { localPixelAvatar = nil }
+
     private func reloadAvatarAnimations() {
         avatarFiles = environment.vmImages.avatarVideoFiles()
         avatarVersion = UUID()
@@ -1390,8 +1630,19 @@ final class MuseAppModel: ObservableObject {
         MuseSpeechVolume.set(Int(volume.rounded()))
     }
 
+    private var powerReactions = PalPowerReactions()
+
     private func refreshBattery() {
         UIDevice.current.isBatteryMonitoringEnabled = true
+        let device = UIDevice.current
+        let plugged: Bool? = device.batteryState == .unknown ? nil : device.batteryState != .unplugged
+        let allowed = heyMuseEnabled && UIApplication.shared.applicationState == .active
+            && !voiceCall.phase.isActive && avatarOneShot == nil && !isRecordingVoice
+        if let reaction = powerReactions.update(plugged: plugged, level: device.batteryLevel,
+                                                 uptime: ProcessInfo.processInfo.systemUptime,
+                                                 allowed: allowed, clips: Set(avatarFiles.keys)) {
+            environment.vmImages.playAvatar(name: reaction) { _ in }
+        }
         batterySummary = MuseDeviceSummary.text(
             batteryLevel: UIDevice.current.batteryLevel,
             batteryState: UIDevice.current.batteryState,
@@ -1462,7 +1713,8 @@ final class MuseAppModel: ObservableObject {
             )
             chatItems.append(item)
             pendingUserItemID = item.id
-            let generation = beginRequest()
+            let sameChat = (entry.chatID.isEmpty ? nil : entry.chatID) == activeChatSessionID
+            let generation = beginRequest(speakVoiceReply: sameChat, captionReply: sameChat)
             environment.runtime.sendVoiceNote(
                 wav: entry.wav,
                 sessionID: entry.chatID.isEmpty ? nil : entry.chatID,
@@ -1536,7 +1788,12 @@ final class MuseAppModel: ObservableObject {
             return
         }
         let filename = url.lastPathComponent.isEmpty ? "document" : url.lastPathComponent
-        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        sendDocumentData(data, filename: filename)
+    }
+
+    private func sendDocumentData(_ data: Data, filename: String) {
+        guard canSendToMuse, !data.isEmpty, data.count <= 2 * 1024 * 1024 else { return }
+        let mime = UTType(filenameExtension: (filename as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream"
         let item = MuseChatItem(
             author: .user,
             text: "📎 " + filename,
@@ -1707,7 +1964,7 @@ final class MuseAppModel: ObservableObject {
         )
         chatItems.append(item)
         pendingUserItemID = item.id
-        let generation = beginRequest()
+        let generation = beginRequest(speakVoiceReply: true)
         environment.runtime.sendVoiceNote(
             wav: note.wav,
             sessionID: activeChatSessionID,
@@ -1770,10 +2027,15 @@ final class MuseAppModel: ObservableObject {
     }
 
     @discardableResult
-    private func beginRequest() -> Int {
+    private func beginRequest(speakVoiceReply: Bool = false, captionReply: Bool = true) -> Int {
+        cancelAutomaticSpeech()
+        clearModernChatSubtitle()
         clearExperimentalOptions()
         requestGeneration += 1
-        chatTimeline.expectRequest()
+        chatTimeline.expectRequest(speakReply: speakVoiceReply && speaksVoiceReplies &&
+            !isVoiceCallOpen && !voiceCall.phase.isActive && UIApplication.shared.applicationState == .active,
+            captionReply: captionReply && !isVoiceCallOpen && !voiceCall.phase.isActive &&
+                UIApplication.shared.applicationState == .active)
         isSendingChat = true
         isAwaitingReply = true
         museActivity = nil
@@ -1798,6 +2060,7 @@ final class MuseAppModel: ObservableObject {
             environment.diagnostics.record("request_finish", detail: MuseDiagnostics.requestFailureDetail(error))
             pendingUserItemID = nil
             chatTimeline.abandonRequest()
+            clearModernChatSubtitle()
             finishWaitingForReply()
             chatItems.append(MuseChatItem(
                 author: .system,
@@ -1845,6 +2108,10 @@ final class MuseAppModel: ObservableObject {
                     chatItems.append(item)
                 }
             case .reply(let messageID, let text, let done):
+                if !voiceCall.phase.isActive, chatTimeline.ownsCaptionReply(messageID),
+                   Self.resourceKeys(in: text).isEmpty {
+                    modernChatSubtitle.replace(text)
+                }
                 if let itemID = replyItemIDs[messageID],
                    let index = chatItems.firstIndex(where: { $0.id == itemID }) {
                     chatItems[index].text = text
@@ -1879,6 +2146,14 @@ final class MuseAppModel: ObservableObject {
                 else if !text.isEmpty {
                     isMuseThinking = false
                     museActivity = nil
+                }
+            case .spokenReply(let text):
+                guard speaksVoiceReplies, runtimeState == .registered, !isVoiceCallOpen,
+                      !voiceCall.phase.isActive, !isRecordingVoice, deviceAudio == nil,
+                      UIApplication.shared.applicationState == .active,
+                      Self.resourceKeys(in: text).isEmpty else { break }
+                environment.nativeServices.speak(text: text) { [weak self] result in
+                    if result.success { self?.automaticSpeechID = result.value["speech_id"] as? String }
                 }
             case .lateReply(let messageID, let text, let done):
                 if let itemID = replyItemIDs[messageID],
@@ -1938,9 +2213,19 @@ final class MuseAppModel: ObservableObject {
         }
     }
 
+    private func cancelAutomaticSpeech() {
+        chatTimeline.cancelSpokenReply()
+        if let id = automaticSpeechID {
+            automaticSpeechID = nil
+            environment.nativeServices.stopSpeech(id: id)
+        }
+    }
+
     /// Stops waiting, not Muse: Muse has no cancel route for chat, so its reply still arrives over `/chat/subscribe`.
     func stopCurrentReply() {
         guard isSendingChat || isAwaitingReply else { return }
+        cancelAutomaticSpeech()
+        clearModernChatSubtitle()
         requestGeneration += 1
         pendingUserItemID = nil
         isSendingChat = false
@@ -2144,6 +2429,10 @@ final class MuseAppModel: ObservableObject {
     }
 
     private func handleVoiceCallPhaseChange(_ phase: MuseVoiceCall.Phase) {
+        if phase.isActive {
+            cancelAutomaticSpeech()
+            clearModernChatSubtitle()
+        }
         callAutoDismissWork?.cancel()
         callAutoDismissWork = nil
         syncHeyMuse()
@@ -2249,6 +2538,186 @@ final class MuseAppModel: ObservableObject {
         // Hey Muse is an independent feature toggle: it never touches the microphone mute state
         // nor the live-call setting, during a call or outside one (owner rule 2026-12-18).
         heyMuseEnabled.toggle()
+    }
+
+    // MARK: Motorized stand (DockKit)
+
+    private func setDockOff() {
+        environment.commands.dockHandler = { direction, _, _, done in
+            if direction == nil { done(CommandResult(success: true, value: ["enabled":false,"mode":"off"])) }
+            else { done(CommandResult(success: false, value: ["error":"dock_tracking_off"])) }
+        }
+        environment.commands.dockInspectHandler = { _, _, done in done(CommandResult(success: false, value: ["error":"dock_tracking_off"])) }
+        environment.commands.dockExtra = { _, _, _, done in done(CommandResult(success: false, value: ["error":"dock_tracking_off"])) }
+    }
+
+    /// Local-only extension point. Deliberately not part of dock.status or app state publication.
+    @MainActor
+    func dockTelemetrySnapshot() -> PalDockTelemetry? {
+        #if canImport(DockKit)
+        if #available(iOS 17.0, *), let dock = dockController as? MuseDockController {
+            return dock.telemetrySnapshot()
+        }
+        #endif
+        return nil
+    }
+
+    private var currentDockStatus: [String: Any] {
+        #if canImport(DockKit)
+        if #available(iOS 17.0, *), let dock = dockController as? MuseDockController { return dock.status() }
+        #endif
+        return ["enabled":dockTrackingEnabled, "mode":dockTrackingEnabled ? "inactive" : "off"]
+    }
+
+    private func startDockIfAvailable() {
+        #if canImport(DockKit)
+        guard #available(iOS 17.0, *), UIDevice.current.userInterfaceIdiom == .phone,
+              dockController == nil, UIApplication.shared.applicationState == .active else { return }
+        PalDockUSBTrace.record("controller_config", ["tracking_enabled": dockTrackingEnabled,
+                                                    "telemetry_permission": dockTelemetryShareEnabled])
+        #if DEBUG
+        MuseDockLog.write("telemetry permission foreground=\(dockTelemetryShareEnabled && dockTrackingEnabled)")
+        #endif
+        guard dockTrackingEnabled else { setDockOff(); return }
+        let dock = MuseDockController()
+        dock.setLiveTelemetryEnabled(dockTelemetryShareEnabled)
+        // Stand movement remains autonomous. Keep the existing avatar reaction
+        // path scoped to the same mode as before.
+        dock.onPresence = { [weak self] count, light in
+            guard let self else { return }
+            guard self.heyMuseEnabled else { self.dockWaiting.reset(); return }
+            self.handleDockPresence(count, light: light)
+        }
+        dock.onExpression = { [weak self] name in
+            guard let self, self.heyMuseEnabled, self.avatarFiles[name] != nil,
+                  !self.voiceCall.hasVideo else { return }
+            self.environment.vmImages.playAvatar(name: name) { _ in }
+        }
+        #if DEBUG
+        var ranOrientationRouteCheck = false
+        #endif
+        dock.onConnection = { [weak self, weak dock] connected in
+            guard let self, let dock, self.dockController === dock else { return }
+            if connected { self.rememberDock() }
+            self.dockConnected = connected
+        }
+        dock.onMode = { [weak self] ready, fixed in
+            #if DEBUG
+            let launch = ProcessInfo.processInfo.arguments
+            if ready, !ranOrientationRouteCheck, launch.contains("--pal-flow-check-command-route"),
+               launch.contains("--pal-flow-orientation-check-only") {
+                ranOrientationRouteCheck = true
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.environment.commands.invoke(name: "dock.orientation", arguments: ["target": "portrait"]) { result in
+                        PalDockUSBTrace.record("flow_muse_route_result", [
+                            "ok": result.success, "orientation": result.value["orientation"] ?? NSNull(),
+                            "changed": result.value["changed"] ?? NSNull(),
+                            "physical_confirmation": result.value["physical_confirmation"] ?? NSNull(),
+                            "tracking_ready": result.value["tracking_ready"] ?? NSNull(),
+                            "error": result.value["error"] ?? NSNull()
+                        ])
+                    }
+                }
+            }
+            #endif
+            if #available(iOS 18, *) {
+                self?.dockReady = ready
+                self?.dockFixed = fixed
+            }
+        }
+        dock.onDisconnect = { [weak self] in self?.dockWaiting.reset() }
+        environment.commands.dockHandler = { [weak self, weak dock] direction, tuning, cancellation, done in
+            guard let self, let dock, UIApplication.shared.applicationState == .active else {
+                done(CommandResult(success: false, value: ["error": "foreground_required"]))
+                return
+            }
+            if let direction {
+                var requested: [String: Any] = ["direction": direction.rawValue]
+                if let degrees = tuning.degrees { requested["degrees"] = degrees }
+                if let duration = tuning.duration { requested["duration_s"] = duration }
+                if let speed = tuning.speed { requested["speed_deg_s"] = speed }
+                dock.noteMuseDockCommand("dock.look", request: requested)
+                dock.look(direction, tuning: tuning, cancellation: cancellation) { [weak dock] result in
+                    dock?.noteMuseDockResult("dock.look", result: result)
+                    var value = result.value
+                    value["dock"] = dock?.status()
+                    done(CommandResult(success: result.success, value: value))
+                }
+            }
+            else {
+                var status = dock.status()
+                status["look_up_available"] = self.avatarFiles["look_up"] != nil
+                done(CommandResult(success: true, value: status))
+            }
+        }
+        if #available(iOS 18, *) {
+            environment.commands.dockExtra = { [weak dock] name, args, cancellation, done in
+                guard let dock, UIApplication.shared.applicationState == .active else {
+                    done(CommandResult(success: false, value: ["error":"foreground_required"])); return
+                }
+                let motion = (name == "dock.recipe" && ["learn", "run"].contains(args["action"] as? String ?? "")) || name == "dock.gesture" || name == "dock.find" || name == "dock.place" || name == "dock.orientation"
+                if motion { dock.noteMuseDockCommand(name, request: args) }
+                dock.extra(name, args, cancellation: cancellation) { [weak dock] result in
+                    if motion { dock?.noteMuseDockResult(name, result: result) }
+                    var value = result.value
+                    if !["dock.watch", "dock.telemetry", "dock.flow_snapshot", "dock.capabilities"].contains(name) { value["dock"] = dock?.status() }
+                    done(CommandResult(success: result.success, value: value))
+                }
+            }
+            environment.commands.dockInspectHandler = { [weak self, weak dock] direction, cancellation, done in
+                guard let self, let dock, UIApplication.shared.applicationState == .active else {
+                    done(CommandResult(success: false, value: ["error": "foreground_required"]))
+                    return
+                }
+                let native = self.environment.nativeServices
+                dock.noteMuseDockCommand("dock.inspect", request: ["direction": direction.rawValue])
+                dock.inspect(direction, cancellation: cancellation, capture: { callback in
+                    native.capturePhoto(lens: .front, maxBytes: 96 * 1024, maxDimension: 800, cancellation: cancellation, completion: callback)
+                }, completion: { [weak dock] result in
+                    dock?.noteMuseDockResult("dock.inspect", result: result)
+                    var value = result.value
+                    value["dock"] = dock?.status()
+                    done(CommandResult(success: result.success, value: value))
+                })
+            }
+        }
+        dock.onButton = { [weak self] in
+            guard let self else { return }
+            if self.voiceCall.phase.isActive { self.endCall() } else { self.openVoiceCall() }
+        }
+        dockController = dock
+        dock.start()
+        #endif
+    }
+
+    private func stopDock() {
+        dockConnected = false
+        #if canImport(DockKit)
+        guard #available(iOS 17.0, *) else { return }
+        guard let dock = dockController as? MuseDockController else {
+            if !dockTrackingEnabled { setDockOff() }
+            return
+        }
+        environment.commands.dockExtra = nil
+        environment.commands.dockHandler = nil
+        environment.commands.dockInspectHandler = nil
+        dock.setLiveTelemetryEnabled(false)
+        dock.stop()
+        dockController = nil
+        dockReady = false
+        dockFixed = false
+        if !dockTrackingEnabled { setDockOff() }
+        dockWaiting.reset()
+        #endif
+    }
+
+    private func handleDockPresence(_ count: Int, light: String?) {
+        let reaction = dockWaiting.observe(count: count, light: light, inCall: voiceCall.phase.isActive || avatarOneShot != nil,
+                                          now: Date(), available: Set(avatarFiles.keys))
+        guard let reaction else { return }
+        // Same path as display.play_avatar: a stored movement plays once, then the state returns.
+        environment.vmImages.playAvatar(name: reaction) { _ in }
     }
 
     func openVoiceCall() {
@@ -2388,6 +2857,7 @@ final class MuseAppModel: ObservableObject {
     }
 
     func clearChatHistory() {
+        clearModernChatSubtitle()
         environment.chatCloud.clearedBefore = Date()
         chatItems.removeAll()
         replyItemIDs.removeAll()
@@ -2401,6 +2871,9 @@ final class MuseAppModel: ObservableObject {
     }
 
     private func didRemovePairing() {
+        dockTelemetryShareEnabled = false
+        UserDefaults.standard.removeObject(forKey: "PalVerifiedStandRecipes.v1")
+        UserDefaults.standard.removeObject(forKey: Self.dockTelemetryPermissionKey)
         isSettingsOpen = false
         UserDefaults.standard.removeObject(forKey: Self.gadgetChatKey)
         UserDefaults.standard.removeObject(forKey: Self.gadgetGreetingKey)
@@ -2437,10 +2910,44 @@ struct MuseAppView: View {
     @StateObject private var model: MuseAppModel
     @ObservedObject private var diagnostics: MuseDiagnostics
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var dockScenePhase
+    @State private var sharedDraftExpanded = false
 
     init(environment: AppEnvironment) {
         _model = StateObject(wrappedValue: MuseAppModel(environment: environment))
         _diagnostics = ObservedObject(wrappedValue: environment.diagnostics)
+    }
+
+    private func classicCallPresentation(onPhone: Bool) -> Binding<Bool> {
+        Binding(
+            get: {
+                (UIDevice.current.userInterfaceIdiom == .phone) == onPhone
+                    && model.isVoiceCallOpen && !model.callIsInline && !model.minimalMode
+            },
+            set: { presented in
+                if !presented, (UIDevice.current.userInterfaceIdiom == .phone) == onPhone,
+                   !model.callIsInline, !model.minimalMode {
+                    model.dismissCallUI()
+                }
+            }
+        )
+    }
+
+    private var classicCallContent: some View {
+        MuseVoiceCallView(model: model, call: model.voiceCall)
+            .alert(
+                model.approvalPrompt?.title ?? "",
+                isPresented: Binding(
+                    get: { model.approvalPrompt != nil },
+                    set: { _ in }
+                ),
+                presenting: model.approvalPrompt
+            ) { _ in
+                Button("Запретить", role: .cancel) { model.answerApproval(granted: false) }
+                Button("Разрешить") { model.answerApproval(granted: true) }
+            } message: { prompt in
+                Text(prompt.message)
+            }
     }
 
     var body: some View {
@@ -2477,6 +2984,25 @@ struct MuseAppView: View {
                     .transition(.opacity)
             }
         }
+        .task(id: dockScenePhase == .active && !model.dockPreviouslyDetected && !model.dockTrackingEnabled) {
+            if dockScenePhase == .active { await model.discoverFirstDock() }
+        }
+        .onAppear { model.refreshSharedDraft() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            model.refreshSharedDraft()
+            sharedDraftExpanded = false
+        }
+        .onChange(of: model.pendingSharedDraft?.id) { _ in sharedDraftExpanded = false }
+        .overlay(alignment: .top) {
+            if let draft = model.pendingSharedDraft, model.isPaired,
+               !model.isVoiceCallOpen, !model.voiceCall.phase.isActive,
+               !model.isRecordingVoice, !model.isSettingsOpen,
+               model.approvalPrompt == nil, !model.isConnectChatOpen {
+                shareReview(draft)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+            }
+        }
         .alert("Pal Again", isPresented: Binding(
             get: { model.alertMessage != nil },
             set: { if !$0 { model.alertMessage = nil } }
@@ -2495,30 +3021,12 @@ struct MuseAppView: View {
         } message: {
             Text(PalL10n.text("Приложение может отправлять разработчику анонимную статистику использования: этапы настройки и подключения, используемые функции, результаты команд, ошибки, модель устройства, версию iOS и приложения, а также отчёты о сбоях. Текст чата, токены, имя гаджета, файлы, фото и аудио никогда не отправляются. Это можно выключить в настройках."))
         }
-        // A sheet: a centred card on iPad, nearly the whole screen on an iPhone.
-        // Dismissing the sheet only hides the UI (`dismissCallUI`) and never hangs up the call.
-        .sheet(isPresented: Binding(
-            get: { model.isVoiceCallOpen && !model.callIsInline && !model.minimalMode },
-            set: { presented in
-                if !presented, !model.callIsInline, !model.minimalMode {
-                    model.dismissCallUI()
-                }
-            }
-        ), onDismiss: model.voiceCallDismissed) {
-            MuseVoiceCallView(model: model, call: model.voiceCall)
-                .alert(
-                    model.approvalPrompt?.title ?? "",
-                    isPresented: Binding(
-                        get: { model.approvalPrompt != nil },
-                        set: { _ in }
-                    ),
-                    presenting: model.approvalPrompt
-                ) { _ in
-                    Button("Запретить", role: .cancel) { model.answerApproval(granted: false) }
-                    Button("Разрешить") { model.answerApproval(granted: true) }
-                } message: { prompt in
-                    Text(prompt.message)
-                }
+        // Keep the iPad card and inline modes. The iPhone call is edge-to-edge like Modern.
+        .sheet(isPresented: classicCallPresentation(onPhone: false), onDismiss: model.voiceCallDismissed) {
+            classicCallContent
+        }
+        .fullScreenCover(isPresented: classicCallPresentation(onPhone: true), onDismiss: model.voiceCallDismissed) {
+            classicCallContent
         }
         .sheet(isPresented: $model.isConnectChatOpen) {
             NavigationView {
@@ -2545,6 +3053,57 @@ struct MuseAppView: View {
             }
         }
     }
+
+    @ViewBuilder private func shareReview(_ draft: MuseSharedDraft) -> some View {
+        if sharedDraftExpanded {
+            let destination = model.activeChatSessionID
+            VStack(alignment: .leading, spacing: 12) {
+                Text(PalL10n.text("Общий материал")).font(.headline)
+                ScrollView {
+                    VStack(alignment: .leading) {
+                        if draft.kind == .image, let image = UIImage(data: draft.bytes) {
+                            Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 100)
+                        }
+                        Text(verbatim: draft.text ?? (draft.filename ?? ""))
+                            .font(.body)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .frame(maxHeight: 130)
+                if draft.filename != nil {
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(draft.bytes.count), countStyle: .file))
+                        .font(.footnote).foregroundColor(.secondary)
+                }
+                Text(PalL10n.text("Отправить в чат") + ": " + model.activeChatTitle)
+                    .font(.subheadline)
+                HStack {
+                    Button(PalL10n.text("Удалить"), role: .destructive) { model.discardSharedDraft(draft.id) }
+                    Spacer()
+                    Button(PalL10n.text("Не сейчас")) { sharedDraftExpanded = false }
+                    Button(PalL10n.text("Отправить")) {
+                        model.sendSharedDraft(draft, to: destination)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.canSendSharedDraft)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: 460)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+            .shadow(radius: 8)
+        } else {
+            Button {
+                sharedDraftExpanded = true
+            } label: {
+                Label(PalL10n.text("Общий материал"), systemImage: "square.and.arrow.down")
+                    .padding(10)
+                    .background(.regularMaterial, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
 }
 
 private enum MuseTheme {
@@ -3799,14 +4358,19 @@ private struct MuseAvatarFace: View {
     @ObservedObject var model: MuseAppModel
 
     var body: some View {
-        ZStack {
-            if let data = model.agentAvatar, let avatar = UIImage(data: data) {
-                Image(uiImage: avatar).resizable().scaledToFit()
-            } else if model.avatarFiles.isEmpty {
-                MuseAvatarSyncPlaceholder()
-            }
-            if !model.avatarFiles.isEmpty && !model.voiceCall.phase.isActive {
-                MuseAvatarPlayer(files: model.avatarFiles, name: model.avatarAnimationName, version: model.avatarVersion)
+        if let pack = model.localPixelAvatar, !model.isVoiceCallOpen, !model.voiceCall.phase.isActive {
+            MusePixelAvatarView(pack: pack, action: model.pixelAvatarAction)
+                .accessibilityLabel(PalL10n.text("pixel_avatar.title"))
+        } else {
+            ZStack {
+                if let data = model.agentAvatar, let avatar = UIImage(data: data) {
+                    Image(uiImage: avatar).resizable().scaledToFit()
+                } else if model.avatarFiles.isEmpty {
+                    MuseAvatarSyncPlaceholder()
+                }
+                if !model.avatarFiles.isEmpty && !model.voiceCall.phase.isActive {
+                    MuseAvatarPlayer(files: model.avatarFiles, name: model.avatarAnimationName, version: model.avatarVersion)
+                }
             }
         }
     }
@@ -4863,14 +5427,10 @@ private struct MuseVoiceCallView: View {
     var inSquare = false
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
+    private var isFullScreenPhone: Bool { !inline && UIDevice.current.userInterfaceIdiom == .phone }
+
     /// An iPhone on its side: too little height for anything under the picture but one line.
     private var phoneSideways: Bool { !inline && verticalSizeClass == .compact }
-
-    /// One line under the picture on a phone held sideways: Muse's latest words while it
-    /// speaks, kept at their end so the line moves on as it talks, otherwise the status.
-    private var runningLine: String {
-        call.phase == .speaking && !call.reply.isEmpty ? call.reply : status
-    }
 
     /// Muse's video comes upright with empty white above and below its avatar; every window
     /// keeps the middle part of the height, so the avatar is larger.
@@ -4893,6 +5453,7 @@ private struct MuseVoiceCallView: View {
     /// A call has two looks, as in Muse's own voice mode: at rest, and moving its lips while its
     /// voice is heard. The chat's listening, thinking and gesturing movements are not used here.
     private var avatarAnimation: String {
+        if let clip = model.avatarOneShot, model.avatarFiles[clip] != nil { return clip }
         if call.phase.isActive, call.isVoiceAudible,
            model.avatarFiles[MuseAppModel.callSpeakingAnimation] != nil {
             return MuseAppModel.callSpeakingAnimation
@@ -4916,15 +5477,13 @@ private struct MuseVoiceCallView: View {
         GeometryReader { geometry in
             let wide = geometry.size.width > geometry.size.height * 1.15
             ZStack {
-                // Pinned to the window, so a picture of another shape stays centred and inside it.
-                squareFace
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .clipped()
+                // The media stage extends independently of the controls and their safe area.
+                mediaStage
                 if wide {
                     HStack(spacing: 0) {
                         VStack(alignment: .leading, spacing: 6) {
                             Spacer(minLength: 0)
-                            statusText
+                            replyOverlay
                         }
                         .padding(.leading, 12)
                         .padding(.bottom, 10)
@@ -4941,20 +5500,13 @@ private struct MuseVoiceCallView: View {
                     ZStack {
                         VStack(spacing: 8) {
                             Spacer(minLength: 0)
-                            statusText
+                            replyOverlay
                         }
                         .foregroundColor(.white)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 10)
                         .padding(.bottom, 10)
                         .frame(maxWidth: .infinity)
-                        .background(
-                            VStack(spacing: 0) {
-                                Spacer(minLength: 0)
-                                LinearGradient(colors: [.clear, Color.black.opacity(0.6)], startPoint: .top, endPoint: .bottom)
-                                    .frame(height: min(geometry.size.height, 220))
-                            }
-                        )
                         HStack(spacing: 0) {
                             VStack(spacing: 12) { controlButtons }
                                 .padding(.leading, 12)
@@ -4967,7 +5519,7 @@ private struct MuseVoiceCallView: View {
                     VStack(spacing: 8) {
                         Spacer(minLength: 0)
                         if !inSquare { extras.foregroundColor(.white) }
-                        statusText
+                        replyOverlay
                         HStack(spacing: 14) { controlButtons }
                     }
                     .foregroundColor(.white)
@@ -4975,17 +5527,33 @@ private struct MuseVoiceCallView: View {
                     .padding(.horizontal, 10)
                     .padding(.bottom, inline ? 10 : 22)
                     .frame(maxWidth: .infinity)
-                    .background(
-                        VStack(spacing: 0) {
-                            Spacer(minLength: 0)
-                            LinearGradient(colors: [.clear, Color.black.opacity(0.6)], startPoint: .top, endPoint: .bottom)
-                                .frame(height: min(geometry.size.height, 220))
-                        }
-                    )
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topLeading) {
+            MuseConnectionDockHUD(model: model, dockButtonID: "classic.call.dock.follow",
+                                  activityTitle: status, activitySymbol: statusIcon)
+                .padding(.top, 6)
+                .padding(.leading, 14)
+                .padding(.trailing, isFullScreenPhone && call.phase.isActive ? 66 : 14)
+        }
+        .overlay(alignment: .topTrailing) {
+            if isFullScreenPhone && call.phase.isActive {
+                Button(action: model.dismissCallUI) {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .modifier(MuseStageCapsule())
+                .accessibilityLabel(PalL10n.text("Свернуть звонок"))
+                .padding(.top, 6)
+                .padding(.trailing, 14)
+            }
+        }
         .background(Group {
             if call.hasVideo && !call.isVideoHidden { model.avatarBackgroundColor } else if inline { MuseTheme.bar } else { MuseTheme.background }
         }.ignoresSafeArea())
@@ -4993,20 +5561,27 @@ private struct MuseVoiceCallView: View {
         .environment(\.colorScheme, call.hasVideo ? .light : colorScheme)
     }
 
-    /// The status and Muse's latest words, white over the picture.
-    private var statusText: some View {
-        VStack(spacing: 4) {
-            Label(status, systemImage: statusIcon)
-                .font(.subheadline.weight(.semibold))
-                .lineLimit(1)
-            if !call.reply.isEmpty {
-                Text(call.reply)
-                    .font(.footnote)
-                    .lineLimit(2)
-                    .truncationMode(.head)
-            }
+    /// The latest words stay near the controls, on a backdrop only as large as the text.
+    @ViewBuilder private var replyOverlay: some View {
+        if !call.reply.isEmpty {
+            Text(call.reply)
+                .font(.footnote)
+                .lineLimit(2)
+                .truncationMode(.head)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
+                .allowsHitTesting(false)
         }
-        .shadow(color: Color.black.opacity(0.4), radius: 2)
+    }
+
+    private var mediaStage: some View {
+        GeometryReader { media in
+            squareFace
+                .frame(width: media.size.width, height: media.size.height)
+                .clipped()
+        }
+        .ignoresSafeArea(.container, edges: isFullScreenPhone ? .all : [])
     }
 
     /// The whole square: Muse's video filling it, or the avatar moving with the call's voice.
@@ -5028,7 +5603,8 @@ private struct MuseVoiceCallView: View {
                 // Keep the display layer attached to the window from the start so the hardware
                 // decoder and initial framing finish behind the scenes before fading in.
                 model.avatarBackgroundColor.overlay(MuseVideoSurface(renderer: call.video, fills: false,
-                                                     subject: call.videoSubject, videoSize: call.videoSize,
+                                                     subject: isFullScreenPhone ? nil : call.videoSubject,
+                                                     videoSize: isFullScreenPhone ? nil : call.videoSize,
                                                      pictureInPicture: MusePictureInPicturePolicy.isEnabled))
                     .opacity(call.hasVideo && !call.isVideoHidden ? 1 : 0)
             }
@@ -5094,12 +5670,18 @@ private struct MuseVoiceCallView: View {
             Button(action: MuseVoiceCall.showMicrophoneModes) {
                 Label(PalL10n.text("Режим микрофона"), systemImage: "waveform.badge.mic")
                     .font(.footnote)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.black.opacity(0.65), in: Capsule())
             }
         }
         if !call.isVideoCall, model.avatarFiles[MuseAppModel.callSpeakingAnimation] == nil, !model.callAvatarRequested {
             Button(action: model.requestCallAvatar) {
                 Label(PalL10n.text("Попросить Muse анимацию губ для звонков"), systemImage: "mouth")
                     .font(.footnote)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.black.opacity(0.65), in: Capsule())
             }
             .disabled(!model.canSendToMuse)
         }
@@ -5712,6 +6294,249 @@ private struct CognitiveLabsLockup: View {
     }
 }
 
+private struct MuseDockFollowButton: View {
+    @ObservedObject var model: MuseAppModel
+    var body: some View {
+        Button(action: model.toggleDockFollow) {
+            Label(PalL10n.text(model.dockFixed ? "dock.follow" : "dock.hold"),
+                  systemImage: model.dockFixed ? "viewfinder" : "pause.circle")
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(model.dockFixed ? .orange : MuseTheme.mint)
+    }
+}
+
+private struct MuseStageCapsule: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background(.ultraThinMaterial)
+            .background(Color.black.opacity(0.48))
+            .clipShape(Capsule())
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8))
+    }
+}
+
+private struct MuseConnectionDockHUD: View {
+    @ObservedObject var model: MuseAppModel
+    let dockButtonID: String
+    var activityTitle: String? = nil
+    var activitySymbol: String? = nil
+    var activityBusy = false
+    private let controlHeight: CGFloat = 44
+
+    private var online: Bool { model.runtimeState == .registered }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if model.dockReady {
+                Button(action: model.toggleDockFollow) {
+                    Image(systemName: model.dockFixed ? "viewfinder" : "pause.circle")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(model.dockFixed ? .orange : MuseTheme.mint)
+                        .frame(width: controlHeight, height: controlHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .modifier(MuseStageCapsule())
+                .accessibilityLabel(PalL10n.text(model.dockFixed ? "dock.follow" : "dock.hold"))
+                .accessibilityIdentifier(dockButtonID)
+            }
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(online ? MuseTheme.mint : .yellow)
+                    .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
+                if activityBusy {
+                    ProgressView()
+                        .tint(.white)
+                        .scaleEffect(0.72)
+                        .accessibilityHidden(true)
+                } else if let activitySymbol {
+                    Image(systemName: activitySymbol)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                        .accessibilityHidden(true)
+                }
+                Text(activityTitle ?? PalL10n.text(online ? "Онлайн" : model.runtimeState.shortTitleKey))
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: controlHeight)
+            .modifier(MuseStageCapsule())
+            .accessibilityIdentifier("muse.connection.status")
+        }
+    }
+}
+
+@available(iOS 17.0, *)
+@MainActor
+private struct PalDockMonitorView: View {
+    let readSnapshot: () -> PalDockTelemetry?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var current = ""
+    @State private var samples: [String] = []
+    @State private var recording = false
+    @State private var message: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Монитор читает данные. Сам не двигает подставку, не снимает и ничего не отправляет в Muse.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                HStack {
+                    Button(recording ? "Остановить" : "Записать серию") {
+                        if recording {
+                            recording = false
+                        } else {
+                            samples.removeAll(keepingCapacity: true)
+                            message = nil
+                            recording = true
+                            refresh()
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    Spacer()
+                    Button("Сохранить для USB", action: save)
+                        .buttonStyle(.bordered)
+                }
+                if !samples.isEmpty {
+                    Text("Замеров: \(samples.count)/\(PalDockDiagnosticReport.maximumSamples)")
+                        .font(.caption.monospacedDigit())
+                }
+                if let message {
+                    Text(verbatim: message).font(.caption)
+                }
+                ScrollView {
+                    Text(verbatim: current)
+                        .font(.system(.footnote, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding()
+            .navigationTitle("Монитор DockKit")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { dismiss() }
+                }
+            }
+        }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { recording = false; return }
+            while !Task.isCancelled {
+                refresh()
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) }
+                catch { return }
+            }
+        }
+    }
+
+    private func refresh() {
+        let now = ProcessInfo.processInfo.systemUptime
+        current = PalDockDiagnosticReport.describe(readSnapshot(), now: now)
+        guard recording else { return }
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        samples.append("[\(stamp)]\n\(current)")
+        if samples.count >= PalDockDiagnosticReport.maximumSamples { recording = false }
+    }
+
+    private func save() {
+        recording = false
+        if current.isEmpty { refresh() }
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let chosen = samples.isEmpty ? ["[\(stamp)]\n\(current)"] : samples
+        do {
+            let directory = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                                        appropriateFor: nil, create: true)
+            let url = directory.appendingPathComponent(PalDockDiagnosticReport.fileName)
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+            let appVersion = "\(MuseAppVersion.display) (\(build))"
+            let report = PalDockDiagnosticReport.document(samples: chosen, app: appVersion,
+                                                         os: UIDevice.current.systemVersion)
+            try report.write(to: url, atomically: true, encoding: .utf8)
+            message = "Отчёт сохранён только на iPhone. Его можно прочитать по USB."
+        } catch {
+            message = "Не удалось сохранить отчёт: \(error.localizedDescription)"
+        }
+    }
+}
+
+enum DockDetectionHistory {
+    private static let key = "dockKitPreviouslyDetected.v1"
+
+    static func record(in defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: key)
+    }
+
+    static func load(from defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: key)
+    }
+}
+
+struct DockSettingsAvailability {
+    let previouslyDetected: Bool
+    let enabled: Bool
+    let connected: Bool
+
+    var canToggle: Bool { previouslyDetected }
+    var showControls: Bool { enabled && connected && canToggle }
+}
+
+@available(iOS 17, *)
+private struct DockSettingsSection: View {
+    @ObservedObject var model: MuseAppModel
+    @State private var showMonitor = false
+
+    private var access: DockSettingsAvailability {
+        .init(previouslyDetected: model.dockPreviouslyDetected,
+              enabled: model.dockTrackingEnabled, connected: model.dockConnected)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle(PalL10n.text("settings.dock_tracking.title"), isOn: Binding(
+                get: { access.canToggle && model.dockTrackingEnabled },
+                set: { requested in
+                    guard access.canToggle else { return }
+                    model.dockTrackingEnabled = requested
+                }))
+                .disabled(!access.canToggle)
+                .foregroundColor(access.canToggle ? .primary : .secondary)
+                .accessibilityIdentifier("settings.dock.enable")
+            Text(PalL10n.text(!access.canToggle ? "settings.dock_tracking.absent" :
+                (access.enabled && !access.connected ? "settings.dock_tracking.reconnect" : "settings.dock_tracking.hint")))
+                .font(.caption)
+                .foregroundColor(MuseTheme.secondary)
+            if access.showControls {
+                if #available(iOS 18.0, *) {
+                    Toggle(PalL10n.text("settings.dock_telemetry.title"), isOn: $model.dockTelemetryShareEnabled)
+                    Text(PalL10n.text("settings.dock_telemetry.hint"))
+                        .font(.caption)
+                        .foregroundColor(MuseTheme.secondary)
+                }
+                if model.dockReady { MuseDockFollowButton(model: model) }
+                Button { showMonitor = true } label: {
+                    Label("Монитор DockKit", systemImage: "waveform.path")
+                }
+                .sheet(isPresented: $showMonitor) {
+                    PalDockMonitorView(readSnapshot: model.dockTelemetrySnapshot)
+                }
+            }
+        }
+
+    }
+}
+
 private struct MuseSettingsView: View {
     @ObservedObject var model: MuseAppModel
     @ObservedObject var diagnostics: MuseDiagnostics
@@ -5725,6 +6550,9 @@ private struct MuseSettingsView: View {
     @State private var showReport = false
     @State private var showShortcuts = false
     @State private var showLocalDevices = false
+    @State private var showCommandBook = false
+
+    @State private var importsPixelAvatar = false
 
     private var reportText: String {
         MuseProblemReport.text(
@@ -5748,6 +6576,10 @@ private struct MuseSettingsView: View {
                 )
 
                 VStack(alignment: .leading, spacing: 10) {
+                    Button { showCommandBook = true } label: {
+                        Label("Команды Muse", systemImage: "book")
+                    }
+                    .sheet(isPresented: $showCommandBook) { PalCommandBrowser(registry: model.environment.commands) }
                     SettingsSectionLabel(title: PalL10n.text("settings.interface.section"))
                     Picker(PalL10n.text("settings.interface.title"), selection: $model.minimalMode) {
                         Text(PalL10n.text("settings.interface.classic")).tag(false)
@@ -6020,6 +6852,12 @@ private struct MuseSettingsView: View {
                     )
                     Divider().overlay(MuseTheme.stroke)
                     SettingsToggleRow(
+                        title: PalL10n.text("voice.auto_speak.title"),
+                        detail: PalL10n.text("voice.auto_speak.hint"),
+                        isOn: $model.speaksVoiceReplies
+                    )
+                    Divider().overlay(MuseTheme.stroke)
+                    SettingsToggleRow(
                         title: "Подтверждать отправку",
                         detail: PalL10n.text("Записанная заметка уйдёт только после кнопки «Отправить». Её можно и удалить"),
                         isOn: $model.confirmsVoiceNotes
@@ -6096,6 +6934,38 @@ private struct MuseSettingsView: View {
                 }
                 .animation(.easeInOut(duration: 0.2), value: model.anyLiveCallEnabled)
                 .museCard()
+
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(PalL10n.text("pixel_avatar.hint"))
+                            .font(.caption)
+                            .foregroundColor(MuseTheme.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Button(PalL10n.text("pixel_avatar.import")) { importsPixelAvatar = true }
+                            .disabled(!model.isPaired || model.voiceCall.phase.isActive)
+                        if model.localPixelAvatar != nil {
+                            Button(PalL10n.text("pixel_avatar.remove"), action: model.removeLocalPixelAvatar)
+                        }
+                    }
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 8)
+                } label: {
+                    Label(PalL10n.text("pixel_avatar.title"), systemImage: "square.grid.3x3.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.primary)
+                }
+                .tint(MuseTheme.accent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .museCard()
+
+                if #available(iOS 17.0, *), UIDevice.current.userInterfaceIdiom == .phone {
+                    DockSettingsSection(model: model)
+                        .font(.subheadline.weight(.semibold))
+                        .tint(MuseTheme.accent)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .museCard()
+                }
 
                 Button { showHelp = true } label: {
                     SettingsNavigationRow(
@@ -6188,6 +7058,12 @@ private struct MuseSettingsView: View {
         }
         .background(MuseTheme.background.ignoresSafeArea())
         .navigationBarHidden(true)
+        .fileImporter(isPresented: $importsPixelAvatar, allowedContentTypes: [.data]) { result in
+            switch result {
+            case .success(let url): model.importLocalPixelAvatar(url)
+            case .failure: model.alertMessage = PalL10n.text("pixel_avatar.invalid")
+            }
+        }
         .onAppear { model.refreshPermissions() }
         .sheet(isPresented: $showAbout) {
             PalAboutView()
@@ -7172,10 +8048,25 @@ private struct MuseOverlayComposer: View {
     }
 }
 
+enum MuseModernCaptionLayout {
+    /// The renderer uses centered aspect-fit video. Choose the higher of its bottom
+    /// edge and the HUD exclusion so the caption never falls outside the picture.
+    static func bottomInset(stage: CGSize, video: CGSize?, hudInset: CGFloat) -> CGFloat {
+        guard let video, video.width.isFinite, video.height.isFinite,
+              video.width > 0, video.height > 0, stage.width > 0, stage.height > 0 else {
+            return hudInset
+        }
+        let imageHeight = min(stage.height, stage.width * (video.height / video.width))
+        return max(hudInset, (stage.height - imageHeight) / 2)
+    }
+}
+
 private struct MuseMinimalStageView: View {
     @ObservedObject var model: MuseAppModel
     @ObservedObject var call: MuseVoiceCall
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @AppStorage("modernCallSubtitlesEnabled") private var subtitlesEnabled = true
     @State private var showHUD = true
     @State private var isChatOverlayOpen = false
     @State private var isChatExpanded = false
@@ -7184,12 +8075,22 @@ private struct MuseMinimalStageView: View {
 
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var isOnline: Bool { model.runtimeState == .registered }
+    private var showsMicrophoneMode: Bool { call.phase.isActive && MuseVoiceCall.canPickMicrophoneMode }
+    private var topTrailingReserve: CGFloat {
+        guard call.phase.isActive else { return 14 }
+        return showsMicrophoneMode ? 118 : 66 // fits both 44 pt buttons, spacing and edge padding
+    }
+
+    private let controlDiameter: CGFloat = 46
+    private let portraitControlVerticalPadding: CGFloat = 8
+    private let captionControlGap: CGFloat = 10
 
     private var statusRingColor: Color {
         isOnline ? Color(red: 0.18, green: 0.84, blue: 0.44) : Color.yellow
     }
 
     private var avatarAnimation: String {
+        if let clip = model.avatarOneShot, model.avatarFiles[clip] != nil { return clip }
         if call.phase.isActive, call.isVoiceAudible,
            model.avatarFiles[MuseAppModel.callSpeakingAnimation] != nil {
             return MuseAppModel.callSpeakingAnimation
@@ -7197,38 +8098,37 @@ private struct MuseMinimalStageView: View {
         return model.avatarAnimationName
     }
 
-    private var liveStatusKey: LocalizedStringKey {
+    private var liveStatus: String? {
         switch call.phase {
         case .connecting:
-            return "Соединяю с Muse…"
+            return PalL10n.text("Соединяю с Muse…")
         case .listening:
-            if call.isMuted { return "Микрофон выключен" }
-            if call.missedSentence { return "Не расслышал, повторите" }
-            return call.isMuseReady ? "Говорите, Muse слушает" : "Muse готовится…"
+            if call.isMuted { return PalL10n.text("Микрофон выключен") }
+            if call.missedSentence { return PalL10n.text("Не расслышал, повторите") }
+            return PalL10n.text(call.isMuseReady ? "Говорите, Muse слушает" : "Muse готовится…")
         case .thinking:
-            return "Muse думает…"
+            return PalL10n.text("Muse думает…")
         case .speaking:
-            return "Muse говорит"
+            return PalL10n.text("Muse говорит")
         case .idle, .ended:
             break
         }
         if model.showsThinkingBubble {
-            return "Muse думает…"
+            return PalL10n.text("Muse думает…")
         }
-        if !isOnline {
-            return PalL10n.key(model.runtimeState.shortTitleKey)
+        if isOnline && model.heyMuseEnabled && model.heyMuseListening {
+            return PalL10n.text("Слушает «Hey Muse»")
         }
-        if model.heyMuseEnabled && model.heyMuseListening {
-            return "Слушает «Hey Muse»"
-        }
-        return "Онлайн"
+        return nil
     }
 
     private var isBusyStatus: Bool {
-        if call.phase == .connecting || call.phase == .thinking { return true }
-        if model.showsThinkingBubble { return true }
-        if !isOnline && model.runtimeState != .idle { return true }
-        return false
+        switch call.phase {
+        case .connecting, .thinking: return true
+        case .listening, .speaking: return false
+        case .idle, .ended: break
+        }
+        return model.showsThinkingBubble
     }
 
     private var statusSymbol: String? {
@@ -7267,14 +8167,42 @@ private struct MuseMinimalStageView: View {
                         }
                     }
 
+                stageCaptions(geo: geo, isWide: isWide)
                 if showHUD {
                     hudOverlay(geo: geo, isWide: isWide)
                         .transition(.opacity)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            .onAppear { call.captionWidth = max(120, min(620, geo.size.width - (isWide ? 200 : 40)) - 76) }
+            .onChange(of: geo.size) { size in
+                call.captionWidth = max(120, min(620, size.width - (size.width > size.height * 1.15 ? 200 : 40)) - 76)
+            }
         }
         .ignoresSafeArea()
+        // This overlay is outside the edge-to-edge stage, inside the top/leading safe area.
+        .overlay(alignment: .topLeading) {
+            if showHUD {
+                MuseConnectionDockHUD(model: model, dockButtonID: "modern.dock.follow",
+                                      activityTitle: liveStatus, activitySymbol: statusSymbol,
+                                      activityBusy: isBusyStatus)
+                    .padding(.top, 6)
+                    .padding(.leading, 14)
+                    .padding(.trailing, topTrailingReserve)
+                    .transition(.opacity)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if showHUD && call.phase.isActive {
+                HStack(spacing: 8) {
+                    if showsMicrophoneMode { microphoneModeButton }
+                    subtitlesButton
+                }
+                .padding(.top, 6)
+                .padding(.trailing, 14)
+                .transition(.opacity)
+            }
+        }
         // Only the stage extends behind the keyboard. The chat uses the available safe area.
         .overlay {
             if isChatOverlayOpen {
@@ -7300,29 +8228,35 @@ private struct MuseMinimalStageView: View {
 
             // В покое (не в звонке): вписываем аватар целиком по экрану без обрезки сверху и снизу
             if !call.hasVideo {
-                ZStack {
-                    if let data = model.agentAvatar, let image = UIImage(data: data) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(maxWidth: size.width, maxHeight: size.height)
-                    }
-                    if !model.avatarFiles.isEmpty {
-                        MuseAvatarPlayer(
-                            files: model.avatarFiles,
-                            name: avatarAnimation,
-                            version: model.avatarVersion
-                        )
+                if let pack = model.localPixelAvatar, !model.isVoiceCallOpen, !call.phase.isActive {
+                    MusePixelAvatarView(pack: pack, action: model.pixelAvatarAction)
                         .frame(width: size.width, height: size.height)
-                    } else if model.agentAvatar == nil {
-                        Image(systemName: "person.wave.2.fill")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: min(size.width, size.height) * 0.36)
-                            .foregroundColor(MuseTheme.accent.opacity(0.65))
+                        .accessibilityLabel(PalL10n.text("pixel_avatar.title"))
+                } else {
+                    ZStack {
+                        if let data = model.agentAvatar, let image = UIImage(data: data) {
+                            Image(uiImage: image)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(maxWidth: size.width, maxHeight: size.height)
+                        }
+                        if !model.avatarFiles.isEmpty {
+                            MuseAvatarPlayer(
+                                files: model.avatarFiles,
+                                name: avatarAnimation,
+                                version: model.avatarVersion
+                            )
+                            .frame(width: size.width, height: size.height)
+                        } else if model.agentAvatar == nil {
+                            Image(systemName: "person.wave.2.fill")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: min(size.width, size.height) * 0.36)
+                                .foregroundColor(MuseTheme.accent.opacity(0.65))
+                        }
                     }
+                    .frame(width: size.width, height: size.height)
                 }
-                .frame(width: size.width, height: size.height)
             }
 
             if call.phase.isActive && call.isVideoCall {
@@ -7340,90 +8274,133 @@ private struct MuseMinimalStageView: View {
         .animation(.easeOut(duration: 0.2), value: call.hasVideo)
     }
 
+    /// Uses the same authenticated transcript as Classic. A chat response is shown only when
+    /// linked to this device's acknowledged request; history and late replies are never captions.
+    @ViewBuilder
+    private func subtitlePanel(isWide: Bool) -> some View {
+        if !isChatOverlayOpen && model.isPaired &&
+            (call.phase.isActive ? subtitlesEnabled && (!call.modernSubtitle.text.isEmpty || !call.callerSubtitle.text.isEmpty) : !model.modernChatSubtitle.text.isEmpty) {
+            TimelineView(.periodic(from: Date(), by: 1)) { _ in
+                let now = Date()
+                let caller = call.callerLine(for: model.activeChatSessionID, now: now)
+                let answer = call.phase.isActive ? call.subtitle(for: model.activeChatSessionID, now: now)
+                                                 : model.modernChatSubtitle.visibleText()
+                VStack(spacing: 4) {
+                    if let caller {
+                        captionRow(caller, caller: true, lines: 2)
+                    }
+                    if let answer {
+                        captionRow(answer, caller: false, lines: isWide ? 2 : 3)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func captionRow(_ text: String, caller: Bool, lines: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if call.phase.isActive {
+                Image(systemName: caller ? "person.fill" : "waveform")
+                    .foregroundColor(caller ? Color(red: 0.05, green: 0.29, blue: 0.30) : .black)
+                    .accessibilityLabel(Text(caller ? PalL10n.text("Вы") : "Muse"))
+            }
+            Text(verbatim: text)
+                .font(.body.weight(.medium))
+                .foregroundColor(.black)
+                .multilineTextAlignment(.center)
+                .lineLimit(call.phase.isActive ? nil : lines)
+                .fixedSize(horizontal: false, vertical: call.phase.isActive)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        // Cap the rounding so longer subtitles maintain contrast at the first and last lines.
+        .background(
+            Color.white.opacity(reduceTransparency ? 1 : 0.84),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+        )
+        .frame(maxWidth: 620)
+        .onAppear { call.noteCaptionAppearance(caller: caller) }
+    }
+
+    private func stageCaptions(geo: GeometryProxy, isWide: Bool) -> some View {
+        let baseInset = max(16, geo.safeAreaInsets.bottom + 12)
+        let toolbarInset = showHUD && !isWide
+            ? controlDiameter + 2 * portraitControlVerticalPadding + captionControlGap : 0
+        let inset = MuseModernCaptionLayout.bottomInset(
+            stage: geo.size, video: call.phase.isActive && call.hasVideo ? call.videoSize : nil,
+            hudInset: baseInset + toolbarInset
+        )
+        let horizontalInset = isWide && showHUD
+            ? max(74, geo.safeAreaInsets.trailing + 65) : 20
+
+        return subtitlePanel(isWide: isWide)
+            .padding(.horizontal, horizontalInset)
+            .padding(.bottom, inset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .allowsHitTesting(false)
+    }
+
     @ViewBuilder
     private func hudOverlay(geo: GeometryProxy, isWide: Bool) -> some View {
         let bottomPad = max(16, geo.safeAreaInsets.bottom + 12)
         let rightPad = max(14, geo.safeAreaInsets.trailing + 10)
 
-        ZStack {
-            // Живой статус состояния поверх аватара + пилюля управления.
-            // Статус сети — тонкая цветная рамка самой пилюли: верхнего меню нет,
-            // чтобы ничего не заползало на системную строку.
-            if isWide {
-                // В ландшафте: статус внизу по центру, кнопки вертикальной пилюлей справа
-                VStack {
-                    Spacer()
-                    statusPill
-                        .padding(.bottom, bottomPad)
-                }
-                HStack {
-                    Spacer()
-                    VStack(spacing: 10) {
-                        minimalControlButtons
-                    }
+        if isWide {
+            HStack {
+                Spacer()
+                VStack(spacing: 10) { minimalControlButtons }
                     .padding(.vertical, 10)
                     .padding(.horizontal, 8)
                     .background(.ultraThinMaterial)
                     .background(Color.black.opacity(0.32))
                     .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(statusRingColor, lineWidth: 2)
-                    )
+                    .overlay(Capsule().strokeBorder(statusRingColor, lineWidth: 2))
                     .animation(.easeInOut(duration: 0.35), value: isOnline)
                     .padding(.trailing, rightPad)
-                }
-            } else {
-                // В портрете: статус аккуратно над нижней пилюлей управления
-                VStack(spacing: 10) {
-                    Spacer()
-                    statusPill
-                    HStack(spacing: 10) {
-                        minimalControlButtons
-                    }
+            }
+        } else {
+            VStack {
+                Spacer()
+                HStack(spacing: 10) { minimalControlButtons }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, portraitControlVerticalPadding)
                     .background(.ultraThinMaterial)
                     .background(Color.black.opacity(0.32))
                     .clipShape(Capsule())
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(statusRingColor, lineWidth: 2)
-                    )
+                    .overlay(Capsule().strokeBorder(statusRingColor, lineWidth: 2))
                     .animation(.easeInOut(duration: 0.35), value: isOnline)
-                }
-                .padding(.bottom, bottomPad)
             }
+            .padding(.bottom, bottomPad)
         }
     }
 
-    private var statusPill: some View {
-        HStack(spacing: 7) {
-            if isBusyStatus {
-                ProgressView()
-                    .progressViewStyle(.circular)
-                    .tint(.white)
-                    .scaleEffect(0.72)
-            } else if let symbol = statusSymbol {
-                Image(systemName: symbol)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(call.phase == .speaking ? MuseTheme.mint : .white.opacity(0.9))
-            }
-            Text(liveStatusKey)
-                .font(.footnote.weight(.medium))
-                .minimumScaleFactor(0.8)
-                .foregroundColor(.white.opacity(0.95))
-                .lineLimit(1)
+    private var microphoneModeButton: some View {
+        Button(action: MuseVoiceCall.showMicrophoneModes) {
+            Image(systemName: "waveform.badge.mic")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(.ultraThinMaterial)
-        .background(Color.black.opacity(0.34))
-        .clipShape(Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.8)
-        )
+        .buttonStyle(.plain)
+        .modifier(MuseStageCapsule())
+        .accessibilityIdentifier("modern.call.microphoneMode")
+        .accessibilityLabel(PalL10n.text("Режим микрофона"))
+    }
+
+    private var subtitlesButton: some View {
+        Button { subtitlesEnabled.toggle() } label: {
+            Image(systemName: subtitlesEnabled ? "captions.bubble.fill" : "captions.bubble")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundColor(subtitlesEnabled ? MuseTheme.mint : .white.opacity(0.9))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(MuseStageCapsule())
+        .accessibilityIdentifier("modern.call.captions")
+        .accessibilityLabel(PalL10n.text(subtitlesEnabled ? "cc.disable" : "cc.enable"))
     }
 
     @ViewBuilder
@@ -7439,7 +8416,7 @@ private struct MuseMinimalStageView: View {
             Image(systemName: call.phase.isActive ? "phone.down.fill" : "phone.fill")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundColor(.white)
-                .frame(width: 46, height: 46)
+                .frame(width: controlDiameter, height: controlDiameter)
                 .background(call.phase.isActive ? Color.red.opacity(0.92) : MuseTheme.mint)
                 .clipShape(Circle())
         }
@@ -7453,7 +8430,7 @@ private struct MuseMinimalStageView: View {
             Image(systemName: call.isMuted ? "mic.slash.fill" : "mic.fill")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(.white.opacity(0.95))
-                .frame(width: 46, height: 46)
+                .frame(width: controlDiameter, height: controlDiameter)
                 .background(call.isMuted ? Color.red.opacity(0.85) : Color.white.opacity(0.16))
                 .clipShape(Circle())
         }
@@ -7464,7 +8441,7 @@ private struct MuseMinimalStageView: View {
             Image(systemName: model.heyMuseEnabled ? "waveform" : "waveform.slash")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(.white.opacity(0.95))
-                .frame(width: 46, height: 46)
+                .frame(width: controlDiameter, height: controlDiameter)
                 .background((model.heyMuseAvailable ? MuseTheme.mint : Color.red).opacity(0.85))
                 .clipShape(Circle())
         }
@@ -7477,7 +8454,7 @@ private struct MuseMinimalStageView: View {
             Image(systemName: call.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(.white.opacity(0.95))
-                .frame(width: 46, height: 46)
+                .frame(width: controlDiameter, height: controlDiameter)
                 .background(call.isSpeakerMuted ? Color.red.opacity(0.85) : Color.white.opacity(0.16))
                 .clipShape(Circle())
         }
@@ -7492,7 +8469,7 @@ private struct MuseMinimalStageView: View {
             Image(systemName: "bubble.left.and.bubble.right.fill")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(.white.opacity(0.95))
-                .frame(width: 46, height: 46)
+                .frame(width: controlDiameter, height: controlDiameter)
                 .background(isChatOverlayOpen ? MuseTheme.accent.opacity(0.90) : Color.white.opacity(0.16))
                 .clipShape(Circle())
         }
@@ -7505,7 +8482,7 @@ private struct MuseMinimalStageView: View {
             Image(systemName: "gearshape.fill")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundColor(.white.opacity(0.95))
-                .frame(width: 46, height: 46)
+                .frame(width: controlDiameter, height: controlDiameter)
                 .background(Color.white.opacity(0.16))
                 .clipShape(Circle())
         }

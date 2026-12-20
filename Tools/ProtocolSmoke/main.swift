@@ -160,3 +160,21 @@ for scenario in scenarios {
                  scenario["name"] as! String)
 }
 print("Muse public replies: \(scenarios.count) scenarios passed")
+
+// Optional official Meta mg-subtitle-v1 fixture, kept outside the app bundle.
+if let path = ProcessInfo.processInfo.environment["MUSE_SUBTITLE_VECTORS"] {
+    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    let root = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+    let splits = root["splits"] as! [[String: Any]]
+    precondition(!splits.isEmpty)
+    for test in splits {
+        let pieces = MuseCallBand.words(test["text"] as! String, offset: test["from_offset"] as! Int,
+                                        maxWordsBytes: test["max_words_bytes"] as! Int)
+        let expected = test["words"] as! [[String: Any]]
+        precondition(pieces.count == expected.count)
+        for (part, item) in zip(pieces, expected) {
+            precondition(part.0 == item["offset"] as? Int && part.1 == item["text"] as? String)
+        }
+    }
+    print("Meta subtitle word splits: \(splits.count) scenarios passed")
+}

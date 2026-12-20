@@ -156,6 +156,10 @@ final class AppEnvironment {
         )
 
         importStagedSDKTokenIfPresent()
+        #if DEBUG
+        PhonePair.handleLaunch(identity: identity, store: credentialStore, pairing: pairing,
+                               firmware: MuseAppVersion.pairingFirmware)
+        #endif
         vmImages.buildAvatarVideos()
         runtime.onRegistered = { vmImages.syncFromVM() }
         nativeServices.connectivityEvents = { [weak runtime] in runtime?.connectivity.recent() ?? [] }

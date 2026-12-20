@@ -1,6 +1,6 @@
 "CFBundleDisplayName" = "Pal Again";
 "NSBluetoothAlwaysUsageDescription" = "Bluetooth is used only while pairing this device as a Muse community gadget.";
-"NSCameraUsageDescription" = "Camera access lets you send a photo, and lets your paired Muse take a photo while this app is open on screen.";
+"NSCameraUsageDescription" = "Camera access lets you send a photo, lets your paired Muse take a photo while this app is open on screen, and, while the iPhone sits on a motorized stand, keeps you in frame with on-device face detection only.";
 "NSLocalNetworkUsageDescription" = "Local network access lets this device discover and communicate with Muse gadgets and nearby companion services.";
 "NSLocationWhenInUseUsageDescription" = "Location identifies the current Wi-Fi network while pairing, and lets your paired Muse read this device's location while this app is open on screen.";
 "NSMicrophoneUsageDescription" = "Microphone access lets you record voice messages and live calls. If enabled, Hey Muse analyzes audio locally for its wake phrase while the app is in the foreground; audio is not sent to Muse before detection.";

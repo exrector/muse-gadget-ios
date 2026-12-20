@@ -18,6 +18,7 @@
 		A10000000000000000000007 /* BLEFraming.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000007 /* BLEFraming.swift */; };
 		A10000000000000000000008 /* DeviceIdentity.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000008 /* DeviceIdentity.swift */; };
 		A10000000000000000000009 /* PairingCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000009 /* PairingCrypto.swift */; };
+		A10000000000000000000F42 /* PhonePair.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F42 /* PhonePair.swift */; };
 		A1000000000000000000000A /* MuseRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000A /* MuseRuntime.swift */; };
 		A1000000000000000000000B /* CredentialStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000B /* CredentialStore.swift */; };
 		A1000000000000000000000C /* PermissionCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000000C /* PermissionCenter.swift */; };
@@ -37,6 +38,9 @@
 		A1000000000000000000001A /* MuseLANServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001D /* MuseLANServices.swift */; };
 		A10000000000000000000F02 /* MuseAvatarPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F02 /* MuseAvatarPlayer.swift */; };
 		A10000000000000000000F01 /* MuseVMImages.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F01 /* MuseVMImages.swift */; };
+		A10000000000000000000D03 /* PalDockContext.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000D03 /* PalDockContext.swift */; };
+		A10000000000000000000D01 /* MuseDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000D01 /* MuseDock.swift */; };
+		A10000000000000000000D02 /* MuseDockTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000D02 /* MuseDockTests.swift */; };
 		A1000000000000000000001B /* MuseChatSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001E /* MuseChatSync.swift */; };
 		A1000000000000000000001C /* MuseChatPeerSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000000000000000000001F /* MuseChatPeerSync.swift */; };
 		A1000000000000000000001D /* PalLocalization.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000020 /* PalLocalization.swift */; };
@@ -107,6 +111,15 @@
 		A10000000000000000000M36 /* WastelandTerminalSkin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M12 /* WastelandTerminalSkin.swift */; };
 		A10000000000000000000M37 /* FederationCommunicatorSkin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M13 /* FederationCommunicatorSkin.swift */; };
 		A10000000000000000000M38 /* MedicalTricorderSkin.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000M14 /* MedicalTricorderSkin.swift */; };
+		A10000000000000000000F95 /* MuseShareInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F95; };
+		A10000000000000000000F96 /* MuseShareInbox.swift in Share Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F95; };
+		A10000000000000000000F97 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F96; };
+		A10000000000000000000F98 /* MuseGadgetLegacyShare.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F99; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A30000000000000000000001 /* Share Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = C30000000000000000000001; };
+		A40000000000000000000001 /* MusePortableMLKEM.swift in iOS Sources */ = {isa = PBXBuildFile; fileRef = B40000000000000000000001; };
+		A40000000000000000000002 /* mlkem1024_encaps.c in iOS Sources */ = {isa = PBXBuildFile; fileRef = B40000000000000000000002; };
+		A40000000000000000000003 /* MusePortableMLKEM.swift in macOS Sources */ = {isa = PBXBuildFile; fileRef = B40000000000000000000001; };
+		A40000000000000000000004 /* mlkem1024_encaps.c in macOS Sources */ = {isa = PBXBuildFile; fileRef = B40000000000000000000002; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -124,11 +137,18 @@
 			remoteGlobalIDString = E10000000000000000000003;
 			remoteInfo = MuseGadgetLegacyWidget;
 		};
+		C10000000000000000000003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = D10000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = E10000000000000000000005;
+			remoteInfo = MuseGadgetLegacyShare;
+		};
 /* End PBXContainerItemProxy section */
 
 
 /* Begin PBXCopyFilesBuildPhase section */
-		M10000000000000000000001 /* Embed App Extensions */ = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (A10000000000000000000F15); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };
+		M10000000000000000000001 /* Embed App Extensions */ = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (A10000000000000000000F15, A10000000000000000000F98); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
@@ -144,6 +164,7 @@
 		B10000000000000000000007 /* BLEFraming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Protocol/BLEFraming.swift; sourceTree = "<group>"; };
 		B10000000000000000000008 /* DeviceIdentity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Protocol/DeviceIdentity.swift; sourceTree = "<group>"; };
 		B10000000000000000000009 /* PairingCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Protocol/PairingCrypto.swift; sourceTree = "<group>"; };
+		B10000000000000000000F42 /* PhonePair.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Protocol/PhonePair.swift; sourceTree = "<group>"; };
 		B1000000000000000000000A /* MuseRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Protocol/MuseRuntime.swift; sourceTree = "<group>"; };
 		B1000000000000000000000B /* CredentialStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/CredentialStore.swift; sourceTree = "<group>"; };
 		B1000000000000000000000C /* PermissionCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/PermissionCenter.swift; sourceTree = "<group>"; };
@@ -166,6 +187,9 @@
 		B1000000000000000000001D /* MuseLANServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Commands/MuseLANServices.swift; sourceTree = "<group>"; };
 		B10000000000000000000F02 /* MuseAvatarPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/MuseAvatarPlayer.swift; sourceTree = "<group>"; };
 		B10000000000000000000F01 /* MuseVMImages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/MuseVMImages.swift; sourceTree = "<group>"; };
+		B10000000000000000000D03 /* PalDockContext.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/PalDockContext.swift; sourceTree = "<group>"; };
+		B10000000000000000000D01 /* MuseDock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/MuseDock.swift; sourceTree = "<group>"; };
+		B10000000000000000000D02 /* MuseDockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MuseDockTests.swift; sourceTree = "<group>"; };
 		B1000000000000000000001E /* MuseChatSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/MuseChatSync.swift; sourceTree = "<group>"; };
 		B1000000000000000000001F /* MuseChatPeerSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Services/MuseChatPeerSync.swift; sourceTree = "<group>"; };
 		B10000000000000000000020 /* PalLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/PalLocalization.swift; sourceTree = "<group>"; };
@@ -225,6 +249,18 @@
 		B10000000000000000000M12 /* WastelandTerminalSkin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/WastelandTerminalSkin.swift; sourceTree = "<group>"; };
 		B10000000000000000000M13 /* FederationCommunicatorSkin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/FederationCommunicatorSkin.swift; sourceTree = "<group>"; };
 		B10000000000000000000M14 /* MedicalTricorderSkin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/MedicalTricorderSkin.swift; sourceTree = "<group>"; };
+		B10000000000000000000F95 /* MuseShareInbox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/MuseShareInbox.swift; sourceTree = "<group>"; };
+		B10000000000000000000F96 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		B10000000000000000000F97 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B10000000000000000000F98 /* ShareExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ShareExtension.entitlements; sourceTree = "<group>"; };
+		B10000000000000000000F99 /* MuseGadgetLegacyShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MuseGadgetLegacyShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B30000000000000000000001 /* ru Localizable.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "ru"; path = "ru.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B30000000000000000000002 /* en Localizable.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "en"; path = "en.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B30000000000000000000003 /* es Localizable.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "es"; path = "es.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B30000000000000000000004 /* ja Localizable.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "ja"; path = "ja.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B30000000000000000000005 /* zh-Hans Localizable.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		B40000000000000000000001 /* MusePortableMLKEM.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Protocol/MusePortableMLKEM.swift; sourceTree = "<group>"; };
+		B40000000000000000000002 /* mlkem1024_encaps.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Vendor/mlkem-native-v6/mlkem1024_encaps.c; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -232,12 +268,13 @@
 		F10000000000000000000002 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		F10000000000000000000003 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		F10000000000000000000004 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		F10000000000000000000005 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		G10000000000000000000001 = {
 			isa = PBXGroup;
-			children = (G10000000000000000000002 /* App */, G10000000000000000000008 /* MacApp */, G10000000000000000000005 /* Tests */, G10000000000000000000007 /* Widget */, B10000000000000000000021 /* LICENSE */, B10000000000000000000022 /* NOTICE */, G10000000000000000000006 /* Products */);
+			children = (G10000000000000000000002 /* App */, G10000000000000000000009 /* ShareExtension */, G10000000000000000000008 /* MacApp */, G10000000000000000000005 /* Tests */, G10000000000000000000007 /* Widget */, B10000000000000000000021 /* LICENSE */, B10000000000000000000022 /* NOTICE */, G10000000000000000000006 /* Products */);
 			sourceTree = "<group>";
 		};
 		G10000000000000000000002 /* App */ = {
@@ -252,19 +289,20 @@
 				B10000000000000000000F10, B10000000000000000000F11, B10000000000000000000F16, B10000000000000000000F19, B10000000000000000000F1A, B10000000000000000000F1B, B10000000000000000000F1C, B10000000000000000000F90, B10000000000000000000F91, B10000000000000000000F92, B10000000000000000000F1D, B10000000000000000000F1E, B10000000000000000000F1F, B10000000000000000000F20, B10000000000000000000F21, B10000000000000000000F22, B10000000000000000000F23,
 				B10000000000000000000001, B10000000000000000000002, B10000000000000000000003,
 				B10000000000000000000004, B10000000000000000000005, B10000000000000000000006,
-				B10000000000000000000007, B10000000000000000000008, B10000000000000000000009,
+				B10000000000000000000007, B10000000000000000000008, B10000000000000000000009, B10000000000000000000F42,
 				B1000000000000000000000A, B1000000000000000000000B, B1000000000000000000000C,
 				B10000000000000000000014,
-				B10000000000000000000015, B10000000000000000000016, B10000000000000000000017, B10000000000000000000018, B10000000000000000000019, B1000000000000000000001A, B1000000000000000000001B, B1000000000000000000001C, B1000000000000000000001D, B10000000000000000000F02, B10000000000000000000F01, B1000000000000000000001E, B1000000000000000000001F, B10000000000000000000020, B10000000000000000000F24
+				B10000000000000000000015, B10000000000000000000016, B10000000000000000000017, B10000000000000000000018, B10000000000000000000019, B1000000000000000000001A, B1000000000000000000001B, B1000000000000000000001C, B1000000000000000000001D, B10000000000000000000F02, B10000000000000000000F01, B10000000000000000000D01, B10000000000000000000D03, B1000000000000000000001E, B1000000000000000000001F, B10000000000000000000020, B10000000000000000000F95, B40000000000000000000001, B40000000000000000000002, B10000000000000000000F24
 			);
 			path = Sources;
 			sourceTree = "<group>";
 		};
 		G10000000000000000000004 /* Resources */ = {isa = PBXGroup; children = (B1000000000000000000000F, C20000000000000000000001, C20000000000000000000002); path = Resources; sourceTree = "<group>"; };
-		G10000000000000000000005 /* Tests */ = {isa = PBXGroup; children = (B10000000000000000000010, B10000000000000000000F93, B10000000000000000000F94); path = Tests; sourceTree = "<group>"; };
-		G10000000000000000000006 /* Products */ = {isa = PBXGroup; children = (B10000000000000000000012, B10000000000000000000013, B10000000000000000000F14, B10000000000000000000M04); name = Products; sourceTree = "<group>"; };
+		G10000000000000000000005 /* Tests */ = {isa = PBXGroup; children = (B10000000000000000000010, B10000000000000000000F93, B10000000000000000000F94, B10000000000000000000D02); path = Tests; sourceTree = "<group>"; };
+		G10000000000000000000006 /* Products */ = {isa = PBXGroup; children = (B10000000000000000000012, B10000000000000000000013, B10000000000000000000F14, B10000000000000000000M04, B10000000000000000000F99); name = Products; sourceTree = "<group>"; };
 		G10000000000000000000007 /* Widget */ = {isa = PBXGroup; children = (B10000000000000000000F12, B10000000000000000000F13, B10000000000000000000F15, B10000000000000000000F18); path = Widget; sourceTree = "<group>"; };
 		G10000000000000000000008 /* MacApp */ = {isa = PBXGroup; children = (B10000000000000000000M01, B10000000000000000000M05, B10000000000000000000M09, B10000000000000000000M0C, B10000000000000000000M0D, B10000000000000000000M0E, B10000000000000000000M0F, B10000000000000000000M10, B10000000000000000000M11, B10000000000000000000M12, B10000000000000000000M13, B10000000000000000000M14, B10000000000000000000M07, B10000000000000000000M08, B10000000000000000000M0A, B10000000000000000000M0B, B10000000000000000000M15, B10000000000000000000M16, B10000000000000000000M17, B10000000000000000000M06, B10000000000000000000M02, B10000000000000000000M03); path = MacApp; sourceTree = "<group>"; };
+		G10000000000000000000009 /* ShareExtension */ = {isa = PBXGroup; children = (B10000000000000000000F96, B10000000000000000000F97, B10000000000000000000F98, C30000000000000000000001); path = ShareExtension; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -273,7 +311,7 @@
 			buildConfigurationList = H10000000000000000000002;
 			buildPhases = (N10000000000000000000001, I10000000000000000000001, F10000000000000000000001, J10000000000000000000001, M10000000000000000000001);
 			buildRules = ();
-			dependencies = (K10000000000000000000002);
+			dependencies = (K10000000000000000000002, K10000000000000000000003);
 			name = MuseGadgetLegacy;
 			productName = MuseGadgetLegacy;
 			productReference = B10000000000000000000012;
@@ -312,6 +350,17 @@
 			productReference = B10000000000000000000M04;
 			productType = "com.apple.product-type.application";
 		};
+		E10000000000000000000005 /* MuseGadgetLegacyShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = H10000000000000000000006;
+			buildPhases = (I10000000000000000000005, F10000000000000000000005, J10000000000000000000005);
+			buildRules = ();
+			dependencies = ();
+			name = MuseGadgetLegacyShare;
+			productName = MuseGadgetLegacyShare;
+			productReference = B10000000000000000000F99;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -327,7 +376,7 @@
 			productRefGroup = G10000000000000000000006;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (E10000000000000000000001, E10000000000000000000002, E10000000000000000000003, E10000000000000000000004);
+			targets = (E10000000000000000000001, E10000000000000000000002, E10000000000000000000003, E10000000000000000000004, E10000000000000000000005);
 		};
 /* End PBXProject section */
 
@@ -336,6 +385,7 @@
 		J10000000000000000000002 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		J10000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000F14, A10000000000000000000F18); runOnlyForDeploymentPostprocessing = 0; };
 		J10000000000000000000004 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000M13, A10000000000000000000M27, A10000000000000000000M99); runOnlyForDeploymentPostprocessing = 0; };
+		J10000000000000000000005 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A30000000000000000000001); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
@@ -381,16 +431,18 @@
 
 /* Begin PBXSourcesBuildPhase section */
 		I10000000000000000000001 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
+			A40000000000000000000001, A40000000000000000000002,
 			A10000000000000000000001, A10000000000000000000002, A10000000000000000000003, A10000000000000000000F10, A10000000000000000000F11, A10000000000000000000F16, A10000000000000000000F19, A10000000000000000000F1A, A10000000000000000000F1B, A10000000000000000000F1C, A10000000000000000000F90, A10000000000000000000F91, A10000000000000000000F92, A10000000000000000000F1D, A10000000000000000000F1E, A10000000000000000000F1F, A10000000000000000000F20, A10000000000000000000F21, A10000000000000000000F22, A10000000000000000000F23, A10000000000000000000F24,
 			A10000000000000000000004, A10000000000000000000005, A10000000000000000000006,
-			A10000000000000000000007, A10000000000000000000008, A10000000000000000000009,
+			A10000000000000000000007, A10000000000000000000008, A10000000000000000000009, A10000000000000000000F42,
 			A1000000000000000000000A, A1000000000000000000000B, A1000000000000000000000C,
 			A10000000000000000000011, A1000000000000000000001D,
-			A10000000000000000000012, A10000000000000000000013, A10000000000000000000014, A10000000000000000000015, A10000000000000000000016, A10000000000000000000017, A10000000000000000000018, A10000000000000000000019, A1000000000000000000001A, A10000000000000000000F02, A10000000000000000000F01, A1000000000000000000001B, A1000000000000000000001C
+			A10000000000000000000012, A10000000000000000000013, A10000000000000000000014, A10000000000000000000015, A10000000000000000000016, A10000000000000000000017, A10000000000000000000018, A10000000000000000000019, A1000000000000000000001A, A10000000000000000000F02, A10000000000000000000F01, A10000000000000000000D01, A10000000000000000000D03, A1000000000000000000001B, A10000000000000000000F95, A1000000000000000000001C
 		); runOnlyForDeploymentPostprocessing = 0; };
-		I10000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000010, A10000000000000000000F93, A10000000000000000000F94); runOnlyForDeploymentPostprocessing = 0; };
+		I10000000000000000000002 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000010, A10000000000000000000F93, A10000000000000000000F94, A10000000000000000000D02); runOnlyForDeploymentPostprocessing = 0; };
 		I10000000000000000000003 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000F12, A10000000000000000000F13); runOnlyForDeploymentPostprocessing = 0; };
-		I10000000000000000000004 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000M01, A10000000000000000000M11, A10000000000000000000M25, A10000000000000000000M30, A10000000000000000000M31, A10000000000000000000M32, A10000000000000000000M33, A10000000000000000000M34, A10000000000000000000M35, A10000000000000000000M36, A10000000000000000000M37, A10000000000000000000M38, A10000000000000000000M26, A10000000000000000000M28, A10000000000000000000M29, A10000000000000000000M39, A10000000000000000000M40, A10000000000000000000M41, A10000000000000000000M02, A10000000000000000000M03, A10000000000000000000M04, A10000000000000000000M05, A10000000000000000000M06, A10000000000000000000M07, A10000000000000000000M08, A10000000000000000000M09, A10000000000000000000M10, A10000000000000000000M12, A10000000000000000000M14, A10000000000000000000M15, A10000000000000000000M16, A10000000000000000000M17, A10000000000000000000M18, A10000000000000000000M19, A10000000000000000000M20, A10000000000000000000M21, A10000000000000000000M22, A10000000000000000000M23, A10000000000000000000M24); runOnlyForDeploymentPostprocessing = 0; };
+		I10000000000000000000004 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A40000000000000000000003, A40000000000000000000004, A10000000000000000000M01, A10000000000000000000M11, A10000000000000000000M25, A10000000000000000000M30, A10000000000000000000M31, A10000000000000000000M32, A10000000000000000000M33, A10000000000000000000M34, A10000000000000000000M35, A10000000000000000000M36, A10000000000000000000M37, A10000000000000000000M38, A10000000000000000000M26, A10000000000000000000M28, A10000000000000000000M29, A10000000000000000000M39, A10000000000000000000M40, A10000000000000000000M41, A10000000000000000000M02, A10000000000000000000M03, A10000000000000000000M04, A10000000000000000000M05, A10000000000000000000M06, A10000000000000000000M07, A10000000000000000000M08, A10000000000000000000M09, A10000000000000000000M10, A10000000000000000000M12, A10000000000000000000M14, A10000000000000000000M15, A10000000000000000000M16, A10000000000000000000M17, A10000000000000000000M18, A10000000000000000000M19, A10000000000000000000M20, A10000000000000000000M21, A10000000000000000000M22, A10000000000000000000M23, A10000000000000000000M24); runOnlyForDeploymentPostprocessing = 0; };
+		I10000000000000000000005 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000F96, A10000000000000000000F97); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXVariantGroup section */
@@ -406,29 +458,34 @@
 			name = InfoPlist.strings;
 			sourceTree = "<group>";
 		};
+		C30000000000000000000001 /* Localizable.strings */ = {isa = PBXVariantGroup; children = (B30000000000000000000001, B30000000000000000000002, B30000000000000000000003, B30000000000000000000004, B30000000000000000000005); name = Localizable.strings; sourceTree = "<group>"; };
 /* End PBXVariantGroup section */
 
 /* Begin PBXTargetDependency section */
 		K10000000000000000000001 = {isa = PBXTargetDependency; target = E10000000000000000000001; targetProxy = C10000000000000000000001; };
 		K10000000000000000000002 = {isa = PBXTargetDependency; target = E10000000000000000000003; targetProxy = C10000000000000000000002; };
+		K10000000000000000000003 = {isa = PBXTargetDependency; target = E10000000000000000000005; targetProxy = C10000000000000000000003; };
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		L10000000000000000000001 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; COPY_PHASE_STRIP = NO; DEBUG_INFORMATION_FORMAT = dwarf; ENABLE_TESTABILITY = YES; GCC_C_LANGUAGE_STANDARD = gnu17; GCC_OPTIMIZATION_LEVEL = 0; IPHONEOS_DEPLOYMENT_TARGET = 15.0; MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE; ONLY_ACTIVE_ARCH = YES; PAL_DISPLAY_NAME = "Pal Again"; PAL_URL_NAME = com.exrector.MuseGadgetLegacy; PAL_URL_SCHEME = musegadget; SDKROOT = iphoneos; SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG; SWIFT_OPTIMIZATION_LEVEL = "-Onone";}; name = Debug; };
 		L10000000000000000000002 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; COPY_PHASE_STRIP = NO; DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym"; ENABLE_NS_ASSERTIONS = NO; GCC_C_LANGUAGE_STANDARD = gnu17; IPHONEOS_DEPLOYMENT_TARGET = 15.0; MTL_ENABLE_DEBUG_INFO = NO; PAL_DISPLAY_NAME = "Pal Again"; PAL_URL_NAME = com.exrector.MuseGadgetLegacy; PAL_URL_SCHEME = musegadget; SDKROOT = iphoneos; SWIFT_COMPILATION_MODE = wholemodule; SWIFT_OPTIMIZATION_LEVEL = "-O"; VALIDATE_PRODUCT = YES;}; name = Release; };
 		L10000000000000000000009 /* DeviceTest */ = {isa = XCBuildConfiguration; buildSettings = {ALWAYS_SEARCH_USER_PATHS = NO; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; COPY_PHASE_STRIP = NO; DEBUG_INFORMATION_FORMAT = dwarf; ENABLE_TESTABILITY = YES; GCC_C_LANGUAGE_STANDARD = gnu17; GCC_OPTIMIZATION_LEVEL = 0; IPHONEOS_DEPLOYMENT_TARGET = 15.0; MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE; ONLY_ACTIVE_ARCH = YES; PAL_DISPLAY_NAME = "Pal Again Test"; PAL_URL_NAME = com.exrector.MuseGadgetLegacy.DeviceTest; PAL_URL_SCHEME = musegadget-devicetest; SDKROOT = iphoneos; SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG DEVICE_TEST"; SWIFT_OPTIMIZATION_LEVEL = "-Onone";}; name = DeviceTest; };
-		L10000000000000000000003 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; CODE_SIGN_ENTITLEMENTS = App/MuseGadgetLegacy.entitlements; CODE_SIGN_STYLE = Manual; CURRENT_PROJECT_VERSION = 20; DEVELOPMENT_TEAM = K3Q8WG53V3; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = App/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)/MuseWakeWord"); MARKETING_VERSION = 2.2; OTHER_LDFLAGS = ("$(inherited)", "-lMuseWakeWord", "-Wl,-u,__ZN10executorch8backends9espressif22register_espnn_backendEv", "-lc++", "-lm"); PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy; PRODUCT_NAME = "$(TARGET_NAME)"; PROVISIONING_PROFILE_SPECIFIER = "Pal Again Main Dev iPad+6s 2026-12-06"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_OBJC_BRIDGING_HEADER = "App/MuseGadgetLegacy-Bridging-Header.h"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2";}; name = Debug; };
-		L10000000000000000000004 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; CODE_SIGN_ENTITLEMENTS = App/MuseGadgetLegacy.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 20; DEVELOPMENT_TEAM = K3Q8WG53V3; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = App/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)/MuseWakeWord"); MARKETING_VERSION = 2.2; OTHER_LDFLAGS = ("$(inherited)", "-lMuseWakeWord", "-Wl,-u,__ZN10executorch8backends9espressif22register_espnn_backendEv", "-lc++", "-lm"); PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_OBJC_BRIDGING_HEADER = "App/MuseGadgetLegacy-Bridging-Header.h"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2";}; name = Release; };
-		L1000000000000000000000A /* DeviceTest */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; CODE_SIGN_ENTITLEMENTS = App/MuseGadgetLegacy.DeviceTest.entitlements; CODE_SIGN_STYLE = Manual; CURRENT_PROJECT_VERSION = 9001; DEVELOPMENT_TEAM = K3Q8WG53V3; EXCLUDED_SOURCE_FILE_NAMES = InfoPlist.strings; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = App/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)/MuseWakeWord"); MARKETING_VERSION = 2.0.3; OTHER_LDFLAGS = ("$(inherited)", "-lMuseWakeWord", "-Wl,-u,__ZN10executorch8backends9espressif22register_espnn_backendEv", "-lc++", "-lm"); PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy.DeviceTest; PRODUCT_NAME = "$(TARGET_NAME)"; PROVISIONING_PROFILE_SPECIFIER = "Pal Again DeviceTest iPad+6s 2026-12-06"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO; SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) PAL_DEVICE_TEST"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_OBJC_BRIDGING_HEADER = "App/MuseGadgetLegacy-Bridging-Header.h"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2";}; name = DeviceTest; };
+		L10000000000000000000003 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; CODE_SIGN_ENTITLEMENTS = App/MuseGadgetLegacy.entitlements; CODE_SIGN_STYLE = Manual; CURRENT_PROJECT_VERSION = 20; DEVELOPMENT_TEAM = K3Q8WG53V3; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = App/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)/MuseWakeWord"); MARKETING_VERSION = 2.2; OTHER_LDFLAGS = ("$(inherited)", "-lMuseWakeWord", "-Wl,-u,__ZN10executorch8backends9espressif22register_espnn_backendEv", "-lc++", "-lm"); PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy; PRODUCT_NAME = "$(TARGET_NAME)"; PROVISIONING_PROFILE_SPECIFIER = "Pal Again Main Dev iPad+6s 2026-12-06"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO; SWIFT_EMIT_LOC_STRINGS = YES; HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Vendor/mlkem-native-v6"); SWIFT_OBJC_BRIDGING_HEADER = "App/MuseGadgetLegacy-Bridging-Header.h"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2";}; name = Debug; };
+		L10000000000000000000004 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; CODE_SIGN_ENTITLEMENTS = App/MuseGadgetLegacy.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 20; DEVELOPMENT_TEAM = K3Q8WG53V3; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = App/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)/MuseWakeWord"); MARKETING_VERSION = 2.2; OTHER_LDFLAGS = ("$(inherited)", "-lMuseWakeWord", "-Wl,-u,__ZN10executorch8backends9espressif22register_espnn_backendEv", "-lc++", "-lm"); PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy; PRODUCT_NAME = "$(TARGET_NAME)"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO; SWIFT_EMIT_LOC_STRINGS = YES; HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Vendor/mlkem-native-v6"); SWIFT_OBJC_BRIDGING_HEADER = "App/MuseGadgetLegacy-Bridging-Header.h"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2";}; name = Release; };
+		L1000000000000000000000A /* DeviceTest */ = {isa = XCBuildConfiguration; buildSettings = {ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor; CODE_SIGN_ENTITLEMENTS = App/MuseGadgetLegacy.DeviceTest.entitlements; CODE_SIGN_STYLE = Manual; CURRENT_PROJECT_VERSION = 9001; DEVELOPMENT_TEAM = K3Q8WG53V3; EXCLUDED_SOURCE_FILE_NAMES = (InfoPlist.strings, MuseGadgetLegacyShare.appex); GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = App/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)/MuseWakeWord"); MARKETING_VERSION = 2.0.3; OTHER_LDFLAGS = ("$(inherited)", "-lMuseWakeWord", "-Wl,-u,__ZN10executorch8backends9espressif22register_espnn_backendEv", "-lc++", "-lm"); PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy.DeviceTest; PRODUCT_NAME = "$(TARGET_NAME)"; PROVISIONING_PROFILE_SPECIFIER = "Pal Again DeviceTest iPad+6s 2026-12-06"; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SUPPORTS_MACCATALYST = NO; SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) PAL_DEVICE_TEST"; SWIFT_EMIT_LOC_STRINGS = YES; HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Vendor/mlkem-native-v6"); SWIFT_OBJC_BRIDGING_HEADER = "App/MuseGadgetLegacy-Bridging-Header.h"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2";}; name = DeviceTest; };
 		L10000000000000000000005 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {BUNDLE_LOADER = "$(TEST_HOST)"; CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = K3Q8WG53V3; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.0; PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacyTests; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MuseGadgetLegacy.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/MuseGadgetLegacy";}; name = Debug; };
 		L10000000000000000000006 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {BUNDLE_LOADER = "$(TEST_HOST)"; CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = K3Q8WG53V3; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.0; PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacyTests; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MuseGadgetLegacy.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/MuseGadgetLegacy";}; name = Release; };
 		L1000000000000000000000B /* DeviceTest */ = {isa = XCBuildConfiguration; buildSettings = {BUNDLE_LOADER = "$(TEST_HOST)"; CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = K3Q8WG53V3; GENERATE_INFOPLIST_FILE = YES; IPHONEOS_DEPLOYMENT_TARGET = 15.0; PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy.DeviceTestTests; PRODUCT_NAME = "$(TARGET_NAME)"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MuseGadgetLegacy.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/MuseGadgetLegacy";}; name = DeviceTest; };
 		L10000000000000000000007 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = Widget/MuseWidget.entitlements; CODE_SIGN_STYLE = Manual; CURRENT_PROJECT_VERSION = 20; DEVELOPMENT_TEAM = K3Q8WG53V3; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Widget/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); MARKETING_VERSION = 2.2; PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy.Widget; PRODUCT_NAME = "$(TARGET_NAME)"; PROVISIONING_PROFILE_SPECIFIER = "Pal Again Main Widget Dev iPad+6s 2026-12-06"; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2";}; name = Debug; };
 		L10000000000000000000008 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = Widget/MuseWidget.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 20; DEVELOPMENT_TEAM = K3Q8WG53V3; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Widget/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); MARKETING_VERSION = 2.2; PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy.Widget; PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2";}; name = Release; };
 		L1000000000000000000000C /* DeviceTest */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_ENTITLEMENTS = Widget/MuseWidget.DeviceTest.entitlements; CODE_SIGN_STYLE = Manual; CURRENT_PROJECT_VERSION = 9001; DEVELOPMENT_TEAM = K3Q8WG53V3; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Widget/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); MARKETING_VERSION = 2.0.3; PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy.DeviceTest.Widget; PRODUCT_NAME = "$(TARGET_NAME)"; PROVISIONING_PROFILE_SPECIFIER = "Pal Again DeviceTest Widget iPad+6s 2026-12-05"; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_EMIT_LOC_STRINGS = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2";}; name = DeviceTest; };
-		L10000000000000000000M01 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {ARCHS = "arm64 x86_64"; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_ENTITLEMENTS = MacApp/PalMacAgain.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; DEVELOPMENT_TEAM = K3Q8WG53V3; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = MacApp/Info.plist; LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)/MuseWakeWord"); MACOSX_DEPLOYMENT_TARGET = 12.0; MARKETING_VERSION = 1.0; OTHER_LDFLAGS = ("$(inherited)", "-lMuseWakeWord", "-Wl,-u,__ZN10executorch8backends9espressif22register_espnn_backendEv", "-lc++", "-lm"); PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy; PRODUCT_NAME = "Pal Again"; SDKROOT = macosx; SUPPORTED_PLATFORMS = macosx; SWIFT_OBJC_BRIDGING_HEADER = "App/MuseGadgetLegacy-Bridging-Header.h"; SWIFT_VERSION = 5.0;}; name = Debug; };
-		L10000000000000000000M02 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {ARCHS = "arm64 x86_64"; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_ENTITLEMENTS = MacApp/PalMacAgain.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; DEVELOPMENT_TEAM = K3Q8WG53V3; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = MacApp/Info.plist; LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)/MuseWakeWord"); MACOSX_DEPLOYMENT_TARGET = 12.0; MARKETING_VERSION = 1.0; OTHER_LDFLAGS = ("$(inherited)", "-lMuseWakeWord", "-Wl,-u,__ZN10executorch8backends9espressif22register_espnn_backendEv", "-lc++", "-lm"); PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy; PRODUCT_NAME = "Pal Again"; SDKROOT = macosx; SUPPORTED_PLATFORMS = macosx; SWIFT_OBJC_BRIDGING_HEADER = "App/MuseGadgetLegacy-Bridging-Header.h"; SWIFT_VERSION = 5.0;}; name = Release; };
-		L10000000000000000000M03 /* DeviceTest */ = {isa = XCBuildConfiguration; buildSettings = {ARCHS = "arm64 x86_64"; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_ENTITLEMENTS = MacApp/PalMacAgain.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; DEVELOPMENT_TEAM = K3Q8WG53V3; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = MacApp/Info.plist; LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)/MuseWakeWord"); MACOSX_DEPLOYMENT_TARGET = 12.0; MARKETING_VERSION = 1.0; OTHER_LDFLAGS = ("$(inherited)", "-lMuseWakeWord", "-Wl,-u,__ZN10executorch8backends9espressif22register_espnn_backendEv", "-lc++", "-lm"); PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy; PRODUCT_NAME = "Pal Again"; SDKROOT = macosx; SUPPORTED_PLATFORMS = macosx; SWIFT_OBJC_BRIDGING_HEADER = "App/MuseGadgetLegacy-Bridging-Header.h"; SWIFT_VERSION = 5.0;}; name = DeviceTest; };
+		L10000000000000000000M01 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {ARCHS = "arm64 x86_64"; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_ENTITLEMENTS = MacApp/PalMacAgain.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; DEVELOPMENT_TEAM = K3Q8WG53V3; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = MacApp/Info.plist; LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)/MuseWakeWord"); MACOSX_DEPLOYMENT_TARGET = 12.0; MARKETING_VERSION = 1.0; OTHER_LDFLAGS = ("$(inherited)", "-lMuseWakeWord", "-Wl,-u,__ZN10executorch8backends9espressif22register_espnn_backendEv", "-lc++", "-lm"); PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy; PRODUCT_NAME = "Pal Again"; SDKROOT = macosx; SUPPORTED_PLATFORMS = macosx; HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Vendor/mlkem-native-v6"); SWIFT_OBJC_BRIDGING_HEADER = "App/MuseGadgetLegacy-Bridging-Header.h"; SWIFT_VERSION = 5.0;}; name = Debug; };
+		L10000000000000000000M02 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {ARCHS = "arm64 x86_64"; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_ENTITLEMENTS = MacApp/PalMacAgain.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; DEVELOPMENT_TEAM = K3Q8WG53V3; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = MacApp/Info.plist; LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)/MuseWakeWord"); MACOSX_DEPLOYMENT_TARGET = 12.0; MARKETING_VERSION = 1.0; OTHER_LDFLAGS = ("$(inherited)", "-lMuseWakeWord", "-Wl,-u,__ZN10executorch8backends9espressif22register_espnn_backendEv", "-lc++", "-lm"); PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy; PRODUCT_NAME = "Pal Again"; SDKROOT = macosx; SUPPORTED_PLATFORMS = macosx; HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Vendor/mlkem-native-v6"); SWIFT_OBJC_BRIDGING_HEADER = "App/MuseGadgetLegacy-Bridging-Header.h"; SWIFT_VERSION = 5.0;}; name = Release; };
+		L10000000000000000000M03 /* DeviceTest */ = {isa = XCBuildConfiguration; buildSettings = {ARCHS = "arm64 x86_64"; ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon; CODE_SIGN_ENTITLEMENTS = MacApp/PalMacAgain.entitlements; CODE_SIGN_STYLE = Automatic; CURRENT_PROJECT_VERSION = 1; DEVELOPMENT_TEAM = K3Q8WG53V3; ENABLE_HARDENED_RUNTIME = YES; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = MacApp/Info.plist; LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(DERIVED_FILE_DIR)/MuseWakeWord"); MACOSX_DEPLOYMENT_TARGET = 12.0; MARKETING_VERSION = 1.0; OTHER_LDFLAGS = ("$(inherited)", "-lMuseWakeWord", "-Wl,-u,__ZN10executorch8backends9espressif22register_espnn_backendEv", "-lc++", "-lm"); PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy; PRODUCT_NAME = "Pal Again"; SDKROOT = macosx; SUPPORTED_PLATFORMS = macosx; HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/Vendor/mlkem-native-v6"); SWIFT_OBJC_BRIDGING_HEADER = "App/MuseGadgetLegacy-Bridging-Header.h"; SWIFT_VERSION = 5.0;}; name = DeviceTest; };
+		L10000000000000000000S01 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = K3Q8WG53V3; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = ShareExtension/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements; CURRENT_PROJECT_VERSION = 20; MARKETING_VERSION = 2.2; PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy.Share;}; name = Debug; };
+		L10000000000000000000S02 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = K3Q8WG53V3; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = ShareExtension/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements; CURRENT_PROJECT_VERSION = 20; MARKETING_VERSION = 2.2; PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy.Share;}; name = Release; };
+		L10000000000000000000S03 /* DeviceTest */ = {isa = XCBuildConfiguration; buildSettings = {APPLICATION_EXTENSION_API_ONLY = YES; CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = K3Q8WG53V3; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = ShareExtension/Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 15.0; LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"); PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; CODE_SIGNING_ALLOWED = NO; CURRENT_PROJECT_VERSION = 9001; MARKETING_VERSION = 2.0.3; PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy.DeviceTest.Share;}; name = DeviceTest; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -437,6 +494,7 @@
 		H10000000000000000000003 = {isa = XCConfigurationList; buildConfigurations = (L10000000000000000000005, L10000000000000000000006, L1000000000000000000000B); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		H10000000000000000000004 = {isa = XCConfigurationList; buildConfigurations = (L10000000000000000000007, L10000000000000000000008, L1000000000000000000000C); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		H10000000000000000000005 = {isa = XCConfigurationList; buildConfigurations = (L10000000000000000000M01, L10000000000000000000M02, L10000000000000000000M03); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		H10000000000000000000006 = {isa = XCConfigurationList; buildConfigurations = (L10000000000000000000S01, L10000000000000000000S02, L10000000000000000000S03); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 	};
 	rootObject = D10000000000000000000001 /* Project object */;

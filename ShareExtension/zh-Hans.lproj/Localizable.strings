@@ -1,0 +1,12 @@
+"Preparing shared item…" = "正在准备共享内容…";
+"Save to Pal Again" = "保存到 Pal Again";
+"Cancel" = "取消";
+"Choose one link, text, image or file (up to 2 MB)." = "请选择一个链接、文本、图片或文件（最大 2 MB）。";
+"Nothing is sent yet. Save locally, then open Pal Again to review and send to Muse." = "尚未发送任何内容。先保存，再打开 Pal Again 查看并发送给 Muse。";
+"This item could not be read or is too large." = "无法读取内容或文件过大。";
+"Unsupported share item." = "不支持的共享内容。";
+"Shared storage unavailable. Open Pal Again and try again." = "共享存储不可用。请打开 Pal Again 后重试。";
+"Saved on this device. Open Pal Again to choose the chat and send." = "已保存在此设备上。打开 Pal Again 选择聊天并发送。";
+"Done" = "完成";
+"A shared item is already waiting. Open Pal Again to send or discard it first." = "已有一项共享内容等待处理。请先打开 Pal Again 发送或丢弃。";
+"Could not save the shared item." = "无法保存共享内容。";

@@ -42,6 +42,27 @@ protocol MuseCommandDispatching: AnyObject {
     )
 }
 
+extension MuseCommandDispatching {
+    /// Advertising a command is an execution boundary, not just discovery metadata.
+    /// Check both the session's advertised set and the currently enabled registry.
+    func dispatchRegisteredCommand(
+        name: String,
+        advertised: Set<String>,
+        arguments: [String: Any],
+        timeoutMS: Int?,
+        onWorkerFinished: @escaping () -> Void,
+        completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void
+    ) {
+        guard advertised.contains(name), commandSpecs[name] != nil else {
+            completion(false, ["error": "unsupported_command"])
+            onWorkerFinished()
+            return
+        }
+        dispatchCommand(name: name, arguments: arguments, timeoutMS: timeoutMS,
+                        onWorkerFinished: onWorkerFinished, completion: completion)
+    }
+}
+
 enum MuseAppVersion {
     static var current: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
@@ -636,6 +657,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private var transport: MuseNoiseTransport?
     private var controlDecoder = MuseControlMessageDecoder()
     private var registerID = ""
+    private var advertisedCommands: Set<String> = []
     private var reconnect: DispatchWorkItem?
     private var ping: DispatchWorkItem?
     private var generation = 0
@@ -1532,6 +1554,8 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         let modelID = "pal-again-macos"
         let modelName = "Mac"
         #endif
+        let specs = commands.commandSpecs
+        advertisedCommands = Set(specs.keys)
         let params: [String: Any] = [
             "node_id": identity.nodeID,
             "display_name": identity.displayName,
@@ -1541,7 +1565,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             "model_id": modelID,
             "metadata": ["model_name": modelName],
             "is_wakeup_supported": false,
-            "commands_v2": commands.commandSpecs
+            "commands_v2": specs
         ]
         let message: [String: Any] = [
             "type": "req",
@@ -1553,6 +1577,10 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             let body = try MuseNoiseWire.controlMessage(message)
             try sendEncrypted(MuseNoiseWire.bodyChunk(streamID: 1, data: body)) { [weak self] in
                 self?.log("Sent link.register")
+                #if DEBUG && os(iOS)
+                let dockTools = specs.keys.filter { $0.hasPrefix("dock.") }.sorted()
+                MuseDockLog.write("registration sent dock tools=\(dockTools.joined(separator: ","))")
+                #endif
             }
         } catch {
             fail(.registrationEncoding, "link.register could not be encoded", reconnect: true)
@@ -1929,13 +1957,18 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     }
 
     private func handleControl(_ message: [String: Any]) {
-        if message["id"] as? String == registerID, message["method"] == nil {
+        if !registerID.isEmpty, state == .registering,
+           message["id"] as? String == registerID, message["method"] == nil {
             if message["error"] != nil || message["ok"] as? Bool == false {
                 fail(.registrationRejected, "Muse rejected link.register", reconnect: false)
             } else {
                 state = .registered
                 registeredAt = Date()
                 log("Registered with Muse")
+                #if DEBUG && os(iOS)
+                let dockTools = advertisedCommands.filter { $0.hasPrefix("dock.") }.sorted()
+                MuseDockLog.write("registration accepted dock tools=\(dockTools.joined(separator: ","))")
+                #endif
                 connectivity.note("registered")
                 schedulePing()
                 openChatSubscription()
@@ -1983,6 +2016,10 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
         guard message["method"] as? String == "link.invoke",
               let invokeID = message["id"] as? String else { return }
+        guard state == .registered else {
+            sendInvokeFailure(id: invokeID, error: "not_registered")
+            return
+        }
         let timeoutMS = MuseInvocationBook.timeoutMS(message["timeout_ms"])
         let admission = invokes.begin(
             id: invokeID,
@@ -1999,8 +2036,9 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
         let command = message["command"] as? String ?? ""
         let arguments = message["params"] as? [String: Any] ?? [:]
-        commands.dispatchCommand(
+        commands.dispatchRegisteredCommand(
             name: command,
+            advertised: advertisedCommands,
             arguments: arguments,
             timeoutMS: timeoutMS,
             onWorkerFinished: { [weak self] in
@@ -2037,6 +2075,11 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private func sendControl(_ message: [String: Any]) {
         do {
             var body = try MuseNoiseWire.controlMessage(message)
+            if let payload = message["payload"] as? [String: Any],
+               payload["schema"] as? Int == 2, let events = payload["events"] as? [[String: Any]],
+               payload["evicted_before_cursor"] is Int {
+                log("Dock telemetry result: \(events.count) rows, \(body.count) bytes; more=\(payload["more"] as? Bool ?? false)")
+            }
             if body.count > Self.maxControlMessageBytes, let id = message["id"] {
                 body = try MuseNoiseWire.controlMessage([
                     "method": "link.result", "id": id, "ok": false, "error": "payload_too_large"
@@ -2474,6 +2517,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         handshake = nil
         transport = nil
         registerID = ""
+        advertisedCommands.removeAll()
         controlDecoder = MuseControlMessageDecoder()
         invokes.advanceSession()
         outboundMessages.removeAll()

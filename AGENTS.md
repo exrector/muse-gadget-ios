@@ -60,13 +60,13 @@ ideviceinstaller -u <UDID> upgrade /absolute/path/to/MuseGadgetLegacy.app
 
 ## Project location
 
-This is the canonical checkout. Keep the project in `/Users/exrector/Documents/PROJECTS/muse-gadget-ios`; never move active development into a Codex session, history or archive directory.
+This is the canonical checkout. Keep the project in its original checkout; never move active development into a Codex session, history or archive directory.
 
 ## Before changing protocol code
 
 1. Read `README.md`, `SECURITY.md` and `Docs/PROTOCOL-STATUS.md`.
 2. Compare behavior with the pinned official SDK in `Vendor/muse-gadget-sdk`.
-3. Never copy credentials or profiles from `/Users/exrector/Documents/PROJECTS/museSDK`.
+3. Never copy credentials or profiles from the local museSDK directory.
 4. For Muse parity modernization, read
    [`Docs/MUSE-PARITY-DELIVERY-PLAN.md`](Docs/MUSE-PARITY-DELIVERY-PLAN.md) and its linked private
    evidence set before selecting a patch. Update its status only after verified implementation.
@@ -107,10 +107,8 @@ xcrun devicectl list devices | grep -i physical
 idevice_id -l
 ```
 
-Known test devices:
-- `iPhoneEx` (iPhone 15 Pro Max): `00008130-001854361146001C` (via `xcrun devicectl`)
-- `iPadExrector` (iPad 6th gen, iPadOS 17): `9c230de2d474815b87dc34897604ecf1c3e30d47` (via `xcrun devicectl` or `ideviceinstaller`)
-- `iPhone 6s` (iPhone8,1, iOS 15): `9b01ccf46a0c114151ae8186ea25fdb0e6483946` (via `ideviceinstaller` — `devicectl` does not support iOS 15!)
+Test hardware includes iPhone 15 Pro Max, iPad (6th generation) and iPhone 6s.
+Choose the intended device from the live list above. Keep device names and UDIDs out of the repository.
 
 Build and install **`Pal Again`** (`Debug`, `com.exrector.MuseGadgetLegacy`):
 
@@ -126,7 +124,7 @@ xcodebuild \
   -allowProvisioningUpdates \
   build
 
-# iOS 17+ (iPhoneEx, iPadExrector):
+# iOS 17+:
 xcrun devicectl device install app --device <UDID> /tmp/muse-ios-device-build/Build/Products/Debug-iphoneos/MuseGadgetLegacy.app
 xcrun devicectl device process launch --device <UDID> com.exrector.MuseGadgetLegacy
 
@@ -134,7 +132,7 @@ xcrun devicectl device process launch --device <UDID> com.exrector.MuseGadgetLeg
 rm -rf /tmp/muse-ios-ipa && mkdir -p /tmp/muse-ios-ipa/Payload
 ditto /tmp/muse-ios-device-build/Build/Products/Debug-iphoneos/MuseGadgetLegacy.app /tmp/muse-ios-ipa/Payload/MuseGadgetLegacy.app
 (cd /tmp/muse-ios-ipa && ditto -c -k --sequesterRsrc --keepParent Payload PalAgain.ipa)
-ideviceinstaller -u 9b01ccf46a0c114151ae8186ea25fdb0e6483946 -w upgrade /tmp/muse-ios-ipa/PalAgain.ipa
+ideviceinstaller -u "$UDID" -w upgrade /tmp/muse-ios-ipa/PalAgain.ipa
 ```
 
 > Note: If `ideviceinstaller` / `ideviceinfo` reports `Could not connect to lockdownd: Mux error (-8)` on `iPhone 6s`, the USB mux session is stale or the phone is locked — unlock the phone and replug the Lightning cable, then retry.

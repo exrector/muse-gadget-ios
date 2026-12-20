@@ -330,6 +330,7 @@ final class MuseVoiceCall: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle {
         didSet {
+            if !phase.isActive && oldValue.isActive { clearModernSubtitle() }
             #if os(iOS)
             // Permission and audio startup failures can end a call before end() runs.
             if !phase.isActive && oldValue.isActive {
@@ -343,6 +344,154 @@ final class MuseVoiceCall: ObservableObject {
     @Published private(set) var heard = ""
     /// What Muse is saying, from its transcript events.
     @Published private(set) var reply = ""
+    @Published private(set) var modernSubtitle = MuseModernSubtitle()
+    @Published private(set) var callerSubtitle = MuseModernSubtitle()
+    private var callerBand = MuseCallBand()
+    private var answerBand = MuseCallBand()
+    private var audioTurn = 0
+    var captionWidth: CGFloat = 260
+
+    private func lineFits(_ text: String) -> Bool {
+        #if os(iOS)
+        let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize, weight: .medium)
+        return (text as NSString).size(withAttributes: [.font: font]).width <= captionWidth
+        #else
+        return text.count <= 36
+        #endif
+    }
+
+    private func advanceCaptions(_ now: Date) {
+        let caller = callerBand.visible(now: now, playing: true) ?? ""
+        let answer = answerBand.visible(now: now, playing: isVoiceAudible || phase == .speaking, holdDuringPlayback: true) ?? ""
+        if callerSubtitle.text != caller { callerSubtitle.replace(caller, now: now) }
+        if modernSubtitle.text != answer {
+            if isVideoCall && modernSubtitle.text.isEmpty && !answer.isEmpty { trace("video_server_caption_received") }
+            if isVideoCall && answer.isEmpty { trace("video_caption_band_hidden") }
+            modernSubtitle.replace(answer, now: now)
+        }
+    }
+    #if os(iOS)
+    // Only the iOS chat timeline delivers these server video caption events.
+    private var serverCallCaptionGate = MuseServerCallCaptionGate()
+    private var videoChatObservedShapes: Set<String> = []
+
+    func applyVideoCaption(_ event: [String: Any], updates: [MuseChatUpdate],
+                           visibleThread: String?, subscribedThread: String?) {
+        guard phase.isActive, isVideoCall, requestedThread == visibleThread else { return }
+        #if DEBUG
+        if videoChatObservedShapes.count < 32, let name = event["event"] as? String,
+           ["message.user", "message.assistant", "delta.message_start", "delta.text_append", "delta.message_done"].contains(name) {
+            let payload = event["payload"] as? [String: Any] ?? [:]
+            let schema = videoCaptionShape(payload)
+            let meta = ["metadata", "message", "data", "voice", "call", "origin"].compactMap { key -> String? in
+                guard let value = payload[key] as? [String: Any] else { return nil }
+                return key + "(" + videoCaptionShape(value) + ")"
+            }.joined(separator: "/")
+            let metadata = payload["metadata"] as? [String: Any]
+            // The sender's semantic source label is the only additional value inspected.
+            // Exclude free-form data, URLs and opaque IDs; never persist source objects.
+            let label = (metadata?["source"] as? String).flatMap { value -> String? in
+                guard value.range(of: #"^[a-z]{2,16}([_.-][a-z]{2,16}){0,3}$"#,
+                                  options: .regularExpression) != nil,
+                      value.count <= 40 else { return nil }
+                return value
+            }
+            let shape = name + " payload=" + schema + " meta=" + meta +
+                (label.map { " source_label=" + $0 } ?? "")
+            if videoChatObservedShapes.insert(shape).inserted {
+                MuseCallProfiler.shared.event(cat: "call", name: "video_caption_schema", detail: shape)
+            }
+        }
+        #endif
+        let room = visibleThread ?? subscribedThread
+        for update in updates {
+            if case .userMessage(let id, let text) = update {
+                guard MuseVideoCallerLine.accepts(event, thread: room, call: callID, id: id) else {
+                    trace("video_caller_scope_rejected")
+                    continue
+                }
+                if serverCallCaptionGate.beginUser(id) {
+                    answerBand = MuseCallBand()
+                    modernSubtitle.clear()
+                }
+                callerBand.receive(text, id: id, done: true, waitForAudio: false, now: Date(), fits: lineFits)
+                advanceCaptions(Date())
+                trace("video_caller_chat_line")
+                continue
+            }
+            guard case .reply(let id, let text, let done) = update else { continue }
+            let time = ProcessInfo.processInfo.systemUptime
+            let before = serverCallCaptionGate.segmentCount
+            guard serverCallCaptionGate.accepts(event, callID: callID, threadID: room,
+                                                messageID: id, allowVoiceSource: true, now: time),
+                  let reply = serverCallCaptionGate.snapshot(id: id, text: text, done: done, now: time) else {
+                if event["event"] as? String == "delta.message_start" { trace("video_caption_start_rejected") }
+                continue
+            }
+            let count = serverCallCaptionGate.segmentCount
+            if count != before { trace(count == 1 ? "video_caption_start" : "video_caption_continuation") }
+            if done {
+                MuseCallProfiler.shared.event(cat: "call", name: "video_caption_part_done",
+                    detail: "parts=\(count) chars=\(text.count) total=\(reply.text.count)")
+            }
+            answerBand.receive(reply.text, id: reply.id, done: reply.done,
+                               waitForAudio: serverCallCaptionGate.needsLocalPlayback(reply.id),
+                               now: Date(), fits: lineFits)
+            advanceCaptions(Date())
+        }
+    }
+
+
+    #if DEBUG
+    // Names from a fixed vocabulary only. Never record transcript text, IDs, or arbitrary keys.
+    private func videoCaptionShape(_ fields: [String: Any]) -> String {
+        let keys = ["id", "message_id", "reply_to_message_id", "parent_message_id", "session_id", "thread_id",
+                    "call_id", "voice_call_id", "device_id", "device_node_id", "agent_id", "metadata", "message",
+                    "role", "recipient", "source", "origin", "modality", "input_modality", "kind", "type",
+                    "content", "display_text", "text", "transcript", "data", "voice", "call", "created_at",
+                    "voice_note", "audio", "audio_url", "display_text_ready", "client_type"]
+        let safeEnums: Set<String> = ["voice", "video", "audio", "text", "voice_call", "video_call",
+                                      "phone_call", "call", "chat", "gadget", "user", "assistant"]
+        return keys.compactMap { key -> String? in
+            guard let value = fields[key] else { return nil }
+            if ["source", "origin", "modality", "input_modality", "type", "kind"].contains(key),
+               let label = value as? String, safeEnums.contains(label) { return key + "=" + label }
+            if ["call_id", "voice_call_id", "id"].contains(key),
+               let id = value as? String, id == callID { return key + "=active" }
+            if ["device_id", "device_node_id"].contains(key),
+               let id = value as? String, id == runtime.deviceNodeID { return key + "=local" }
+            return key
+        }.joined(separator: ",")
+    }
+    #endif
+    #endif
+
+    func callerLine(for sessionID: String?, now: Date) -> String? {
+        guard phase.isActive, requestedThread == sessionID else { return nil }
+        return callerSubtitle.visibleText(now: now)
+    }
+
+    func noteCaptionAppearance(caller: Bool) {
+        guard phase.isActive else { return }
+        trace(caller ? "caption_view_caller" : "caption_view_muse")
+    }
+
+    private func clearModernSubtitle() {
+        #if os(iOS)
+        serverCallCaptionGate = MuseServerCallCaptionGate()
+        #endif
+        callerBand = MuseCallBand()
+        answerBand = MuseCallBand()
+        callerSubtitle.clear()
+        modernSubtitle.clear()
+    }
+
+    func subtitle(for sessionID: String?, now: Date) -> String? {
+        guard phase.isActive, requestedThread == sessionID, !isUserSpeaking else { return nil }
+        // The band owns expiry. A second chat TTL would hide an unchanged
+        // final line while its associated audio is still playing.
+        return modernSubtitle.text.isEmpty ? nil : modernSubtitle.text
+    }
     /// Each finished sentence of a voice call, yours (`true`) or Muse's, for the chat to show at
     /// once: Muse posts the call to the chat only after it ends (muse-gadget-sdk#330).
     var onTranscript: ((_ fromUser: Bool, _ text: String) -> Void)?
@@ -618,8 +767,12 @@ final class MuseVoiceCall: ObservableObject {
     func start(threadID: String? = nil) {
         guard !phase.isActive else { return }
         requestedThread = threadID?.isEmpty == false ? threadID : nil
+        #if os(iOS)
+        videoChatObservedShapes.removeAll()
+        #endif
         heard = ""
         reply = ""
+        clearModernSubtitle()
         phase = .connecting
         trace("start thread=\(requestedThread ?? "main")")
         #if os(iOS)
@@ -1176,6 +1329,7 @@ final class MuseVoiceCall: ObservableObject {
             if clock - spoke < 0.5 { lastActivity = now }
         }
         if talking != isVoiceAudible { isVoiceAudible = talking }
+        if phase.isActive { advanceCaptions(now) }
         #if os(macOS)
         let levelPair: (mic: Double, out: Double) = withGate {
             let micFresh = (clock - gateLastMicUptime) < 0.25 ? gateLastMicRMS : 0
@@ -1322,6 +1476,7 @@ final class MuseVoiceCall: ObservableObject {
                 end(PalL10n.text("Muse не смог начать разговор"), cause: .connectFailed)
             }
         case "input_audio_buffer.speech_started":
+            clearModernSubtitle()
             isUserSpeaking = true
             withGate { gateFenced = true; gateFenceQuietSince = nil }
             lastActivity = Date()
@@ -1330,12 +1485,19 @@ final class MuseVoiceCall: ObservableObject {
             isUserSpeaking = false
         case "conversation.item.input_audio_transcription.completed":
             if let text = event["transcript"] as? String, !text.isEmpty {
+                callerBand.receive(text, id: event["item_id"] as? String ?? UUID().uuidString,
+                                   done: true, waitForAudio: false, now: Date(), fits: lineFits)
+                advanceCaptions(Date())
                 heard = text
                 onTranscript?(true, text)
             }
         case "response.audio_transcript.done", "response.output_audio_transcript.done":
             let text = ((event["transcript"] as? String) ?? reply).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !withGate({ gateFenced }), !text.isEmpty { onTranscript?(false, text) }
+            if !withGate({ gateFenced }), !text.isEmpty {
+                answerBand.receive(text, id: String(audioTurn), done: true, waitForAudio: false, now: Date(), fits: lineFits)
+                advanceCaptions(Date())
+                onTranscript?(false, text)
+            }
         case "hatch.voice.turn_started":
             isMuseReady = true
             missedSentence = false
@@ -1343,10 +1505,17 @@ final class MuseVoiceCall: ObservableObject {
                 withGate { gateFenced = false; gateFenceQuietSince = nil }
             }
             reply = ""
+            audioTurn += 1
+            answerBand = MuseCallBand()
+            modernSubtitle.clear()
             lastActivity = Date()
             if phase == .listening { phase = .thinking }
         case "response.audio_transcript.delta", "response.output_audio_transcript.delta":
-            if !withGate({ gateFenced }), let delta = event["delta"] as? String { reply += delta }
+            if !withGate({ gateFenced }), let delta = event["delta"] as? String {
+                reply += delta
+                answerBand.receive(reply, id: String(audioTurn), done: false, waitForAudio: false, now: Date(), fits: lineFits)
+                advanceCaptions(Date())
+            }
         case "response.output_audio.start", "response.created":
             replyAudioOpen = true
         case "response.output_audio.done", "response.done":

@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import CallKit
+import CryptoKit
 import ImageIO
 import SwiftUI
 import XCTest
@@ -194,6 +195,34 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertFalse(model.heyMuseAvailable)
         model.voiceCall.isMuted = false
         XCTAssertTrue(model.heyMuseAvailable)
+    }
+
+    @MainActor
+    func testDockTrackingPreferenceIsIndependentOfHeyMuseAndMute() {
+        let defaults = UserDefaults.standard
+        let keys = ["heyMuseEnabled", "callMicrophoneMuted", "dockTrackingEnabled"]
+        let original = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, original) { defaults.set(value, forKey: key) }
+        }
+        defaults.set(false, forKey: "heyMuseEnabled")
+        defaults.set(true, forKey: "callMicrophoneMuted")
+        defaults.removeObject(forKey: "dockTrackingEnabled")
+
+        let model = MuseAppModel(environment: AppEnvironment())
+        XCTAssertFalse(model.dockTrackingEnabled)
+        model.dockTrackingEnabled = true
+        XCTAssertTrue(defaults.bool(forKey: "dockTrackingEnabled"))
+        XCTAssertFalse(model.heyMuseEnabled)
+        XCTAssertTrue(model.voiceCall.isMuted)
+
+        model.heyMuseEnabled = true
+        model.heyMuseEnabled = false
+        XCTAssertTrue(model.dockTrackingEnabled)
+        model.dockTrackingEnabled = false
+        XCTAssertFalse(defaults.bool(forKey: "dockTrackingEnabled"))
+        XCTAssertFalse(model.heyMuseEnabled)
+        XCTAssertTrue(model.voiceCall.isMuted)
     }
 
     func testExpandedChatUsesAvailableHeightAndRestoresFloatingPosition() {
@@ -691,7 +720,10 @@ final class MuseGadgetLegacyTests: XCTestCase {
     }
 
     func testCameraCaptureAcceptsFrontAndBackAndRejectsUnknownArguments() {
-        XCTAssertEqual(MuseCameraLens(arguments: [:]), .back)
+        XCTAssertEqual(MuseCameraLens(arguments: [:]), .front)
+        XCTAssertEqual(MuseCameraLens(arguments: ["camera": " "]), .front)
+        XCTAssertEqual(MuseCameraLens(arguments: ["camera": " ФРОНТАЛЬНАЯ "]), .front)
+        XCTAssertEqual(MuseCameraLens(arguments: ["camera": "задняя"]), .back)
         XCTAssertEqual(MuseCameraLens(arguments: ["camera": "back"]), .back)
         XCTAssertEqual(MuseCameraLens(arguments: ["camera": "rear"]), .back)
         XCTAssertEqual(MuseCameraLens(arguments: ["camera": "front"]), .front)
@@ -849,6 +881,134 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(append["type"] as? String, "input_audio_buffer.append")
         XCTAssertEqual(append["audio"] as? String, pcm.base64EncodedString())
         XCTAssertEqual(MuseRuntime.spokenTurnHint["device"] as? String, "mcu-wearable")
+    }
+
+    // Fixed fixtures independently validated by the SDK's Python validate_pack.
+    private func sdkPixelFixtures() throws -> (Data, Data) {
+        (try XCTUnwrap(Data(base64Encoded: "TVNQSVgwMQBEAgAAEAAQAAIAAAAPAAAAAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh/MKpTrynmFqgD4AAAAAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBgAD//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////w==")),
+         try XCTUnwrap(Data(base64Encoded: "TVNQSVgwMgCABgAAEAAQAAIAAAAPAAAAAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh99zlKY2zL1NAAAAQABAAAAZAACAAQCAADMKpTrAPgAAAABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGAAP//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////AwAAAAIAAAAUAAIABAIAAMwqlOsA+AAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAYAA///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////0AQIABAIAAMwqlOsA+AAAAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAYAA//////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////8=")))
+    }
+
+    private func repairPixelPackCRC(_ data: inout Data) {
+        func le32(_ n: UInt32) -> [UInt8] {
+            (0..<4).map { UInt8(truncatingIfNeeded: n >> (8 * $0)) }
+        }
+        data.replaceSubrange(8..<12, with: le32(UInt32(data.count)))
+        data.replaceSubrange(56..<60, with: le32(MuseSTUN.crc32(Data(data.dropFirst(64)))))
+        data.replaceSubrange(60..<64, with: le32(MuseSTUN.crc32(Data(data.prefix(60)))))
+    }
+
+    func testPixelAvatarStaticAndAnimatedSDKPacks() throws {
+        let (v1, v2) = try sdkPixelFixtures()
+        let still = try MusePixelAvatarPack.parse(v1)
+        XCTAssertEqual(still.width, 16)
+        XCTAssertEqual(still.height, 16)
+        XCTAssertEqual(still.sourceKey, Data((0..<32).map { UInt8($0) }))
+        let rgba = try XCTUnwrap(still.actions[.idle]?.frames.first?.rgba)
+        XCTAssertEqual(Array(rgba.prefix(12)), [128, 0, 0, 128, 0, 0, 0, 0, 0, 0, 0, 255])
+        XCTAssertEqual(still.resolvedAction(.speaking), .idle)
+        let animated = try MusePixelAvatarPack.parse(v2)
+        XCTAssertEqual(animated.actions[.idle]?.loops, true)
+        XCTAssertEqual(animated.actions[.working]?.loops, false)
+        XCTAssertEqual(animated.actions[.working]?.frames.map(\.durationMS), [20, 500])
+        XCTAssertEqual(animated.resolvedAction(.thinking), .working)
+        XCTAssertEqual(animated.resolvedAction(.listening), .idle)
+    }
+
+    func testPixelAvatarRejectsCorruptLengthCRCAndPalette() throws {
+        let (v1, v2) = try sdkPixelFixtures()
+        XCTAssertThrowsError(try MusePixelAvatarPack.parse(Data(v1.dropLast())))
+        XCTAssertThrowsError(try MusePixelAvatarPack.parse(Data(count: 65_537)))
+        var corrupt = v1
+        corrupt[64] ^= 1
+        XCTAssertThrowsError(try MusePixelAvatarPack.parse(corrupt))
+        // Invalid index even on the transparent second pixel, with valid pack CRCs.
+        corrupt = v1
+        corrupt[69] = 2
+        repairPixelPackCRC(&corrupt)
+        XCTAssertThrowsError(try MusePixelAvatarPack.parse(corrupt))
+        corrupt = v2
+        corrupt[84] ^= 1
+        repairPixelPackCRC(&corrupt)
+        XCTAssertThrowsError(try MusePixelAvatarPack.parse(corrupt)) // inner frame CRC
+    }
+
+    func testPixelAvatarRejectsInvalidActionsDurationsAndTrailingBytes() throws {
+        let (_, v2) = try sdkPixelFixtures()
+        let mutations: [(Int, UInt8)] = [(64, 1), (66, 0), (72, 19), (70, 1)]
+        for (offset, value) in mutations {
+            var corrupt = v2
+            corrupt[offset] = value
+            repairPixelPackCRC(&corrupt)
+            XCTAssertThrowsError(try MusePixelAvatarPack.parse(corrupt))
+        }
+        var trailing = v2
+        trailing.append(0)
+        repairPixelPackCRC(&trailing)
+        XCTAssertThrowsError(try MusePixelAvatarPack.parse(trailing))
+    }
+
+    func testNDJSONDropsOversizedLinesWithoutReadingTheirSuffix() {
+        var lines = MuseNDJSONLines(maxLine: 24)
+        XCTAssertTrue(lines.feed(Data(repeating: 0x78, count: 25)).isEmpty)
+        let next = lines.feed(Data("{\"type\":\"bogus\"}\n{\"type\":\"final\"}\n".utf8))
+        XCTAssertEqual(next.compactMap { $0["type"] as? String }, ["final"])
+
+        let tooLong = "{\"text\":\"12345678901234567890123456\"}\n{\"type\":\"partial\"}\n"
+        XCTAssertEqual(lines.feed(Data(tooLong.utf8)).compactMap { $0["type"] as? String }, ["partial"])
+        var exact = MuseNDJSONLines(maxLine: 2)
+        XCTAssertTrue(exact.feed(Data("{}".utf8)).isEmpty)
+        XCTAssertEqual(exact.feed(Data("\n".utf8)).count, 1)
+    }
+
+    func testDictationCommitsSegmentsAndWaitsForSuccessfulStreamEnd() {
+        var transcript = MuseDictationTranscript()
+        transcript.receive(["type": "session", "session_id": "dictation"])
+        transcript.receive(["type": "partial", "text": "hel"])
+        transcript.receive(["type": "partial", "text": "hello"])
+        XCTAssertEqual(transcript.text, "hello")
+        transcript.receive(["type": "final", "text": "Hello."])
+        XCTAssertFalse(transcript.isFinal)
+        transcript.receive(["type": "partial", "text": "how"])
+        XCTAssertEqual(transcript.text, "Hello. how")
+        transcript.receive(["type": "final", "text": "How are you?"])
+        XCTAssertEqual(transcript.text, "Hello. How are you?")
+        XCTAssertFalse(transcript.isFinal)
+        transcript.finish(status: 200, requestEnded: true, transportSucceeded: true)
+        XCTAssertTrue(transcript.isFinal)
+        transcript.receive(["type": "final", "text": "stale"])
+        XCTAssertEqual(transcript.text, "Hello. How are you?")
+    }
+
+    func testDictationKeepsLastPartialOnCleanEndButRejectsErrorsAndEarlyClose() {
+        var clean = MuseDictationTranscript()
+        clean.receive(["type": "partial", "text": "almost there"])
+        clean.finish(status: 200, requestEnded: true, transportSucceeded: true)
+        XCTAssertTrue(clean.isFinal)
+        XCTAssertEqual(clean.text, "almost there")
+
+        for (status, ended, transport, error) in [(200, false, true, false),
+                                                  (503, true, true, false),
+                                                  (200, true, false, false),
+                                                  (200, true, true, true)] {
+            var failed = MuseDictationTranscript()
+            failed.receive(["type": "partial", "text": "incomplete"])
+            if error { failed.receive(["type": "error", "code": "unavailable"]) }
+            failed.finish(status: status, requestEnded: ended, transportSucceeded: transport)
+            XCTAssertTrue(failed.isFinished)
+            XCTAssertFalse(failed.isFinal)
+            XCTAssertEqual(failed.text, "incomplete")
+        }
+    }
+
+    func testDictationTranscriptLimitKeepsWholeCharactersAndDoesNotAppendAfterFull() {
+        var transcript = MuseDictationTranscript(maxBytes: 5)
+        transcript.receive(["type": "final", "text": "ééé"])
+        XCTAssertEqual(transcript.text, "éé")
+        transcript.receive(["type": "final", "text": "a"])
+        XCTAssertEqual(transcript.text, "éé")
+        transcript.finish(status: 200, requestEnded: true, transportSucceeded: true)
+        XCTAssertTrue(transcript.isFinal)
     }
 
     func testDiagnosticsLogStatesWithoutGadgetNamesOrErrorText() {
@@ -1132,6 +1292,462 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertTrue(timeline.feed(chatEvent("message.assistant", [
             "message_id": "user-1", "role": "user", "display_text": "echo"
         ])).isEmpty)
+    }
+
+    func testTimelineDropsUnscopedFollowupsToKnownForeignChatRows() {
+        let timeline = acknowledgedTimeline()
+        XCTAssertTrue(timeline.feed(chatEvent("message.user", [
+            "session_id": "other-chat", "message_id": "foreign-user", "display_text": "other"
+        ])).isEmpty)
+        XCTAssertTrue(timeline.feed(chatEvent("delta.message_start", [
+            "message_id": "foreign-reply", "reply_to_message_id": "foreign-user"
+        ])).isEmpty)
+        XCTAssertTrue(timeline.feed(chatEvent("delta.text_append", [
+            "message_id": "foreign-reply", "text": "not ours"
+        ])).isEmpty)
+        XCTAssertTrue(timeline.feed(chatEvent("message.assistant", [
+            "message_id": "assistant-msg-foreign-reply", "display_text": "not ours"
+        ])).isEmpty)
+        XCTAssertEqual(timeline.feed(chatEvent("delta.text_append", [
+            "message_id": "ours", "reply_to_message_id": "user-1", "text": "valid"
+        ])), [.reply(messageID: "ours", text: "valid", done: false)])
+    }
+
+    func testTimelineReplaysHeldForeignChatRowsWithoutShowingTheirUnscopedDeltas() {
+        let timeline = MuseChatTimeline()
+        timeline.expectRequest()
+        XCTAssertTrue(timeline.feed(chatEvent("message.assistant", [
+            "session_id": "other-chat", "message_id": "assistant-msg-other", "display_text": "foreign"
+        ])).isEmpty)
+        XCTAssertTrue(timeline.feed(chatEvent("delta.text_append", [
+            "message_id": "other", "text": "foreign follow-up"
+        ])).isEmpty)
+        XCTAssertTrue(timeline.feed(chatEvent("delta.text_append", [
+            "message_id": "ours", "reply_to_message_id": "user-1", "text": "valid"
+        ])).isEmpty)
+        XCTAssertEqual(timeline.acknowledge(["message_id": "user-1", "session_id": "main"]),
+                       [.reply(messageID: "ours", text: "valid", done: false)])
+    }
+
+    /// Public synthetic community_app_v6 vector, SDK commit 9b17187.
+    /// No real credentials; these keys must never be used for provisioning.
+    func testPairingV6CommunityTranscriptAndHybridKeySchedule() throws {
+        let identity = DeviceIdentity(mac: "02:00:00:00:00:01", nodeID: "homelink-000001")
+        let mobile = try Base64URL.decode("BCTNw0Q5UFvSd-siZcM2J4SQJwFRPPb1VEBt1hXPXaUgEn7TNRzYmJwFyXYsKONPa7BIaqAk6gKY_UbysgHLrAylIQDE-RmFJQEvvPXH65PGnSI8bgnn4lNxCO3nB-eQ2Q")
+        let device = try Base64URL.decode("BELgLbf-MK3XQvOiVcRvYpN_XRxHNgIVuItt4e9f9ht8E6aB7Z7KWcRzYeIC2o4yBMfuyffrUO0N7j9huFH_4soDHlZBBR1wCmqsjmI8Q_E0cSB_EmJwTMGN6cnOfLHAxA")
+        let kemPublic = try Base64URL.decode("KtcnTKpFO_gL36di5Ul5QgATrBHNh5CwClQyDPaYM2BZFnmoI4ErmqpN4fU5ZXN23rUorvqTPgR3Awai1RIHCfYlFke3ISBgjzUbBiNCw_AASfOjEUSnsve1BKkBzxMmmvUkD8Fc1uaePimIWnu5sixvVfMbl6NvJ1Ir5okCkchKxaanhjhPRSZFWBuw3RQEsTwJzuGw6uDMlxfFskuMpjoyffeEy2uJDpUOyLZoKKm-rVm7yfcFgYbA0nUqfuXG0MYC_vAtIhqJs5uaEzlvuPMnpjIdL_OZkOBT3IwA7IoQ6Mgy_hsJmxSvGIWpe_xNfWG1F_RVNSCXb3x49qJflwQru9MLt2IpiYyEn8Kcc1yNWWF39ex5GHU6d6gnGMtZi0lhEzqFhbELrmt75BFo4pyY06S8cJKHr-QrC-IlwXZYiCwSwrGxz8u8tAhm-PLKLqG1MCI-jNYGdPs-QxC73_urHEkLjUtjcoKYALYk95YjjEawd0AJgwa5T3QmeCOcHIUGFoQVlhQ4KmYJMYwaKddquuW7DxU0KkQ965OnKukwT3Vl14BG6BRk7Ctj70iCBnB7UMBAuEkIyqa7uqOG36KePxeo6vtOwmcGT1XGa2BOIFkshXKDJbkEcSdAqTd4BZzJh1uanRIw-WMwS-e0SnQzqaRsbGNj6AAsrekhxkk3TtocN2tCl1EjwEbCfRHF3nc80-VLSYXIlWRKoxi3wdhvRKGsz1uSBPC8wgxj3gd9nRon-MzJ9SeKr-cbbEBoVJoXtcZJI_t_B0c_cMoVM4hDfQStBtiZWZVmpyO9PNRlu9QND7sdZPF2Cgk3sJaDCVIiAlsOqekJudE7kaGoOnt5Tgg3JhAoAAm_CQgi-BFSP2qztrixlVsp50IRY4q7R8ZIrAkyZ6FdsRYBdXxExFl8kNCOipGfXCWep5YIebU8EsuauVyAZwBeINCn3QqLX-y5VoKrTtQHLEgpkqrCn1wFVqRTfvhoq7GuEfQ4YwecxbnEAsuMcktq3uGVN5efnAVo32m7Q4KzZyrOG8JqoDkJ62WIRYvPebtuyGplJYiv-KGtVwNMjfDMllWHk3MG1xauOnSekfFkADOm7_wn64GOtvY_PdEMB1ip5bAhsFKc56xsssUCdFRLScZdgsUE5bMh2QhKOUl1r7Y1cdzKSuxtS_Z5RBg1AOehx6RWELYW5tmMjevNwTIuy5V0TARRiYsEvFJ9viPGe2Vor1u--igq1gm4ZeWYM2UEqzIXhZwgqnZzsqFuE2msbSN4EgIoPVcaGCFI_pFxVgt-WBskc_sOiEGYy7KJnvsSITGbdLvJoBKfVdRGFzB_xQAcyveKYMsW8jR8qCGdgTZf6SZiwpUoWNqs4WmcV5N3_kemwGK4yycNgrbFI_V79vde6AzBlESMzGlk8COHBKEVDIJboNMLnXGeUTdKShI5rtPONXALXtyiUashcGmUwFB5ojc9WysNogFZJoJf7Xhb9HE886mKb2ATB_epp_hFz5RN9mYZdlRIGwnH-idBeQE0U0WXmvBRSOSxPaw1SeIhhuQlecmF_3rIsSRC7fxsClCIWco9WXyeRIKbc3BT_uRKPDwGkTECPMnLASwcfvu5EDQ-jGTBa_YN6pxNNnLCXlgULpZhfwaVUEQFN2iUR_SVSwbBvVw-gYcMegKbnAnHtlx9cSkPHTOYr0IIkQuzRQSpd4e5YEZqbIeIhDcnJCA_7zYjCfrHbIQYCWttiPaVv2KFgsqumOyq0AWiTQfD25ouXWo86uKSj1GJnUpwnRzFFPpyWDIe75BsOgM9ZVFpdzSHBgRECCGBonAt56ll2uFikLcYvrth3Buu8cU_RBW3LyB1bFBFgbU_5SaPqbAxaOAuOpJHRdIRXSJXp_JYcmdZhkQ-jLVCFIIbOOukSrqp1cbBYVNQcrVUDpcs8smhSHUdZIt99nVlG2da3vN0O6Os_3UKg-MINqrBnYlPmcit4ZZxP7G4mvWNnXVGspma4vcXrmcr_xU13dsKmDaydVUM2luRFbU_Nvm8wzB7QZNWYDVHXnG-t3D9yijJDgH_dj8AdkjY473HjeGqV5kdBEmBD2A")
+        let ciphertext = try Base64URL.decode("EmFm23YFOO0bj6CaQf0X7Zoq4NDIDWZGddAaBSQUb7RHB6D7rJQpAQHexaK7xPOI7SUdTiJYKjeFXe_ddq9joSvbAsoWXjPxaRDW1sebckHB-Fwcm7NUMgcauiq5c9_PuRDWtWwKD-9UPdhSmSd8SEdhFlaPeh8dlAlgJ0AB-vXFwRZH4CpQV5GSVg1mETMjXluNw3ALliEr5N4L7F52vUj6hU7-OT02O13D80c4YF5ag9EYS4LGpYLy6AH3-gBPzYhYLAVovg1lOjkEq2leUNeUhjsFgLNr0vNwFAs5NE8q3EYxG_9JKWocd62HgKoyTVaAxHgftdWwSROnT7SgQA5IHkHvEgG9rmUQqKkqXWn9SuEVDO4XNMivWDx_IzwK49dj5-U_7Ey-zauPclIrwq6Zbv2YHeSoUetoOJMY0MVyjPXDvyWXUmN_tZxWptFVufEorzEA6Hw9Ilm4kqchIHqgyoVs2vVvrvUFdexwtQsYj3ufI7AW0D0gBXR8tMUXqyKiu5WGfcCJ2NEONhDDGFUPNi5lSfEotqHcnGq2dPnyNttLrz4C6Uj3Exe-8dEj74EWY7IfZleARiJvA6biRIi_3BDbJPH_Luu43-zzYQXJ4d_swcXrpWgekdyj2GBC3MpIljiWvSyvBlBLc6oUzeLYLuN-TayuVwKkSdEpDt4L3UxsqVDqbXABfq7MUPlIkyt6CEFqQpiykG10OzWnx56PrS2uUOLxbp3KQAV8YmfD2LUMvL6013jRfbzzU_nNVlEx3MmI42sb78cx3De8zkkDCsTQfk5g3bPFlb8V3j5f3RIcM_8-zFergehVqifFqXEfLXaf8MlKY3oQ3wa4xX1aHM187Xkyph7XdrfcGAPf97VQoVY_VhO66Jv9AcJwirOqt3cFClA5UoM8SpjLN1I2rCKWTL5GMZnG88bkfeX0-OEsCkgDQ3CavsgdngLEm2ulKNORKy3NtP_9nERMRc0ZhO3MHrLKvl0fTUSZzVrdLZ3P3EmXtK7gS9tYCM4m28lJb8c9roXgJ_o6NuhhU1p6H9sY-PlfWh3J7Ve1SJgphdPB3VPT4k4x1XjwPaICT62G_MlJ7lxNK70TvNf4nO-uVgo125Aw7XO20kA6mgvXAjxEeO-EcaInG9bKlM6KCNiObvRVse6SzVz7zdoWhb0OTxutPBXyn9-b-8wLaZbw89dnbgCysPWodBFtjyOxJWUVhQgsj3lXhqmE3Nni7-OzEsUMYo4LgFQJ2jPnnbnXGSZOextrKsME6JHLHUl3E2j_VekHs0tPpAwqFWZTw7dYUu1QihZz8dBp-X2K-8viXQQlJBkMv0tLjiv9twlFJzHZOGUsCGYec8e12AjMlpIxtpL8n2__Y1XuuLX3p1xf2haN0Qt1asZYh6bOmDSTlF_PKQcBssMyu-7zvNpe7zpybW1PRG8XM5RjCytiJx429yf1LcJQsaUvgNeUojgvUyN2uHZ1XKwp6sbakTr3cP0AaJ1cpLG17ySv7DYaqUWg82CIVQuLlxcXlhyB9RTmwir1IuTN5e3s0ImezF5lm1tcprYvR42UPFqWN94RQaYrRYSZj0AX3v5zNRUfZuisBaMPaUlb7NwQ5OnKD3ejLV-_L5Oj3KfXDiUle8OnNMAQo6IZvAEtB_O5nbcvBS-FgT10Xig0HSKp5zC2pbIUEnFswTAan8ua4Y6rMUrgBFd47EEjIzY04D3-y0-OoSeMyvWSXpI2aP6PVfFMcJi8_Zp2C6KRS25cYd0hcLUI-FHlVC-03a8z6BjLz0zqM9Obe00ykv2Nl2SdtTO2K0eI592bVTj_jzmgld8KXQ0URZR2577Hlzgu0y66g3wTQokbS7AOgOGNoFpv8rv_dhBwatUUj74H4WTPuBRJEDpNBB2il1USiGa9y5FgVAGbdXN_-to4OxNB5m-gxjwcH0PQSyCLvu3uEIycLUHSKSJXwX7NcHZyguJMaVuOslcc4LHxJO9aoX4HFSfmUj4KY3mldQYA0OrYAVTajitOKJrYDYNFz--yfSJI6zRwilw-XTeKmxIUYzXoMa_Ef1VIscN_hIzonptJ6PfjYFcan3GoGMk")
+        let mobileNonce = try Base64URL.decode("AAECAwQFBgcICQoLDA0ODw")
+        let deviceNonce = try Base64URL.decode("EBESExQVFhcYGRobHB0eHw")
+        let transcript = try PairingV6Codec.transcriptHash(
+            identity: identity, firmwareVersion: "1.0.0",
+            mobilePublic: mobile, devicePublic: device,
+            mobileKEMPublic: kemPublic, kemCiphertext: ciphertext,
+            mobileNonce: mobileNonce, deviceNonce: deviceNonce
+        )
+        XCTAssertEqual(Base64URL.encode(transcript), "7U-tk95UhhrBsumPjkwOFo8hR8wfb0EZ9Di8rhJ8UtkQiNrmP_o30k-r0QRLeWns")
+        // Real P-384 ECDH using the upstream public synthetic mobile scalar.
+        let privateKey = try P384.KeyAgreement.PrivateKey(rawRepresentation: Base64URL.decode("bjqDlFbBW14QIOALXla0btEMiA0snspYxSaKkbw1ARzOKfWvYjHu-l-k05Cf37Ft"))
+        let shared = try privateKey.sharedSecretFromKeyAgreement(
+            with: P384.KeyAgreement.PublicKey(x963Representation: device)
+        ).withUnsafeBytes { Data($0) }
+        XCTAssertEqual(Base64URL.encode(shared), "_1k8GCM9eHVTZy8G-kQbGvZe-g3GsYEgnoutzr7xqinxsDTjxl48v9omMzeSjoB6")
+        let expectedKEMSecret = try Base64URL.decode("J3iGbIPQIoQFWfOoPq3rQ6-6KshGjlYNYd5Eegw0Vo0")
+        #if DEBUG
+        // Public deterministic fixture randomness, never used for provisioning.
+        let encapsulation = try MusePortableMLKEM.encapsulateFixture(
+            publicKey: kemPublic, coins: Data((0x60...0x7f).map(UInt8.init))
+        )
+        XCTAssertEqual(encapsulation.ciphertext, ciphertext)
+        XCTAssertEqual(encapsulation.sharedSecret, expectedKEMSecret)
+        let kemSecret = encapsulation.sharedSecret
+        #else
+        let kemSecret = expectedKEMSecret
+        #endif
+        let keys = try PairingV6Codec.derive(
+            ecdhSecret: shared, kemSecret: kemSecret,
+            mobileNonce: mobileNonce, deviceNonce: deviceNonce, transcriptHash: transcript
+        )
+        XCTAssertEqual(keys.mobileToDevice.withUnsafeBytes { Base64URL.encode(Data($0)) }, "ACFmmwEJcuo2c628YSVq-2dDz1fmA470JnIYYrLDPn8")
+        XCTAssertEqual(keys.deviceToMobile.withUnsafeBytes { Base64URL.encode(Data($0)) }, "s0swaDvZJZw0aSwK_UKDA56G82icDbik6ylvivZvcfs")
+        XCTAssertEqual(Base64URL.encode(keys.sessionID), "L86lyEbwBAZse3DXsmjLmQ")
+        XCTAssertThrowsError(try PairingV6Codec.derive(
+            ecdhSecret: shared, kemSecret: Data(), mobileNonce: mobileNonce,
+            deviceNonce: deviceNonce, transcriptHash: transcript
+        ))
+        XCTAssertThrowsError(try PairingV6Codec.transcriptHash(
+            identity: identity, firmwareVersion: "1.0.0",
+            mobilePublic: mobile, devicePublic: device,
+            mobileKEMPublic: Data(kemPublic.dropLast()), kemCiphertext: ciphertext,
+            mobileNonce: mobileNonce, deviceNonce: deviceNonce
+        ))
+        // The new codec must not affect advertised production pairing.
+        let legacy = PairingSession(identity: identity, firmwareVersion: "test", sdkToken: "synthetic")
+        XCTAssertEqual(legacy.deviceInfo["pairing_protocol"] as? Int, 5)
+        XCTAssertThrowsError(try legacy.handleHello([
+            "version": 6, "pairing_auth": "none", "pairing_policy": "confirm_app"
+        ]))
+    }
+
+    func testPortableMLKEMRejectsMalformedPublicKeys() {
+        XCTAssertThrowsError(try MusePortableMLKEM.encapsulate(publicKey: Data(count: 1567))) { error in
+            XCTAssertEqual(error as? MusePortableMLKEM.Error, .invalidPublicKey)
+        }
+        // This intentionally malformed fixture has out-of-range coefficients.
+        XCTAssertThrowsError(try MusePortableMLKEM.encapsulate(publicKey: Data(repeating: 255, count: 1568))) { error in
+            XCTAssertEqual(error as? MusePortableMLKEM.Error, .invalidPublicKey)
+        }
+    }
+
+    func testShareInboxClaimsExactlyOneDraftAndRejectsOverwrite() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let inbox = MuseShareInbox(root: root)
+        let now = Date(timeIntervalSince1970: 100)
+        let first = try MuseSharedDraft(kind: .link, bytes: Data("https://example.com/article".utf8), now: now)
+        let second = try MuseSharedDraft(kind: .text, bytes: Data("other".utf8), now: now)
+        try inbox.stage(first, now: now)
+        XCTAssertThrowsError(try inbox.stage(second, now: now))
+        XCTAssertEqual(try inbox.pending(now: now), first)
+        XCTAssertThrowsError(try inbox.consume(id: second.id, now: now))
+        XCTAssertEqual(try inbox.consume(id: first.id, now: now), first)
+        XCTAssertThrowsError(try inbox.consume(id: first.id, now: now))
+        XCTAssertNil(try inbox.pending(now: now))
+    }
+
+    func testShareDraftRejectsUnboundedAndUnsafeInputs() throws {
+        for invalid in ["file:///tmp/private", "https://user:password@example.com", "javascript:alert(1)"] {
+            XCTAssertThrowsError(try MuseSharedDraft(kind: .link, bytes: Data(invalid.utf8)))
+        }
+        XCTAssertThrowsError(try MuseSharedDraft(kind: .text, bytes: Data(repeating: 1, count: MuseSharedDraft.maxTextBytes + 1)))
+        XCTAssertThrowsError(try MuseSharedDraft(kind: .document, bytes: Data(repeating: 0, count: MuseSharedDraft.maxFileBytes + 1), filename: "file.pdf"))
+        XCTAssertThrowsError(try MuseSharedDraft(kind: .document, bytes: Data([1]), filename: "../file.pdf"))
+        XCTAssertThrowsError(try MuseSharedDraft(kind: .text, bytes: Data(" ".utf8)))
+        XCTAssertNoThrow(try MuseSharedDraft(kind: .document, bytes: Data([1, 2, 3]), filename: "file.pdf"))
+    }
+
+    func testShareInboxExpiresWithoutSendingAndSupportsBinaryData() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let inbox = MuseShareInbox(root: root)
+        let now = Date(timeIntervalSince1970: 100)
+        let first = try MuseSharedDraft(kind: .document, bytes: Data([0, 128, 255]), filename: "file.pdf", now: now)
+        try inbox.stage(first, now: now)
+        let expiry = now.addingTimeInterval(MuseSharedDraft.lifetime)
+        XCTAssertNil(try inbox.pending(now: expiry))
+        XCTAssertThrowsError(try inbox.consume(id: first.id, now: expiry))
+        let second = try MuseSharedDraft(kind: .document, bytes: Data([0, 128, 255]), filename: "file.pdf", now: expiry)
+        try inbox.stage(second, now: expiry)
+        XCTAssertEqual(try inbox.consume(id: second.id, now: expiry).bytes, second.bytes)
+    }
+
+    func testThreeVideoTurnsKeepRuntimeContinuationAndWholeTail() throws {
+        var gate = MuseServerCallCaptionGate()
+        var band = MuseCallBand()
+        let start = Date(timeIntervalSince1970: 100)
+        for (i, lengths) in [(45,135), (54,182), (67,753)].enumerated() {
+            let user = "u" + String(i)
+            let first = "a" + String(i)
+            let second = "b" + String(i)
+            let t = Double(i * 100)
+            gate.beginUser(user)
+            let intro = String(repeating: "а", count: lengths.0)
+            let body = String(repeating: "б", count: lengths.1 - 1) + "!"
+            for (id, source, parent, text, stamp) in [(first, "runtime.voice_audio", user, intro, t),
+                        (second, "runtime", i == 0 ? "assistant-msg-" + first : user, body, t + 1)] {
+                let event = chatEvent("delta.message_start", ["session_id": "room", "message_id": id,
+                    "metadata": ["source": source], "reply_to_message_id": parent])
+                XCTAssertTrue(gate.accepts(event, callID: "c", threadID: "room", messageID: id,
+                                           allowVoiceSource: true, now: stamp))
+                _ = gate.snapshot(id: id, text: "", done: false, now: stamp)
+                let result = try XCTUnwrap(gate.snapshot(id: id, text: text, done: true, now: stamp + 0.2))
+                XCTAssertEqual(result.id, first)
+                XCTAssertEqual(result.text, id == first ? intro : intro + " " + body)
+                band.receive(result.text, id: result.id, done: result.done, waitForAudio: true,
+                             now: start.addingTimeInterval(stamp), fits: { $0.count <= 30 })
+                _ = band.visible(now: start.addingTimeInterval(stamp), playing: true)
+            }
+            for step in 1...35 {
+                _ = band.visible(now: start.addingTimeInterval(t + Double(step * 2)), playing: true, holdDuringPlayback: true)
+            }
+            XCTAssertTrue(band.visible(now: start.addingTimeInterval(t + 71), playing: false)?.hasSuffix("!") == true)
+            XCTAssertNil(band.visible(now: start.addingTimeInterval(t + 74), playing: false))
+            XCTAssertNil(band.visible(now: start.addingTimeInterval(t + 75), playing: true, holdDuringPlayback: true))
+        }
+    }
+
+    func testRuntimeContinuationRejectsUnrelatedLateAndForeignRows() {
+        var gate = MuseServerCallCaptionGate()
+        gate.beginUser("u")
+        func accept(_ id: String, _ parent: String, _ time: Double, room: String = "room") -> Bool {
+            let source = id == "v" ? "runtime.voice_audio" : "runtime"
+            let row = chatEvent("delta.message_start", ["session_id": room, "reply_to_message_id": parent,
+                                                    "metadata": ["source": source]])
+            return gate.accepts(row, callID: "live", threadID: "room", messageID: id, allowVoiceSource: true, now: time)
+        }
+        XCTAssertFalse(accept("alone", "u", 1))
+        XCTAssertTrue(accept("v", "u", 2))
+        _ = gate.snapshot(id: "v", text: "hello", done: true, now: 3)
+        XCTAssertFalse(accept("wrong", "other", 4))
+        XCTAssertFalse(accept("foreign", "u", 4, room: "elsewhere"))
+        XCTAssertFalse(accept("late", "u", 10))
+        gate.beginUser("next")
+        XCTAssertFalse(accept("stale", "u", 11))
+        XCTAssertFalse(accept("v", "u", 12))
+    }
+
+    func testServerBurstShowsEveryLineAfterAudioStartsEvenAcrossSilence() {
+        let start = Date(timeIntervalSince1970: 123)
+        var band = MuseCallBand()
+        let words = (1...80).map { "слово\($0)" }
+        let text = words.joined(separator: " ")
+        band.receive(text, id: "answer", done: true, waitForAudio: true, now: start, fits: { $0.count <= 8 })
+        XCTAssertNil(band.visible(now: start, playing: false))
+        for index in words.indices {
+            let now = start.addingTimeInterval(Double(index + 1))
+            let visible = band.visible(now: now, playing: index == 0)
+            XCTAssertEqual(visible, words[max(0, index - 1)...index].joined(separator: "\n"))
+        }
+        XCTAssertNil(band.visible(now: start.addingTimeInterval(90), playing: false))
+    }
+
+    func testCallBandHandlesPartialWordsRevisionAndNewReply() {
+        var band = MuseCallBand()
+        let t = Date()
+        func update(_ text: String, id: String = "a") {
+            band.receive(text, id: id, done: false, waitForAudio: false, now: t, fits: { $0.count <= 8 })
+        }
+        update("При")
+        XCTAssertEqual(band.visible(now: t, playing: false), "При")
+        update("Привет мир")
+        XCTAssertEqual(band.visible(now: t.addingTimeInterval(1), playing: false), "Привет\nмир")
+        update("Привет!")
+        XCTAssertEqual(band.visible(now: t.addingTimeInterval(2), playing: false), "Привет!")
+        update("Снова", id: "b")
+        update("поздний пакет")
+        XCTAssertEqual(band.visible(now: t.addingTimeInterval(2), playing: false), "Снова")
+        let long = String(repeating: "👩‍💻", count: 37)
+        XCTAssertEqual(MuseCallBand.wrap(long, fits: { $0.count <= 5 }).joined(), long)
+    }
+
+    func testVideoCallerUsesImmediateLiveChatUpdateWithoutReplyOrPlayback() throws {
+        let timeline = MuseChatTimeline()
+        timeline.setActiveSession("room")
+        let event = chatEvent("message.user", ["role": "user", "message_id": "u",
+            "display_text": "Проверка", "display_text_ready": true,
+            "reply_to_message_id": "previous", "session_id": "room"])
+        guard case .userMessage(let id, let text) = try XCTUnwrap(timeline.feed(event).first) else {
+            return XCTFail("Expected live user update")
+        }
+        XCTAssertTrue(MuseVideoCallerLine.accepts(event, thread: "room", call: "local", id: id))
+        var line = MuseModernSubtitle()
+        line.replace(text)
+        XCTAssertEqual(line.visibleText(), "Проверка")
+        XCTAssertTrue(timeline.feed(event).isEmpty)
+    }
+
+    func testVideoCallerRejectsForeignAndAmbiguousEvents() {
+        let base: [String: Any] = ["role": "user", "session_id": "room", "message_id": "u"]
+        for change: [String: Any] in [["call_id": "foreign"], ["voice_call_id": "foreign"],
+                                     ["role": "assistant"], ["recipient": "commentary"], ["session_id": "other"]] {
+            let event = chatEvent("message.user", base.merging(change) { _, new in new })
+            XCTAssertFalse(MuseVideoCallerLine.accepts(event, thread: "room", call: "local", id: "u"))
+        }
+        var conflict = chatEvent("message.user", base)
+        conflict["session_id"] = "other"
+        XCTAssertFalse(MuseVideoCallerLine.accepts(conflict, thread: "room", call: "local", id: "u"))
+        XCTAssertFalse(MuseVideoCallerLine.accepts(chatEvent("message.user", [:]), thread: "room", call: "local", id: "u"))
+        XCTAssertFalse(MuseVideoCallerLine.accepts(chatEvent("message.assistant", base), thread: "room", call: "local", id: "u"))
+    }
+
+    func testServerVideoCaptionsRequireExplicitLiveCallOwnershipBeforeDeltas() {
+        var gate = MuseServerCallCaptionGate()
+        let unrelated = chatEvent("message.assistant", ["session_id": "side", "message_id": "r"])
+        let live = chatEvent("delta.message_start", ["session_id": "side", "message_id": "r", "call_id": "mine"])
+        let delta = chatEvent("delta.text_append", ["message_id": "r", "text": "test"])
+        let foreign = chatEvent("message.assistant", ["session_id": "side", "message_id": "r", "call_id": "elsewhere"])
+        XCTAssertFalse(gate.accepts(unrelated, callID: "mine", threadID: "side", messageID: "r"))
+        XCTAssertFalse(gate.accepts(delta, callID: "mine", threadID: "side", messageID: "r"))
+        XCTAssertTrue(gate.accepts(live, callID: "mine", threadID: "side", messageID: "r"))
+        XCTAssertTrue(gate.accepts(delta, callID: "mine", threadID: "side", messageID: "r"))
+        XCTAssertFalse(gate.accepts(delta, callID: "mine", threadID: "side", messageID: "unknown"))
+        XCTAssertFalse(gate.accepts(foreign, callID: "mine", threadID: "side", messageID: "r"))
+        XCTAssertFalse(gate.accepts(delta, callID: "mine", threadID: "side", messageID: "r"))
+        gate = MuseServerCallCaptionGate()
+        XCTAssertFalse(gate.accepts(live, callID: "new", threadID: "side", messageID: "r"))
+    }
+
+    func testServerVideoVoiceSourceRequiresExplicitChatAndTracksOnlyThatMessage() {
+        var gate = MuseServerCallCaptionGate()
+        let voice = chatEvent("delta.message_start", [
+            "session_id": "room", "message_id": "r", "metadata": ["source": "runtime.voice_audio"]
+        ])
+        let ordinary = chatEvent("delta.message_start", [
+            "session_id": "room", "message_id": "t", "metadata": ["source": "chat"]
+        ])
+        let words = chatEvent("delta.text_append", ["session_id": "room", "message_id": "r", "text": "hello"])
+        XCTAssertFalse(gate.accepts(voice, callID: "live", threadID: nil, messageID: "r", allowVoiceSource: true))
+        XCTAssertFalse(gate.accepts(ordinary, callID: "live", threadID: "room", messageID: "t", allowVoiceSource: true))
+        XCTAssertFalse(gate.accepts(words, callID: "live", threadID: "room", messageID: "r", allowVoiceSource: true))
+        XCTAssertTrue(gate.accepts(voice, callID: "live", threadID: "room", messageID: "r", allowVoiceSource: true))
+        XCTAssertTrue(gate.needsLocalPlayback("r"))
+        XCTAssertTrue(gate.accepts(words, callID: "live", threadID: "room", messageID: "r", allowVoiceSource: true))
+        XCTAssertFalse(gate.accepts(words, callID: "live", threadID: "elsewhere", messageID: "r", allowVoiceSource: true))
+        XCTAssertFalse(gate.needsLocalPlayback("r"))
+    }
+
+    func testServerVideoCaptionsRejectOtherThreadsAndCommentary() {
+        var gate = MuseServerCallCaptionGate()
+        let wrongThread = chatEvent("message.assistant", ["session_id": "other", "call_id": "mine"])
+        let commentary = chatEvent("message.assistant", ["call_id": "mine", "recipient": "commentary"])
+        let user = chatEvent("message.user", ["call_id": "mine", "role": "user"])
+        XCTAssertFalse(gate.accepts(wrongThread, callID: "mine", threadID: "side", messageID: "wrong"))
+        XCTAssertFalse(gate.accepts(commentary, callID: "mine", threadID: "side", messageID: "thought"))
+        XCTAssertFalse(gate.accepts(user, callID: "mine", threadID: "side", messageID: "user"))
+    }
+
+    func testModernSubtitleOnlyShowsRecentBoundedText() {
+        let start = Date(timeIntervalSince1970: 100)
+        var subtitle = MuseModernSubtitle()
+        XCTAssertNil(subtitle.visibleText(now: start))
+        subtitle.replace("  Hello!", now: start)
+        XCTAssertEqual(subtitle.visibleText(now: start.addingTimeInterval(14)), "Hello!")
+        subtitle.replace("Hello!", now: start.addingTimeInterval(14))
+        XCTAssertNil(subtitle.visibleText(now: start.addingTimeInterval(15)))
+        let long = String(repeating: "👩‍💻", count: 400)
+        subtitle.replace(long, now: start.addingTimeInterval(20))
+        XCTAssertEqual(subtitle.text.count, 360)
+        XCTAssertTrue(subtitle.text.hasSuffix("👩‍💻"))
+        subtitle.clear()
+        XCTAssertNil(subtitle.visibleText(now: start.addingTimeInterval(21)))
+    }
+
+    func testModernCaptionOwnershipDoesNotIncludeOtherClientsOrProactiveReplies() {
+        let timeline = MuseChatTimeline()
+        timeline.setActiveSession("chat")
+        timeline.expectRequest(captionReply: true)
+        _ = timeline.acknowledge(["message_id": "local", "session_id": "chat"])
+        _ = timeline.feed(chatEvent("message.user", [
+            "session_id": "chat", "message_id": "foreign", "display_text": "another question"
+        ]))
+        for payload in [
+            ["session_id": "chat", "message_id": "other", "reply_to_message_id": "foreign", "display_text": "foreign"],
+            ["session_id": "chat", "message_id": "proactive", "display_text": "proactive"],
+            ["session_id": "side", "message_id": "different", "reply_to_message_id": "local", "display_text": "side"]
+        ] {
+            _ = timeline.feed(chatEvent("message.assistant", payload))
+            XCTAssertFalse(timeline.ownsCaptionReply(payload["message_id"]!))
+        }
+        _ = timeline.feed(chatEvent("delta.text_append", [
+            "session_id": "chat", "message_id": "answer", "reply_to_message_id": "local", "text": "hi"
+        ]))
+        XCTAssertTrue(timeline.ownsCaptionReply("answer"))
+        let updates = timeline.feed(chatEvent("message.assistant", [
+            "session_id": "chat", "message_id": "assistant-msg-answer", "display_text": "hello"
+        ]))
+        XCTAssertTrue(timeline.ownsCaptionReply("answer"))
+        XCTAssertFalse(updates.contains { if case .spokenReply = $0 { return true }; return false })
+        _ = timeline.feed(chatEvent("message.assistant", [
+            "session_id": "chat", "message_id": "answer", "reply_to_message_id": "foreign", "display_text": "other"
+        ]))
+        XCTAssertFalse(timeline.ownsCaptionReply("answer"))
+    }
+
+    func testModernCaptionOwnershipClearsWhenStoppedOrChatChanges() {
+        for action in 0...3 {
+            let timeline = MuseChatTimeline()
+            timeline.setActiveSession("chat")
+            timeline.expectRequest(captionReply: true)
+            _ = timeline.acknowledge(["message_id": "local", "session_id": "chat"])
+            _ = timeline.feed(chatEvent("delta.text_append", [
+                "session_id": "chat", "message_id": "answer", "reply_to_message_id": "local", "text": "hi"
+            ]))
+            XCTAssertTrue(timeline.ownsCaptionReply("answer"))
+            switch action {
+            case 0: timeline.stopCurrentReply()
+            case 1: timeline.setActiveSession("side")
+            case 2: timeline.expectRequest()
+            default: timeline.cancelCaptionReply()
+            }
+            XCTAssertFalse(timeline.ownsCaptionReply("answer"))
+        }
+    }
+
+    func testVoiceReplySpeechRequiresCanonicalOwnedAnswerAndConsumesOnce() {
+        let timeline = MuseChatTimeline()
+        timeline.setActiveSession("main")
+        timeline.expectRequest(speakReply: true)
+        // The early delta waits for ACK, which authorizes only this voice note.
+        XCTAssertTrue(timeline.feed(chatEvent("delta.text_append", [
+            "message_id": "answer", "reply_to_message_id": "voice-1", "text": "draft"
+        ])).isEmpty)
+        XCTAssertEqual(timeline.acknowledge(["message_id": "voice-1", "session_id": "main"]),
+                       [.reply(messageID: "answer", text: "draft", done: false)])
+        XCTAssertEqual(timeline.feed(chatEvent("delta.message_done", [
+            "message_id": "answer", "content": "draft"
+        ])), [.reply(messageID: "answer", text: "draft", done: true)])
+        let final = chatEvent("message.assistant", [
+            "message_id": "assistant-msg-answer", "display_text": "Final"
+        ])
+        XCTAssertEqual(timeline.feed(final),
+                       [.reply(messageID: "answer", text: "Final", done: true), .spokenReply(text: "Final")])
+        XCTAssertEqual(timeline.feed(final), [.reply(messageID: "answer", text: "Final", done: true)])
+    }
+
+    func testVoiceReplySpeechRejectsOtherClientAndUnscopedProactiveMessages() {
+        let timeline = MuseChatTimeline()
+        timeline.setActiveSession("main")
+        timeline.expectRequest(speakReply: true)
+        _ = timeline.acknowledge(["message_id": "voice-1", "session_id": "main"])
+        _ = timeline.feed(chatEvent("message.user", [
+            "session_id": "main", "message_id": "foreign", "display_text": "question"
+        ]))
+        for payload in [
+            ["session_id": "main", "message_id": "other", "reply_to_message_id": "foreign", "display_text": "foreign reply"],
+            ["session_id": "main", "message_id": "proactive", "display_text": "proactive"],
+            ["session_id": "different", "message_id": "side", "reply_to_message_id": "voice-1", "display_text": "side"]
+        ] {
+            XCTAssertFalse(timeline.feed(chatEvent("message.assistant", payload)).contains {
+                if case .spokenReply = $0 { return true }; return false
+            })
+        }
+        XCTAssertEqual(timeline.feed(chatEvent("message.assistant", [
+            "session_id": "main", "message_id": "ours", "reply_to_message_id": "voice-1", "display_text": "ours"
+        ])), [.reply(messageID: "ours", text: "ours", done: true), .spokenReply(text: "ours")])
+    }
+
+    func testVoiceReplySpeechNeverArmsForTextOrAfterCancelOrChatSwitch() {
+        for mode in 0..<4 {
+            let timeline = MuseChatTimeline()
+            timeline.setActiveSession("main")
+            timeline.expectRequest(speakReply: mode != 0)
+            _ = timeline.acknowledge(["message_id": "voice-1", "session_id": "main"])
+            if mode == 1 { timeline.cancelSpokenReply() }
+            if mode == 2 { timeline.stopCurrentReply() }
+            if mode == 3 { timeline.setActiveSession("other") }
+            let updates = timeline.feed(chatEvent("message.assistant", [
+                "message_id": "reply", "reply_to_message_id": "voice-1", "display_text": "answer"
+            ]))
+            XCTAssertFalse(updates.contains { if case .spokenReply = $0 { return true }; return false })
+        }
+    }
+
+    func testVoiceReplySpeechRejectsChangedParentAndUnreadyPayload() {
+        let timeline = MuseChatTimeline()
+        timeline.expectRequest(speakReply: true)
+        _ = timeline.acknowledge(["message_id": "voice-1", "session_id": "main"])
+        _ = timeline.feed(chatEvent("delta.text_append", [
+            "message_id": "reply", "reply_to_message_id": "voice-1", "text": "draft"
+        ]))
+        XCTAssertFalse(timeline.feed(chatEvent("message.assistant", [
+            "message_id": "reply", "display_text": "draft", "display_text_ready": false
+        ])).contains(.spokenReply(text: "draft")))
+        XCTAssertFalse(timeline.feed(chatEvent("message.assistant", [
+            "session_id": "main", "message_id": "reply", "reply_to_message_id": "other", "display_text": "foreign"
+        ])).contains(.spokenReply(text: "foreign")))
+        XCTAssertFalse(timeline.feed(chatEvent("message.assistant", [
+            "message_id": "reply", "display_text": "foreign"
+        ])).contains(.spokenReply(text: "foreign")))
     }
 
     func testTimelineShowsNoReplyBeforeTheFirstRequestButAsksForHistory() {

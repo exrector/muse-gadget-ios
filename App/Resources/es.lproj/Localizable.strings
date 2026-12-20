@@ -787,4 +787,35 @@
 
 "Развернуть чат" = "Expandir chat";
 "Свернуть чат" = "Contraer chat";
+"Свернуть звонок" = "Minimizar llamada";
 "Hey Muse слушает только на главном экране и не меняет состояние микрофона. Выключение микрофона приостанавливает распознавание, сохраняя настройку Hey Muse. До обнаружения фразы звук не отправляется." = "Hey Muse solo escucha en la pantalla principal y nunca cambia el estado del micrófono. Silenciar el micrófono pausa la detección sin cambiar la opción de Hey Muse. No se envía audio hasta detectar la frase.";
+
+"dock.follow" = "Sígueme";
+"dock.hold" = "Fijar posición";
+
+"settings.dock_tracking.title" = "Activar DockKit";
+"settings.dock_tracking.absent" = "Coloca el iPhone en un soporte DockKit compatible. El interruptor estará disponible cuando el iPhone detecte el soporte.";
+"settings.dock_tracking.reconnect" = "No se detecta el soporte. DockKit se reanudará cuando vuelva a conectarse.";
+"settings.dock_tracking.hint" = "El soporte puede seguir y buscar a una persona mientras Pal Again esté abierto, incluso sin llamada. El seguimiento usa la cámara en el dispositivo sin enviar imágenes.";
+
+"pixel_avatar.title" = "Avatar de píxeles (experimental)";
+"pixel_avatar.hint" = "Importa una apariencia local .mspix para esta sesión. El avatar original de Muse y las llamadas no cambian.";
+"pixel_avatar.import" = "Importar .mspix";
+"pixel_avatar.remove" = "Volver al avatar original";
+"pixel_avatar.invalid" = "Archivo .mspix no válido o ilegible (máximo 64 KB).";
+
+"voice.auto_speak.title" = "Leer respuestas a notas de voz";
+"voice.auto_speak.hint" = "Lee respuestas breves y relacionadas en este dispositivo. No lee el historial ni las llamadas.";
+
+/* Inbound Share */
+"Общий материал" = "Contenido compartido";
+"Отправить в чат" = "Enviar al chat";
+"Не удалось удалить общий материал." = "No se pudo eliminar el contenido compartido.";
+"Общий материал больше недоступен." = "El contenido compartido ya no está disponible.";
+"Не удалось открыть изображение." = "No se pudo abrir la imagen.";
+
+"settings.dock_telemetry.title" = "Permitir que Muse lea datos del soporte";
+"settings.dock_telemetry.hint" = "Con Pal Again abierto, Muse puede consultar el movimiento del soporte, la inclinación del teléfono, el estado de los flujos, los recuadros de personas y ángulos faciales. Sin imágenes ni audio. Los registros quedan en el dispositivo.";
+
+"cc.enable" = "Activar subtítulos";
+"cc.disable" = "Desactivar subtítulos";

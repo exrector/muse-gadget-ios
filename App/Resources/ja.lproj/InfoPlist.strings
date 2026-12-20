@@ -1,6 +1,6 @@
 "CFBundleDisplayName" = "Pal Again";
 "NSBluetoothAlwaysUsageDescription" = "Bluetoothは、このデバイスをMuseのコミュニティガジェットとしてペアリングする際にのみ使用されます。";
-"NSCameraUsageDescription" = "カメラへのアクセスにより、写真を送信したり、ペアリング済みのMuseがこのアプリを開いている間に写真を撮ったりできるようになります。";
+"NSCameraUsageDescription" = "カメラへのアクセスにより、写真を送信したり、ペアリング済みのMuseがこのアプリを開いている間に写真を撮ったりできるようになります。iPhoneを電動スタンドに載せている間は、アプリを開いている間ずっとあなたをフレーム内に収めます。顔の検出はデバイス上でのみ行われます。";
 "NSLocalNetworkUsageDescription" = "ローカルネットワークへのアクセスにより、このデバイスはMuseガジェットや付近のコンパニオンサービスを検出して通信できます。";
 "NSLocationWhenInUseUsageDescription" = "位置情報はペアリング時に現在のWi-Fiネットワークを特定し、ペアリング済みのMuseがこのアプリを開いている間にこのデバイスの位置情報を読み取ることを可能にします。";
 "NSMicrophoneUsageDescription" = "マイクは音声メッセージと通話に使用します。Hey Museを有効にすると、アプリが前面にある間、起動フレーズをローカルで解析します。検出前に音声がMuseへ送信されることはありません。";

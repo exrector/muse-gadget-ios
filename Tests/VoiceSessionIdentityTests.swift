@@ -154,6 +154,53 @@ final class VoiceReplyIdentityGateTests: XCTestCase {
 }
 
 final class InvocationLifecycleTests: XCTestCase {
+    private final class TestDispatcher: MuseCommandDispatching {
+        var commandSpecs: [String: Any] = ["device.health": [:] as [String: Any]]
+        var executed: [String] = []
+        func dispatchCommand(name: String, arguments: [String: Any], timeoutMS: Int?,
+                             onWorkerFinished: @escaping () -> Void,
+                             completion: @escaping (Bool, [String: Any]) -> Void) {
+            executed.append(name)
+            completion(true, arguments)
+            onWorkerFinished()
+        }
+    }
+
+    func testUnadvertisedOrRevokedCommandsNeverReachDispatcher() {
+        let dispatcher = TestDispatcher()
+        let denied: [(String, Set<String>)] = [
+            ("system.run", ["device.health"]),
+            ("device.health", []),
+            ("computer.click", ["computer.click"])
+        ]
+        for (name, advertised) in denied {
+            var callbacks: [String] = []
+            dispatcher.dispatchRegisteredCommand(name: name, advertised: advertised, arguments: [:],
+                                                 timeoutMS: nil, onWorkerFinished: {
+                callbacks.append("finished")
+            }) { ok, value in
+                XCTAssertFalse(ok)
+                XCTAssertEqual(value["error"] as? String, "unsupported_command")
+                callbacks.append("result")
+            }
+            XCTAssertEqual(callbacks, ["result", "finished"])
+        }
+        XCTAssertTrue(dispatcher.executed.isEmpty)
+    }
+
+    func testAdvertisedEnabledCommandPreservesDispatcherAndCallbacks() {
+        let dispatcher = TestDispatcher()
+        var callbacks: [String] = []
+        dispatcher.dispatchRegisteredCommand(name: "device.health", advertised: ["device.health"],
+                                             arguments: ["test": 42], timeoutMS: 100,
+                                             onWorkerFinished: { callbacks.append("finished") }) { ok, value in
+            XCTAssertTrue(ok)
+            XCTAssertEqual(value["test"] as? Int, 42)
+            callbacks.append("result")
+        }
+        XCTAssertEqual(dispatcher.executed, ["device.health"])
+        XCTAssertEqual(callbacks, ["result", "finished"])
+    }
     func testDisconnectedInvocationKeepsSlotUntilWorkerFinishes() throws {
         let book = MuseInvocationBook(maxConcurrent: 1)
         let old = try accepted(book.begin(id: "old", ownerGeneration: 7, timeoutMS: 5_000))
@@ -204,8 +251,9 @@ final class InvocationLifecycleTests: XCTestCase {
         _ = try accepted(book.begin(id: "next", ownerGeneration: 1, timeoutMS: nil))
     }
 
-    func testRegistrySeparatesTimeoutDeliveryFromWorkerCompletion() {
-        let registry = IOSCommandRegistry()
+    func testRegistrySeparatesTimeoutDeliveryFromWorkerCompletion() throws {
+        var scheduled: (Int, DispatchWorkItem)?
+        let registry = IOSCommandRegistry(scheduleTimeout: { scheduled = ($0, $1) })
         var finishHandler: ((CommandResult) -> Void)?
         registry.register(CommandDefinition(
             name: "test.slow",
@@ -215,38 +263,82 @@ final class InvocationLifecycleTests: XCTestCase {
         )) { _, completion in
             finishHandler = completion
         }
-        let timedOut = expectation(description: "timeout delivered")
-        let workerDone = expectation(description: "worker finished")
+        var results: [CommandResult] = []
+        var workerFinishes = 0
         registry.invoke(
             name: "test.slow",
             arguments: [:],
             timeoutMS: 20,
-            onWorkerFinished: { workerDone.fulfill() }
+            onWorkerFinished: { workerFinishes += 1 }
         ) { result in
-            XCTAssertFalse(result.success)
-            XCTAssertEqual(result.value["error"] as? String, "command_timeout")
-            timedOut.fulfill()
+            results.append(result)
         }
-        wait(for: [timedOut], timeout: 1)
-        finishHandler?(CommandResult(success: true, value: [:]))
-        wait(for: [workerDone], timeout: 1)
+        let (milliseconds, deadline) = try XCTUnwrap(scheduled)
+        XCTAssertEqual(milliseconds, 20)
+        XCTAssertTrue(results.isEmpty)
+        deadline.perform()
+        XCTAssertEqual(results.count, 1)
+        XCTAssertEqual(results.first?.success, false)
+        XCTAssertEqual(results.first?.value["error"] as? String, "command_timeout")
+        XCTAssertEqual(workerFinishes, 0)
+
+        let finish = try XCTUnwrap(finishHandler)
+        finish(CommandResult(success: true, value: [:]))
+        finish(CommandResult(success: true, value: [:]))
+        XCTAssertEqual(workerFinishes, 1)
+        XCTAssertEqual(results.count, 1) // No late result or duplicate worker completion.
     }
 
-    func testRegistryUsesServerTimeout() {
-        let registry = IOSCommandRegistry()
+    func testRegistryUsesServerTimeout() throws {
+        var scheduled: (Int, DispatchWorkItem)?
+        let registry = IOSCommandRegistry(scheduleTimeout: { scheduled = ($0, $1) })
         registry.register(CommandDefinition(
             name: "test.wait",
             summary: "Wait",
             parameters: [:],
             timeoutMS: 5_000
         )) { _, _ in }
-        let finished = expectation(description: "server timeout")
-        registry.invoke(name: "test.wait", arguments: [:], timeoutMS: 20) { result in
+        var result: CommandResult?
+        registry.invoke(name: "test.wait", arguments: [:], timeoutMS: 20) { result = $0 }
+        let (milliseconds, deadline) = try XCTUnwrap(scheduled)
+        XCTAssertEqual(milliseconds, 20) // Not the definition's 5-second default.
+        XCTAssertNil(result)
+        deadline.perform()
+        XCTAssertEqual(result?.success, false)
+        XCTAssertEqual(result?.value["error"] as? String, "command_timeout")
+    }
+
+    func testRegistryUsesDefinitionTimeoutAndCancelsItWhenWorkerFinishes() throws {
+        var scheduled: (Int, DispatchWorkItem)?
+        let registry = IOSCommandRegistry(scheduleTimeout: { scheduled = ($0, $1) })
+        registry.register(CommandDefinition(
+            name: "test.fast", summary: "Fast", parameters: [:], timeoutMS: 5_000
+        )) { _, completion in completion(CommandResult(success: true, value: [:])) }
+        var delivered = 0
+        registry.invoke(name: "test.fast", arguments: [:]) { result in
+            XCTAssertTrue(result.success)
+            delivered += 1
+        }
+        let (milliseconds, deadline) = try XCTUnwrap(scheduled)
+        XCTAssertEqual(milliseconds, 5_000)
+        XCTAssertTrue(deadline.isCancelled)
+        XCTAssertEqual(delivered, 1)
+    }
+
+    func testRegistryProductionSchedulerEventuallyDeliversTimeout() {
+        let registry = IOSCommandRegistry()
+        registry.register(CommandDefinition(
+            name: "test.real", summary: "Real deadline", parameters: [:], timeoutMS: 60_000
+        )) { _, _ in }
+        let finished = expectation(description: "real dispatch deadline")
+        registry.invoke(name: "test.real", arguments: [:], timeoutMS: 20) { result in
             XCTAssertFalse(result.success)
             XCTAssertEqual(result.value["error"] as? String, "command_timeout")
             finished.fulfill()
         }
-        wait(for: [finished], timeout: 1)
+        // Exact timeout selection is verified without a real clock above. This integration
+        // check must tolerate runner scheduling delays without accepting the 60-second default.
+        wait(for: [finished], timeout: 10)
     }
 
     private func accepted(

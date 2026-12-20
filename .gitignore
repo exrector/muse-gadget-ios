@@ -23,8 +23,27 @@ Secrets.xcconfig
 .DS_Store
 
 
-# Private pairing helper and local recovery artifacts
-/Tools/PhonePair/
+# Only the public helper sources belong here. Never add session artifacts.
+/Tools/PhonePair/*
+!/Tools/PhonePair/Info.plist
+!/Tools/PhonePair/README.md
+!/Tools/PhonePair/build.sh
+!/Tools/PhonePair/main.swift
+!/Tools/PhonePair/pair.py
+PalPair-*.request
+PalPair-*.receipt
+PalPhonePair-*/
+PalDock.log
+PalDockRaw.jsonl
+call-trace.ndjson
+*.pklg
+*.musetoken.*
+*.p8
+*.pfx
+*.pem
+.env.*
+/Docs/DockKit-Research-2026-12-20/*-original.ru.txt
+/Docs/DockKit-Research-2026-12-20/*-analysis.ru.md
 /PalPhonePair-Local/
 *.musetoken
 *.sealed

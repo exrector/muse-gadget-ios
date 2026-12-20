@@ -71,8 +71,8 @@ Turn your device into a screen, microphone, speaker, camera, health, smart-home 
 
 - **Two Interface Modes — Classic & Modern (iPhone & iPad):** choose your preferred layout in **Settings → Interface** (locked during active calls to prevent accidental switches):
   - **Classic:** avatar and full chat side by side (or stacked in portrait), ideal for long conversations, cards and media browsing.
-  - **Modern:** full-screen avatar & live video call in a single seamless stage with zero layout shift (inspired by Pal Again for macOS). A compact top-left pill holds the online status dot and Settings; a live status pill above the controls shows what Muse is doing (*Connecting…*, *Thinking…*, *Listening for "Hey Muse"*, *Speaking*); and a unified glass control bar (bottom in portrait, right edge in landscape) provides **Call / Hang up**, **Microphone mute**, **Hey Muse**, **Speaker mute**, and a **Chat overlay** (draggable floating window on iPad, compact translucent half-screen drawer on iPhone — read or type without hiding the avatar).
-- **Live voice & video calls:** hands-free calls with Muse's talking avatar, independently configurable voice and video, independent speaker mute and video hide controls, automatic Picture in Picture (with automatic exit when returning to the app), CallKit and real-time 48 kHz audio for continuity when switching apps or running Siri Shortcuts, full-duplex voice interruption, voice hang-up, live chat transcripts, swipe-down to chat on iPhone with a green return banner, and App Intents support on iOS 16+.
+  - **Modern:** a full-screen avatar with call status and optional server-provided call captions. The main control bar contains Call / Hang up, Microphone, Hey Muse, Speaker, Chat and Settings. Open chat over the avatar to read or type without leaving the call.
+- **Live voice & video calls:** hands-free calls with Muse's talking avatar, independently configurable voice and video, independent speaker mute and video hide controls, automatic Picture in Picture on supported configurations (disabled on iPhone 6s), CallKit and real-time 48 kHz audio for continuity when switching apps or running Siri Shortcuts, full-duplex voice interruption, voice hang-up, live chat transcripts, swipe-down to chat on iPhone with a green return banner, and App Intents support on iOS 16+.
 - **Local "Hey Muse" wake word:** start a live call from the main screen. Wake-word recognition stays entirely on-device before any audio is sent.
 - **Rich chat & media:** text, photos, documents, voice notes, PDFs and workspace files; native QuickLook preview, Share, Save and Markup; deduplicated media attachments; an animated thinking bubble driven by server status; encrypted offline voice-note queue; and a color-highlighted chat switcher with server history sync on switch, a red indicator when Main Chat is active, and local removal of unused side chats.
 - **Apple Health (iOS 15+ / iPadOS 17+):** read activity, steps, workouts, sleep stages, heart rate, resting HR, HRV, body measurements, weight, blood pressure, SpO2, temperature, glucose, nutrition, hydration, symptoms and profile; log entries and delete entries created by Pal Again.
@@ -89,6 +89,19 @@ Turn your device into a screen, microphone, speaker, camera, health, smart-home 
 > <p align="center">
 >   <img src="Docs/images/muse-call-button.jpg" width="440" alt="Call button in the official Muse app — required for live calls to work in Pal Again">
 > </p>
+
+## DockKit — SUPER MEGA PRE-ALPHA · СУПЕР-МЕГА-ПРЕ-АЛЬФА
+
+> **Experimental iPhone feature in this source branch.** A motorized stand can move the phone. Check clearance and cable slack before enabling it. Support varies by stand, firmware and iOS version.
+
+Mount your iPhone on a compatible stand and open **Settings → Enable DockKit**. The switch stays gray until Pal Again detects a docked accessory for the first time. The app remembers this locally, even if Settings was closed. You can then turn DockKit on or off at any time, including after disconnecting the stand or restarting the app. Discovery alone does not start the camera or move the stand. The stand’s physical tracking button can pause tracking independently.
+
+- **iPhone, iOS 17+** — local front-camera following while Pal Again is active, even outside a call. DockKit is off by default and independent of Hey Muse and microphone mute.
+- **iPhone, iOS 18+** — Muse can check status, turn or hold the stand, find a person, select a subject, perform gestures, save directions for the session and measure center depth. Detailed telemetry requires a separate opt-in. Local search sends no photos. An explicit `dock.inspect` request sends one front-camera JPEG to Muse.
+- **Test hardware** — iPhone 15 Pro Max with Belkin Auto-Tracking Stand Pro (MMA008, firmware 2.10.8) and Insta360 Flow 2 Pro (5.50.80). The two stands have different limits. On Flow, one 120° sweep detected a person but did not confirm centering. The latest switch behavior still needs hardware verification.
+- **Debug only** — capability inspection, learned motion recipes and dedicated Flow status/orientation tools. Autonomous room mapping is a research project. The phone must remain on its stand throughout a future scan.
+
+[Project overview (RU)](Docs/PROJECT.ru.md) · [Setup, commands and limitations (RU)](Docs/DOCKKIT-GUIDE.ru.md) · [Hardware tests (RU)](Docs/DOCKKIT-TESTS.ru.md)
 
 ## A new role for an old device
 
@@ -114,9 +127,13 @@ Organize conversations by person, topic or device. Tap the chat-bubble button be
 
 See the [user guide](Docs/USER-GUIDE.md) for detailed instructions.
 
+### Pair Pal Again and Muse on the same iPhone (experimental)
+
+The optional [Pal Phone Pair helper](Tools/PhonePair/README.md) uses a trusted Mac as a temporary Bluetooth peripheral. It requires a **Debug build** on an unpaired iPhone. The App Store and TestFlight builds do not accept this handoff. Enter the SDK token only at the hidden prompt or use the Mac Keychain option. Keep pairing files, device identifiers and Terminal output private.
+
 ## How it works
 
-Pal Again is an independent, native Swift port of Meta's [official Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk) for ESP32 and Linux. Bluetooth is used only for encrypted pairing, when Muse issues device credentials. The gadget then discovers its Muse VM through the API, opens an encrypted Noise session and registers its supported commands with `link.register`. Connected status appears only after server acknowledgment. Daily use works over Wi-Fi without the pairing phone nearby; chat, media and commands use the same session.
+Pal Again is an independent, native Swift port of Meta's [official Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk) for ESP32 and Linux. Muse uses Bluetooth for encrypted gadget pairing. The optional DockKit integration also uses a local accessory connection, and Debug builds include stand-specific Bluetooth tools. The gadget then discovers its Muse VM through the API, opens an encrypted Noise session and registers its supported commands with `link.register`. Connected status appears only after server acknowledgment. Daily use works over Wi-Fi without the pairing phone nearby; chat, media and commands use the same session.
 
 Tokens and device credentials are stored in the iOS Keychain, and the device's stable identity is backed up across `UserDefaults`, Keychain and Application Support. Never commit or publish them. Instead of a shell or `system.run`, Pal Again uses an explicit allowlist of native iOS commands with on-device permissions and approval for new protected access.
 
@@ -136,6 +153,8 @@ Please [report device compatibility](https://github.com/exrector/muse-gadget-ios
 
 | Document | For |
 |---|---|
+| [Project overview (RU)](Docs/PROJECT.ru.md) | Architecture, platform differences and integration checks |
+| [DockKit (RU)](Docs/DOCKKIT-GUIDE.ru.md) | Stand setup, tested hardware, commands and experimental limits |
 | [User guide (iOS/iPadOS)](Docs/USER-GUIDE.md) ([на русском](Docs/USER-GUIDE.ru.md)) | Setting up and using Pal Again on iPhone & iPad |
 | [User guide (macOS)](MacApp/USER-GUIDE.md) ([на русском](MacApp/README.md)) | Setting up and using Pal Again for macOS |
 | [Building and installing](Docs/BUILDING.md) | Getting the app onto your device |

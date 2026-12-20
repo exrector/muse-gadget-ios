@@ -6,6 +6,16 @@ import SystemConfiguration.CaptiveNetwork
 import CoreWLAN
 #endif
 
+protocol PairingStorage: AnyObject {
+    func loadDeviceCredentials() -> DeviceCredentials?
+    func saveDeviceCredentials(_ credentials: DeviceCredentials) throws
+    func clearPairing() throws
+    func loadSDKToken() -> String?
+    func saveSDKToken(_ token: String) throws
+}
+
+extension CredentialStore: PairingStorage {}
+
 final class PairingCoordinator: NSObject {
     private static let sdkTokenPattern = try! NSRegularExpression(
         pattern: #"^mgst_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"#
@@ -44,7 +54,7 @@ final class PairingCoordinator: NSObject {
     var onNewPairing: (() -> Void)?
 
     private let identity: DeviceIdentity
-    private let credentials: CredentialStore
+    private let credentials: PairingStorage
     private let logger = Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "pairing")
     private let assembler = BLEChunkAssembler()
     private var peripheral: MusePeripheral?
@@ -54,7 +64,7 @@ final class PairingCoordinator: NSObject {
         didSet { DispatchQueue.main.async { self.onStateChange?(self.state) } }
     }
 
-    init(identity: DeviceIdentity, credentials: CredentialStore) {
+    init(identity: DeviceIdentity, credentials: PairingStorage) {
         self.identity = identity
         self.credentials = credentials
         super.init()
@@ -71,6 +81,13 @@ final class PairingCoordinator: NSObject {
         if state == .needsSDKToken { state = .idle }
         log("SDK token saved in Keychain")
     }
+
+    #if DEBUG && os(iOS)
+    func didImportPhonePair(_ saved: DeviceCredentials) {
+        state = .paired
+        DispatchQueue.main.async { [weak self] in self?.onNewPairing?() }
+    }
+    #endif
 
     func start() {
         guard let sdkToken = credentials.loadSDKToken(), !sdkToken.isEmpty else {

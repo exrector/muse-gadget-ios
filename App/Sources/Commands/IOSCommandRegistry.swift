@@ -17,6 +17,48 @@ struct CommandResult {
 
 typealias CommandHandler = ([String: Any], @escaping (CommandResult) -> Void) -> Void
 
+/// A per-invocation cancellation signal. Actions registered after a timeout run immediately.
+final class MuseDockCommandCancellation {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var callbacks: [() -> Void] = []
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func onCancel(_ callback: @escaping () -> Void) {
+        lock.lock()
+        if !cancelled {
+            callbacks.append(callback)
+            lock.unlock()
+        } else {
+            lock.unlock()
+            callback()
+        }
+    }
+
+    func cancel() {
+        lock.lock()
+        guard !cancelled else { lock.unlock(); return }
+        cancelled = true
+        let callbacks = self.callbacks
+        self.callbacks.removeAll()
+        lock.unlock()
+        callbacks.forEach { $0() }
+    }
+
+    func finish() {
+        lock.lock()
+        callbacks.removeAll()
+        lock.unlock()
+    }
+}
+
+private typealias DockCommandHandler = ([String: Any], MuseDockCommandCancellation, @escaping (CommandResult) -> Void) -> Void
+
 /// How this gadget describes itself to Muse, as the SDK's protocols/DEVICE.md asks: device_family
 /// "gadget", a stable model_id with a prefix of our own, a model name people know, and the
 /// Markdown guide that `device.guide` returns.
@@ -57,11 +99,11 @@ enum MuseDeviceDescription {
     static let guide = """
 # Pal Again
 
-An iPhone or iPad running Pal Again, an app that makes the device a Muse gadget. It keeps an encrypted Link session with Muse over the device's own internet connection. Muse uses it only through the commands it lists; each command's description says what it does and returns.
+Pal Again is an iOS Muse gadget. Use only listed commands. Use device.commands for Russian examples and paraphrases.
 
 ## What it is for
 
-A screen, speaker, microphone, camera and set of sensors next to the owner, with a chat with Muse on its screen. The owner can also type, send photos, voice notes and documents, and talk with Muse live by voice or video from the app. Those reach Muse as chat messages, not as commands.
+The call avatar is not camera input. Find and follow on front only. Never use a photo for presence. Rear capture or rear depth requires explicit user intent. During calls use the same tools. Check dock.status for observations, dock.watch for changes. Face counts are not identity or proof of who is in a room. Never assume vision without an explicit photo.
 
 ## Using it
 
@@ -78,6 +120,8 @@ A screen, speaker, microphone, camera and set of sensors next to the owner, with
 - `lan.discover` lists devices that announce themselves on the local network. `lan.request` sends one HTTP or HTTPS request, only to private IPv4 addresses and `.local` names, and the first request to each device needs the owner's tap. WebSocket, MQTT, UDP and raw sockets are not available.
 - When Apple Home commands are listed (requires iOS/iPadOS 16.2+), call `home.inventory` first. `home.control`, `home.read`, and `home.scene` return their final HomeKit result; never describe a failure as completed.
 - When Apple Health commands are listed, `health.summary/activity/sleep/heart_rate/body/vitals/workouts/profile` read data, `health.log`, `health.log_blood_pressure`, `health.log_workout`, and `health.log_sleep` save entries, and `health.delete` deletes entries created by Pal Again.
+
+- If listed, check `dock.status`. Use `dock.look` for turns only, `dock.inspect` for requested photos with return, `display.play_avatar` with `look_up` alone for the fly trick. Never infer sight from motion.
 
 ## Hardware differences
 
@@ -171,13 +215,192 @@ enum MuseDeviceCapabilities {
 }
 
 final class IOSCommandRegistry {
+    var dockInspectHandler: ((MuseDockDirection, MuseDockCommandCancellation, @escaping (CommandResult) -> Void) -> Void)?
+    var dockHandler: ((MuseDockDirection?, MuseDockTuning, MuseDockCommandCancellation, @escaping (CommandResult) -> Void) -> Void)?
+
+    var dockExtra: ((String, [String: Any], MuseDockCommandCancellation, @escaping (CommandResult) -> Void) -> Void)?
+
+    private func registerDockExtras() {
+        var extras: [(String, String, String, String)] = [
+            ("dock.distance", "camera", "front or back", "Prefer front. Only on explicit request for the rear use back. Measure center depth in meters using front TrueDepth or rear LiDAR. No image."),
+            ("dock.gesture", "name", "yes, no, wakeup, kapow", "Perform one physical expression when following. For yes/no, optionally choose amplitude and tempo per request. No photo."),
+            ("dock.focus", "target", "speaker, left, right", "Select a subject using Apple tracking data. No identity inference."),
+            ("dock.place", "action", "save, go, list, forget", "Session direction memory. Use name for save/go/forget. Save only on request. Relative to this stand."),
+            ("dock.find", "", "", "Search locally with the front camera: level, pan right then left in a sector up to 120 degrees. Stop on a visible person or via hold. No identification or photos. Найди меня, оглянись, потерял меня, ищи."),
+            ("dock.telemetry", "", "", "Read stand motion, phone gravity, stream health, subject tracking, Vision people and face angles separately, plus limits, power, hardware and command events. Follow cursor while more=true; evicted history cannot be read. No images, audio or subject IDs."),
+            ("dock.watch", "", "", "Wait up to 12s for a change since scene.cursor from dock.status. Read events after your previous index. Renew only while monitoring is requested.")
+        ]
+        #if DEBUG
+        extras.append(("dock.recipe", "action", "learn, run, list, forget",
+            "Compose a relative gesture. On user request learn physically executes once and saves only after each waypoint is measured. Run moves again. Use list first. No automatic retries."))
+        extras.append(("dock.capabilities", "", "", "Discover available stand tools and current requirements. Does not move or open a Bluetooth session."))
+        extras.append(("dock.flow_snapshot", "", "", "Read Flow 2 Pro vendor status and all three angles using a brief dedicated BLE session that pauses tracking. Requires telemetry permission. raw=yes returns only validated status and angle replies, not arbitrary Bluetooth traffic. No motor movement."))
+        extras.append(("dock.orientation", "target", "portrait or landscape",
+            "Only on explicit user request, physically rotate the mounted iPhone on an Insta360 Flow 2 Pro to portrait or landscape. Do not retry automatically. Do not call for screen layout, or if the holder/cable is obstructed. Поверни телефон вертикально или горизонтально."))
+        #endif
+        for (name, field, hint, summary) in extras {
+            var optional: [String: Any] = [:]
+            if name == "dock.recipe" {
+                optional["name"] = ["type": "string", "description": "Required except list. 1-32 letters, digits, _ or -"]
+                optional["axis"] = ["type": "string", "description": "Learn only. yaw positive right or pitch positive down, viewer perspective"]
+                optional["offsets"] = ["type": "string", "description": "Learn only. 2-3 comma-separated degrees relative to start, end at zero. Each leg 3-20 yaw or 3-12 pitch. Example 8,-6,0"]
+                optional["seconds"] = ["type": "string", "description": "Learn only. Seconds per leg 0.6-2"]
+            }
+            if name == "dock.place" { optional["name"] = ["type":"string", "description":"Short local direction label"] }
+            if name == "dock.watch" { optional["cursor"] = ["type":"string", "description":"Previous event cursor"] }
+            if name == "dock.flow_snapshot" { optional["raw"] = ["type":"string", "description":"yes or no; include known status/angle response frames"] }
+            if name == "dock.telemetry" {
+                optional["cursor"] = ["type":"string", "description":"Previous cursor, or oldest to start at earliest retained event. Omit for a short recent view."]
+            }
+            if name == "dock.gesture" { optional = MuseDockTuning.commandSpecs }
+            let required: [String: Any] = field.isEmpty ? [:] : [field: ["type":"string", "description":hint]]
+            let keys = Set(required.keys).union(optional.keys)
+            registerDock(CommandDefinition(name: name, summary: summary, parameters: required, optional: optional,
+                                           timeoutMS: name == "dock.find" ? 60_000 : 30_000)) { [weak self] args, cancellation, done in
+                let motionKeys = name == "dock.gesture" ? MuseDockTuning.optionKeys : []
+                guard Set(args.keys).isSubset(of: keys), field.isEmpty || args[field] != nil,
+                      args.filter({ !motionKeys.contains($0.key) }).values.allSatisfy({
+                          ($0 as? String).map { !$0.isEmpty && $0.utf8.count <= 96 } ?? false
+                      }) else {
+                    done(CommandResult(success: false, value: ["error":"invalid_arguments"])); return
+                }
+                if name == "dock.flow_snapshot", let raw = args["raw"] as? String, !["yes", "no"].contains(raw) {
+                    done(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
+                }
+                if name == "dock.orientation", !["portrait", "landscape"].contains(args["target"] as? String ?? "") {
+                    done(CommandResult(success: false, value: ["error": "invalid_orientation"])); return
+                }
+                if name == "dock.gesture" {
+                    let raw = (args["name"] as? String) ?? ""
+                    let yes = ["yes", "да", "кивни"].contains(raw)
+                    let no = ["no", "нет", "покачай головой"].contains(raw)
+                    guard let tuning = MuseDockTuning.parse(args, maximumDegrees: yes ? 12 : 10),
+                          tuning.isDefault || yes || no else {
+                        done(CommandResult(success: false, value: ["error":"invalid_motion_parameters"])); return
+                    }
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard !cancellation.isCancelled else { done(CommandResult(success: false, value: ["error": "interrupted"])); return }
+                    guard let self else { done(.init(success: false, value: ["error": "dock_inactive"])); return }
+                    if name == "dock.capabilities" {
+                        let specs = self.commandSpecs.filter { $0.key.hasPrefix("dock.") }
+                        func withCatalog(_ result: CommandResult) {
+                            var value = result.value
+                            value["registered_tools"] = specs
+                            value["registered_count"] = specs.count
+                            value["scope"] = "Pal Again commands, not all vendor firmware capabilities"
+                            done(.init(success: true, value: value))
+                        }
+                        if let handler = self.dockExtra { handler(name, args, cancellation, withCatalog) }
+                        else { withCatalog(.init(success: true, value: ["dock_ready": false, "telemetry_allowed": false])) }
+                        return
+                    }
+                    guard let handler = self.dockExtra else {
+                        done(CommandResult(success: false, value: ["error":"dock_inactive"])); return
+                    }
+                    handler(name, args, cancellation, done)
+                }
+            }
+        }
+    }
+
+    private func registerReference() {
+        register(CommandDefinition(name: "device.commands", summary: "Find commands by id, purpose or Russian wording. Empty query lists this build.", parameters: [:],
+            optional: ["query":["type":"string", "description":"Search term such as поворот, свет, dock."]])) { [weak self] arguments, done in
+            let names = Set(self?.names ?? [])
+            let matches = PalCommandBook.matching(arguments["query"] as? String ?? "", names: names)
+            done(CommandResult(success: true, value: ["commands":matches.map {
+                ["id":$0.id, "example":$0.first, "alternative":$0.second, "purpose":$0.purpose]
+            }]))
+        }
+        register(CommandDefinition(name: "device.sensors", summary: "Hardware and OS capabilities. Availability is not a live reading. Use dock.status for light and faces.", parameters: [:])) { _, done in
+            DispatchQueue.main.async {
+                guard UIApplication.shared.applicationState == .active else {
+                    done(CommandResult(success: false, value: ["error":"foreground_required"])); return
+                }
+                done(CommandResult(success: true, value: PalPhoneSensors.describe()))
+            }
+        }
+    }
+
+    func registerDockCommands() {
+        registerDockExtras()
+        func perform(_ direction: MuseDockDirection?, _ tuning: MuseDockTuning, _ cancellation: MuseDockCommandCancellation, _ done: @escaping (CommandResult) -> Void) {
+            DispatchQueue.main.async { [weak self] in
+                guard !cancellation.isCancelled else { done(CommandResult(success: false, value: ["error": "interrupted"])); return }
+                guard let handler = self?.dockHandler else {
+                    done(CommandResult(success: false, value: ["error": "foreground_required"]))
+                    return
+                }
+                handler(direction, tuning, cancellation, done)
+            }
+        }
+        registerDock(CommandDefinition(name: "dock.status",
+            summary: "Check stand connection, tracking camera freshness, tracking mode, supported axes and recent angles in degrees. No image.",
+            parameters: [:])) { args, cancellation, done in
+            guard args.isEmpty else { done(CommandResult(success: false, value: ["error": "invalid_arguments"])); return }
+            perform(nil, .defaultValues, cancellation, done)
+        }
+        registerDock(CommandDefinition(name: "dock.inspect",
+            summary: "Only on explicit request to see something: turn, take one front-camera JPEG for Muse, return to the starting pose, then restore prior tracking. Do not combine with dock.look or camera.capture.",
+            parameters: ["direction": ["type": "string", "description": "right, left, up or down from the viewer's perspective"]])) { [weak self] args, cancellation, done in
+            guard args.count == 1, let raw = args["direction"] as? String,
+                  let direction = MuseDockDirection.parse(raw), direction.degrees != 0 else {
+                done(CommandResult(success: false, value: ["error": "invalid_direction"]))
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard !cancellation.isCancelled else { done(CommandResult(success: false, value: ["error": "interrupted"])); return }
+                guard let handler = self?.dockInspectHandler else {
+                    done(CommandResult(success: false, value: ["error": "foreground_required"]))
+                    return
+                }
+                handler(direction, cancellation, done)
+            }
+        }
+        registerDock(CommandDefinition(name: "dock.look",
+            summary: "One bounded turn from viewer perspective, with optional angle and tempo chosen for this request. Hold stops a tuned motion or pauses tracking; follow resumes. No photo. Check observed result before claiming motion.",
+            parameters: ["direction": ["type": "string", "description": "right, left, up, down, hold, or follow"]],
+            optional: MuseDockTuning.commandSpecs)) { args, cancellation, done in
+            guard Set(args.keys).isSubset(of: MuseDockTuning.optionKeys.union(["direction"])),
+                  let raw = args["direction"] as? String, let direction = MuseDockDirection.parse(raw) else {
+                done(CommandResult(success: false, value: ["error": "invalid_direction"]))
+                return
+            }
+            guard let tuning = MuseDockTuning.parse(args, maximumDegrees: direction.horizontal ? 20 : 12),
+                  direction.degrees != 0 || tuning.isDefault else {
+                done(CommandResult(success: false, value: ["error": "invalid_motion_parameters"]))
+                return
+            }
+            perform(direction, tuning, cancellation, done)
+        }
+    }
+
     private var definitions: [String: CommandDefinition] = [:]
     private var handlers: [String: CommandHandler] = [:]
+    private var dockHandlers: [String: DockCommandHandler] = [:]
+
+    private func registerDock(_ definition: CommandDefinition, handler: @escaping DockCommandHandler) {
+        precondition(definitions[definition.name] == nil, "Duplicate command \(definition.name)")
+        definitions[definition.name] = definition
+        dockHandlers[definition.name] = handler
+    }
+
+    private let scheduleTimeout: (Int, DispatchWorkItem) -> Void
+
+    /// Production uses the same dispatch deadline; tests can drive it without wall-clock races.
+    init(scheduleTimeout: @escaping (Int, DispatchWorkItem) -> Void = { milliseconds, work in
+        DispatchQueue.global(qos: .utility).asyncAfter(
+            deadline: .now() + .milliseconds(milliseconds), execute: work
+        )
+    }) {
+        self.scheduleTimeout = scheduleTimeout
+    }
 
     var commandSpecs: [String: Any] {
         Dictionary(uniqueKeysWithValues: definitions.values.map { definition in
             (definition.name, [
-                "description": definition.summary,
+                "description": definition.summary + (PalCommandBook.byID[definition.name].map { " RU: " + $0.first + " / " + $0.second } ?? ""),
                 "required": Self.parameterSpecs(definition.parameters),
                 "optional": Self.parameterSpecs(definition.optional),
                 "timeout_ms": definition.timeoutMS
@@ -210,11 +433,14 @@ final class IOSCommandRegistry {
         onWorkerFinished: (() -> Void)? = nil,
         completion: @escaping (CommandResult) -> Void
     ) {
-        guard let handler = handlers[name], let definition = definitions[name] else {
+        let dockHandler = dockHandlers[name]
+        let handler = handlers[name]
+        guard let definition = definitions[name], dockHandler != nil || handler != nil else {
             onWorkerFinished?()
             completion(CommandResult(success: false, value: ["error": "unsupported_command"]))
             return
         }
+        let cancellation = dockHandler.map { _ in MuseDockCommandCancellation() }
         let lock = NSLock()
         var completed = false
         var workerFinished = false
@@ -227,6 +453,10 @@ final class IOSCommandRegistry {
             if shouldFinishWorker { workerFinished = true }
             lock.unlock()
             if !isTimeout { timeout?.cancel() }
+            if shouldDeliver {
+                if isTimeout { cancellation?.cancel() }
+                else { cancellation?.finish() }
+            }
             if shouldDeliver { completion(result) }
             if shouldFinishWorker { onWorkerFinished?() }
         }
@@ -234,12 +464,11 @@ final class IOSCommandRegistry {
             finish(CommandResult(success: false, value: ["error": "command_timeout"]), true)
         }
         let timeoutMS = requestedTimeoutMS.map { min(max($0, 1), 600_000) } ?? definition.timeoutMS
-        DispatchQueue.global(qos: .utility).asyncAfter(
-            deadline: .now() + .milliseconds(timeoutMS),
-            execute: timeout!
-        )
-        handler(arguments) { result in
-            finish(result, false)
+        scheduleTimeout(timeoutMS, timeout!)
+        if let dockHandler, let cancellation {
+            dockHandler(arguments, cancellation) { finish($0, false) }
+        } else {
+            handler?(arguments) { finish($0, false) }
         }
     }
 
@@ -251,6 +480,10 @@ final class IOSCommandRegistry {
         images: MuseVMImageService
     ) -> IOSCommandRegistry {
         let registry = IOSCommandRegistry()
+        registry.registerReference()
+        if #available(iOS 18, *), UIDevice.current.userInterfaceIdiom == .phone {
+            registry.registerDockCommands()
+        }
 
         let iso8601Fractional = ISO8601DateFormatter()
         iso8601Fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -401,7 +634,7 @@ final class IOSCommandRegistry {
 
         registry.register(CommandDefinition(
             name: "display.set_avatar",
-            summary: "Set this gadget's picture of you from a file on your VM, ideally what you already have in your profile. The device keeps it and shows it beside your name. To make it move, call this once for each of idle, listening, thinking and speaking that you have. A state you don't have plays idle, so nothing has to be drawn. For live voice calls, add call_speaking too: a short loop of you facing forward and talking, mouth opening and closing, with no gestures. The device plays it only while your voice is heard in a call. MP4 with H.264 plays at once; GIF, APNG and WebP also work, but take the device a long time to prepare, so converting to MP4 is welcome. Keep workspace/pal-again/avatars.json up to date, as {\"name\":\"Your name\",\"animations\":{\"idle\":{\"path\":\"workspace/idle.mp4\",\"bytes\":123}}}: the user's other gadgets read it when they connect and fetch what is new, so they need no separate call.",
+            summary: "Set this gadget's picture of you from a file on your VM, ideally what you already have in your profile. The device keeps it and shows it beside your name. To make it move, call this once for each of idle, listening, thinking and speaking that you have. A state you don't have plays idle, so nothing has to be drawn. For live voice calls, add call_speaking too: a short loop of you facing forward and talking, mouth opening and closing, with no gestures. The device plays it only while your voice is heard in a call. MP4 with H.264 plays at once; GIF, APNG and WebP also work, but take the device a long time to prepare, so converting to MP4 is welcome. Generate all states against the SAME neutral reference frame, framing, lighting and scale. Begin and end gestures in that exact pose with still endpoints. Check transitions across different states, including interrupted speech. Keep workspace/pal-again/avatars.json up to date, as {\"name\":\"Your name\",\"animations\":{\"idle\":{\"path\":\"workspace/idle.mp4\",\"bytes\":123}}}: the user's other gadgets read it when they connect and fetch what is new, so they need no separate call.",
             parameters: ["path": [
                 "type": "string",
                 "description": "Path of the image file on this VM, relative, as the VM's file API takes it, such as workspace/avatar.mp4. At most 32 MiB."
@@ -721,7 +954,7 @@ final class IOSCommandRegistry {
             summary: "Capture a compact JPEG from the back or front camera while the app is visible and camera access is granted. Returns JPEG data to Muse only; does not display the photo in chat or on screen automatically—to show it to the owner, save it under /workspace/... and send it as a chat file/presentation (or call display.draw_file).",
             parameters: [:],
             optional: [
-                "camera": ["type": "string", "description": "Camera to use: back (default) or front."]
+                "camera": ["type": "string", "description": "Camera to use: front (default, avatar side). Use back only on explicit rear request. One shot, no tracking switch."]
             ]
         )) { arguments, completion in
             guard let lens = MuseCameraLens(arguments: arguments) else {
@@ -737,6 +970,14 @@ final class IOSCommandRegistry {
             parameters: [:]
         )) { _, completion in
             nativeServices.currentLocation(completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "motion.environment",
+            summary: "One short motion-authorized sample of raw acceleration, angular velocity, magnetic field, activity and absolute altitude if available. Stand magnets can distort the field.",
+            parameters: [:]
+        )) { _, completion in
+            nativeServices.environmentSnapshot(completion: completion)
         }
 
         registry.register(CommandDefinition(

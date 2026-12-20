@@ -9,12 +9,12 @@
 
 **Короткий ответ: НЕТ — пока не реализовано ни на iOS/iPadOS, ни на macOS.**
 
-- В [MuseVoiceCall.swift](file:///Users/exrector/Documents/PROJECTS/muse-gadget-ios/App/Sources/Services/MuseVoiceCall.swift) флаги `isMuted`, `isSpeakerMuted`, `isVideoHidden` и `phase` живут **только локально**:
+- В [MuseVoiceCall.swift](../App/Sources/Services/MuseVoiceCall.swift) флаги `isMuted`, `isSpeakerMuted`, `isVideoHidden` и `phase` живут **только локально**:
   - `isMuted = true` подменяет микрофонный поток тишиной (сервер просто не слышит пользователя, но **не знает**, нажата ли кнопка Mute).
   - `isSpeakerMuted = true` глушит локальный `ringBuffer` (сервер продолжает говорить и **не знает**, что пользователь его не слышит).
   - `isVideoHidden = true` скрывает локальный рендерер видео.
-- В `device.health` на **iOS** ([NativeCommandServices.swift](file:///Users/exrector/Documents/PROJECTS/muse-gadget-ios/App/Sources/Commands/NativeCommandServices.swift)) передаются батарея, термостатус, диск, яркость, `foreground`, `permissions`, `connectivity_events` — **но нет блока `call` / `audio` (`in_call`, `mic_muted`, `speaker_muted`, `video_hidden`, `wake_word_enabled`)**.
-- В `device.health` на **macOS** ([PalMacAgainApp.swift](file:///Users/exrector/Documents/PROJECTS/muse-gadget-ios/MacApp/Sources/PalMacAgainApp.swift)) сейчас вообще заглушка `["status": "ok", "platform": "macos"]`.
+- В `device.health` на **iOS** ([NativeCommandServices.swift](../App/Sources/Commands/NativeCommandServices.swift)) передаются батарея, термостатус, диск, яркость, `foreground`, `permissions`, `connectivity_events` — **но нет блока `call` / `audio` (`in_call`, `mic_muted`, `speaker_muted`, `video_hidden`, `wake_word_enabled`)**.
+- В `device.health` на **macOS** ([PalMacAgainApp.swift](../MacApp/Sources/PalMacAgainApp.swift)) сейчас вообще заглушка `["status": "ok", "platform": "macos"]`.
 
 ### Как реализовать обратную связь правильно (для всех 3 платформ)
 1. **Единый снимок состояния в `device.health` + новая команда `call.status`** (работает сразу, без изменений на сервере Muse):

@@ -968,7 +968,7 @@ final class MacScopedFolderManager {
         }
     }
 
-    /// Реальный домашний каталог пользователя (например /Users/exrector), даже внутри App Sandbox,
+    /// Реальный домашний каталог пользователя (например /Users/example), даже внутри App Sandbox,
     /// где NSHomeDirectory() указывает внутрь ~/Library/Containers/.../Data.
     var hasGrantedDownloadsBookmark: Bool {
         let target = normalizeForComparison(

@@ -4,6 +4,7 @@ enum MuseChatUpdate: Equatable {
     /// A user message emitted live by the server in this chat (e.g. voice/video call speech or another device).
     case userMessage(messageID: String, text: String)
     case reply(messageID: String, text: String, done: Bool)
+    case spokenReply(text: String)
     /// A reply to a request the gadget stopped waiting for. It never ends the current turn.
     case lateReply(messageID: String, text: String, done: Bool)
     /// Muse sent media or a form, which a gadget cannot fetch; `text` is what can be shown instead.
@@ -57,8 +58,20 @@ final class MuseChatTimeline {
     private var replyOrder: [String] = []
     private var ignored: Set<String> = []
     private var ignoredOrder: [String] = []
+    // A row can name another chat while its subsequent deltas omit the session.
+    // Keep the observed ownership separate from request-level ignored replies.
+    private var foreignChatIDs: Set<String> = []
+    private var foreignChatOrder: [String] = []
     private var pending: [[String: Any]] = []
     private var holding = false
+    // Separate from userIDs: other clients' echoes must never grant speech ownership.
+    private var wantsSpokenReply = false
+    private var spokenRequestIDs: Set<String> = []
+    private var spokenReplyIDs: Set<String> = []
+    // Optional subtitles have independent ownership and do not enable audio synthesis.
+    private var wantsCaptionReply = false
+    private var captionRequestIDs: Set<String> = []
+    private var captionReplyIDs: Set<String> = []
     private var late: LateRequest?
     private var presented: Set<String> = []
     private var presentedOrder: [String] = []
@@ -74,6 +87,12 @@ final class MuseChatTimeline {
     /// (video/voice calls, proactive greetings, or other devices in the same chat) stream
     /// directly without waiting for a local `/chat/stream` request.
     func setActiveSession(_ id: String?) {
+        if id != currentSessionID {
+            cancelSpokenReply()
+            cancelCaptionReply()
+            foreignChatIDs.removeAll()
+            foreignChatOrder.removeAll()
+        }
         activeSessionID = id
         sessionID = id
     }
@@ -87,12 +106,34 @@ final class MuseChatTimeline {
     var hasBoundRequest: Bool { !userIDs.isEmpty }
 
     /// Holds events until `acknowledge` binds the next user message.
-    func expectRequest() {
+    func expectRequest(speakReply: Bool = false, captionReply: Bool = false) {
+        cancelSpokenReply()
+        cancelCaptionReply()
+        wantsSpokenReply = speakReply
+        wantsCaptionReply = captionReply
         holding = true
         isMuseWorking = false
     }
 
+    func cancelSpokenReply() {
+        wantsSpokenReply = false
+        spokenRequestIDs.removeAll()
+        spokenReplyIDs.removeAll()
+    }
+
+    func cancelCaptionReply() {
+        wantsCaptionReply = false
+        captionRequestIDs.removeAll()
+        captionReplyIDs.removeAll()
+    }
+
+    func ownsCaptionReply(_ id: String) -> Bool {
+        captionReplyIDs.contains(id)
+    }
+
     func abandonRequest() {
+        cancelSpokenReply()
+        cancelCaptionReply()
         holding = false
         pending.removeAll()
     }
@@ -106,6 +147,8 @@ final class MuseChatTimeline {
     /// Lets go of the current request without losing its reply. Returns false when there was none.
     @discardableResult
     func detachCurrentRequest() -> Bool {
+        cancelSpokenReply()
+        cancelCaptionReply()
         holding = false
         pending.removeAll()
         isMuseWorking = false
@@ -155,6 +198,8 @@ final class MuseChatTimeline {
            !returnedSession.isEmpty,
            returnedSession != activeSessionID {
             onNote?("ack_session_mismatch")
+            cancelSpokenReply()
+            cancelCaptionReply()
             holding = false
             pending.removeAll()
             return []
@@ -165,6 +210,8 @@ final class MuseChatTimeline {
             if let value = result[key] as? String, !value.isEmpty {
                 userIDs.insert(value)
                 acknowledgedUserIDs.insert(value)
+                if wantsSpokenReply, let id = MuseReplyText.id(value) { spokenRequestIDs.insert(id) }
+                if wantsCaptionReply, let id = MuseReplyText.id(value) { captionRequestIDs.insert(id) }
             }
         }
         if let session = result["session_id"] as? String, !session.isEmpty { sessionID = session }
@@ -188,7 +235,24 @@ final class MuseChatTimeline {
             onNote?("ev:\(name.prefix(40)):p=\(whom):s=\(chat)")
         }
         let targetSession = activeSessionID ?? sessionID
-        if let eventSession, !eventSession.isEmpty, let targetSession, eventSession != targetSession { return [] }
+        let eventName = event["event"] as? String ?? ""
+        let messageEvent = eventName == "message.user" || eventName == "message.assistant"
+            || eventName == "delta.message_start" || eventName == "delta.text_append"
+            || eventName == "delta.message_done"
+        let messageID = messageEvent ? MuseReplyText.id(Self.nonEmpty(payload["message_id"])
+            ?? Self.nonEmpty(event["message_id"]) ?? Self.nonEmpty(payload["id"])) : nil
+        if let eventSession, !eventSession.isEmpty, let targetSession, eventSession != targetSession {
+            if let messageID { rememberForeignChatID(messageID) }
+            return []
+        }
+        // Explicit current-session events remain authoritative. Only suppress ambiguous
+        // follow-ups when an earlier event actually identified the other chat.
+        if eventSession?.isEmpty != false, messageEvent,
+           (messageID.map { foreignChatIDs.contains($0) } == true
+             || Self.parent(of: payload).map { foreignChatIDs.contains($0) } == true) {
+            if let messageID { rememberForeignChatID(messageID) }
+            return []
+        }
         if holding {
             if pending.count < Self.maxPendingEvents { pending.append(event) }
             return []
@@ -459,6 +523,14 @@ final class MuseChatTimeline {
               let messageID = MuseReplyText.id(rawID),
               payload["role"] as? String != "user" else { return [] }
         let parent = Self.parent(of: payload)
+        // A conflicting explicit parent revokes a previous speech link even when the
+        // usual display filter rejects this particular row before it reaches the renderer.
+        if let parent, parent != messageID, !spokenRequestIDs.contains(parent) {
+            spokenReplyIDs.remove(messageID)
+        }
+        if let parent, parent != messageID, !captionRequestIDs.contains(parent) {
+            captionReplyIDs.remove(messageID)
+        }
         if parent == messageID, replies[messageID] == nil, !inActiveSession { return [] }
         if replies[messageID]?.late == true || (replies[messageID] == nil && isLate(parent)) {
             return lateMessage(name: name, messageID: messageID, payload: payload)
@@ -485,7 +557,31 @@ final class MuseChatTimeline {
 
         current = Self.updated(current, name: name, messageID: messageID, payload: payload)
         replies[messageID] = current
+        if wantsCaptionReply, !captionRequestIDs.contains(messageID),
+           let parent, parent != messageID, captionRequestIDs.contains(parent),
+           captionReplyIDs.count < Self.maxTrackedMessages {
+            captionReplyIDs.insert(messageID)
+        }
         var updates: [MuseChatUpdate] = [.reply(messageID: messageID, text: current.text, done: current.done)]
+        // Only a canonical public answer explicitly linked to this local voice request, or a
+        // previously linked delta ID. Never read arbitrary proactive, late or history messages.
+        if wantsSpokenReply, !spokenRequestIDs.isEmpty, !spokenRequestIDs.contains(messageID) {
+            if let parent, parent != messageID {
+                if spokenRequestIDs.contains(parent) {
+                    if spokenReplyIDs.count < Self.maxTrackedMessages { spokenReplyIDs.insert(messageID) }
+                } else {
+                    spokenReplyIDs.remove(messageID)
+                }
+            }
+            if name == "message.assistant", payload["display_text_ready"] as? Bool != false,
+               current.done, spokenReplyIDs.contains(messageID),
+               (payload["role"] == nil || payload["role"] as? String == "assistant"),
+               MuseReplyText.publicText(payload, id: messageID) != nil {
+                let text = current.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                cancelSpokenReply() // Consume before emitting to avoid duplicate speech.
+                if !text.isEmpty, text.utf8.count <= 1_000 { updates.append(.spokenReply(text: text)) }
+            }
+        }
         if current.done, let sessionID, !sessionID.isEmpty,
            let widgets = payload["widgets"] as? [[String: Any]],
            let widget = widgets.first(where: { $0["kind"] as? String == "option" }),
@@ -569,6 +665,14 @@ final class MuseChatTimeline {
         }
     }
 
+    private func rememberForeignChatID(_ messageID: String) {
+        guard foreignChatIDs.insert(messageID).inserted else { return }
+        foreignChatOrder.append(messageID)
+        if foreignChatOrder.count > Self.maxTrackedMessages {
+            foreignChatIDs.remove(foreignChatOrder.removeFirst())
+        }
+    }
+
     private func ignore(_ messageID: String) {
         guard ignored.insert(messageID).inserted else { return }
         ignoredOrder.append(messageID)
@@ -586,4 +690,116 @@ final class MuseChatTimeline {
         return value
     }
 
+}
+
+/// Mirror a live timeline update, never history. Without a call tag this is a
+/// same-chat user line, not proof of who spoke into the local microphone.
+enum MuseVideoCallerLine {
+    static func accepts(_ event: [String: Any], thread: String?, call: String, id: String) -> Bool {
+        guard let thread, !thread.isEmpty, !call.isEmpty, !id.isEmpty,
+              event["type"] as? String == "event", event["event"] as? String == "message.user",
+              let payload = event["payload"] as? [String: Any],
+              payload["role"] == nil || payload["role"] as? String == "user",
+              !MuseReplyText.isCommentary(payload) else { return false }
+        let threads = [event["session_id"], payload["session_id"]].compactMap { $0 }
+        let calls = [event["call_id"], payload["call_id"], event["voice_call_id"], payload["voice_call_id"]].compactMap { $0 }
+        return !threads.isEmpty && threads.allSatisfy { $0 as? String == thread }
+            && calls.allSatisfy { $0 as? String == call }
+    }
+}
+
+/// A server call tag takes precedence. With no tag, only a verified chat's voice stream is
+/// eligible; the player must also be playing a local reply before the view shows those words.
+struct MuseServerCallCaptionGate {
+    // One spoken turn can contain a short voice preface and multiple public
+    // runtime replies. The timeline supplies cumulative text for each message.
+    private var user: String?
+    private var order: [String] = []
+    private var parts: [String: String] = [:]
+    private var parents: Set<String> = []
+    private var completedAt: TimeInterval?
+    private var retired: [String] = []
+
+    @discardableResult
+    mutating func beginUser(_ id: String) -> Bool {
+        guard user != id else { return false }
+        retired = Array((retired + order).suffix(128))
+        user = id
+        order.removeAll()
+        parts.removeAll()
+        parents.removeAll()
+        completedAt = nil
+        bound.removeAll()
+        voiceOnly.removeAll()
+        return true
+    }
+
+    var segmentCount: Int { order.count }
+
+    mutating func snapshot(id: String, text: String, done: Bool, now: TimeInterval)
+        -> (id: String, text: String, done: Bool)? {
+        guard bound.contains(id), let first = order.first, let last = order.last else { return nil }
+        if !text.isEmpty || done { parts[id] = text }
+        if done && id == last && completedAt == nil { completedAt = now }
+        let combined = order.compactMap { parts[$0] }.filter { !$0.isEmpty }.joined(separator: " ")
+        return (first, combined, completedAt != nil)
+    }
+
+    private var bound: Set<String> = []
+    private var denied: Set<String> = []
+    private var voiceOnly: Set<String> = []
+
+    func needsLocalPlayback(_ messageID: String) -> Bool { voiceOnly.contains(messageID) }
+
+    mutating func accepts(_ event: [String: Any], callID: String, threadID: String?, messageID: String,
+                          allowVoiceSource: Bool = false, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard !callID.isEmpty, event["type"] as? String == "event",
+              let name = event["event"] as? String,
+              let payload = event["payload"] as? [String: Any],
+              name == "message.assistant" || name == "delta.message_start" ||
+              name == "delta.text_append" || name == "delta.message_done",
+              payload["role"] == nil || payload["role"] as? String == "assistant",
+              !MuseReplyText.isCommentary(payload) else { return false }
+
+        // An event may carry metadata in the envelope or its payload. Disagreements fail closed.
+        let tags = [event["call_id"], payload["call_id"], event["voice_call_id"], payload["voice_call_id"]].compactMap { $0 }
+        let threads = [event["session_id"], payload["session_id"]].compactMap { $0 }
+        if tags.contains(where: { $0 as? String != callID }) ||
+            (threadID != nil && threads.contains(where: { $0 as? String != threadID })) {
+            bound.remove(messageID)
+            voiceOnly.remove(messageID)
+            if denied.count < 128 { denied.insert(messageID) }
+            return false
+        }
+        guard !denied.contains(messageID), !retired.contains(messageID) else { return false }
+        let parent = MuseReplyText.id(payload["reply_to_message_id"] as? String)
+            ?? MuseReplyText.id(payload["parent_message_id"] as? String)
+        if !tags.isEmpty && (bound.count < 128 || bound.contains(messageID)) {
+            bound.insert(messageID)
+            voiceOnly.remove(messageID)
+        } else if allowVoiceSource && bound.count < 128, !bound.contains(messageID),
+                  name == "delta.message_start",
+                  let threadID, threads.contains(where: { $0 as? String == threadID }),
+                  let metadata = payload["metadata"] as? [String: Any] {
+            let source = metadata["source"] as? String
+            if source == "runtime" {
+                // A generic runtime event alone is never evidence of a call.
+                guard !voiceOnly.isEmpty, let end = completedAt, (0...5).contains(now - end) else { return false }
+                if let parent, parent != messageID {
+                    guard parent == user || parents.contains(parent) || bound.contains(parent) else { return false }
+                } else {
+                    // Self-parented rows exist on dedicated gadget threads.
+                    guard user != nil, now - end <= 2 else { return false }
+                }
+            } else if source != "runtime.voice_audio" { return false }
+            bound.insert(messageID)
+            voiceOnly.insert(messageID)
+        }
+        if bound.contains(messageID), !order.contains(messageID) {
+            if let parent, parent != messageID { parents.insert(parent) }
+            order.append(messageID)
+            completedAt = nil
+        }
+        return bound.contains(messageID)
+    }
 }

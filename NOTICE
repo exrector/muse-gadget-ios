@@ -8,3 +8,8 @@ under the Apache License, Version 2.0.
 Muse and related marks belong to their respective owners. Pal Again is an
 independent open-source community project.
 
+
+The experimental Vendor/mlkem-native-v6 directory contains an unmodified
+Meta Platforms, Inc. and affiliates ML-KEM-1024 encapsulation wrapper
+(Apache-2.0) and the mlkem-native v2.1.0 portable C subset (Apache-2.0 OR ISC
+OR MIT). See Vendor/mlkem-native-v6/UPSTREAM.md and upstream/LICENSE.

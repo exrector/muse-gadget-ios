@@ -538,3 +538,142 @@ enum MuseReplyText {
         }))
     }
 }
+
+/// Swift adaptation of Meta SDK 8dc5508 mg_subtitle_ref.split_words and
+/// muse_subs_core wrap / scroll_end. Chat gives cumulative text, not BLE frame cues.
+struct MuseCallBand {
+    static func words(_ text: String, offset: Int = 0, maxWordsBytes: Int = 266) -> [(Int, String)] {
+        let bytes = Array(text.utf8)
+        guard offset >= 0, offset < bytes.count, bytes[offset] & 0xc0 != 0x80 else { return [] }
+        let limit = max(4, min(255, maxWordsBytes - 11))
+        var result = [(Int, String)]()
+        var start = offset
+        var space = false
+        for i in offset...bytes.count {
+            let separator = i < bytes.count && [9, 10, 13, 32].contains(bytes[i])
+            if i == bytes.count || (space && !separator) {
+                while start < i {
+                    var end = min(i, start + limit)
+                    while end < i && bytes[end] & 0xc0 == 0x80 { end -= 1 }
+                    result.append((start, String(decoding: bytes[start..<end], as: UTF8.self)))
+                    start = end
+                }
+            }
+            space = separator
+        }
+        return result
+    }
+
+    static func wrap(_ text: String, fits: (String) -> Bool) -> [String] {
+        var lines = [String]()
+        var line = ""
+        var separator = ""
+        for (_, word) in words(text) {
+            let body = word.trimmingCharacters(in: .whitespacesAndNewlines)
+            if body.isEmpty { separator = " "; continue }
+            let candidate = line + (line.isEmpty ? "" : separator) + body
+            if fits(candidate) { line = candidate }
+            else {
+                if !line.isEmpty { lines.append(line) }
+                line = ""
+                for character in body {
+                    if !line.isEmpty && !fits(line + String(character)) {
+                        lines.append(line)
+                        line = ""
+                    }
+                    line.append(character)
+                }
+            }
+            separator = word.last?.isWhitespace == true ? " " : ""
+        }
+        if !line.isEmpty { lines.append(line) }
+        return lines
+    }
+
+    private var id: String?
+    private var source = ""
+    private var lines = [String]()
+    private var end = 0
+    private var received = Date.distantPast
+    private var advanced = Date.distantPast
+    private var waitingForAudio = false
+    private var lastPlayback = Date.distantPast
+    private var expired = false
+    private var final = false
+    private var retired = [String]()
+
+    mutating func receive(_ text: String, id: String, done: Bool, waitForAudio: Bool,
+                          now: Date, fits: (String) -> Bool) {
+        guard !text.isEmpty, !retired.contains(id) else { return }
+        if self.id != id {
+            if let old = self.id {
+                retired.append(old)
+                if retired.count > 64 { retired.removeFirst() }
+            }
+            self.id = id
+            end = 0
+            advanced = .distantPast
+            source = ""
+            waitingForAudio = waitForAudio
+            lastPlayback = .distantPast
+            final = false
+        }
+        final = final || done
+        guard text != source else { return }
+        source = text
+        expired = false
+        lines = Self.wrap(text, fits: fits)
+        if lines.count < end { end = lines.count; advanced = now }
+        received = now
+    }
+
+    mutating func visible(now: Date, playing: Bool, holdDuringPlayback: Bool = false) -> String? {
+        guard !lines.isEmpty, !expired else { return nil }
+        if waitingForAudio {
+            guard playing, now.timeIntervalSince(received) < 15 else { return nil }
+            waitingForAudio = false
+        }
+        if holdDuringPlayback && playing { lastPlayback = now }
+        // Meta spaces bursts by >=150ms. Without word timestamps allow reading
+        // time proportional to the length of each new line in a server burst.
+        let interval = end == 0 ? 0 : max(0.15, min(1.8, Double(lines[end - 1].count) / 18))
+        if end < lines.count && now.timeIntervalSince(advanced) >= interval {
+            end += 1
+            advanced = now
+        }
+        guard end > 0 else { return nil }
+        if end == lines.count && now.timeIntervalSince(max(received, advanced, lastPlayback)) >= (final ? 3 : 4.5) {
+            expired = true
+            return nil
+        }
+        return lines[max(0, end - 2)..<end].joined(separator: "\n")
+    }
+}
+
+/// Ephemeral display-only subtitle, never persisted to chat history or sent to Muse.
+struct MuseModernSubtitle: Equatable {
+    private(set) var text = ""
+    private var updatedAt: Date?
+    static let lifetime: TimeInterval = 15
+
+    mutating func replace(_ raw: String, now: Date = Date()) {
+        // Keep the latest words; preserve complete Unicode graphemes and bound the overlay.
+        let clean = MuseReplyText.clean(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        let next = String(clean.suffix(360))
+        guard next != text else { return } // Duplicate final packets must not revive old subtitles.
+        text = next
+        updatedAt = next.isEmpty ? nil : now
+    }
+
+    mutating func clear() {
+        text = ""
+        updatedAt = nil
+    }
+
+    func visibleText(now: Date = Date()) -> String? {
+        guard let updatedAt, !text.isEmpty,
+              now.timeIntervalSince(updatedAt) >= 0,
+              now.timeIntervalSince(updatedAt) < Self.lifetime else { return nil }
+        return text
+    }
+}

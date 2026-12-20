@@ -74,51 +74,84 @@ final class MuseVoiceProbe {
         var report: [String: Any] = [:]
         var types: [String: Int] = [:]
         var lines = MuseNDJSONLines()
+        var transcript = MuseDictationTranscript()
+        var status: Int?
+        var requestEnded = false
         var finished = false
+        var stream: MuseDuplexStream?
         let started = Date()
-        func finish(_ note: String?) {
+        func finish(_ note: String, transportSucceeded: Bool = false) {
             guard !finished else { return }
             finished = true
-            if let note { report["end"] = note }
+            transcript.finish(status: status, requestEnded: requestEnded,
+                              transportSucceeded: transportSucceeded)
+            report["end"] = note
             report["types"] = types
             report["ms"] = Int(Date().timeIntervalSince(started) * 1000)
+            report["transcript"] = transcript.text
+            report["transcript_final"] = transcript.isFinal
+            report["transcript_received"] = transcript.isFinal && !transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             self.result["dictation"] = report
             self.save()
             done()
         }
         var handlers = MuseDuplexHandlers()
-        handlers.onStatus = { status in DispatchQueue.main.async { report["status"] = status } }
+        handlers.onStatus = { code in
+            DispatchQueue.main.async {
+                guard !finished else { return }
+                status = code
+                report["status"] = code
+                if !(200..<300).contains(code) {
+                    stream?.cancel()
+                    finish("HTTP failure")
+                }
+            }
+        }
         handlers.onData = { data in
             let records = lines.feed(data)
-            let raw = String(decoding: data.prefix(400), as: UTF8.self)
             DispatchQueue.main.async {
-                if report["first_body"] == nil { report["first_body"] = raw }
+                guard !finished else { return }
                 for record in records {
                     let type = record["type"] as? String ?? "?"
                     types[type, default: 0] += 1
-                    if type == "final" || type == "partial", let text = record["text"] as? String {
-                        report["last_\(type)"] = text
+                    transcript.receive(record)
+                    if type == "error" {
+                        report["error_code"] = (record["error"] as? [String: Any])?["code"] ?? record["code"] ?? "?"
                     }
-                    if type == "error" { report["error_code"] = (record["error"] as? [String: Any])?["code"] ?? record["code"] ?? "?" }
                 }
             }
         }
         handlers.onClose = { error in
-            DispatchQueue.main.async { finish(error.map { "closed: \($0)" } ?? "server finished") }
+            DispatchQueue.main.async {
+                finish(error == nil ? "server finished" : "stream closed with error",
+                       transportSucceeded: error == nil)
+            }
         }
         runtime.openDuplexStream(
             path: "/api/voice/dictation?sample_rate_hz=24000",
+            contentType: "application/x-ndjson",
             accept: "application/x-ndjson",
             handlers: handlers
-        ) { stream in
-            guard let stream else { finish("not connected"); return }
-            self.stream(pcm, chunk: 8_192, to: stream, raw: true) {
-                stream.send(Data(), end: true)
+        ) { opened in
+            guard !finished else { opened?.cancel(); return }
+            guard let opened else { finish("not connected"); return }
+            stream = opened
+            self.stream(pcm, chunk: 8_192, to: opened, raw: true, shouldContinue: { !finished }) {
+                guard !finished else { return }
+                requestEnded = true
+                opened.send(Data(), end: true)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 15) {
-                    stream.cancel()
+                    guard !finished else { return }
+                    opened.cancel()
                     finish("timed out after half-close")
                 }
             }
+        }
+        // Bound opening as well as streaming; the probe must not hang if audio never starts.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45) {
+            guard !finished else { return }
+            stream?.cancel()
+            finish("dictation timed out")
         }
     }
 
@@ -211,9 +244,11 @@ final class MuseVoiceProbe {
 
     /// Paces audio like a live microphone. `raw` sends PCM bytes (dictation), otherwise
     /// `input_audio_buffer.append` lines of 960 samples (a call).
-    private func stream(_ pcm: Data, chunk: Int, to stream: MuseDuplexStream, raw: Bool, done: @escaping () -> Void) {
+    private func stream(_ pcm: Data, chunk: Int, to stream: MuseDuplexStream, raw: Bool,
+                        shouldContinue: @escaping () -> Bool = { true }, done: @escaping () -> Void) {
         var offset = 0
         func next() {
+            guard shouldContinue() else { return }
             guard offset < pcm.count else { done(); return }
             let end = min(offset + chunk, pcm.count)
             let piece = pcm.subdata(in: offset..<end)

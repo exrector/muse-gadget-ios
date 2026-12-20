@@ -106,10 +106,40 @@ final class CredentialStore {
 
     private static let pairingLock = NSLock()
 
+    #if DEBUG
+    private let transferAccount = "phone-pair-request-v1"
+
+    func pendingPhonePair() -> Data? { load(account: transferAccount) }
+
+    func beginPhonePair(_ request: Data) throws {
+        Self.pairingLock.lock()
+        defer { Self.pairingLock.unlock() }
+        let status = SecItemCopyMatching(baseQuery(account: deviceCredentialsAccount) as CFDictionary, nil)
+        guard status == errSecItemNotFound else { throw CredentialStoreError.keychain(status) }
+        try save(request, account: transferAccount)
+    }
+
+    func acceptPhonePair(_ pair: DeviceCredentials, pending: Data) throws {
+        Self.pairingLock.lock()
+        defer { Self.pairingLock.unlock() }
+        guard pendingPhonePair() == pending else { throw CredentialStoreError.encoding }
+        // Insert only. Even an unreadable or newly provisioned item must never be replaced.
+        var query = baseQuery(account: deviceCredentialsAccount)
+        query[kSecValueData as String] = try JSONEncoder().encode(pair)
+        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(query as CFDictionary, nil)
+        guard status == errSecSuccess else { throw CredentialStoreError.keychain(status) }
+        SecItemDelete(baseQuery(account: transferAccount) as CFDictionary)
+    }
+    #endif
+
     func saveDeviceCredentials(_ credentials: DeviceCredentials) throws {
         Self.pairingLock.lock()
         defer { Self.pairingLock.unlock() }
         try writeCredentials(credentials)
+        #if DEBUG
+        SecItemDelete(baseQuery(account: transferAccount) as CFDictionary)
+        #endif
     }
 
     /// Serialize the compare and write with provisioning and forget, across store instances.
@@ -150,6 +180,9 @@ final class CredentialStore {
     func clearPairing() throws {
         Self.pairingLock.lock()
         defer { Self.pairingLock.unlock() }
+        #if DEBUG
+        SecItemDelete(baseQuery(account: transferAccount) as CFDictionary)
+        #endif
         let status = SecItemDelete(baseQuery(account: deviceCredentialsAccount) as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw CredentialStoreError.keychain(status)

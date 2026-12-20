@@ -272,3 +272,97 @@ final class PairingSession {
         return Data("\(PairingConstants.recordLabel)|\(sessionID)|\(arrow)|\(counter)".utf8)
     }
 }
+
+// MARK: - Pairing v6 compatibility experiment (not wired to BLE)
+//
+// Based on meta/muse-gadget-sdk ofirmiron/pairing-v6, 9b17187,
+// linux/src/musegadget/pairing.py and public synthetic vectors.
+// Keep PairingConstants / PairingSession v5 untouched. The v6 code below only
+// handles deterministic transcript and key schedule, not ML-KEM encapsulation,
+// device advertisement, handshake state, or authentication / provisioning.
+enum PairingV6Codec {
+    static let version = 6
+    static let suite = "p384-mlkem1024-hkdf-sha384-aes-gcm-v1"
+
+    struct Keys {
+        let mobileToDevice: SymmetricKey
+        let deviceToMobile: SymmetricKey
+        let sessionID: Data
+    }
+
+    /// Community app-confirmed transcript only; official fleet authentication
+    /// and button-confirmed gadgets are intentionally not implemented here.
+    static func transcriptHash(
+        identity: DeviceIdentity, firmwareVersion: String,
+        mobilePublic: Data, devicePublic: Data,
+        mobileKEMPublic: Data, kemCiphertext: Data,
+        mobileNonce: Data, deviceNonce: Data
+    ) throws -> Data {
+        let fields = [identity.deviceID, identity.nodeID, identity.mac, firmwareVersion]
+        guard fields.allSatisfy({ field in
+            !field.isEmpty && field.utf8.count <= 128 &&
+            field.utf8.allSatisfy { (0x20...0x7e).contains($0) }
+        }), mobilePublic.count == 97, devicePublic.count == 97,
+            mobilePublic.first == 4, devicePublic.first == 4,
+            mobileKEMPublic.count == 1568, kemCiphertext.count == 1568,
+            mobileNonce.count == 16, deviceNonce.count == 16 else {
+            throw PairingError.invalidHello
+        }
+        // Validate the full P-384 points, not just the uncompressed point marker.
+        _ = try P384.KeyAgreement.PublicKey(x963Representation: mobilePublic)
+        _ = try P384.KeyAgreement.PublicKey(x963Representation: devicePublic)
+        let transcript = [
+            "hatch-link-pairing-v6",
+            "version=6",
+            "initiator_role=mobile",
+            "responder_role=link",
+            "device_id=\(identity.deviceID)",
+            "node_id=\(identity.nodeID)",
+            "mac=\(identity.mac)",
+            "model=hatch_link",
+            "firmware_version=\(firmwareVersion)",
+            "selected_cipher_suite=\(suite)",
+            "pairing_auth=none",
+            "pairing_auth_epoch=0",
+            "pairing_policy=confirm_app",
+            "confirm_timeout_seconds=0",
+            "mobile_pub=\(Base64URL.encode(mobilePublic))",
+            "device_pub=\(Base64URL.encode(devicePublic))",
+            "mobile_kem_pub=\(Base64URL.encode(mobileKEMPublic))",
+            "kem_ciphertext=\(Base64URL.encode(kemCiphertext))",
+            "mobile_nonce=\(Base64URL.encode(mobileNonce))",
+            "device_nonce=\(Base64URL.encode(deviceNonce))"
+        ].joined(separator: "\n")
+        return Data(SHA384.hash(data: Data(transcript.utf8)))
+    }
+
+    /// The ML-KEM secret must come from a FIPS 203 backend. This helper never
+    /// substitutes P-384 alone for it. Inputs here are exercised by SDK vectors.
+    static func derive(
+        ecdhSecret: Data, kemSecret: Data, mobileNonce: Data,
+        deviceNonce: Data, transcriptHash: Data
+    ) throws -> Keys {
+        guard ecdhSecret.count == 48, kemSecret.count == 32,
+              mobileNonce.count == 16, deviceNonce.count == 16,
+              transcriptHash.count == 48 else { throw PairingError.crypto }
+        let salt = Data(SHA384.hash(data: mobileNonce + deviceNonce + transcriptHash))
+        let sessionKey = HKDF<SHA384>.deriveKey(
+            inputKeyMaterial: SymmetricKey(data: ecdhSecret + kemSecret),
+            salt: salt,
+            info: Data("hatch-link ble setup v1".utf8),
+            outputByteCount: 48
+        )
+        // Each SDK HKDF-Expand output is shorter than SHA-384's 48-byte block.
+        // RFC 5869 T(1) = HMAC(PRK, info || 0x01); no extra extract.
+        func expand(_ info: String, count: Int) -> Data {
+            Data(HMAC<SHA384>.authenticationCode(
+                for: Data(info.utf8) + Data([1]), using: sessionKey
+            )).prefix(count)
+        }
+        return Keys(
+            mobileToDevice: SymmetricKey(data: expand("mobile->device", count: 32)),
+            deviceToMobile: SymmetricKey(data: expand("device->mobile", count: 32)),
+            sessionID: expand("session id", count: 16)
+        )
+    }
+}

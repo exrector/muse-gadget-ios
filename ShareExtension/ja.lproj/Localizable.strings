@@ -1,0 +1,12 @@
+"Preparing shared item…" = "共有アイテムを準備中…";
+"Save to Pal Again" = "Pal Again に保存";
+"Cancel" = "キャンセル";
+"Choose one link, text, image or file (up to 2 MB)." = "リンク、テキスト、画像、ファイル（最大2 MB）のいずれか1つを選択してください。";
+"Nothing is sent yet. Save locally, then open Pal Again to review and send to Muse." = "まだ送信されていません。保存後、Pal Again を開いて確認し、Muse に送信してください。";
+"This item could not be read or is too large." = "アイテムを読み込めないか、サイズが大きすぎます。";
+"Unsupported share item." = "未対応のアイテムです。";
+"Shared storage unavailable. Open Pal Again and try again." = "共有ストレージを利用できません。Pal Again を開いて再試行してください。";
+"Saved on this device. Open Pal Again to choose the chat and send." = "このデバイスに保存しました。Pal Again を開いてチャットを選び、送信してください。";
+"Done" = "完了";
+"A shared item is already waiting. Open Pal Again to send or discard it first." = "共有アイテムが待機中です。先に Pal Again で送信または破棄してください。";
+"Could not save the shared item." = "共有アイテムを保存できませんでした。";

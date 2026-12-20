@@ -1,0 +1,797 @@
+import XCTest
+@testable import MuseGadgetLegacy
+
+final class MuseDockTests: XCTestCase {
+    func testDockSwitchStaysUnlockedAcrossDisconnectAndRelaunch() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "dockTrackingEnabled")
+        XCTAssertFalse(DockDetectionHistory.load(from: defaults))
+        XCTAssertFalse(DockSettingsAvailability(previouslyDetected: false, enabled: true, connected: false).canToggle)
+        DockDetectionHistory.record(in: defaults)
+        let reopened = try XCTUnwrap(UserDefaults(suiteName: suite))
+        for enabled in [true, false, true] {
+            reopened.set(enabled, forKey: "dockTrackingEnabled")
+            let remembered = DockDetectionHistory.load(from: reopened)
+            for connected in [true, false] {
+                let access = DockSettingsAvailability(previouslyDetected: remembered, enabled: enabled, connected: connected)
+                XCTAssertTrue(access.canToggle)
+                XCTAssertEqual(access.showControls, enabled && connected)
+            }
+        }
+    }
+
+    func testFirstDockUnlocksSettingsWithoutEnablingTracking() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertFalse(DockDetectionHistory.load(from: defaults))
+        DockDetectionHistory.record(in: defaults)
+        let state = DockSettingsAvailability(previouslyDetected: DockDetectionHistory.load(from: defaults),
+                                             enabled: defaults.bool(forKey: "dockTrackingEnabled"), connected: true)
+        XCTAssertTrue(state.canToggle)
+        XCTAssertFalse(state.enabled)
+        XCTAssertFalse(state.showControls)
+    }
+
+    func testSweepPriorOnlyReordersBoundedSector() {
+        let range = -0.8..<1.4
+        let normal = PalFastSweep.edges(center: 0, range: range)
+        XCTAssertEqual(normal, [.pi / 3, -0.8])
+        for angle in [-0.5, 2 * Double.pi - 0.5] {
+            XCTAssertEqual(PalFastSweep.edges(center: 0, range: range, hint: angle, age: 2), Array(normal.reversed()))
+        }
+        for (hint, age) in [(-0.1, 1.0), (-0.5, 31), (-0.5, -1), (-1, 1), (0.5, 1), (.nan, 1)] {
+            XCTAssertEqual(PalFastSweep.edges(center: 0, range: range, hint: hint, age: age), normal)
+        }
+    }
+
+    func testSweepReuseRequiresLevelAndForward() {
+        XCTAssertTrue(PalFastSweep.aligned(yaw: 2 * .pi + 0.01, elevation: -0.01))
+        XCTAssertFalse(PalFastSweep.aligned(yaw: 0.1, elevation: 0))
+        XCTAssertFalse(PalFastSweep.aligned(yaw: 0, elevation: 0.1))
+        XCTAssertFalse(PalFastSweep.aligned(yaw: 0, elevation: nil))
+        XCTAssertFalse(PalFastSweep.aligned(yaw: .nan, elevation: 0))
+    }
+
+    private let both: Set<String> = ["idle", "wave", "sleepy"]
+    private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+    #if DEBUG
+    func testFlowBLEStatusFixturesAndMalformedFrames() throws {
+        let portrait = Data([0xa5, 0x34, 0, 4, 0x61, 1, 0x0c, 0, 0x24, 0x8f])
+        let landscape = Data([0xa5, 0x34, 0, 4, 0x62, 1, 0x0c, 4, 0x88, 0xf5])
+        XCTAssertEqual(PalFlowStatusProbeFrame.parse(portrait)?.landscape, false)
+        let status = try XCTUnwrap(PalFlowStatusProbeFrame.parse(landscape))
+        XCTAssertTrue(status.landscape)
+        XCTAssertTrue(status.mounted)
+        XCTAssertEqual(status.battery, 98)
+        XCTAssertEqual(PalFlowStatusProbeFrame.statusFields(landscape)?["landscape"] as? Bool, true)
+        XCTAssertEqual(PalFlowStatusProbeFrame.statusFields(landscape)?["sleep"] as? Bool, false)
+        let angles = Data([0xa5, 0x61, 0x80, 0x0c, 0, 0, 0, 0x80, 0x2e, 0x9b, 0xa2, 0xbe,
+                           0xb6, 0x04, 0x27, 0xbe, 0xf8, 0x94])
+        let decoded = try XCTUnwrap(PalFlowStatusProbeFrame.parseAngles(angles))
+        XCTAssertEqual(decoded[1] * 180 / .pi, -18.1966, accuracy: 0.001)
+        XCTAssertEqual(decoded[2] * 180 / .pi, -9.3452, accuracy: 0.001)
+        XCTAssertNil(PalFlowStatusProbeFrame.parseAngles(landscape))
+        XCTAssertNil(PalFlowStatusProbeFrame.statusFields(angles))
+        XCTAssertFalse(status.stall)
+        XCTAssertNil(PalFlowStatusProbeFrame.parse(landscape.dropLast()))
+        var changed = landscape
+        changed[7] = 0
+        XCTAssertNil(PalFlowStatusProbeFrame.parse(changed))
+        XCTAssertNil(PalFlowStatusProbeFrame.parse(PalFlowStatusProbeFrame.request))
+        XCTAssertTrue(PalFlowStatusProbeFrame.isHandshakeACK(Data([0xa5, 0x30, 0x80, 4, 0x64, 0, 0, 0, 0x8f, 0xc6])))
+        XCTAssertFalse(PalFlowStatusProbeFrame.isHandshakeACK(portrait))
+        XCTAssertEqual(PalFlowStatusProbeFrame.heartbeat(nowMS: 0),
+                       Data([0xa5, 0xb0, 0, 16] + Array(repeating: 0, count: 8) +
+                            [0xff, 0, 0, 0, 0, 0, 0, 0, 0x4a, 0x50]))
+    }
+    #endif
+
+    func testFirstFaceIsGreetedWhenWaveIsStored() {
+        var policy = MuseDockWaitingPolicy()
+        XCTAssertEqual(policy.update(facePresent: true, inCall: false, now: t0, available: both), "wave")
+    }
+
+    func testNoReactionWithoutStoredMovement() {
+        var policy = MuseDockWaitingPolicy()
+        XCTAssertNil(policy.update(facePresent: true, inCall: false, now: t0, available: ["idle"]))
+        XCTAssertNil(policy.update(facePresent: false, inCall: false, now: t0.addingTimeInterval(200), available: ["idle"]))
+    }
+
+    func testNoReactionsDuringCall() {
+        var policy = MuseDockWaitingPolicy()
+        XCTAssertNil(policy.update(facePresent: true, inCall: true, now: t0, available: both))
+        XCTAssertNil(policy.update(facePresent: false, inCall: true, now: t0.addingTimeInterval(200), available: both))
+    }
+
+    func testContinuousPresenceDoesNotRepeatWave() {
+        var policy = MuseDockWaitingPolicy()
+        XCTAssertEqual(policy.update(facePresent: true, inCall: false, now: t0, available: both), "wave")
+        for step in 1...60 {
+            XCTAssertNil(policy.update(facePresent: true, inCall: false, now: t0.addingTimeInterval(Double(step)), available: both))
+        }
+    }
+
+    func testReturningAfterAbsenceIsGreetedAgainAfterCooldown() {
+        var policy = MuseDockWaitingPolicy()
+        XCTAssertEqual(policy.update(facePresent: true, inCall: false, now: t0, available: both), "wave")
+        XCTAssertNil(policy.update(facePresent: false, inCall: false, now: t0.addingTimeInterval(5), available: both))
+        // Back too soon: no greeting.
+        XCTAssertNil(policy.update(facePresent: true, inCall: false, now: t0.addingTimeInterval(12), available: both))
+        // Absent long enough, but the reaction cooldown still holds.
+        XCTAssertNil(policy.update(facePresent: false, inCall: false, now: t0.addingTimeInterval(20), available: both))
+        XCTAssertNil(policy.update(facePresent: true, inCall: false, now: t0.addingTimeInterval(25), available: both))
+        XCTAssertEqual(policy.update(facePresent: true, inCall: false, now: t0.addingTimeInterval(45), available: both), "wave")
+    }
+
+    func testLongAbsenceSleepsOncePerAbsence() {
+        var policy = MuseDockWaitingPolicy()
+        _ = policy.update(facePresent: true, inCall: false, now: t0, available: both)
+        XCTAssertNil(policy.update(facePresent: false, inCall: false, now: t0.addingTimeInterval(60), available: both))
+        XCTAssertEqual(policy.update(facePresent: false, inCall: false, now: t0.addingTimeInterval(200), available: both), "sleepy")
+        XCTAssertNil(policy.update(facePresent: false, inCall: false, now: t0.addingTimeInterval(400), available: both))
+        // A returning face wakes the avatar and re-arms the greeting after the cooldown.
+        XCTAssertEqual(policy.update(facePresent: true, inCall: false, now: t0.addingTimeInterval(420), available: both), "wave")
+    }
+
+    func testSleepyNeedsAPriorFace() {
+        var policy = MuseDockWaitingPolicy()
+        XCTAssertNil(policy.update(facePresent: false, inCall: false, now: t0.addingTimeInterval(500), available: both))
+    }
+
+    func testResetRearsFirstGreeting() {
+        var policy = MuseDockWaitingPolicy()
+        XCTAssertEqual(policy.update(facePresent: true, inCall: false, now: t0, available: both), "wave")
+        policy.reset()
+        XCTAssertEqual(policy.update(facePresent: true, inCall: false, now: t0.addingTimeInterval(1), available: both), "wave")
+    }
+
+    func testViewerDirectionsAndRelativeStepLimits() throws {
+        let range = -1.04..<0.52
+        for (direction, degrees) in [(MuseDockDirection.right, 15.0), (.left, -15), (.up, -8), (.down, 8)] {
+            let step = try XCTUnwrap(direction.displacement(position: 0, range: range))
+            XCTAssertEqual(step * 180 / .pi, degrees, accuracy: 0.001)
+        }
+        XCTAssertNil(MuseDockDirection.up.displacement(position: -1.036, range: range))
+        XCTAssertNil(MuseDockDirection.down.displacement(position: 0.515, range: range))
+        XCTAssertNil(MuseDockDirection.right.displacement(position: .nan, range: range))
+        XCTAssertNil(MuseDockDirection.follow.displacement(position: 0, range: range))
+        let clipped = try XCTUnwrap(MuseDockDirection.down.displacement(position: 0.45, range: range))
+        XCTAssertEqual(0.45 + clipped, 0.52 - .pi / 180, accuracy: 0.0001)
+    }
+
+    func testRealStandSamplesAndWraparound() throws {
+        XCTAssertEqual(try XCTUnwrap(MuseDockDirection.up.measuredDegrees(from: -0.139, to: -0.287)), -8.48, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(MuseDockDirection.left.measuredDegrees(from: 0.04, to: -0.225)), -15.18, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(MuseDockDirection.right.measuredDegrees(from: 3.1, to: -3.1)), 4.77, accuracy: 0.01)
+        XCTAssertNil(MuseDockDirection.left.measuredDegrees(from: .nan, to: 1))
+    }
+
+    func testOnlyExplicitLookUpMapsToTilt() {
+        XCTAssertEqual(MuseDockDirection.reaction("look_up"), .up)
+        for name in ["idle", "listening", "thinking", "speaking", "call_speaking", "unknown"] {
+            XCTAssertNil(MuseDockDirection.reaction(name))
+        }
+    }
+
+    func testDockRegistryRejectsInvalidCommandsBeforeHardware() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        registry.dockHandler = { _, _, _, _ in XCTFail("Unexpected motor request") }
+        for args: [String: Any] in [[:], ["direction": "spin"], ["direction": 0],
+                                   ["direction": "right", "speed": 10]] {
+            registry.invoke(name: "dock.look", arguments: args) { reply in
+                XCTAssertFalse(reply.success)
+                XCTAssertEqual(reply.value["error"] as? String, "invalid_direction")
+            }
+        }
+    }
+
+    func testDockRegistryRoutesStatusAndMovement() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        let done = expectation(description: "status and look")
+        done.expectedFulfillmentCount = 2
+        registry.dockHandler = { direction, _, _, reply in
+            XCTAssertTrue(Thread.isMainThread)
+            reply(CommandResult(success: true, value: ["action": direction?.rawValue ?? "status"]))
+        }
+        for (name, args, value) in [("dock.status", [:], "status"), ("dock.look", ["direction": "left"], "left")] {
+            registry.invoke(name: name, arguments: args) { reply in
+                XCTAssertEqual(reply.value["action"] as? String, value)
+                done.fulfill()
+            }
+        }
+        wait(for: [done], timeout: 2)
+    }
+
+    func testDockTelemetryRetainsOnlyRecentInputAndLatestBatteryByName() {
+        var telemetry = PalDockTelemetry()
+        for index in 0..<40 {
+            telemetry.record(.init(input: .button(id: index, pressed: index % 2 == 0),
+                                    receivedAtUptime: Double(index)))
+        }
+        XCTAssertEqual(telemetry.recentEvents.count, 32)
+        XCTAssertEqual(telemetry.recentEvents.first?.input, .button(id: 8, pressed: true))
+        XCTAssertEqual(telemetry.recentEvents.last?.input, .button(id: 39, pressed: false))
+
+        telemetry.record(.init(name: "stand", level: 1, low: false, charge: .charging, receivedAtUptime: 0))
+        telemetry.record(.init(name: "stand", level: nil, low: true, charge: .notCharging, receivedAtUptime: 1))
+        XCTAssertEqual(telemetry.batteries.count, 1)
+        XCTAssertTrue(telemetry.batteries["stand"]?.low == true)
+        XCTAssertNil(telemetry.batteries["stand"]?.level)
+        for i in 1...8 {
+            telemetry.record(.init(name: "other-\(i)", level: nil, low: false, charge: .unknown, receivedAtUptime: Double(i + 1)))
+        }
+        XCTAssertEqual(telemetry.batteries.count, 8)
+        XCTAssertNil(telemetry.batteries["stand"])
+    }
+
+    func testDockTelemetryDoesNotReuseAccessoryDataAfterUndocking() {
+        var telemetry = PalDockTelemetry()
+        telemetry.streams[.connection] = .receiving
+        telemetry.streams[.motion] = .receiving
+        telemetry.docked = true
+        telemetry.trackingButtonEnabled = true
+        let value = PalDockTelemetry.AxisValues(yaw: 1, pitch: -0.5, roll: .nan)
+        telemetry.motion = .init(radians: value, radiansPerSecond: value,
+                                 sourceTimestamp: 10, receivedAtUptime: 2, error: nil)
+        telemetry.record(.init(input: .cameraShutter, receivedAtUptime: 3))
+        telemetry.clearAccessory()
+        XCTAssertEqual(telemetry.docked, false)
+        XCTAssertNil(telemetry.trackingButtonEnabled)
+        XCTAssertNil(telemetry.motion)
+        XCTAssertTrue(telemetry.recentEvents.isEmpty)
+        XCTAssertNil(telemetry.streams[.motion])
+        XCTAssertEqual(telemetry.streams[.connection], .receiving)
+    }
+
+    func testMotionRecipeValidatesBeforeAndAfterMovement() throws {
+        let recipe = try XCTUnwrap(PalMotionRecipe(["axis": "yaw", "offsets": "8,-6,0", "seconds": "1.2"]))
+        XCTAssertEqual(PalMotionRecipe(recipe.fields)?.degrees, [8, -6, 0])
+        for offsets in ["0", "9,8", "2,0", "8,,0", "nan,0", "21,0", "20,-5,0", "5,0,5,0"] {
+            XCTAssertNil(PalMotionRecipe(["axis": "yaw", "offsets": offsets]))
+        }
+        XCTAssertNil(PalMotionRecipe(["axis": "pitch", "offsets": "13,0"]))
+        XCTAssertNil(PalMotionRecipe(["axis": "roll", "offsets": "5,0"]))
+        XCTAssertNil(PalMotionRecipe(["axis": "pitch", "offsets": "5,0", "seconds": "inf"]))
+        func measured(_ values: [Double], success: Bool = true) -> CommandResult {
+            .init(success: success, value: ["observed": true, "measured_offsets_deg": values])
+        }
+        XCTAssertTrue(recipe.verified(measured([7.5, -5.9, 0.1])))
+        XCTAssertFalse(recipe.verified(measured([8, -6])))
+        XCTAssertFalse(recipe.verified(measured([8, -6, 3])))
+        XCTAssertFalse(recipe.verified(measured([8, -6, 0], success: false)))
+        XCTAssertFalse(recipe.verified(.init(success: true, value: [:])))
+    }
+
+    func testStandHealthDistinguishesLossAndFrames() {
+        func state(_ attached: Bool, _ follow: Bool, _ motion: Double, _ frame: Double) -> String {
+            PalStandHealth.state(connected: attached, ready: true, tracking: follow,
+                                 motionAge: motion, frameAge: frame, motionError: false, ended: false)
+        }
+        XCTAssertEqual(state(false, true, 0, 0), "disconnected")
+        XCTAssertEqual(state(true, true, 4, 0), "no_recent_motion_sample")
+        XCTAssertEqual(state(true, true, 0, .infinity), "no_recent_camera_frame")
+        XCTAssertEqual(state(true, false, 0, .infinity), "receiving")
+    }
+
+    func testPersonAndHealthTelemetryLimitFields() throws {
+        var stream = PalDockLiveTelemetry()
+        stream.setEnabled(true)
+        stream.record("vision_person", payload: ["rect": ["x": 1, "uuid": 2], "jpeg": "no"], now: 1)
+        stream.record("stand_health", payload: ["state": "paused", "text": "no"], now: 2)
+        let rows = try XCTUnwrap(stream.page(after: nil, now: 3).value["events"] as? [[String: Any]])
+        XCTAssertEqual(rows.count, 2)
+        let data = try JSONSerialization.data(withJSONObject: rows)
+        let json = String(decoding: data, as: UTF8.self)
+        for field in ["jpeg", "uuid", "text"] { XCTAssertFalse(json.contains(field)) }
+    }
+
+    func testLiveDockTelemetryOptInPaginationAndRevocation() throws {
+        var stream = PalDockLiveTelemetry()
+        stream.record("motion", payload: ["test": 0], now: 0)
+        XCTAssertEqual(stream.page(after: nil, now: 0).value["error"] as? String, "dock_telemetry_not_allowed")
+        stream.setEnabled(true)
+        for i in 1...55 { stream.record("motion", payload: ["test": i], now: Double(i)) }
+        let first = stream.page(after: "oldest", now: 55)
+        XCTAssertEqual((first.value["events"] as? [[String: Any]])?.count, 48)
+        XCTAssertEqual(first.value["more"] as? Bool, true)
+        let cursor = try XCTUnwrap(first.value["cursor"] as? String)
+        let second = stream.page(after: cursor, now: 55)
+        let rows = try XCTUnwrap(second.value["events"] as? [[String: Any]])
+        XCTAssertEqual(rows.count, 7)
+        XCTAssertEqual(rows.first?["seq"] as? Int, 49)
+        XCTAssertEqual(second.value["more"] as? Bool, false)
+        stream.setEnabled(false)
+        stream.setEnabled(true)
+        XCTAssertEqual(stream.page(after: cursor, now: 55).value["error"] as? String, "dock_telemetry_cursor_expired")
+        XCTAssertTrue((stream.page(after: nil, now: 55).value["events"] as? [[String: Any]])?.isEmpty == true)
+    }
+
+    func testLiveDockTelemetryOmitsPrivateDataAndDiagnosticTextAndExpiresOldRows() throws {
+        var stream = PalDockLiveTelemetry()
+        stream.setEnabled(true)
+        stream.record("motion", payload: [:], now: 1)
+        stream.record("private_tracking", payload: ["subjects": ["not exported"]], now: 89)
+        stream.record("stream_error", payload: ["error": ["domain": "DockKit", "code": 5,
+                                                           "description": "do not send"]], now: 90)
+        let result = stream.page(after: "oldest", now: 91)
+        XCTAssertEqual(result.value["truncated"] as? Bool, true)
+        let rows = try XCTUnwrap(result.value["events"] as? [[String: Any]])
+        XCTAssertEqual(rows.count, 1)
+        let payload = try XCTUnwrap(rows[0]["data"] as? [String: Any])
+        let error = try XCTUnwrap(payload["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? Int, 5)
+        XCTAssertNil(error["description"])
+    }
+
+    func testDockTelemetryTracksSubjectObservationsSeparatelyFromMotorMotion() throws {
+        var stream = PalDockLiveTelemetry()
+        stream.setEnabled(true)
+        let batch = stream.nextSequence
+        stream.record("tracking", payload: ["subject_count": 1], now: 1)
+        stream.record("tracking_subject", payload: ["tracking_seq": batch, "subject_index": 0,
+                      "rect": ["x": 0.25, "identifier": "nested secret"], "speaking_confidence": NSNull(), "identifier": "secret"], now: 1)
+        stream.record("motion", payload: ["yaw": 0], now: 1)
+        let page = stream.page(after: "oldest", now: 1)
+        let events = try XCTUnwrap(page.value["events"] as? [[String: Any]])
+        XCTAssertEqual(events.compactMap { $0["type"] as? String }, ["tracking", "tracking_subject", "motion"])
+        let subject = try XCTUnwrap(events[1]["data"] as? [String: Any])
+        XCTAssertEqual(subject["tracking_seq"] as? Int, 1)
+        XCTAssertNil(subject["identifier"])
+        XCTAssertNil((subject["rect"] as? [String: Any])?["identifier"])
+    }
+
+    func testDockTelemetryByteBoundPreservesRowsAndReportsHistoryLossSeparately() throws {
+        var stream = PalDockLiveTelemetry()
+        stream.setEnabled(true)
+        for i in 1...30 {
+            stream.record("motion", payload: ["sample": i, "detail": String(repeating: "x", count: 900)], now: 1)
+        }
+        let recent = stream.page(after: nil, now: 1)
+        XCTAssertEqual(recent.value["skipped_by_recent_view"] as? Int, 18)
+        XCTAssertEqual(recent.value["evicted_before_cursor"] as? Int, 0)
+        var cursor = "oldest"
+        var observed: [Int] = []
+        for _ in 0..<30 {
+            let page = stream.page(after: cursor, now: 1)
+            XCTAssertLessThan(try JSONSerialization.data(withJSONObject: page.value).count, 6_000)
+            let rows = try XCTUnwrap(page.value["events"] as? [[String: Any]])
+            observed += rows.compactMap { $0["seq"] as? Int }
+            cursor = try XCTUnwrap(page.value["cursor"] as? String)
+            if page.value["more"] as? Bool == false { break }
+        }
+        XCTAssertEqual(observed, Array(1...30))
+        stream.record("motion", payload: [:], now: 65)
+        let expired = stream.page(after: "oldest", now: 65)
+        XCTAssertEqual(expired.value["evicted_before_cursor"] as? Int, 30)
+        XCTAssertEqual(expired.value["skipped_by_recent_view"] as? Int, 0)
+        let continued = stream.page(after: cursor, now: 65)
+        XCTAssertEqual(continued.value["evicted_before_cursor"] as? Int, 0)
+    }
+
+    #if DEBUG
+    func testRegistryOrientationRequiresExactNamedTargetAndUsesDockRoute() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        let accepted = expectation(description: "orientation target routed")
+        let rejected = expectation(description: "invalid orientation rejected")
+        registry.dockHandler = { _, _, _, _ in XCTFail("Orientation is not pan/tilt") }
+        registry.dockExtra = { name, args, _, done in
+            XCTAssertEqual(name, "dock.orientation")
+            XCTAssertEqual(args["target"] as? String, "portrait")
+            done(.init(success: true, value: ["changed": false]))
+        }
+        registry.invoke(name: "dock.orientation", arguments: ["target": "toggle"]) {
+            XCTAssertFalse($0.success)
+            XCTAssertEqual($0.value["error"] as? String, "invalid_orientation")
+            rejected.fulfill()
+        }
+        registry.invoke(name: "dock.orientation", arguments: ["target": "portrait"]) {
+            XCTAssertTrue($0.success)
+            XCTAssertEqual($0.value["changed"] as? Bool, false)
+            accepted.fulfill()
+        }
+        wait(for: [accepted, rejected], timeout: 2)
+    }
+    #endif
+
+    #if DEBUG
+    func testFlowSnapshotRejectsArbitraryTagsAndSupportsKnownRawFlag() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        let rejected = expectation(description: "unknown packet parameter rejected")
+        let valid = expectation(description: "known flag routed")
+        registry.dockExtra = { name, args, _, done in
+            XCTAssertEqual(name, "dock.flow_snapshot")
+            XCTAssertEqual(args["raw"] as? String, "yes")
+            done(.init(success: true, value: [:]))
+        }
+        registry.invoke(name: "dock.flow_snapshot", arguments: ["packet": "a500"]) {
+            XCTAssertFalse($0.success)
+            XCTAssertEqual($0.value["error"] as? String, "invalid_arguments")
+            rejected.fulfill()
+        }
+        registry.invoke(name: "dock.flow_snapshot", arguments: ["raw": "yes"]) {
+            XCTAssertTrue($0.success)
+            valid.fulfill()
+        }
+        wait(for: [rejected, valid], timeout: 2)
+    }
+    #endif
+
+    #if DEBUG
+    func testDockCapabilityCatalogMatchesAdvertisedSpecsEvenWhenDetached() throws {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        let expected = Set(registry.commandSpecs.keys.filter { $0.hasPrefix("dock.") })
+        let done = expectation(description: "catalogued even when detached")
+        registry.invoke(name: "dock.capabilities", arguments: [:]) { result in
+            XCTAssertTrue(result.success)
+            XCTAssertEqual(result.value["dock_ready"] as? Bool, false)
+            let tools = result.value["registered_tools"] as? [String: Any] ?? [:]
+            XCTAssertEqual(Set(tools.keys), expected)
+            XCTAssertNotNil(tools["dock.distance"])
+            XCTAssertNotNil(tools["dock.inspect"])
+            XCTAssertNotNil(tools["dock.orientation"])
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 2)
+    }
+    #endif
+
+    func testRegistryRoutesDockTelemetryCursorWithoutMotorHandler() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        let done = expectation(description: "telemetry tool")
+        registry.dockHandler = { _, _, _, _ in XCTFail("Read-only telemetry cannot request a move") }
+        registry.dockExtra = { name, args, _, reply in
+            XCTAssertEqual(name, "dock.telemetry")
+            XCTAssertEqual(args["cursor"] as? String, "oldest")
+            reply(CommandResult(success: true, value: ["events": []]))
+        }
+        registry.invoke(name: "dock.telemetry", arguments: ["cursor": "oldest"]) {
+            XCTAssertTrue($0.success)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 2)
+    }
+
+    func testDockMonitorShowsPhysicalButtonAndDoesNotLeakDeviceUUID() {
+        var telemetry = PalDockTelemetry()
+        let identity = UUID()
+        telemetry.identity = .init(id: identity, category: "stand", name: "sample", model: "MMA008", firmware: "2.10.8")
+        telemetry.docked = true
+        telemetry.trackingButtonEnabled = false
+        telemetry.streams[.battery] = .unsupported
+        telemetry.record(.init(input: .button(id: 7, pressed: true), receivedAtUptime: 1))
+        let report = PalDockDiagnosticReport.describe(telemetry, now: 2)
+        XCTAssertTrue(report.contains("MMA008"))
+        XCTAssertTrue(report.contains("физическая кнопка: OFF"))
+        XCTAssertTrue(report.contains("button #7 down"))
+        XCTAssertTrue(report.contains("Питание: не поддерживается"))
+        XCTAssertFalse(report.contains(identity.uuidString))
+    }
+
+    func testDockMonitorReportBoundsSamplesAndRepresentsUnknownValues() {
+        let report = PalDockDiagnosticReport.document(
+            samples: (0..<100).map { "test-sample-\($0)-end" }, app: "test", os: "test"
+        )
+        XCTAssertFalse(report.contains("test-sample-9-end"))
+        XCTAssertTrue(report.contains("test-sample-10-end"))
+        XCTAssertTrue(report.contains("test-sample-99-end"))
+        XCTAssertEqual(PalDockDiagnosticReport.field(0), "0.00")
+        XCTAssertEqual(PalDockDiagnosticReport.field(nil), "—")
+    }
+
+    func testDockTelemetryPreservesZeroWithoutInventingUnavailableAxes() {
+        let values = PalDockTelemetry.AxisValues(yaw: 0, pitch: .infinity, roll: .nan)
+        XCTAssertEqual(values.yaw, 0)
+        XCTAssertNil(values.pitch)
+        XCTAssertNil(values.roll)
+    }
+
+    func testPowerEdgesWithoutStandOrCall() {
+        var power = PalPowerReactions()
+        func tick(_ time: Double, _ plugged: Bool?, _ level: Float, allowed: Bool = true) -> String? {
+            power.update(plugged: plugged, level: level, uptime: time,
+                         allowed: allowed, clips: ["charging", "low_battery"])
+        }
+        XCTAssertNil(tick(0, nil, -1))
+        XCTAssertNil(tick(1, false, 0.21))
+        XCTAssertEqual(tick(2, false, 0.20), "low_battery")
+        XCTAssertNil(tick(5, true, 0.20))
+        XCTAssertNil(tick(40, false, 0.21))
+        XCTAssertNil(tick(41, false, 0.20))
+        XCTAssertNil(tick(42, true, 0.20, allowed: false))
+        XCTAssertNil(tick(43, true, 0.27))
+        XCTAssertNil(tick(44, false, 0.27))
+        XCTAssertEqual(tick(45, true, 0.27), "charging")
+    }
+
+    func testOfflineReactionsRespectCallCooldownAndLocalClips() {
+        var policy = MuseDockWaitingPolicy()
+        func tick(_ t: Double, _ count: Int, _ light: String, call: Bool = false) -> String? {
+            policy.observe(count: count, light: light, inCall: call, now: t0.addingTimeInterval(t),
+                           available: ["group_greeting", "lights_dim"])
+        }
+        XCTAssertNil(tick(0, 1, "indoor"))
+        XCTAssertEqual(tick(1, 2, "indoor"), "group_greeting")
+        XCTAssertNil(tick(2, 2, "dim"))
+        XCTAssertNil(tick(33, 2, "dim"))
+        XCTAssertNil(tick(34, 1, "bright"))
+        XCTAssertNil(tick(35, 1, "dim", call: true))
+        XCTAssertNil(tick(36, 1, "dim"))
+        XCTAssertNil(tick(37, 1, "indoor"))
+        XCTAssertEqual(tick(38, 1, "dim"), "lights_dim")
+        policy.reset()
+        XCTAssertNil(tick(75, 2, "dim"))
+    }
+
+    func testTrackingCameraDoesNotClaimStaleFrames() {
+        for age in [Double.infinity, -1, 2, 30] {
+            let report = PalPhoneSensors.trackingCamera(age: age)
+            XCTAssertEqual(report["observed_lens"] as? String, "unknown")
+            XCTAssertEqual(report["search_lens"] as? String, "front")
+            XCTAssertTrue(JSONSerialization.isValidJSONObject(report))
+        }
+        XCTAssertEqual(PalPhoneSensors.trackingCamera(age: 0.3)["observed_lens"] as? String, "front")
+    }
+
+    func testPhoneCapabilitiesAreStandaloneJSON() {
+        let report = PalPhoneSensors.describe()
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(report))
+        XCTAssertNotNil(report["ar_supported"])
+        XCTAssertNotNil(report["motion_access"])
+    }
+
+    func testWatchWithoutCursorStartsAtCurrentScene() {
+        var scene = PalScene()
+        scene.note("previous_event", at: 1)
+        let baseline = scene.watchBaseline(nil)
+        XCTAssertFalse(scene.changed(since: baseline))
+        scene.note("new_event", at: 2)
+        XCTAssertTrue(scene.changed(since: baseline))
+        XCTAssertEqual(scene.watchBaseline(baseline), baseline)
+    }
+
+    func testDockRegistryTimeoutSignalsCancellationAndIgnoresLateReply() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        let response = expectation(description: "single timeout response")
+        let worker = expectation(description: "worker finishes after cancellation")
+        let cancelled = expectation(description: "stand receives cancellation")
+        registry.dockExtra = { _, _, cancellation, done in
+            cancellation.onCancel {
+                XCTAssertTrue(cancellation.isCancelled)
+                cancelled.fulfill()
+                done(CommandResult(success: true, value: [:]))
+            }
+        }
+        registry.invoke(name: "dock.find", arguments: [:], timeoutMS: 250,
+                        onWorkerFinished: { worker.fulfill() }) { reply in
+            XCTAssertEqual(reply.value["error"] as? String, "command_timeout")
+            response.fulfill()
+        }
+        wait(for: [response, cancelled, worker], timeout: 3)
+    }
+
+    @MainActor
+    func testExpiredDockCommandDoesNotReachHardware() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        let response = DispatchSemaphore(value: 0)
+        let worker = expectation(description: "queued worker is discarded")
+        registry.dockHandler = { _, _, _, done in
+            XCTFail("An expired command must not reach the stand")
+            done(CommandResult(success: false, value: [:]))
+        }
+        registry.invoke(name: "dock.look", arguments: ["direction": "right"], timeoutMS: 10,
+                        onWorkerFinished: { worker.fulfill() }) { reply in
+            XCTAssertEqual(reply.value["error"] as? String, "command_timeout")
+            response.signal()
+        }
+        // Deliberately hold the main-queue handoff until the timer fires.
+        XCTAssertEqual(response.wait(timeout: .now() + 2), .success)
+        wait(for: [worker], timeout: 2)
+    }
+
+    func testCancellationRegisteredAfterTimeoutStillRuns() {
+        let cancellation = MuseDockCommandCancellation()
+        cancellation.cancel()
+        var count = 0
+        cancellation.onCancel { count += 1 }
+        cancellation.cancel()
+        XCTAssertEqual(count, 1)
+    }
+
+    func testTuningRejectsBoolNonfiniteAndConflictingTempo() {
+        XCTAssertNil(MuseDockTuning.parse(["degrees": true], maximumDegrees: 20))
+        XCTAssertNil(MuseDockTuning.parse(["degrees": 21], maximumDegrees: 20))
+        XCTAssertNil(MuseDockTuning.parse(["speed_deg_s": Double.nan], maximumDegrees: 20))
+        XCTAssertNil(MuseDockTuning.parse(["duration_s": 1, "speed_deg_s": 12], maximumDegrees: 20))
+        XCTAssertEqual(MuseDockTuning.parse([:], maximumDegrees: 20), .defaultValues)
+    }
+
+    func testTunedGestureUsesBoundedWaypointsAndHardwareSpeed() throws {
+        let tuning = try XCTUnwrap(MuseDockTuning.parse(["degrees": 8, "speed_deg_s": 32], maximumDegrees: 10))
+        let degrees = tuning.targets(for: .right, gesture: "no").map { $0 * 180 / .pi }
+        XCTAssertEqual(degrees.count, 4)
+        XCTAssertEqual(degrees[0], 8, accuracy: 0.0001)
+        XCTAssertEqual(degrees[1], 0)
+        XCTAssertEqual(degrees[2], -8, accuracy: 0.0001)
+        XCTAssertEqual(degrees[3], 0)
+        XCTAssertEqual(try XCTUnwrap(tuning.durationForLeg(radians: 8 * .pi / 180, maximumRadiansPerSecond: 2)), 0.6)
+        XCTAssertGreaterThan(try XCTUnwrap(tuning.durationForLeg(radians: 8 * .pi / 180, maximumRadiansPerSecond: 0.2)), 1)
+        XCTAssertNil(tuning.durationForLeg(radians: 8 * .pi / 180, maximumRadiansPerSecond: 0.01))
+    }
+
+    func testDockLookPassesPerRequestOptionsToController() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        let completed = expectation(description: "tuned route")
+        registry.dockHandler = { dir, tuning, _, done in
+            XCTAssertEqual(dir, .right)
+            XCTAssertEqual(tuning.degrees, 11)
+            XCTAssertEqual(tuning.duration, 2)
+            done(CommandResult(success: true, value: [:]))
+        }
+        registry.invoke(name: "dock.look", arguments: ["direction": "right", "degrees": 11, "duration_s": 2]) {
+            XCTAssertTrue($0.success)
+            completed.fulfill()
+        }
+        wait(for: [completed], timeout: 2)
+    }
+
+    func testDockRejectsTuningOnHoldAndPresetOnlyGestures() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        registry.dockHandler = { _, _, _, _ in XCTFail("Invalid options must not reach hardware") }
+        registry.dockExtra = { _, _, _, _ in XCTFail("Preset gesture must not get tuning") }
+        registry.invoke(name: "dock.look", arguments: ["direction": "hold", "degrees": 5]) {
+            XCTAssertEqual($0.value["error"] as? String, "invalid_motion_parameters")
+        }
+        registry.invoke(name: "dock.gesture", arguments: ["name": "wakeup", "duration_s": 2]) {
+            XCTAssertEqual($0.value["error"] as? String, "invalid_motion_parameters")
+        }
+    }
+
+    func testDockRegistryFailsClosedWithoutForegroundController() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        let done = expectation(description: "inactive")
+        registry.invoke(name: "dock.look", arguments: ["direction": "right"]) { reply in
+            XCTAssertFalse(reply.success)
+            XCTAssertEqual(reply.value["error"] as? String, "foreground_required")
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 2)
+    }
+
+    func testFixedGazeNeverFollowsAndGestureExpires() {
+        for time in [0.0, 4, 60, 86400] {
+            XCTAssertFalse(MuseDockGaze.fixed.allowsFaceUpdate(at: time, busy: false, ready: true))
+            XCTAssertFalse(MuseDockGaze.follow.allowsFaceUpdate(at: time, busy: true, ready: true))
+            XCTAssertFalse(MuseDockGaze.follow.allowsFaceUpdate(at: time, busy: false, ready: false))
+            XCTAssertTrue(MuseDockGaze.follow.allowsFaceUpdate(at: time, busy: false, ready: true))
+            XCTAssertEqual(MuseDockGaze.gesture(until: 4).follows(at: time), time >= 4)
+        }
+    }
+
+    func testInspectRequiresCardinalDirection() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        registry.dockInspectHandler = { _, _, _ in XCTFail("Unexpected capture") }
+        for raw in ["hold", "follow", "spin", ""] {
+            registry.invoke(name: "dock.inspect", arguments: ["direction": raw]) { result in
+                XCTAssertEqual(result.value["error"] as? String, "invalid_direction")
+            }
+        }
+    }
+
+    func testInspectReturnUsesMeasuredPoseAndShortestArc() {
+        let start = MuseDockPose(pitch: -0.155, yaw: 0.081)
+        let final = MuseDockPose(pitch: -0.155, yaw: 0.348)
+        XCTAssertEqual(final.offset(to: start).yaw, -0.267, accuracy: 0.00001)
+        XCTAssertTrue(final.offset(to: start).safeReturn)
+        XCTAssertFalse(start.near(final))
+        let seam = MuseDockPose(pitch: 0, yaw: .pi - 0.01)
+        XCTAssertTrue(seam.near(MuseDockPose(pitch: 0, yaw: -.pi + 0.01)))
+        XCTAssertFalse(start.offset(to: seam).safeReturn)
+        XCTAssertFalse(MuseDockPose(pitch: .nan, yaw: 0).safeReturn)
+    }
+
+    func testRussianParaphrasesNeverInventMultipleDirections() {
+        XCTAssertEqual(MuseDockDirection.parse("  Посмотри вправо!"), .right)
+        XCTAssertEqual(MuseDockDirection.parse("Налево"), .left)
+        XCTAssertEqual(MuseDockDirection.parse("следи за мной"), .follow)
+        XCTAssertEqual(MuseDockDirection.parse("замри"), .hold)
+        XCTAssertNil(MuseDockDirection.parse("не поворачивай вправо"))
+        XCTAssertNil(MuseDockDirection.parse("вверх или вниз"))
+    }
+
+    func testObservationHasDebounceAndStaleSamplesAreUnknown() {
+        var scene = PalScene()
+        let first = scene.cursor
+        scene.observe(count: 1, ev: 2, now: 0)
+        XCTAssertNil(scene.faces)
+        scene.observe(count: 1, ev: 2, now: 1)
+        XCTAssertEqual(scene.faces, 1)
+        XCTAssertNotEqual(first, scene.cursor)
+        scene.observe(count: 0, ev: 2, now: 2)
+        XCTAssertEqual(scene.light, "dim")
+        scene.observe(count: 1, ev: 2, now: 3)
+        XCTAssertEqual(scene.faces, 1)
+        for second in 4...7 { scene.observe(count: 0, ev: 10, now: Double(second)) }
+        XCTAssertEqual(scene.faces, 0)
+        XCTAssertEqual(scene.light, "bright")
+        XCTAssertEqual(scene.read(at: 10)["visibility"] as? String, "unknown")
+        scene.observe(count: 2, ev: nil, now: 11)
+        scene.observe(count: 2, ev: nil, now: 12)
+        XCTAssertEqual(scene.read(at: 12)["visibility"] as? String, "multiple_in_view")
+        scene.suspend()
+        XCTAssertNil(scene.faces)
+        XCTAssertNil(scene.light)
+    }
+
+    func testEventHistoryIsBoundedAndEachSessionHasItsOwnCursor() {
+        var scene = PalScene()
+        XCTAssertNotEqual(scene.cursor, PalScene().cursor)
+        for index in 1...50 { scene.note("test", at: Double(index)) }
+        let events = scene.read(at: 50)["events"] as? [[String:Any]]
+        XCTAssertEqual(events?.count, 12)
+        XCTAssertEqual(events?.last?["index"] as? Int, 50)
+        XCTAssertTrue(JSONSerialization.isValidJSONObject(scene.read(at: 50)))
+    }
+
+    func testSearchStartsAtLastKnownHeadingAndBoundsEachMotorStep() {
+        let start = MuseDockPose(pitch: 0, yaw: 80 * .pi / 180)
+        let person = MuseDockPose(pitch: -0.3, yaw: 0)
+        let plan = PalSearch.sector(origin: start, hint: person)
+        XCTAssertTrue(plan.first!.near(person))
+        XCTAssertTrue(plan.last!.near(person))
+        XCTAssertEqual(plan.count, 4)
+        let step = start.offset(to: person).bounded
+        XCTAssertEqual(step.yaw * 180 / .pi, -18, accuracy: 0.01)
+        XCTAssertEqual(step.pitch * 180 / .pi, -8, accuracy: 0.01)
+        XCTAssertTrue(step.safeReturn)
+    }
+
+    func testReferenceMatchesEveryRegisteredCommandAndGuideBudget() {
+        let grants = MuseGrantStore()
+        let registry = IOSCommandRegistry.defaultRegistry(
+            nativeServices: NativeCommandServices(permissions: PermissionCenter()),
+            shortcuts: MuseShortcutsBridge(grants: grants, approvals: MuseApprovalCenter()),
+            grants: grants, lan: MuseLANServices(permissions: PermissionCenter(), grants: grants, approvals: MuseApprovalCenter()),
+            images: MuseVMImageService())
+        MuseHealthKit().register(in: registry, force: true)
+        let missing = Set(registry.names).subtracting(PalCommandBook.byID.keys)
+        XCTAssertTrue(missing.isEmpty, "\(missing)")
+        XCTAssertLessThanOrEqual(MuseDeviceDescription.guide.utf8.count, 4096)
+        XCTAssertEqual(PalCommandBook.entries.count, PalCommandBook.byID.count)
+        for entry in PalCommandBook.entries {
+            XCTAssertFalse(entry.first.isEmpty || entry.second.isEmpty || entry.purpose.isEmpty)
+            XCTAssertNotEqual(entry.first, entry.second)
+        }
+    }
+
+    func testDockExtraRejectsExtraFieldsAndNoHandler() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        let done = expectation(description: "rejected")
+        done.expectedFulfillmentCount = 2
+        registry.invoke(name: "dock.find", arguments: ["speed":2]) { result in
+            XCTAssertEqual(result.value["error"] as? String, "invalid_arguments")
+            done.fulfill()
+        }
+        registry.invoke(name: "dock.gesture", arguments: ["name":"да"]) { result in
+            XCTAssertEqual(result.value["error"] as? String, "dock_inactive")
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 1)
+    }
+}

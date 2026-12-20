@@ -787,4 +787,35 @@
 
 "Развернуть чат" = "展开聊天";
 "Свернуть чат" = "收起聊天";
+"Свернуть звонок" = "最小化通话";
 "Hey Muse слушает только на главном экране и не меняет состояние микрофона. Выключение микрофона приостанавливает распознавание, сохраняя настройку Hey Muse. До обнаружения фразы звук не отправляется." = "Hey Muse 仅在主屏幕上监听，不会更改麦克风设置。麦克风静音时会暂停检测，但保留 Hey Muse 设置。检测到唤醒词之前不会发送音频。";
+
+"dock.follow" = "跟随我";
+"dock.hold" = "固定位置";
+
+"settings.dock_tracking.title" = "启用 DockKit";
+"settings.dock_tracking.absent" = "请将 iPhone 放到兼容的 DockKit 支架上。检测到支架后即可使用此开关。";
+"settings.dock_tracking.reconnect" = "未检测到支架。重新连接后，DockKit 将恢复运行。";
+"settings.dock_tracking.hint" = "Pal Again 打开时，无需通话，支架即可跟踪和寻找人物。跟踪在本机使用相机，不发送画面。";
+
+"pixel_avatar.title" = "像素头像（实验功能）";
+"pixel_avatar.hint" = "为当前会话导入本地 .mspix 皮肤。原有 Muse 头像和通话不受影响。";
+"pixel_avatar.import" = "导入 .mspix";
+"pixel_avatar.remove" = "恢复原有头像";
+"pixel_avatar.invalid" = "无效或无法读取的 .mspix 文件（最大 64 KB）。";
+
+"voice.auto_speak.title" = "朗读语音留言回复";
+"voice.auto_speak.hint" = "在本设备上朗读直接相关的简短回复，不朗读聊天历史或通话。";
+
+/* Inbound Share */
+"Общий материал" = "共享内容";
+"Отправить в чат" = "发送到聊天";
+"Не удалось удалить общий материал." = "无法删除共享内容。";
+"Общий материал больше недоступен." = "共享内容已不可用。";
+"Не удалось открыть изображение." = "无法打开图片。";
+
+"settings.dock_telemetry.title" = "允许 Muse 读取支架数据";
+"settings.dock_telemetry.hint" = "Pal Again 打开时，Muse 可按需读取支架运动、手机倾斜、数据流状态、人体边框和面部角度。不传输图像或音频。诊断日志保留在设备上。";
+
+"cc.enable" = "开启字幕";
+"cc.disable" = "关闭字幕";

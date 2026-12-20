@@ -48,6 +48,8 @@ In **Settings → Interface**, you can switch between two full-featured layouts 
 
 ## Chat
 
+**Share into Pal Again (experimental):** in Safari, Photos, Files or another app, select a single item and choose **Pal Again** in the iOS Share menu. Tap **Save to Pal Again**, then open Pal Again. Tap the shared-item banner, review the content and the named destination chat, and tap **Send** (or discard it). Nothing is transmitted by the extension. A single pending item expires after 24 hours; files are limited to 2 MB, and images up to 32 MB are downsampled before storing. This requires the app and extension to be signed for the same App Group. The DeviceTest variant does not share that group.
+
 In either mode, tap **+**, choose a document up to 2 MB or a photo, then review the filename or thumbnail. Tap **Send** or **Cancel**. Your draft becomes the photo caption. Sending a document or cancelling leaves your draft in the text field.
 
 The chat is the main screen. Messages you send here go into your main Muse chat, marked as coming from this device.
@@ -261,3 +263,9 @@ Pairing protects your credentials from people passively listening, but it cannot
 ### Connecting Apple Health
 
 In Pal Again settings, tap Connect next to Health. On iPhone and iPad running iPadOS 17 or later, the system asks which categories the app may read and write. A progress indicator appears while authorization is pending; any error returned by iOS appears beneath the button. After deleting and reinstalling the app, connect Apple Health again with this button. Empty results do not mean access was denied: iOS does not reveal per-category read authorization to apps.
+
+## DockKit stand (super mega pre-alpha)
+
+On iPhone with iOS 17 or later, mount the phone on a compatible stand. In **Settings → Enable DockKit**, the switch is gray only until Pal Again first detects a mounted stand. It stays available after disconnection and app restarts. You can change the setting before reconnecting. Leave room for movement. An attached stand can pause tracking using its hardware button. Tracking uses the front camera while the app is active and does not require a call.
+
+On iOS 18 or later, ask Muse to check the stand status or find a person. Search is local. Asking Muse to look and take a photo with `dock.inspect` sends a JPEG. Detailed telemetry has a separate switch. See [tested stands and limitations (RU)](DOCKKIT-GUIDE.ru.md).

@@ -787,4 +787,35 @@
 
 "Развернуть чат" = "Expand chat";
 "Свернуть чат" = "Collapse chat";
+"Свернуть звонок" = "Minimize call";
 "Hey Muse слушает только на главном экране и не меняет состояние микрофона. Выключение микрофона приостанавливает распознавание, сохраняя настройку Hey Muse. До обнаружения фразы звук не отправляется." = "Hey Muse listens only on the main screen and never changes the microphone setting. Muting the microphone pauses detection without changing your Hey Muse preference. No audio is sent before detection.";
+
+"dock.follow" = "Follow me";
+"dock.hold" = "Hold position";
+
+"settings.dock_tracking.title" = "Enable DockKit";
+"settings.dock_tracking.absent" = "Mount your iPhone on a compatible DockKit stand. This switch becomes available when iPhone detects the stand.";
+"settings.dock_tracking.reconnect" = "No stand detected. DockKit will resume when the stand reconnects.";
+"settings.dock_tracking.hint" = "Allows the stand to follow and find a person while Pal Again is open, even without a call. Tracking uses the camera on this device without sending images.";
+
+"pixel_avatar.title" = "Pixel avatar (experimental)";
+"pixel_avatar.hint" = "Import a local .mspix skin for this session. The original Muse avatar and calls are unaffected.";
+"pixel_avatar.import" = "Import .mspix";
+"pixel_avatar.remove" = "Return to original avatar";
+"pixel_avatar.invalid" = "Invalid or unreadable .mspix file (maximum 64 KB).";
+
+"voice.auto_speak.title" = "Speak voice-note replies";
+"voice.auto_speak.hint" = "Read short, directly related replies aloud on this device. Never reads chat history or calls.";
+
+/* Inbound Share */
+"Общий материал" = "Shared item";
+"Отправить в чат" = "Send to chat";
+"Не удалось удалить общий материал." = "Could not delete the shared item.";
+"Общий материал больше недоступен." = "The shared item is no longer available.";
+"Не удалось открыть изображение." = "Could not open the image.";
+
+"settings.dock_telemetry.title" = "Let Muse read stand telemetry";
+"settings.dock_telemetry.hint" = "While Pal Again is open, Muse can request stand motion, phone tilt, stream health, person boxes and face angles. No images or sound. Diagnostic logs stay on device.";
+
+"cc.enable" = "Enable captions";
+"cc.disable" = "Disable captions";

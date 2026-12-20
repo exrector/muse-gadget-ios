@@ -6,10 +6,7 @@
 
 ## Источники и граница доказательств
 
-Главный источник требований — закрытый набор исследований
-[`exrector/exrector/pal-again`](https://github.com/exrector/exrector/tree/main/pal-again), в частности
-[`MUSE-PARITY-IMPLEMENTATION-PLAN-2026-12-11.md`](https://github.com/exrector/exrector/blob/main/pal-again/Docs/MUSE-PARITY-IMPLEMENTATION-PLAN-2026-12-11.md)
-из коммита `cc1609220fd81f5573e9084f2ba3c3764d2acec5`. Связанные отчёты о протоколе,
+План подготовлен по внутренним исследованиям проекта. Связанные отчёты о протоколе,
 pairing lifecycle, локализациях, media и структуре IPA являются доказательной базой, а не кодом для
 механического копирования.
 

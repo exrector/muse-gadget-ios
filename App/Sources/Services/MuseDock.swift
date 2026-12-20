@@ -1,0 +1,3305 @@
+import AVFoundation
+import Foundation
+import CoreFoundation
+import CoreMotion
+import os
+import UIKit
+import Vision
+import ImageIO
+#if DEBUG
+import CoreBluetooth
+#endif
+#if canImport(DockKit)
+import DockKit
+import Spatial
+#endif
+
+/// Waiting mode on a motorized stand: presence transitions become one-shot avatar reactions.
+/// Pure policy, no hardware, so the rules are testable on any device. Reactions play through the
+/// same display.play_avatar path Muse itself uses, and only names already stored on the device.
+struct MuseDockWaitingPolicy {
+    /// A face returning after at least this much absence is greeted once.
+    static let waveAfterAbsence: TimeInterval = 10
+    /// Continuous absence this long puts the avatar to sleep once per absence.
+    static let sleepyAfterAbsence: TimeInterval = 120
+    /// Never fire two reactions closer than this.
+    static let reactionCooldown: TimeInterval = 30
+
+    private var previousCount: Int?
+    private var previousLight: String?
+    private var lastFaceSeen: Date?
+    private var lastReaction: Date?
+    private var sleptThisAbsence = false
+
+    mutating func reset() {
+        previousCount = nil
+        previousLight = nil
+        lastFaceSeen = nil
+        lastReaction = nil
+        sleptThisAbsence = false
+    }
+
+    // Local edges only. Consume changes during calls and cooldowns without replay.
+    mutating func observe(count: Int, light: String?, inCall: Bool, now: Date, available: Set<String>) -> String? {
+        defer { previousCount = count; previousLight = light }
+        if let reaction = update(facePresent: count > 0, inCall: inCall, now: now, available: available) {
+            return reaction
+        }
+        guard !inCall, count > 0, let previousCount, previousCount > 0,
+              now.timeIntervalSince(lastReaction ?? .distantPast) >= Self.reactionCooldown else { return nil }
+        var options: [String] = []
+        if previousCount == 1 && count > 1 { options.append("group_greeting") }
+        if let previousLight, let light, previousLight != light {
+            if light == "dim" { options.append("lights_dim") }
+            if light == "bright" { options.append("lights_bright") }
+        }
+        guard let name = options.first(where: available.contains) else { return nil }
+        lastReaction = now
+        return name
+    }
+
+    /// Returns a movement to play once, or nil. `available` are animation names stored on device.
+    mutating func update(facePresent: Bool, inCall: Bool, now: Date, available: Set<String>) -> String? {
+        if facePresent {
+            let absence = lastFaceSeen.map { now.timeIntervalSince($0) } ?? .infinity
+            lastFaceSeen = now
+            sleptThisAbsence = false
+            guard !inCall, absence >= Self.waveAfterAbsence,
+                  now.timeIntervalSince(lastReaction ?? .distantPast) >= Self.reactionCooldown,
+                  available.contains("wave") else { return nil }
+            lastReaction = now
+            return "wave"
+        }
+        guard !inCall, let last = lastFaceSeen,
+              now.timeIntervalSince(last) >= Self.sleepyAfterAbsence, !sleptThisAbsence,
+              now.timeIntervalSince(lastReaction ?? .distantPast) >= Self.reactionCooldown,
+              available.contains("sleepy") else { return nil }
+        sleptThisAbsence = true
+        lastReaction = now
+        return "sleepy"
+    }
+}
+
+// Bounded relative movements only. The reference frame is the person facing the screen.
+enum MuseDockDirection: String, CaseIterable {
+    case right, left, up, down, follow, hold
+    var horizontal: Bool { self == .right || self == .left }
+    var degrees: Double {
+        switch self {
+        case .right: return 15
+        case .left: return -15
+        case .up: return -8
+        case .down: return 8
+        case .follow, .hold: return 0
+        }
+    }
+
+    static func reaction(_ name: String) -> Self? { name == "look_up" ? .up : nil }
+
+    // Ignore wraparound at the yaw seam and never claim an unobserved displacement.
+    func measuredDegrees(from start: Double, to end: Double) -> Double? {
+        guard start.isFinite, end.isFinite, self != .follow else { return nil }
+        let radians = end - start
+        let degrees = atan2(sin(radians), cos(radians)) * 180 / Double.pi
+        return degrees.isFinite ? degrees : nil
+    }
+
+    func displacement(position: Double, range: Range<Double>) -> Double? {
+        let margin = Double.pi / 180
+        let target = min(range.upperBound - margin, max(range.lowerBound + margin, position + degrees * margin))
+        let step = target - position
+        guard position.isFinite, step.isFinite, abs(step) >= margin,
+              step * degrees > 0, abs(step) <= abs(degrees) * margin + 1e-8 else { return nil }
+        return step
+    }
+}
+
+/// Per-command, temporary motion choices. Mechanical limits still belong to the local controller.
+struct PalMotionRecipe {
+    let axis: String
+    let degrees: [Double]
+    let seconds: Double
+    var fields: [String: String] {
+        ["axis": axis, "offsets": degrees.map { String($0) }.joined(separator: ","), "seconds": String(seconds)]
+    }
+
+    init?(_ fields: [String: String]) {
+        guard let axis = fields["axis"], ["yaw", "pitch"].contains(axis),
+              let raw = fields["offsets"], raw.utf8.count <= 96,
+              let duration = Double(fields["seconds"] ?? "0.95"), (0.6...2.0).contains(duration) else { return nil }
+        let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
+        let points = parts.compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard (2...3).contains(points.count), parts.count == points.count, points.last == 0 else { return nil }
+        let limit = axis == "yaw" ? 20.0 : 12.0
+        var previous = 0.0
+        for point in points {
+            guard point.isFinite, abs(point) <= limit, (3...limit).contains(abs(point - previous)) else { return nil }
+            previous = point
+        }
+        self.axis = axis
+        degrees = points
+        seconds = duration
+    }
+
+    func verified(_ result: CommandResult) -> Bool {
+        guard result.success, result.value["observed"] as? Bool == true,
+              let measured = result.value["measured_offsets_deg"] as? [Double],
+              measured.count == degrees.count else { return false }
+        return zip(measured, degrees).allSatisfy { abs($0 - $1) <= 2 }
+    }
+}
+
+struct MuseDockTuning: Equatable {
+    let degrees: Double?
+    let duration: Double?
+    let speed: Double?
+    static let optionKeys: Set<String> = ["degrees", "duration_s", "speed_deg_s"]
+    static let defaultValues = Self(degrees: nil, duration: nil, speed: nil)
+    var isDefault: Bool { self == Self.defaultValues }
+
+    static let commandSpecs: [String: Any] = [
+        "degrees": ["type": "number", "description": "Positive turn or gesture amplitude; yaw up to 20°, pitch up to 12°."],
+        "duration_s": ["type": "number", "description": "Requested seconds for one movement leg (0.6–3.5). Use this OR speed_deg_s."],
+        "speed_deg_s": ["type": "number", "description": "Target degrees per second for one leg (2–45). Use this OR duration_s."]
+    ]
+
+    static func parse(_ arguments: [String: Any], maximumDegrees: Double) -> Self? {
+        func number(_ key: String, in range: ClosedRange<Double>) -> (value: Double?, valid: Bool) {
+            guard let raw = arguments[key] else { return (nil, true) }
+            guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return (nil, false) }
+            let v = n.doubleValue
+            return v.isFinite && range.contains(v) ? (v, true) : (nil, false)
+        }
+        let degrees = number("degrees", in: 2...maximumDegrees)
+        let duration = number("duration_s", in: 0.6...3.5)
+        let speed = number("speed_deg_s", in: 2...45)
+        guard degrees.valid, duration.valid, speed.valid, duration.value == nil || speed.value == nil else { return nil }
+        return Self(degrees: degrees.value, duration: duration.value, speed: speed.value)
+    }
+
+    func durationForLeg(radians: Double, maximumRadiansPerSecond: Double) -> Double? {
+        guard radians.isFinite, maximumRadiansPerSecond.isFinite, maximumRadiansPerSecond > 0 else { return nil }
+        let degrees = abs(radians) * 180 / .pi
+        let requested = duration ?? speed.map { degrees / $0 } ?? 0.95
+        let adjusted = max(0.6, requested, 1.5 * abs(radians) / maximumRadiansPerSecond)
+        return adjusted <= 3.5 ? adjusted : nil
+    }
+
+    /// Absolute relative-to-origin waypoints; no blind accumulation of incremental steps.
+    func targets(for direction: MuseDockDirection, gesture: String?) -> [Double] {
+        let normal = abs(direction.degrees)
+        let magnitude = degrees ?? (gesture == nil ? normal : gesture == "yes" ? 6 : 8)
+        let signed = (direction.degrees < 0 ? -magnitude : magnitude) * .pi / 180
+        switch gesture {
+        case "yes": return [signed, 0]
+        case "no": return [signed, 0, -signed, 0]
+        default: return [signed]
+        }
+    }
+}
+
+struct MuseDockPose {
+    let pitch: Double
+    let yaw: Double
+
+    func offset(to target: Self) -> Self {
+        let angle = target.yaw - yaw
+        return Self(pitch: target.pitch - pitch, yaw: atan2(sin(angle), cos(angle)))
+    }
+
+    func near(_ target: Self, tolerance: Double = .pi / 90) -> Bool {
+        let delta = offset(to: target)
+        return abs(delta.pitch) <= tolerance && abs(delta.yaw) <= tolerance
+    }
+
+    var safeReturn: Bool {
+        abs(pitch) <= 12 * .pi / 180 && abs(yaw) <= 20 * .pi / 180
+    }
+}
+
+enum PalFastSweep {
+    static let halfSector = Double.pi / 3
+    static let levelTolerance = 3 * Double.pi / 180
+    static let trialPitch = 4 * Double.pi / 180
+    static let maximumPitchStep = 12 * Double.pi / 180
+
+    static func horizonElevation(gravityZ: Double) -> Double? {
+        guard gravityZ.isFinite else { return nil }
+        // Device +Z points out through the screen/front camera in both orientations.
+        return asin(max(-1, min(1, -gravityZ)))
+    }
+
+    static func forwardOffset(yaw: Double) -> Double { atan2(sin(-yaw), cos(-yaw)) }
+
+    static func aligned(yaw: Double, elevation: Double?) -> Bool {
+        guard let elevation else { return false }
+        return abs(forwardOffset(yaw: yaw)) <= levelTolerance && abs(elevation) <= levelTolerance
+    }
+
+    // A recent bearing changes the order only. Never expand the cable-safe sector.
+    static func edges(center: Double, range: Range<Double>, hint: Double? = nil, age: Double = .infinity) -> [Double] {
+        let right = min(center + halfSector, range.upperBound.nextDown)
+        let left = max(center - halfSector, range.lowerBound)
+        if let hint, (0...30).contains(age) {
+            let bearing = -forwardOffset(yaw: hint - center)
+            if bearing < -10 * .pi / 180, bearing >= left - center { return [left, right] }
+        }
+        return [right, left]
+    }
+
+    static func duration(distance: Double, maximumSpeed: Double, scanning: Bool) -> Double? {
+        guard distance.isFinite, maximumSpeed.isFinite, maximumSpeed > 0 else { return nil }
+        let rate = min(maximumSpeed * 0.65, (scanning ? 45 : 55) * Double.pi / 180)
+        return max(0.55, abs(distance) / rate)
+    }
+}
+
+enum MuseDockGaze: Equatable {
+    case follow, fixed, gesture(until: Double)
+
+    func follows(at time: Double) -> Bool {
+        switch self {
+        case .follow: return true
+        case .fixed: return false
+        case .gesture(let end): return time >= end
+        }
+    }
+
+    func allowsFaceUpdate(at time: Double, busy: Bool, ready: Bool) -> Bool {
+        ready && !busy && follows(at: time)
+    }
+}
+
+#if DEBUG
+/// Interoperable status layout validated against public protocol notes and our
+/// earlier local read. Only session setup and DEVICE_STATUS are supported.
+enum PalFlowStatusProbeFrame {
+    static let request = Data([0xa5, 0x34, 0, 0, 0xd9, 0xba])
+    static let anglesRequest = Data([0xa5, 0x61, 1, 0, 0x6c, 0x5e])
+    static let toggle = Data([0xa5, 0x3b, 1, 0, 0x0b, 0xaa])
+    static let handshake0 = Data([0xa5, 0x30, 0, 0x0c, 0x68, 0xf0, 0, 0, 0, 0, 0, 0, 0x80, 0x25, 0, 0, 0xb2, 0xae])
+    static let handshake1 = Data([0xa5, 0x30, 1, 0x0c, 0x68, 0xf0, 0, 0, 0, 0, 0, 0, 0x80, 0x25, 0, 0, 0x98, 0xe6])
+
+    private static func checksum(_ bytes: [UInt8]) -> UInt16 {
+        var crc: UInt16 = 0xffff
+        for byte in bytes + [bytes[1] ^ 0xff] {
+            crc ^= UInt16(byte)
+            for _ in 0..<8 {
+                crc = (crc >> 1) ^ ((crc & 1) == 1 ? 0x8408 : 0)
+            }
+        }
+        return crc
+    }
+
+    static func heartbeat(nowMS: UInt64) -> Data {
+        var frame: [UInt8] = [0xa5, 0xb0, 0, 16]
+        frame += (0..<8).map { UInt8(truncatingIfNeeded: nowMS >> ($0 * 8)) }
+        frame += [0xff, 0, 0, 0, 0, 0, 0, 0]
+        let crc = checksum(frame)
+        frame += [UInt8(truncatingIfNeeded: crc), UInt8(crc >> 8)]
+        return Data(frame)
+    }
+
+    static func isHandshakeACK(_ data: Data) -> Bool {
+        let bytes = Array(data)
+        guard bytes.count >= 6, bytes[0] == 0xa5, bytes[1] == 0x30,
+              bytes[2] == 0x80 || bytes[2] == 0x83, bytes.count == Int(bytes[3]) + 6 else { return false }
+        let end = bytes.count - 2
+        return checksum(Array(bytes[..<end])) == (UInt16(bytes[end]) | (UInt16(bytes[end + 1]) << 8))
+    }
+
+    struct Status: Equatable {
+        let battery: UInt8
+        let mode: UInt8
+        let mounted: Bool
+        let landscape: Bool
+        let stall: Bool
+        let unsafe: Bool
+    }
+
+    static func parseAngles(_ data: Data) -> [Double]? {
+        let b = Array(data)
+        guard b.count == 18, b[0] == 0xa5, b[1] == 0x61, b[2] == 0x80, b[3] == 12,
+              checksum(Array(b.prefix(16))) == (UInt16(b[16]) | (UInt16(b[17]) << 8)) else { return nil }
+        let radians = stride(from: 4, to: 16, by: 4).map { i -> Double in
+            let bits = UInt32(b[i]) | (UInt32(b[i + 1]) << 8) | (UInt32(b[i + 2]) << 16) | (UInt32(b[i + 3]) << 24)
+            return Double(Float(bitPattern: bits))
+        }
+        guard radians.allSatisfy({ $0.isFinite && abs($0) < 1_000 }) else { return nil }
+        return radians // roll, pitch, yaw; rad; relative to gimbal centre, not gravity
+    }
+
+    static func statusFields(_ data: Data) -> [String: Any]? {
+        let b = Array(data)
+        guard b.count == 10, let status = parse(data) else { return nil }
+        var result: [String: Any] = ["battery_percent": Int(status.battery), "mode_raw": Int(status.mode),
+                                     "mounted": status.mounted, "landscape": status.landscape, "stall": status.stall]
+        for (offset, keys) in [(6, ["yaw_at_limit", "stall", "charging", "mounted", "over_temperature", "imbalance", "sport_mode", "sleep"]),
+                               (7, ["low_temperature", "pitch_at_limit", "landscape", "motion_type", "roll_mode", "ai_tracker_online"])] {
+            for (bit, name) in keys.enumerated() { result[name] = b[offset] & (1 << bit) != 0 }
+        }
+        return result
+    }
+
+    static func parse(_ data: Data) -> Status? {
+        let bytes = Array(data)
+        guard bytes.count >= 10, bytes[0] == 0xa5, bytes[1] == 0x34,
+              bytes.count == Int(bytes[3]) + 6 else { return nil }
+        let end = bytes.count - 2
+        guard checksum(Array(bytes[..<end])) == (UInt16(bytes[end]) | (UInt16(bytes[end + 1]) << 8)),
+              bytes[4] <= 100 else { return nil }
+        return .init(battery: bytes[4], mode: bytes[5], mounted: bytes[6] & 8 != 0,
+                     landscape: bytes[7] & 4 != 0, stall: bytes[6] & 2 != 0, unsafe: bytes[6] & 0xb2 != 0)
+    }
+}
+#endif
+
+#if DEBUG
+/// Foreground lab. The inventory alone never connects. Explicit read-probe flag allows
+/// one app-local connection and standard telemetry reads, never writes or subscriptions.
+private final class PalBelkinBLEInventory: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    static let shared = PalBelkinBLEInventory()
+    private var manager: CBCentralManager?
+    private var ran = false
+    private var scanning = false
+    private var seen: Set<UUID> = []
+    private var matched: Set<UUID> = []
+    private var advertisedServices: Set<CBUUID> = []
+    private var dockPeripheralID: UUID?
+    private var expected = [CBUUID]()
+    private var probe: CBPeripheral?
+    private var probeDocked = false
+    private var probeSessionStarted = false
+    private var pendingServices = Set<CBUUID>()
+    private let publicReadable = Set(["2A19", "2A24", "2A26", "2A27", "2A29"])
+    private var wantsReadProbe: Bool { ProcessInfo.processInfo.arguments.contains("--pal-belkin-read-probe") }
+
+    func noteDock(id: UUID, model: String?) {
+        if model?.localizedCaseInsensitiveContains("MMA008") == true {
+            dockPeripheralID = id
+            probeDocked = true
+        }
+    }
+
+    func noteUndocked() {
+        let wasDocked = probeDocked
+        probeDocked = false
+        if wasDocked && probe != nil {
+            PalDockUSBTrace.record("belkin_read_interrupted", ["reason": "dockkit_undocked"])
+            endReadProbe()
+        }
+    }
+
+    func startIfRequested() {
+        let args = ProcessInfo.processInfo.arguments
+        guard args.contains("--pal-belkin-ble-inventory"), args.contains("--pal-dock-usb-trace"),
+              UIApplication.shared.applicationState == .active, !ran else { return }
+        ran = true
+        if let list = args.first(where: { $0.hasPrefix("--pal-belkin-service-uuids=") }) {
+            expected = String(list.dropFirst("--pal-belkin-service-uuids=".count))
+                .split(separator: ",").prefix(16)
+                .compactMap { UUID(uuidString: String($0)).map { CBUUID(nsuuid: $0) } }
+        }
+        PalDockUSBTrace.record("belkin_ble_requested", ["expected_128bit_count": expected.count])
+        manager = CBCentralManager(delegate: self, queue: .main,
+                                   options: [CBCentralManagerOptionShowPowerAlertKey: false])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 16) { [weak self] in self?.finish() }
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        PalDockUSBTrace.record("belkin_ble_state", ["state": central.state.rawValue])
+        guard central.state == .poweredOn, !scanning,
+              UIApplication.shared.applicationState == .active else { return }
+        scanning = true
+        central.scanForPeripherals(withServices: nil, options: [CBCentralManagerScanOptionAllowDuplicatesKey: false])
+    }
+
+    private func isBelkin(_ value: String?) -> Bool {
+        guard let name = value?.lowercased() else { return false }
+        return name.contains("belkin") || name.contains("mma008") || name.contains("stand pro")
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard UIApplication.shared.applicationState == .active else { central.stopScan(); return }
+        if seen.count < 512 { seen.insert(peripheral.identifier) }
+        let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        guard isBelkin(advertisedName) || isBelkin(peripheral.name),
+              !matched.contains(peripheral.identifier), matched.count < 12 else { return }
+        matched.insert(peripheral.identifier)
+        let uuids = advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID] ?? []
+        advertisedServices.formUnion(uuids.prefix(16))
+        PalDockUSBTrace.record("belkin_ble_candidate", [
+            "services": uuids.prefix(16).map(\.uuidString),
+            "connectable": advertisementData[CBAdvertisementDataIsConnectable] as? Bool ?? false
+        ])
+    }
+
+    private func finish() {
+        guard let central = manager else { return }
+        central.stopScan()
+        var found: [String: Int] = [:]
+        var linked = [UUID: Set<CBUUID>]()
+        var candidates = [UUID: CBPeripheral]()
+        var serviceMatches = 0
+        var matchesDockIdentity = false
+        let active = UIApplication.shared.applicationState == .active
+        if central.state == .poweredOn && active {
+            let publicServices = ["180A", "180F", "1812", "3366"].map(CBUUID.init(string:))
+            for service in Set(publicServices).union(advertisedServices).prefix(24) {
+                found[service.uuidString] = central.retrieveConnectedPeripherals(withServices: [service])
+                    .filter { isBelkin($0.name) || matched.contains($0.identifier) || $0.identifier == dockPeripheralID }.count
+            }
+            for service in Set(expected) {
+                let matches = central.retrieveConnectedPeripherals(withServices: [service])
+                if !matches.isEmpty { serviceMatches += 1 }
+                for p in matches {
+                    linked[p.identifier, default: []].insert(service)
+                    candidates[p.identifier] = p
+                    if p.identifier == dockPeripheralID { matchesDockIdentity = true }
+                }
+            }
+        }
+        PalDockUSBTrace.record("belkin_ble_result", [
+            "scan_started": scanning, "foreground_at_end": active, "seen_count": seen.count,
+            "named_candidates": matched.count, "connected_named_by_service": found,
+            "dockkit_belkin_identity_seen": dockPeripheralID != nil,
+            "expected_128bit_count": expected.count, "expected_services_with_matches": serviceMatches,
+            "peripheral_service_match_counts": linked.values.map(\.count).sorted(by: >),
+            "matches_dockkit_identity": matchesDockIdentity
+        ])
+        let fullMatches = linked.filter { $0.value.count == Set(expected).count }
+        if active, wantsReadProbe, probeDocked, expected.count == 9,
+           fullMatches.count == 1, let id = fullMatches.keys.first, let peer = candidates[id] {
+            probe = peer
+            peer.delegate = self
+            PalDockUSBTrace.record("belkin_read_open", ["dockkit_docked": true])
+            central.connect(peer, options: nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in self?.endReadProbe() }
+            return
+        }
+        manager = nil
+    }
+
+    private func endReadProbe() {
+        guard let peer = probe else { return }
+        PalDockUSBTrace.record("belkin_read_done", [
+            "dockkit_docked": probeDocked, "session_started": probeSessionStarted,
+            "pending_service_metadata": pendingServices.count
+        ])
+        probe = nil
+        peer.delegate = nil
+        manager?.cancelPeripheralConnection(peer)
+        manager = nil
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard peripheral === probe, probeDocked, UIApplication.shared.applicationState == .active else {
+            endReadProbe(); return
+        }
+        probeSessionStarted = true
+        PalDockUSBTrace.record("belkin_read_connected", ["dockkit_docked": probeDocked])
+        peripheral.discoverServices(nil)
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard peripheral === probe else { return }
+        PalDockUSBTrace.record("belkin_read_connection_error", ["code": (error as NSError?)?.code ?? -1])
+        endReadProbe()
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard peripheral === probe, probeDocked, UIApplication.shared.applicationState == .active else {
+            endReadProbe(); return
+        }
+        let services = peripheral.services ?? []
+        PalDockUSBTrace.record("belkin_read_services", [
+            "n": services.count, "expected_visible": services.filter { expected.contains($0.uuid) }.count,
+            "standard_device_info": services.contains { $0.uuid.uuidString == "180A" },
+            "standard_battery": services.contains { $0.uuid.uuidString == "180F" },
+            "error": (error as NSError?)?.code ?? 0
+        ])
+        guard error == nil else { endReadProbe(); return }
+        for service in services.prefix(24) {
+            pendingServices.insert(service.uuid)
+            peripheral.discoverCharacteristics(nil, for: service)
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard peripheral === probe, probeDocked, UIApplication.shared.applicationState == .active else {
+            endReadProbe(); return
+        }
+        pendingServices.remove(service.uuid)
+        let fields = service.characteristics ?? []
+        let standard = ["180A", "180F"].contains(service.uuid.uuidString)
+        let reads = fields.filter { $0.properties.contains(.read) }
+        PalDockUSBTrace.record("belkin_read_characteristics", [
+            "standard_service": standard ? service.uuid.uuidString : "other",
+            "known_128bit_service": expected.contains(service.uuid), "characteristic_count": fields.count,
+            "readable_count": reads.count,
+            "notification_count": fields.filter { $0.properties.contains(.notify) || $0.properties.contains(.indicate) }.count,
+            "error": (error as NSError?)?.code ?? 0
+        ])
+        if standard && error == nil {
+            reads.filter { publicReadable.contains($0.uuid.uuidString) }.forEach { peripheral.readValue(for: $0) }
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral === probe, publicReadable.contains(characteristic.uuid.uuidString) else { return }
+        PalDockUSBTrace.record("belkin_read_standard_value", [
+            "characteristic": characteristic.uuid.uuidString,
+            "available": error == nil && characteristic.value?.isEmpty == false,
+            "error": (error as NSError?)?.code ?? 0
+        ])
+    }
+}
+
+/// Foreground USB lab only: detect the vendor PTZ advertisement beside an active
+/// DockKit connection. GATT metadata and a single status request require
+/// separate launch flags. A bench-only, one-shot orientation flag is the only
+/// path that can send an actuator command; it is not reachable from Muse.
+private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    static let shared = PalFlowAdvertisementProbe()
+    private var commandTarget: Bool?
+    private var isSnapshot = false
+    private var includeKnownRaw = false
+    private var snapshotStatus: [String: Any]?
+    private var snapshotAngles: [String: Double]?
+    private var statusHex: String?
+    private var anglesHex: String?
+    private var anglesRequested = false
+    private var readConsent: (() -> Bool)?
+    private var snapshotAllowed: Bool { !isSnapshot || readConsent?() == true }
+    private var isCommand: Bool { commandTarget != nil || isSnapshot }
+    private var commandReply: ((CommandResult) -> Void)?
+    private var completionResult: CommandResult?
+    private var cancellation: MuseDockCommandCancellation?
+
+    private var targetForRun: Bool? { commandTarget ?? Self.targetLandscape }
+    private var wantsGATT: Bool { isCommand || flag("--pal-flow-gatt-describe") }
+    private var wantsStatus: Bool { isCommand || flag("--pal-flow-gatt-status") }
+    private var wantsStatusSession: Bool { isCommand || flag("--pal-flow-gatt-status-session") }
+    private func flag(_ value: String) -> Bool { ProcessInfo.processInfo.arguments.contains(value) }
+
+    func startCommand(landscape: Bool, cancellation: MuseDockCommandCancellation?,
+                      reply: @escaping (CommandResult) -> Void) {
+        commandTarget = landscape
+        commandReply = reply
+        self.cancellation = cancellation
+        guard cancellation?.isCancelled != true else { abortCommand(); return }
+        cancellation?.onCancel { [weak self] in DispatchQueue.main.async { self?.abortCommand() } }
+        startIfRequested()
+    }
+
+    func startSnapshot(includeRaw: Bool, consent: @escaping () -> Bool, cancellation: MuseDockCommandCancellation?,
+                       reply: @escaping (CommandResult) -> Void) {
+        isSnapshot = true
+        includeKnownRaw = includeRaw
+        self.cancellation = cancellation
+        commandReply = reply
+        readConsent = consent
+        guard cancellation?.isCancelled != true else { abortCommand(); return }
+        cancellation?.onCancel { [weak self] in DispatchQueue.main.async { self?.abortCommand() } }
+        startIfRequested()
+    }
+
+    func revokeSnapshot() {
+        guard isSnapshot else { return }
+        finish(reason: "dock_telemetry_not_allowed")
+    }
+
+    func abortCommand() {
+        guard isCommand else { return }
+        if completionResult == nil { completionResult = .init(success: false, value: ["error": "interrupted"]) }
+        finish(reason: "interrupted")
+    }
+    private static let service = CBUUID(string: "00003366-0000-1000-8000-00805f9b34fb")
+    private static let characteristic = CBUUID(string: "00002726-0000-1000-8000-00805f9b34fb")
+    private static let batteryService = CBUUID(string: "180F")
+    private static let hidService = CBUUID(string: "1812")
+    private var manager: CBCentralManager?
+    private var started = false
+    private var finished = false
+    private var scanning = false
+    private var observations = 0
+    private var gattTarget: CBPeripheral?
+    private var gattAttempted = false
+    private var statusRequested = false
+    private var handshakeStarted = false
+    private var handshakeAcked = false
+    private var handshakeStepsSent = false
+    private var statusCharacteristic: CBCharacteristic?
+    private var statusRows = 0
+    private var decodeFailures = 0
+    private var motion: CMMotionManager?
+    private var safeSourceStatuses = 0
+    private var toggleSent = false
+    private var vendorLandscape = false
+    private var settledTargetSince: TimeInterval?
+    private var resultRecorded = false
+    static var targetLandscape: Bool? {
+        let args = ProcessInfo.processInfo.arguments
+        let landscape = args.contains("--pal-flow-landscape-once")
+        let portrait = args.contains("--pal-flow-portrait-once")
+        guard landscape != portrait else { return nil }
+        return landscape
+    }
+    static var requestsOrientationChange: Bool { targetLandscape != nil }
+    static var requestsTrackingPause: Bool {
+        requestsOrientationChange || ProcessInfo.processInfo.arguments.contains("--pal-flow-pause-dock-tracking")
+    }
+    private static var exactAdvertisedName: String? {
+        ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--pal-flow-exact-name=") })
+            .map { String($0.dropFirst("--pal-flow-exact-name=".count)) }
+    }
+
+    func startIfRequested() {
+        let labRequested = flag("--pal-flow-ble-observe") && flag("--pal-dock-usb-trace")
+        guard isCommand || labRequested else { return }
+        guard snapshotAllowed else { finish(reason: "dock_telemetry_not_allowed"); return }
+        guard UIApplication.shared.applicationState == .active, !started else { abortCommand(); return }
+        started = true
+        if targetForRun != nil {
+            let sensor = CMMotionManager()
+            guard sensor.isDeviceMotionAvailable else {
+                PalDockUSBTrace.record("flow_orientation_refused", ["reason": "no_motion_sensor"])
+                finish(reason: "no_motion_sensor")
+                return
+            }
+            motion = sensor
+            sensor.deviceMotionUpdateInterval = 0.05
+            sensor.startDeviceMotionUpdates()
+        }
+        PalDockUSBTrace.record("flow_ble_probe_requested", [
+            "mode": ProcessInfo.processInfo.arguments.contains("--pal-flow-gatt-status") ? "one_status_request" :
+                (ProcessInfo.processInfo.arguments.contains("--pal-flow-gatt-describe")
+                    ? "connected_gatt_metadata" : "advertisements_only")
+        ])
+        manager = CBCentralManager(delegate: self, queue: .main, options: [
+            CBCentralManagerOptionShowPowerAlertKey: false
+        ])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 18) { [weak self] in
+            self?.finish(reason: "deadline")
+        }
+    }
+
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        guard !finished else { return }
+        PalDockUSBTrace.record("flow_ble_probe_state", ["state": central.state.rawValue])
+        guard central.state == .poweredOn, !scanning else { return }
+        scanning = true
+        sampleConnected(central, phase: "before_scan")
+        central.scanForPeripherals(withServices: [Self.service], options: [
+            CBCentralManagerScanOptionAllowDuplicatesKey: false
+        ])
+        PalDockUSBTrace.record("flow_ble_probe_start", ["scan_s": 12, "service": "3366"])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self, weak central] in
+            guard let self, let central else { return }
+            self.sampleConnected(central, phase: "mid_scan")
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self, weak central] in
+            guard let self, let central else { return }
+            self.sampleConnected(central, phase: "end_scan")
+            self.finish(reason: "scan_complete")
+        }
+    }
+
+    private func sampleConnected(_ central: CBCentralManager, phase: String) {
+        guard !finished, central.state == .poweredOn,
+              UIApplication.shared.applicationState == .active else { return }
+        guard snapshotAllowed else { finish(reason: "dock_telemetry_not_allowed"); return }
+        func flowCount(_ service: CBUUID) -> Int {
+            central.retrieveConnectedPeripherals(withServices: [service]).filter {
+                $0.name?.localizedCaseInsensitiveContains("Flow 2 Pro") == true
+            }.count
+        }
+        let ptz = central.retrieveConnectedPeripherals(withServices: [Self.service])
+        PalDockUSBTrace.record("flow_ble_probe_connected", [
+            "phase": phase, "ptz_candidates": ptz.count,
+            "ptz_named_flow": ptz.filter { $0.name?.localizedCaseInsensitiveContains("Flow 2 Pro") == true }.count,
+            "battery_named_flow": flowCount(Self.batteryService),
+            "hid_named_flow": flowCount(Self.hidService)
+        ])
+        if wantsGATT, !gattAttempted, ptz.count == 1, let candidate = ptz.first,
+           candidate.name?.localizedCaseInsensitiveContains("Flow 2 Pro") == true,
+           Self.exactAdvertisedName == nil || candidate.name == Self.exactAdvertisedName {
+            connectForProbe(candidate, using: central, phase: phase)
+        }
+    }
+
+    private func connectForProbe(_ candidate: CBPeripheral, using central: CBCentralManager, phase: String) {
+        guard !gattAttempted else { return }
+        gattAttempted = true
+        gattTarget = candidate
+        candidate.delegate = self
+        PalDockUSBTrace.record("flow_gatt_probe_start", ["phase": phase])
+        central.connect(candidate, options: nil)
+    }
+
+    func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard peripheral === gattTarget, !finished,
+              UIApplication.shared.applicationState == .active else { return }
+        PalDockUSBTrace.record("flow_gatt_probe_connected", [:])
+        peripheral.discoverServices([Self.service])
+    }
+
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard peripheral === gattTarget, !finished else { return }
+        PalDockUSBTrace.record("flow_gatt_probe_failed", ["stage": "connect",
+                                                           "code": error.map { ($0 as NSError).code } as Any? ?? NSNull()])
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard peripheral === gattTarget, !finished,
+              UIApplication.shared.applicationState == .active else { return }
+        let service = peripheral.services?.first { $0.uuid == Self.service }
+        PalDockUSBTrace.record("flow_gatt_probe_services", ["ptz_found": service != nil, "error": error != nil])
+        if let service, error == nil { peripheral.discoverCharacteristics([Self.characteristic], for: service) }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard peripheral === gattTarget, !finished, service.uuid == Self.service,
+              UIApplication.shared.applicationState == .active else { return }
+        let descriptor = service.characteristics?.first { $0.uuid == Self.characteristic }
+        let properties = descriptor?.properties ?? []
+        PalDockUSBTrace.record("flow_gatt_probe_characteristic", [
+            "found": descriptor != nil, "error": error != nil,
+            "can_write": properties.contains(.write), "can_write_without_response": properties.contains(.writeWithoutResponse),
+            "can_notify": properties.contains(.notify), "can_indicate": properties.contains(.indicate)
+        ])
+        if wantsStatus,
+           error == nil, let descriptor, properties.contains(.write),
+           properties.contains(.indicate) || properties.contains(.notify) {
+            peripheral.setNotifyValue(true, for: descriptor)
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
+                    error: Error?) {
+        guard peripheral === gattTarget, !finished,
+              UIApplication.shared.applicationState == .active,
+              characteristic.uuid == Self.characteristic,
+              wantsStatus else { return }
+        PalDockUSBTrace.record("flow_gatt_subscription", ["active": characteristic.isNotifying, "error": error != nil])
+        guard snapshotAllowed else { finish(reason: "dock_telemetry_not_allowed"); return }
+        guard error == nil, characteristic.isNotifying, !statusRequested else { return }
+        guard wantsStatusSession else {
+            requestStatus(peripheral, characteristic, viaSession: false)
+            return
+        }
+        guard !handshakeStarted, characteristic.properties.contains(.writeWithoutResponse),
+              peripheral.canSendWriteWithoutResponse else { return }
+        handshakeStarted = true
+        statusCharacteristic = characteristic
+        peripheral.writeValue(PalFlowStatusProbeFrame.handshake0, for: characteristic, type: .withoutResponse)
+        PalDockUSBTrace.record("flow_gatt_handshake", ["step": 0])
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self, weak peripheral] in
+            guard let self, let peripheral, peripheral === self.gattTarget, !self.finished,
+                  UIApplication.shared.applicationState == .active, peripheral.canSendWriteWithoutResponse else { return }
+            guard self.snapshotAllowed else { self.finish(reason: "dock_telemetry_not_allowed"); return }
+            self.handshakeStepsSent = true
+            peripheral.writeValue(PalFlowStatusProbeFrame.handshake1, for: characteristic, type: .withoutResponse)
+            PalDockUSBTrace.record("flow_gatt_handshake", ["step": 1])
+            self.requestStatusIfSessionReady(peripheral)
+        }
+    }
+
+    private func requestStatusIfSessionReady(_ peripheral: CBPeripheral) {
+        guard handshakeAcked, handshakeStepsSent, let characteristic = statusCharacteristic,
+              !statusRequested, peripheral.canSendWriteWithoutResponse else { return }
+        requestStatus(peripheral, characteristic, viaSession: true)
+    }
+
+    private func requestStatus(_ peripheral: CBPeripheral, _ characteristic: CBCharacteristic, viaSession: Bool) {
+        guard !finished, !statusRequested, peripheral === gattTarget,
+              UIApplication.shared.applicationState == .active else { return }
+        guard snapshotAllowed else { finish(reason: "dock_telemetry_not_allowed"); return }
+        statusRequested = true
+        if viaSession {
+            let now = UInt64(Date().timeIntervalSince1970 * 1_000)
+            peripheral.writeValue(PalFlowStatusProbeFrame.heartbeat(nowMS: now), for: characteristic, type: .withoutResponse)
+        }
+        PalDockUSBTrace.record("flow_gatt_status_request", ["purpose": "read_status", "count": 1, "via_session": viaSession])
+        peripheral.writeValue(PalFlowStatusProbeFrame.request, for: characteristic, type: viaSession ? .withoutResponse : .withResponse)
+    }
+
+    func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
+        guard peripheral === gattTarget, !finished else { return }
+        requestStatusIfSessionReady(peripheral)
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral === gattTarget, !finished, characteristic.uuid == Self.characteristic else { return }
+        PalDockUSBTrace.record("flow_gatt_status_write_ack", ["ok": error == nil])
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral === gattTarget, !finished, characteristic.uuid == Self.characteristic,
+              UIApplication.shared.applicationState == .active,
+              error == nil, let value = characteristic.value, statusRows < 8 else { return }
+        if handshakeStarted, PalFlowStatusProbeFrame.isHandshakeACK(value) {
+            handshakeAcked = true
+            PalDockUSBTrace.record("flow_gatt_handshake_ack", [:])
+            requestStatusIfSessionReady(peripheral)
+            return
+        }
+        if isSnapshot {
+            guard snapshotAllowed else { finish(reason: "dock_telemetry_not_allowed"); return }
+            guard statusRequested else { return }
+            if let fields = PalFlowStatusProbeFrame.statusFields(value) {
+                if snapshotStatus == nil {
+                    snapshotStatus = fields
+                    if includeKnownRaw { statusHex = value.map { String(format: "%02x", $0) }.joined() }
+                }
+                if !anglesRequested, peripheral.canSendWriteWithoutResponse {
+                    anglesRequested = true
+                    peripheral.writeValue(PalFlowStatusProbeFrame.anglesRequest, for: characteristic, type: .withoutResponse)
+                }
+            } else if anglesRequested, let angles = PalFlowStatusProbeFrame.parseAngles(value) {
+                snapshotAngles = ["roll": angles[0], "pitch": angles[1], "yaw": angles[2]]
+                if includeKnownRaw { anglesHex = value.map { String(format: "%02x", $0) }.joined() }
+                finish(reason: "snapshot_complete")
+            }
+            return
+        }
+        guard let status = PalFlowStatusProbeFrame.parse(value) else {
+            if decodeFailures < 4 {
+                decodeFailures += 1
+                PalDockUSBTrace.record("flow_gatt_other_indication", ["byte_count": value.count])
+            }
+            return
+        }
+        statusRows += 1
+        PalDockUSBTrace.record("flow_gatt_status", [
+            "after_query_queued": statusRequested, "landscape": status.landscape, "mounted": status.mounted,
+            "battery_percent": Int(status.battery), "mode_raw": Int(status.mode), "stall": status.stall
+        ])
+        if targetForRun != nil {
+            considerOrientationCommand(status, peripheral: peripheral, characteristic: characteristic)
+        }
+    }
+
+    private func motionPose() -> (String, Double, Double, Double, Double)? {
+        guard let sample = motion?.deviceMotion,
+              abs(ProcessInfo.processInfo.systemUptime - sample.timestamp) < 0.4 else { return nil }
+        let g = sample.gravity
+        let rate = sample.rotationRate
+        let speed = sqrt(rate.x * rate.x + rate.y * rate.y + rate.z * rate.z)
+        guard [g.x, g.y, g.z, speed].allSatisfy({ $0.isFinite }) else { return nil }
+        let pose = abs(g.y) > 0.73 && abs(g.x) < 0.48 ? "portrait" :
+            (abs(g.x) > 0.73 && abs(g.y) < 0.48 ? "landscape" : "uncertain")
+        return (pose, g.x, g.y, g.z, speed)
+    }
+
+    private func observeOrientationVerification() {
+        guard !finished, toggleSent, !resultRecorded, let target = targetForRun,
+              UIApplication.shared.applicationState == .active else { return }
+        let targetPose = target ? "landscape" : "portrait"
+        let now = ProcessInfo.processInfo.systemUptime
+        if let (pose, x, y, z, speed) = motionPose() {
+            PalDockUSBTrace.record("flow_orientation_physical", [
+                "pose": pose, "gravity_x": x, "gravity_y": y, "gravity_z": z, "rotation_rad_s": speed
+            ])
+            if pose == targetPose && speed < 0.16 {
+                if let since = settledTargetSince, now - since >= 0.45,
+                   commandTarget == nil || vendorLandscape == target {
+                    resultRecorded = true
+                    completionResult = .init(success: true, value: ["orientation": targetPose,
+                        "changed": true, "physical_confirmation": true])
+                    PalDockUSBTrace.record("flow_orientation_verified", ["vendor_landscape": vendorLandscape,
+                        "physical_pose": pose, "target": targetPose, "vendor_matches_target": vendorLandscape == target])
+                    return
+                }
+                if settledTargetSince == nil { settledTargetSince = now }
+            } else { settledTargetSince = nil }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.observeOrientationVerification()
+        }
+    }
+
+    private func considerOrientationCommand(_ status: PalFlowStatusProbeFrame.Status, peripheral: CBPeripheral,
+                                          characteristic: CBCharacteristic) {
+        guard statusRequested, handshakeAcked, handshakeStepsSent, let target = targetForRun,
+              cancellation?.isCancelled != true else { return }
+        let targetPose = target ? "landscape" : "portrait"
+        let sourcePose = target ? "portrait" : "landscape"
+        vendorLandscape = status.landscape
+        if toggleSent || resultRecorded { return }
+        guard status.mounted, !status.unsafe, let (pose, x, y, z, speed) = motionPose() else {
+            safeSourceStatuses = 0
+            return
+        }
+        if status.landscape == target, pose == targetPose, speed < 0.16 {
+            resultRecorded = true
+            completionResult = .init(success: true, value: ["orientation": targetPose,
+                "changed": false, "physical_confirmation": true])
+            PalDockUSBTrace.record("flow_orientation_already_target", ["target": targetPose])
+            return
+        }
+        guard status.landscape != target, pose == sourcePose, speed < 0.16 else {
+            safeSourceStatuses = 0
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--pal-flow-orientation-check-only") {
+            resultRecorded = true
+            PalDockUSBTrace.record("flow_orientation_check_mismatch", ["found": pose, "target": targetPose])
+            return
+        }
+        safeSourceStatuses += 1
+        guard safeSourceStatuses >= 2, peripheral.canSendWriteWithoutResponse else { return }
+        toggleSent = true
+        PalDockUSBTrace.record("flow_orientation_command_once", ["gravity_x": x, "gravity_y": y, "gravity_z": z,
+                                                             "before": pose, "target": targetPose, "rotation_rad_s": speed])
+        peripheral.writeValue(PalFlowStatusProbeFrame.toggle, for: characteristic, type: .withoutResponse)
+        observeOrientationVerification()
+    }
+
+    func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
+                        advertisementData: [String: Any], rssi RSSI: NSNumber) {
+        guard scanning, !finished, UIApplication.shared.applicationState == .active else { return }
+        observations += 1
+        let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? peripheral.name ?? ""
+        PalDockUSBTrace.record("flow_ble_probe_advertisement", [
+            "flow2pro_name": name.localizedCaseInsensitiveContains("Flow 2 Pro"),
+            "dock_name": name.localizedCaseInsensitiveContains("Dock"),
+            "connectable": advertisementData[CBAdvertisementDataIsConnectable] as? Bool as Any? ?? NSNull(),
+            "rssi_dbm": RSSI.intValue
+        ])
+        if ProcessInfo.processInfo.arguments.contains("--pal-flow-gatt-status-session"),
+           ProcessInfo.processInfo.arguments.contains("--pal-flow-pause-dock-tracking"),
+           !Self.requestsOrientationChange, let expectedName = Self.exactAdvertisedName,
+           name == expectedName, expectedName.hasPrefix("Flow 2 Pro "),
+           (advertisementData[CBAdvertisementDataIsConnectable] as? Bool) == true {
+            connectForProbe(peripheral, using: central, phase: "advertisement_exact_match")
+        }
+    }
+
+    private func finish(reason: String) {
+        guard !finished else { return }
+        finished = true
+        motion?.stopDeviceMotionUpdates()
+        motion = nil
+        if Self.requestsOrientationChange, !resultRecorded {
+            PalDockUSBTrace.record("flow_orientation_not_verified", [
+                "command_sent": toggleSent, "vendor_landscape": vendorLandscape, "source_prechecks": safeSourceStatuses
+            ])
+        }
+        manager?.stopScan()
+        if let gattTarget {
+            gattTarget.delegate = nil
+            manager?.cancelPeripheralConnection(gattTarget)
+        }
+        gattTarget = nil
+        statusCharacteristic = nil
+        PalDockUSBTrace.record("flow_ble_probe_end", [
+            "reason": reason, "scan_started": scanning, "observations": observations,
+            "status_requested": statusRequested, "status_rows": statusRows, "handshake_ack": handshakeAcked,
+            "state": manager?.state.rawValue as Any? ?? NSNull()
+        ])
+        manager = nil
+        let reply = commandReply
+        commandReply = nil
+        if isSnapshot, (!snapshotAllowed || cancellation?.isCancelled == true) {
+            reply?(.init(success: false, value: ["error": cancellation?.isCancelled == true ? "interrupted" : "dock_telemetry_not_allowed"]))
+            return
+        }
+        if isSnapshot, let snapshotStatus {
+            var value: [String: Any] = ["source": "insta360_ptz_ble", "status": snapshotStatus,
+                "angles_available": snapshotAngles != nil, "angle_reference": "relative_to_gimbal_center", "angle_unit": "rad"]
+            if let snapshotAngles { value["angles"] = snapshotAngles }
+            if includeKnownRaw {
+                var raw: [String: String] = [:]
+                raw["status_frame_hex"] = statusHex
+                raw["angles_frame_hex"] = anglesHex
+                value["known_response_frames"] = raw
+            }
+            reply?(.init(success: true, value: value))
+            return
+        }
+        let failure = toggleSent ? "orientation_unconfirmed_do_not_retry" :
+            (reason == "no_motion_sensor" ? reason : (gattAttempted ? "orientation_precheck_failed" : "flow_control_channel_unavailable"))
+        reply?(completionResult ?? .init(success: false, value: ["error": failure, "command_sent": toggleSent]))
+    }
+}
+#endif
+
+/// Owns the DockKit accessory while the app is on screen: follows the user with the front camera,
+/// reports presence for the waiting policy, turns the stand button into a call toggle, and answers
+/// avatar reactions with the stand's own character motions. Nothing runs without a docked stand,
+/// so phones and pads without one keep their exact current behavior.
+#if canImport(DockKit)
+@available(iOS 17.0, *)
+final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate {
+    var onConnection: ((Bool) -> Void)?
+    var onPresence: ((Int, String?) -> Void)?
+    var onButton: (() -> Void)?
+    var onExpression: ((String) -> Void)?
+
+    private var accessory: DockAccessory?
+    private var stateTask: Task<Void, Never>?
+    private var eventsTask: Task<Void, Never>?
+    private var batteryTask: Task<Void, Never>?
+    private var running = false
+    private var lastBatteryReport: String?
+    private var trackErrorReported = false
+
+    private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "MuseGadgetLegacy.dock.camera")
+    private let metadataOutput = AVCaptureMetadataOutput()
+    private var cameraConfigured = false
+    private var cameraOrientation: DockAccessory.CameraOrientation = .portrait
+    private var lastPresence: Bool?
+    private var lastPresenceReport = Date.distantPast
+    private var lastTrackSent = Date.distantPast
+    private var lastMotion = -Double.infinity
+    private var lastButton = Date.distantPast
+
+    // All accessory state and motion decisions live on the main actor. Only AV capture
+    // configuration and metadata extraction run on sessionQueue.
+    private var depthReader: PalDepthReader?
+    private var scene = PalScene()
+    private var places = [String: MuseDockPose]()
+    private var lastSeen: MuseDockPose?
+    private var lastSeenAt = -Double.infinity
+    private var frameAt = -Double.infinity
+    private var frameSerial = 0
+    private var frameCount = 0
+    private var lastSearch = -Double.infinity
+    private var awaitingReturn = false
+    private var searching = false
+    private var cancelSearch = false
+    private var sweepVisionToken: UUID?
+    private var sweepSamples = 0
+    private var sweepMaxLatency = 0.0
+    private var sweepPrevious: SweepFrame?
+    private var sweepConfirmed: SweepFrame?
+    private struct SweepFrame {
+        let at: Double
+        let box: CGRect
+        let face: Bool
+    }
+    // Local search is independent of the user's permission to share telemetry.
+    private let sweepVisionQueue = DispatchQueue(label: "PalAgain.dock.searchVision", qos: .userInitiated)
+    private var sweepCameraToken: UUID? // read and written on sessionQueue only
+    private var sweepVisionBusy = false
+    private var lastSweepFrame = -Double.infinity
+    private var waiting = false
+    private var subjectTask: Task<Void, Never>?
+    private typealias FocusTarget = (id: UUID, x: Double, speech: Double?, gaze: Double?)
+    private var targets: [FocusTarget] = []
+    private var targetsAt = -Double.infinity
+    private let heartbeat = AVCaptureVideoDataOutput()
+    // Only on sessionQueue.
+    private var lastFrameCheck = -Double.infinity
+    private let visionQueue = DispatchQueue(label: "PalAgain.dock.vision", qos: .utility)
+    private var visionCameraRotation: AVCaptureDevice.RotationCoordinator?
+    private var visionCameraToken: UUID?
+    private var visionBusy = false
+    private var lastPersonFrame = -Double.infinity
+    private var lastVisionFrame = -Double.infinity
+    // Used on the main queue to reject a result queued before consent was revoked.
+    private var visionConsentToken: UUID?
+    private var lastFaceMetadata = -Double.infinity
+    private var frameFaces = 0
+    private var motionTask: Task<Void, Never>?
+    private var trackingTask: Task<Void, Never>?
+    private var position: Vector3D?
+    private var sampleNumber = 0
+    private var sampledAt = -Double.infinity
+    private var generation = 0
+    private var ready = false
+    private var buttonEnabled = false
+    private var busy = false
+    private var activeCommand: MuseDockCommandCancellation?
+    private var operationTask: Task<Void, Never>?
+    private var tunedMotionActive = false
+    var onMode: ((Bool, Bool) -> Void)?
+    private var gaze: MuseDockGaze = .follow {
+        didSet {
+            if gaze == .fixed { awaitingReturn = false; scene.suspend() }
+            if oldValue != gaze { scene.note(gaze == .fixed ? "hold" : gaze == .follow ? "follow" : "gesture", at: clock) }
+            onMode?(ready, gaze == .fixed)
+        }
+    }
+    private var clock: Double { ProcessInfo.processInfo.systemUptime }
+    private var following: Bool { gaze.allowsFaceUpdate(at: clock, busy: busy, ready: ready) }
+    private var moveProgress: Progress?
+    private var lastAction = "none"
+    private var lastResult = "none"
+    private var lastTrackingUpdate = -Double.infinity
+    private var lastReaction: String?
+    private var batteryLow: Bool?
+    var onDisconnect: (() -> Void)?
+    #if DEBUG
+    private var orientationProbe: PalFlowAdvertisementProbe?
+    private var restoreHoldAfterOrientation = false
+    #endif
+
+    private var telemetry = PalDockTelemetry()
+    private var liveTelemetry = PalDockLiveTelemetry()
+    #if DEBUG
+    private var monitorTask: Task<Void, Never>?
+    private let standIMU = CMMotionManager()
+    private var lastHealthState = ""
+    private var lastHealthWrite = -Double.infinity
+    private var lastHealthTick = -Double.infinity
+    private var lastGravity: CMAcceleration?
+
+    private func updateMonitor() {
+        monitorTask?.cancel()
+        monitorTask = nil
+        standIMU.stopDeviceMotionUpdates()
+        lastGravity = nil
+        lastHealthState = ""
+        lastHealthTick = -.infinity
+        guard running, liveTelemetry.enabled else { return }
+        monitorTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled, self?.running == true, self?.liveTelemetry.enabled == true {
+                self?.sampleHealth()
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
+    }
+
+    private func sampleHealth(_ edge: String? = nil) {
+        guard liveTelemetry.enabled else { return }
+        let now = clock
+        let active = UIApplication.shared.applicationState == .active
+        if accessory != nil && active && running {
+            if !standIMU.isDeviceMotionActive && standIMU.isDeviceMotionAvailable &&
+                CMMotionActivityManager.authorizationStatus() == .authorized {
+                standIMU.deviceMotionUpdateInterval = 0.2
+                standIMU.startDeviceMotionUpdates()
+            }
+        } else if standIMU.isDeviceMotionActive { standIMU.stopDeviceMotionUpdates() }
+        let error = telemetry.motion?.error != nil
+        let ended = telemetry.streams[.motion] == .ended
+        let state = PalStandHealth.state(connected: accessory != nil, ready: ready, tracking: following || searching,
+                                         motionAge: now - sampledAt, frameAge: now - frameAt,
+                                         motionError: error, ended: ended)
+        var row: [String: Any] = [
+            "state": state, "connected": accessory != nil, "ready": ready, "button": buttonEnabled,
+            "busy": busy, "motion_error": error, "motion_ended": ended,
+            "app_state": UIApplication.shared.applicationState.rawValue,
+            "system_tracking": DockAccessoryManager.shared.isSystemTrackingEnabled,
+            "thermal": ProcessInfo.processInfo.thermalState.rawValue,
+            "low_power": ProcessInfo.processInfo.isLowPowerModeEnabled
+        ]
+        if let batteryLow { row["battery_low"] = batteryLow }
+        if sampledAt.isFinite { row["motion_age_s"] = now - sampledAt }
+        if frameAt.isFinite { row["frame_age_s"] = now - frameAt }
+        if lastHealthTick.isFinite { row["gap_s"] = now - lastHealthTick }
+        if let p = position, now - sampledAt < 3 {
+            row["pitch_rad"] = PalDockUSBTrace.finite(p.x)
+            row["yaw_rad"] = PalDockUSBTrace.finite(p.y)
+            row["roll_rad"] = PalDockUSBTrace.finite(p.z)
+        }
+        var tilt = false
+        if standIMU.isDeviceMotionActive, let sample = standIMU.deviceMotion,
+           (0...1).contains(now - sample.timestamp) {
+            let g = sample.gravity
+            row["imu_age_s"] = now - sample.timestamp
+            row["gravity_x"] = g.x
+            row["gravity_y"] = g.y
+            row["gravity_z"] = g.z
+            row["imu_pitch_rad"] = sample.attitude.pitch
+            row["imu_roll_rad"] = sample.attitude.roll
+            if let prev = lastGravity {
+                tilt = g.x * prev.x + g.y * prev.y + g.z * prev.z < 0.966
+            }
+            lastGravity = g
+        } else { lastGravity = nil }
+        recordDockFeedback("stand_health", row)
+        if edge != nil || lastHealthState != state || tilt || now - lastHealthWrite >= 15 || now - lastHealthTick > 3 {
+            row["edge"] = edge ?? (tilt ? "tilt_change" : "sample")
+            row["uptime_s"] = now
+            if let bytes = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]) {
+                MuseDockLog.write("health " + String(decoding: bytes, as: UTF8.self))
+            }
+            lastHealthWrite = now
+        }
+        lastHealthState = state
+        lastHealthTick = now
+    }
+    #endif
+
+    func setLiveTelemetryEnabled(_ enabled: Bool) {
+        let wasEnabled = liveTelemetry.enabled
+        liveTelemetry.setEnabled(enabled)
+        #if DEBUG
+        if !enabled { orientationProbe?.revokeSnapshot() }
+        if enabled != wasEnabled { updateMonitor() }
+        #endif
+        guard enabled != wasEnabled else { return }
+        let token = enabled ? UUID() : nil
+        visionConsentToken = token
+        telemetry.visionFaces = nil
+        telemetry.streams[.vision] = enabled ? .waiting : .paused
+        sessionQueue.async { [weak self] in
+            self?.visionCameraToken = token
+            self?.lastVisionFrame = -.infinity
+        }
+        guard enabled else { return }
+        if let dock = accessory {
+            liveTelemetry.record("connection", payload: [
+                "state": "Docked", "tracking_button_enabled": buttonEnabled, "snapshot": true,
+                "model": dock.hardwareModel.map { $0 as Any } ?? NSNull(),
+                "firmware": dock.firmwareVersion.map { $0 as Any } ?? NSNull()
+            ], now: clock)
+            if let limits = try? dock.limits {
+                liveTelemetry.record("limits", payload: [
+                    "yaw": Self.limitTrace(limits.yaw), "pitch": Self.limitTrace(limits.pitch),
+                    "roll": Self.limitTrace(limits.roll), "snapshot": true
+                ], now: clock)
+            }
+        }
+        for battery in telemetry.batteries.values {
+            liveTelemetry.record("battery", payload: [
+                "name": battery.name, "level": battery.level.map { $0 as Any } ?? NSNull(),
+                "low": battery.low, "charge_state": String(describing: battery.charge),
+                "snapshot": true, "sample_uptime_s": battery.receivedAtUptime
+            ], now: clock)
+        }
+    }
+
+    private func recordDockFeedback(_ kind: String, _ payload: @autoclosure () -> [String: Any]) {
+        PalDockUSBTrace.record(kind, payload())
+        guard liveTelemetry.enabled else { return }
+        liveTelemetry.record(kind, payload: payload(), now: clock)
+    }
+
+    func noteMuseDockCommand(_ name: String, request: [String: Any]) {
+        guard liveTelemetry.enabled else { return }
+        let keys: Set<String> = ["direction", "name", "degrees", "duration_s", "speed_deg_s", "target"]
+        liveTelemetry.record("motion_intent", payload: [
+            "command": name, "request": request.filter { keys.contains($0.key) }
+        ], now: clock)
+    }
+
+    func noteMuseDockResult(_ name: String, result: CommandResult) {
+        guard liveTelemetry.enabled else { return }
+        let keys: Set<String> = ["error", "result", "observed", "delta_deg", "requested_offsets_deg",
+                                 "measured_offsets_deg", "applied_leg_seconds", "stopping", "orientation", "changed",
+                                 "physical_confirmation", "tracking_ready"]
+        liveTelemetry.record("motion_result", payload: [
+            "command": name, "ok": result.success,
+            "outcome": result.value.filter { keys.contains($0.key) }
+        ], now: clock)
+    }
+
+
+    func telemetrySnapshot() -> PalDockTelemetry {
+        var snapshot = telemetry
+        if let dock = accessory {
+            snapshot.configuration = .init(
+                systemTrackingEnabled: DockAccessoryManager.shared.isSystemTrackingEnabled,
+                framingMode: String(describing: dock.framingMode),
+                regionOfInterest: dock.regionOfInterest
+            )
+        }
+        return snapshot
+    }
+
+    private func telemetryFailure(_ error: Error) -> PalDockTelemetry.Availability {
+        if let failure = error as? DockKitError, failure == .notSupportedByDevice || failure == .notSupported {
+            return .unsupported
+        }
+        return .failed(error.localizedDescription)
+    }
+
+
+    private static func limitTrace(_ value: DockAccessory.Limits.Limit?) -> Any {
+        guard let value else { return NSNull() }
+        return ["lower_rad": PalDockUSBTrace.finite(value.positionRange.lowerBound),
+                "upper_rad": PalDockUSBTrace.finite(value.positionRange.upperBound),
+                "max_rad_s": PalDockUSBTrace.finite(value.maximumSpeed)]
+    }
+
+    private static func xyzTrace(_ vector: Vector3D) -> [String: Any] {
+        ["x": PalDockUSBTrace.finite(vector.x), "y": PalDockUSBTrace.finite(vector.y), "z": PalDockUSBTrace.finite(vector.z)]
+    }
+
+    private static func rectTrace(_ rect: CGRect) -> [String: Any] {
+        ["x": PalDockUSBTrace.finite(Double(rect.origin.x)), "y": PalDockUSBTrace.finite(Double(rect.origin.y)),
+         "width": PalDockUSBTrace.finite(Double(rect.width)), "height": PalDockUSBTrace.finite(Double(rect.height))]
+    }
+
+    private static func errorTrace(_ error: Error?) -> Any {
+        guard let error else { return NSNull() }
+        let e = error as NSError
+        return ["domain": e.domain, "code": e.code, "description": e.localizedDescription]
+    }
+
+    @available(iOS 18.0, *)
+    private static func subjectsTrace(_ state: DockAccessory.TrackingState) -> [[String: Any]] {
+        func optional(_ n: Double?) -> Any {
+            guard let n else { return NSNull() }
+            return PalDockUSBTrace.finite(n)
+        }
+        return state.trackedSubjects.map { subject in
+            switch subject {
+            case .person(let person):
+                return ["type": "person", "rect": rectTrace(person.rect),
+                        "rank": person.saliencyRank.map { $0 as Any } ?? NSNull(),
+                        "speaking_confidence": optional(person.speakingConfidence),
+                        "looking_confidence": optional(person.lookingAtCameraConfidence)]
+            case .object(let object):
+                return ["type": "object", "rect": rectTrace(object.rect),
+                        "rank": object.saliencyRank.map { $0 as Any } ?? NSNull()]
+            @unknown default: return ["type": "unknown"]
+            }
+        }
+    }
+
+    func start() {
+        guard !running else { return }
+        running = true
+        #if DEBUG
+        updateMonitor()
+        PalBelkinBLEInventory.shared.startIfRequested()
+        #endif
+        PalDockUSBTrace.record("subscribe", ["stream": "connection"])
+        telemetry.streams[.connection] = .waiting
+        reportInfo("listening")
+        stateTask = Task { @MainActor [weak self] in
+            do {
+                #if DEBUG
+                var landscapeLabTrackingPaused = false
+                #endif
+                for await event in try DockAccessoryManager.shared.accessoryStateChanges {
+                    guard let self, self.running, !Task.isCancelled else { return }
+                    self.onConnection?(event.state == .docked)
+                    self.recordDockFeedback("connection", [
+                        "state": String(describing: event.state), "tracking_button_enabled": event.trackingButtonEnabled,
+                        "model": event.accessory?.hardwareModel.map { $0 as Any } ?? NSNull(),
+                        "firmware": event.accessory?.firmwareVersion.map { $0 as Any } ?? NSNull(),
+                        "category": event.accessory.map { String(describing: $0.identifier.category) as Any } ?? NSNull(),
+                        "system_tracking_enabled": DockAccessoryManager.shared.isSystemTrackingEnabled
+                    ])
+                    self.telemetry.streams[.connection] = .receiving
+                    guard event.state == .docked, let dock = event.accessory else {
+                        #if DEBUG
+                        self.sampleHealth("will_undock")
+                        #endif
+                        let wasControlling = self.accessory != nil
+                        self.disconnect()
+                        #if DEBUG
+                        if wasControlling && self.orientationProbe == nil && !PalFlowAdvertisementProbe.requestsTrackingPause {
+                            try? await DockAccessoryManager.shared.setSystemTrackingEnabled(true)
+                        }
+                        #else
+                        if wasControlling { try? await DockAccessoryManager.shared.setSystemTrackingEnabled(true) }
+                        #endif
+                        #if DEBUG
+                        PalBelkinBLEInventory.shared.noteUndocked()
+                        #endif
+                        self.reportInfo("undocked")
+                        continue
+                    }
+                    if self.accessory != dock {
+                        self.disconnect()
+                        self.accessory = dock
+                        self.telemetry.identity = .init(
+                            id: dock.identifier.uuid, category: String(describing: dock.identifier.category),
+                            name: dock.identifier.name, model: dock.hardwareModel, firmware: dock.firmwareVersion
+                        )
+                        self.reportInfo("model=\(dock.hardwareModel ?? "?") firmware=\(dock.firmwareVersion ?? "?")")
+                        self.subscribeToBattery(of: dock)
+                        self.subscribeToEvents(of: dock)
+                        self.observeMotion(dock)
+                    }
+                    #if DEBUG
+                    if PalFlowAdvertisementProbe.requestsTrackingPause {
+                        if !landscapeLabTrackingPaused,
+                           dock.hardwareModel?.localizedCaseInsensitiveContains("Flow 2 Pro") == true {
+                            landscapeLabTrackingPaused = true
+                            do {
+                                try await DockAccessoryManager.shared.setSystemTrackingEnabled(false)
+                                guard self.running, self.accessory == dock, !Task.isCancelled else { return }
+                                PalDockUSBTrace.record("flow_tracking_pause_confirmed", [
+                                    "system_tracking_enabled": DockAccessoryManager.shared.isSystemTrackingEnabled,
+                                    "app_tracking_started": false
+                                ])
+                                PalFlowAdvertisementProbe.shared.startIfRequested()
+                            } catch {
+                                PalDockUSBTrace.record("flow_orientation_refused", ["reason": "cannot_pause_system_tracking"])
+                            }
+                        }
+                        // Never start the Pal Again camera or send DockKit motor commands in this bench run.
+                        continue
+                    }
+                    PalBelkinBLEInventory.shared.noteDock(id: dock.identifier.uuid, model: dock.hardwareModel)
+                    if dock.hardwareModel?.localizedCaseInsensitiveContains("Flow 2 Pro") == true {
+                        PalFlowAdvertisementProbe.shared.startIfRequested()
+                    }
+                    #endif
+                    self.telemetry.docked = true
+                    self.telemetry.trackingButtonEnabled = event.trackingButtonEnabled
+                    self.buttonEnabled = event.trackingButtonEnabled
+                    self.reportInfo("trackingButton=\(self.buttonEnabled)")
+                    #if DEBUG
+                    if self.orientationProbe != nil { continue }
+                    #endif
+                    guard self.buttonEnabled else {
+                        self.pause()
+                        continue
+                    }
+                    guard !self.ready else { continue }
+                    await self.activateTracking(for: dock)
+                }
+                if !Task.isCancelled {
+                    self?.onConnection?(false)
+                    self?.telemetry.streams[.connection] = .ended
+                }
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.onConnection?(false)
+                self.recordDockFeedback("stream_error", ["stream": "connection", "error": Self.errorTrace(error)])
+                self.telemetry.streams[.connection] = self.telemetryFailure(error)
+                self.reportInfo("state: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func activateTracking(for dock: DockAccessory) async {
+        do {
+            try await DockAccessoryManager.shared.setSystemTrackingEnabled(false)
+            guard running, !Task.isCancelled, accessory == dock, buttonEnabled else { return }
+            #if DEBUG
+            guard orientationProbe == nil else { return }
+            let restoreHold = restoreHoldAfterOrientation
+            restoreHoldAfterOrientation = false
+            #else
+            let restoreHold = false
+            #endif
+            // A dock can remain connected with its physical tracking button off.
+            // Subscribe again in the new active tracking session instead of using
+            // the stream that went silent while the stand was paused.
+            observeMotion(dock)
+            ready = true
+            gaze = restoreHold ? .fixed : .follow
+            scene.note("ready", at: clock)
+            subscribeToSubjects(dock)
+            if !restoreHold { startCamera() }
+            reportInfo("manual ready")
+        } catch { reportInfo("tracking setup: \(error.localizedDescription)") }
+    }
+
+    #if DEBUG
+    private func flowTransaction(target: String?, includeRaw: Bool = false, cancellation: MuseDockCommandCancellation?,
+                                 _ done: @escaping (CommandResult) -> Void) {
+        if let target, target != "portrait" && target != "landscape" { done(failure("invalid_orientation")); return }
+        if target == nil, !liveTelemetry.enabled { done(failure("dock_telemetry_not_allowed")); return }
+        guard orientationProbe == nil, !busy, !searching else { done(failure("dock_busy")); return }
+        guard running, ready, buttonEnabled, let accessory,
+              accessory.hardwareModel?.localizedCaseInsensitiveContains("Flow 2 Pro") == true else {
+            done(failure("flow_2_pro_required")); return
+        }
+        guard UIApplication.shared.applicationState == .active, cancellation?.isCancelled != true else {
+            done(failure("interrupted")); return
+        }
+        let probe = PalFlowAdvertisementProbe()
+        orientationProbe = probe
+        restoreHoldAfterOrientation = gaze == .fixed
+        pause()
+        Task { @MainActor [weak self, weak probe] in
+            guard let self, let probe, self.orientationProbe === probe else {
+                done(.init(success: false, value: ["error": "interrupted"]))
+                return
+            }
+            func finish(_ result: CommandResult) {
+                guard self.orientationProbe === probe else { done(result); return }
+                self.orientationProbe = nil
+                Task { @MainActor in
+                    if self.running, let dock = self.accessory, self.buttonEnabled, !self.ready {
+                        await self.activateTracking(for: dock)
+                    }
+                    if target == nil, !self.liveTelemetry.enabled {
+                        done(.init(success: false, value: ["error": "dock_telemetry_not_allowed"]))
+                        return
+                    }
+                    var value = result.value
+                    value["tracking_ready"] = self.ready
+                    done(.init(success: result.success, value: value))
+                }
+            }
+            guard self.running, cancellation?.isCancelled != true else {
+                finish(.init(success: false, value: ["error": "interrupted"])); return
+            }
+            do {
+                try await DockAccessoryManager.shared.setSystemTrackingEnabled(false)
+                guard self.running, self.orientationProbe === probe, cancellation?.isCancelled != true,
+                      UIApplication.shared.applicationState == .active,
+                      !DockAccessoryManager.shared.isSystemTrackingEnabled else {
+                    finish(.init(success: false, value: ["error": "tracking_pause_unavailable"])); return
+                }
+                if let target {
+                    self.reportInfo("orientation request target=\(target)")
+                    probe.startCommand(landscape: target == "landscape", cancellation: cancellation, reply: finish)
+                } else {
+                    self.reportInfo("flow snapshot request raw=\(includeRaw)")
+                    probe.startSnapshot(includeRaw: includeRaw, consent: { [weak self] in
+                        self?.running == true && self?.liveTelemetry.enabled == true
+                    }, cancellation: cancellation, reply: finish)
+                }
+            } catch {
+                finish(.init(success: false, value: ["error": "tracking_pause_unavailable"]))
+            }
+        }
+    }
+    #endif
+
+    private func pause() {
+        setSweepVision(nil)
+        generation += 1
+        activeCommand = nil
+        operationTask?.cancel()
+        operationTask = nil
+        tunedMotionActive = false
+        depthReader?.cancel()
+        depthReader = nil
+        if ready { scene.note("paused", at: clock) }
+        scene.suspend()
+        searching = false
+        subjectTask?.cancel()
+        subjectTask = nil
+        telemetry.tracking = nil
+        if telemetry.streams[.subjects] != nil && telemetry.streams[.subjects] != .unsupported {
+            telemetry.streams[.subjects] = .paused
+        }
+        targets = []
+        lastSeen = nil
+        ready = false
+        awaitingReturn = false
+        lastTrackingUpdate = -.infinity
+        busy = false
+        gaze = .follow
+        moveProgress?.cancel()
+        moveProgress = nil
+        trackingTask?.cancel()
+        trackingTask = nil
+        stopCamera()
+        onDisconnect?()
+    }
+
+    private func disconnect() {
+        pause()
+        eventsTask?.cancel()
+        eventsTask = nil
+        places.removeAll()
+        motionTask?.cancel()
+        motionTask = nil
+        position = nil
+        sampledAt = -.infinity
+        buttonEnabled = false
+        batteryTask?.cancel()
+        batteryTask = nil
+        lastBatteryReport = nil
+        batteryLow = nil
+        lastReaction = nil
+        lastResult = "none"
+        lastAction = "none"
+        trackErrorReported = false
+        accessory = nil
+        telemetry.clearAccessory()
+    }
+
+    func stop() {
+        running = false
+        #if DEBUG
+        sampleHealth("controller_stop")
+        updateMonitor()
+        orientationProbe?.abortCommand()
+        orientationProbe = nil
+        restoreHoldAfterOrientation = false
+        #endif
+        stateTask?.cancel()
+        stateTask = nil
+        disconnect()
+        telemetry.streams[.connection] = .paused
+        Task { try? await DockAccessoryManager.shared.setSystemTrackingEnabled(true) }
+    }
+
+    private func observeMotion(_ dock: DockAccessory) {
+        motionTask?.cancel()
+        position = nil
+        sampledAt = -.infinity
+        telemetry.motion = nil
+        PalDockUSBTrace.record("subscribe", ["stream": "motion"])
+        telemetry.streams[.motion] = .waiting
+        telemetry.streams[.limits] = .waiting
+        motionTask = Task { @MainActor [weak self] in
+            func mapLimit(_ value: DockAccessory.Limits.Limit?) -> PalDockTelemetry.Limit? {
+                value.map { .init(radians: $0.positionRange, maximumRadiansPerSecond: $0.maximumSpeed) }
+            }
+            do {
+                guard let self, !Task.isCancelled, self.accessory == dock else { return }
+                let limits = try dock.limits
+                self.recordDockFeedback("limits", ["yaw": Self.limitTrace(limits.yaw), "pitch": Self.limitTrace(limits.pitch),
+                    "roll": Self.limitTrace(limits.roll), "framing": String(describing: dock.framingMode),
+                    "region": Self.rectTrace(dock.regionOfInterest)])
+                self.telemetry.limits = .init(yaw: mapLimit(limits.yaw), pitch: mapLimit(limits.pitch), roll: mapLimit(limits.roll))
+                self.telemetry.streams[.limits] = .receiving
+                self.reportInfo("limits yaw=\(String(describing: limits.yaw?.positionRange)) pitch=\(String(describing: limits.pitch?.positionRange))")
+            } catch {
+                guard let self, !Task.isCancelled, self.accessory == dock else { return }
+                self.recordDockFeedback("stream_error", ["stream": "limits", "error": Self.errorTrace(error)])
+                self.telemetry.streams[.limits] = self.telemetryFailure(error)
+                self.reportInfo("limits: \(error.localizedDescription)")
+            }
+            do {
+                for await state in try dock.motionStates {
+                    guard let self, !Task.isCancelled, self.accessory == dock else { return }
+                    let receivedAt = self.clock
+                    let p = state.angularPositions
+                    let v = state.angularVelocities
+                    self.recordDockFeedback("motion", [
+                        "sdk_utc_epoch_s": PalDockUSBTrace.finite(state.timestamp),
+                        "positions_rad": Self.xyzTrace(p), "velocities_rad_s": Self.xyzTrace(v),
+                        "error": Self.errorTrace(state.error),
+                        "camera_orientation": String(describing: Self.currentCameraOrientation()),
+                        "interface_orientation": UIApplication.shared.connectedScenes
+                            .compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }?
+                            .interfaceOrientation.rawValue ?? 0
+                    ])
+                    self.telemetry.motion = .init(
+                        radians: .init(yaw: p.y, pitch: p.x, roll: p.z),
+                        radiansPerSecond: .init(yaw: v.y, pitch: v.x, roll: v.z),
+                        sourceTimestamp: state.timestamp, receivedAtUptime: receivedAt,
+                        error: state.error?.localizedDescription
+                    )
+                    self.telemetry.streams[.motion] = .receiving
+                    guard state.error == nil else { self.position = nil; continue }
+                    if self.position == nil { self.reportInfo("motion available") }
+                    self.sampleNumber &+= 1
+                    self.position = p
+                    self.sampledAt = receivedAt
+                }
+                if let self, !Task.isCancelled, self.accessory == dock { self.telemetry.streams[.motion] = .ended }
+            } catch {
+                guard let self, !Task.isCancelled, self.accessory == dock else { return }
+                self.recordDockFeedback("stream_error", ["stream": "motion", "error": Self.errorTrace(error)])
+                self.telemetry.streams[.motion] = self.telemetryFailure(error)
+                self.reportInfo("motion: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func status() -> [String: Any] {
+        var data: [String: Any] = ["connected": accessory != nil, "ready": ready,
+                                  "tracking_button": buttonEnabled, "last_action": lastAction,
+                                  "mode": !ready ? "inactive" : busy ? "moving" : following ? "follow" : gaze == .fixed ? "hold" : "gesture"]
+        data["enabled"] = running
+        data["last_result"] = lastResult
+        data["scene"] = scene.read(at: clock)
+        data["tracking_camera"] = PalPhoneSensors.trackingCamera(age: clock - frameAt)
+        data["searching"] = searching
+        if awaitingReturn && following { data["mode"] = "waiting" }
+        data["places"] = places.keys.sorted()
+        if let lastSeen {
+            data["last_face"] = ["age_s":clock - lastSeenAt,"yaw_deg":lastSeen.yaw * 180 / .pi,"pitch_deg":lastSeen.pitch * 180 / .pi]
+        }
+        if following && clock - targetsAt < 1.5 {
+            data["subjects"] = targets.map { target -> [String: Any] in
+                var summary: [String: Any] = ["x":target.x]
+                if let speech = target.speech, speech.isFinite { summary["speech_confidence"] = speech }
+                if let gaze = target.gaze, gaze.isFinite { summary["gaze_confidence"] = gaze }
+                return summary
+            }
+        }
+        data["follow_available"] = ready && AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+        if let batteryLow { data["low_battery"] = batteryLow }
+        if let lastReaction { data["last_reaction"] = lastReaction }
+        if let dock = accessory, let limits = try? dock.limits {
+            data["yaw_supported"] = limits.yaw != nil
+            data["pitch_supported"] = limits.pitch != nil
+        }
+        if let position, clock - sampledAt < 2, position.x.isFinite, position.y.isFinite {
+            data["sample_age_s"] = clock - sampledAt
+            data["pitch_deg"] = position.x * 180 / .pi
+            data["yaw_deg"] = position.y * 180 / .pi
+            data["yaw_normalized_deg"] = atan2(sin(position.y), cos(position.y)) * 180 / .pi
+        }
+        return data
+    }
+
+    func performMotion(for reaction: String) {
+        guard following else { return }
+        if let direction = MuseDockDirection.reaction(reaction) {
+            lastReaction = reaction
+            look(direction, gesture: true) { _ in }
+        } else if reaction == "wave" || reaction == "sleepy" {
+            guard following else { return }
+            lastReaction = reaction
+            move(name: reaction) { dock in
+                try await dock.animate(motion: reaction == "wave" ? .wakeup : .yes)
+            } completion: { _ in }
+        }
+    }
+
+    func look(_ direction: MuseDockDirection, gesture: Bool = false, tuning: MuseDockTuning = .defaultValues,
+              cancellation: MuseDockCommandCancellation? = nil, completion: @escaping (CommandResult) -> Void) {
+        guard cancellation?.isCancelled != true else { completion(failure("interrupted")); return }
+        guard ready else { completion(failure(accessory == nil ? "not_docked" : "tracking_disabled")); return }
+        if direction == .hold && tunedMotionActive {
+            stopActiveOperation(reason: "held")
+            completion(CommandResult(success: true, value: ["stopping": true, "mode": "hold"]))
+            return
+        }
+        if direction == .hold && searching {
+            cancelSearch = true
+            moveProgress?.cancel()
+            completion(CommandResult(success: true, value: ["stopping":true]))
+            return
+        }
+        if direction == .follow || direction == .hold {
+            guard !busy else { completion(failure("dock_busy")); return }
+            awaitingReturn = false
+            if direction == .follow {
+                guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+                    completion(failure("camera_unavailable")); return
+                }
+                lastTrackingUpdate = -.infinity
+                let returning = gaze == .fixed
+                gaze = .follow
+                startCamera()
+                if returning, #available(iOS 18, *) {
+                    let token = generation
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { [weak self] in
+                        guard let self, token == self.generation, self.following,
+                              self.scene.faces == 0 else { return }
+                        self.recoverIfNeeded()
+                    }
+                }
+            } else {
+                gaze = .fixed
+                stopCamera()
+            }
+            lastAction = direction.rawValue
+            lastResult = "accepted"
+            reportInfo("mode \(direction.rawValue)")
+            completion(CommandResult(success: true, value: status()))
+            return
+        }
+        guard #available(iOS 18, *) else { completion(failure("requires_ios18")); return }
+        if !tuning.isDefault {
+            performTunedMotion(direction, gesture: nil, tuning: tuning, cancellation: cancellation, completion: completion)
+            return
+        }
+        move(name: direction.rawValue, gesture: gesture, cancellation: cancellation) { [weak self] dock in
+            guard let self, let point = self.position, self.clock - self.sampledAt < 2 else {
+                throw Rejection.no_position
+            }
+            let limits = try dock.limits
+            guard let axis = direction.horizontal ? limits.yaw : limits.pitch else { throw Rejection.unsupported_axis }
+            guard let step = direction.displacement(position: direction.horizontal ? point.y : point.x,
+                                                     range: axis.positionRange) else { throw Rejection.at_limit }
+            guard axis.maximumSpeed > 0 else { throw Rejection.at_limit }
+            let duration = max(0.85, abs(step) / axis.maximumSpeed * 1.5)
+            guard duration <= 2 else { throw Rejection.at_limit }
+            let delta = Vector3D(x: direction.horizontal ? 0 : step, y: direction.horizontal ? step : 0, z: 0)
+            self.reportInfo("request \(direction.rawValue) delta=\(step) start=\(point.x),\(point.y)")
+            return try await dock.setOrientation(delta, duration: .seconds(duration), relative: true)
+        } completion: { completion($0) }
+    }
+
+    private enum Rejection: Error {
+        case no_position, unsupported_axis, at_limit, not_settled, interrupted, unsafe_return, motor_timeout
+    }
+
+    /// Expire only the operation that owns the stand. Invalidate its generation
+    /// before releasing busy so late SDK results cannot update a newer operation.
+    private func beginCommand(_ cancellation: MuseDockCommandCancellation?) -> Int {
+        busy = true
+        activeCommand = cancellation
+        let token = generation
+        cancellation?.onCancel { [weak self, weak cancellation] in
+            DispatchQueue.main.async { [weak self, weak cancellation] in
+                guard let self, let cancellation, self.activeCommand === cancellation,
+                      self.generation == token, self.busy else { return }
+                self.stopActiveOperation(reason: "command_timeout")
+            }
+        }
+        return token
+    }
+
+    private func stopActiveOperation(reason: String) {
+        setSweepVision(nil)
+        generation += 1
+        let oldCommand = activeCommand
+        activeCommand = nil
+        oldCommand?.cancel()
+        operationTask?.cancel()
+        operationTask = nil
+        tunedMotionActive = false
+        cancelSearch = true
+        searching = false
+        awaitingReturn = false
+        moveProgress?.cancel()
+        moveProgress = nil
+        trackingTask?.cancel()
+        trackingTask = nil
+        depthReader?.cancel()
+        depthReader = nil
+        gaze = .fixed
+        stopCamera()
+        busy = false
+        lastResult = reason
+        scene.note(reason, at: clock)
+    }
+
+    private func checkSession(_ token: Int) throws {
+        guard !Task.isCancelled, ready, generation == token, activeCommand?.isCancelled != true,
+              UIApplication.shared.applicationState == .active,
+              !DockAccessoryManager.shared.isSystemTrackingEnabled else { throw Rejection.interrupted }
+    }
+
+    // Require two distinct fresh samples at rest, and proximity to the requested pose.
+    private func settled(_ token: Int, near target: MuseDockPose? = nil,
+                         requireSlowMotion: Bool = false) async throws -> MuseDockPose {
+        let deadline = clock + 2.5
+        var previous: MuseDockPose?
+        var serial = sampleNumber
+        while clock < deadline {
+            try await Task.sleep(nanoseconds: 150_000_000)
+            try checkSession(token)
+            guard let point = position, point.x.isFinite, point.y.isFinite,
+                  sampleNumber != serial, clock - sampledAt < 0.6 else { continue }
+            serial = sampleNumber
+            let current = MuseDockPose(pitch: point.x, yaw: point.y)
+            if requireSlowMotion {
+                let limit = Double.pi / 45 // 4°/s, so a transient passing through the target is not "settled".
+                guard let m = telemetry.motion, let pitch = m.radiansPerSecond.pitch, let yaw = m.radiansPerSecond.yaw,
+                      abs(pitch) <= limit, abs(yaw) <= limit else { previous = nil; continue }
+            }
+            if let previous, previous.near(current, tolerance: 0.008),
+               target.map({ current.near($0) }) ?? true { return current }
+            previous = current
+        }
+        throw Rejection.not_settled
+    }
+
+    @available(iOS 18, *)
+    @discardableResult
+    private func rotate(_ dock: DockAccessory, by delta: MuseDockPose, token: Int,
+                        requestedDuration: Double? = nil) async throws -> Double {
+        try checkSession(token)
+        guard !cancelSearch || !searching else { throw Rejection.interrupted }
+        guard delta.safeReturn else { throw Rejection.unsafe_return }
+        let limits = try dock.limits
+        var duration = requestedDuration ?? 0.95
+        for (angle, axis) in [(delta.yaw, limits.yaw), (delta.pitch, limits.pitch)] where angle != 0 {
+            guard let axis, axis.maximumSpeed > 0 else { throw Rejection.unsupported_axis }
+            duration = max(duration, 1.5 * abs(angle) / axis.maximumSpeed)
+        }
+        guard duration <= (requestedDuration == nil ? 2 : 3.5) else { throw Rejection.at_limit }
+        if clock - lastMotion < 0.6 { try await Task.sleep(nanoseconds: 600_000_000) }
+        try checkSession(token)
+        guard !searching || !cancelSearch else { throw Rejection.interrupted }
+        lastMotion = clock
+        let progress = try await dock.setOrientation(Vector3D(x: delta.pitch, y: delta.yaw, z: 0),
+                                                     duration: .seconds(duration), relative: true)
+        guard generation == token, activeCommand?.isCancelled != true else { progress.cancel(); throw Rejection.interrupted }
+        moveProgress = progress
+        defer {
+            if !progress.isFinished && !progress.isCancelled { progress.cancel() }
+            if token == generation { moveProgress = nil }
+        }
+        let deadline = clock + (requestedDuration == nil ? 3 : duration + 1.5)
+        while !progress.isFinished && !progress.isCancelled && clock < deadline {
+            try await Task.sleep(nanoseconds: 80_000_000)
+            try checkSession(token)
+        }
+        guard progress.isFinished, !progress.isCancelled else {
+            progress.cancel()
+            throw Rejection.motor_timeout
+        }
+        return duration
+    }
+
+    @available(iOS 18, *)
+    private func performTunedMotion(_ direction: MuseDockDirection, gesture: String?, tuning: MuseDockTuning,
+                                    recipe: PalMotionRecipe? = nil,
+                                    cancellation: MuseDockCommandCancellation?,
+                                    completion: @escaping (CommandResult) -> Void) {
+        guard ready, let dock = accessory else { completion(failure("not_docked")); return }
+        guard !busy, clock - lastMotion >= 0.6 else { completion(failure("dock_busy")); return }
+        let restoreFollow = gesture != nil && following
+        let token = beginCommand(cancellation)
+        tunedMotionActive = true
+        let name = gesture ?? direction.rawValue
+        lastAction = name
+        lastResult = "moving"
+        operationTask = Task { @MainActor in
+            defer {
+                if token == generation, cancellation?.isCancelled != true {
+                    tunedMotionActive = false
+                    busy = false
+                }
+            }
+            do {
+                await trackingTask?.value
+                try checkSession(token)
+                gaze = .fixed
+                stopCamera()
+                let origin = try await settled(token, requireSlowMotion: true)
+                let limits = try dock.limits
+                let horizontal = direction.horizontal
+                guard let axis = horizontal ? limits.yaw : limits.pitch else { throw Rejection.unsupported_axis }
+                let offsets = recipe?.degrees.map { $0 * Double.pi / 180 } ?? tuning.targets(for: direction, gesture: gesture)
+                let start = horizontal ? origin.yaw : origin.pitch
+                let margin = Double.pi / 180
+                let planned: [(pose: MuseDockPose, seconds: Double)] = try offsets.enumerated().map { index, offset in
+                    let target = start + offset
+                    let previous = index == 0 ? 0 : offsets[index - 1]
+                    guard target >= axis.positionRange.lowerBound + margin,
+                          target <= axis.positionRange.upperBound - margin,
+                          let seconds = tuning.durationForLeg(radians: offset - previous,
+                                                               maximumRadiansPerSecond: axis.maximumSpeed) else {
+                        throw Rejection.at_limit
+                    }
+                    let pose = horizontal ? MuseDockPose(pitch: origin.pitch, yaw: target)
+                        : MuseDockPose(pitch: target, yaw: origin.yaw)
+                    return (pose, seconds)
+                }
+                var observed = origin
+                var durations: [Double] = []
+                var measured: [Double] = []
+                for leg in planned {
+                    try checkSession(token)
+                    let delta = observed.offset(to: leg.pose)
+                    durations.append(try await rotate(dock, by: delta, token: token, requestedDuration: leg.seconds))
+                    let arriving = try await settled(token, near: leg.pose, requireSlowMotion: true)
+                    let total = origin.offset(to: arriving)
+                    measured.append((horizontal ? total.yaw : total.pitch) * 180 / .pi)
+                    observed = arriving
+                }
+                try checkSession(token)
+                lastResult = "finished"
+                scene.note(name + "_finished", at: clock)
+                if restoreFollow {
+                    lastTrackingUpdate = -.infinity
+                    gaze = .follow
+                    startCamera()
+                }
+                completion(CommandResult(success: true, value: [
+                    "action": name, "result": "finished", "observed": true,
+                    "requested_offsets_deg": offsets.map { $0 * 180 / .pi },
+                    "measured_offsets_deg": measured, "applied_leg_seconds": durations,
+                    "mode": restoreFollow ? "follow" : "hold"
+                ]))
+            } catch {
+                guard token == generation, cancellation?.isCancelled != true else {
+                    completion(failure("interrupted")); return
+                }
+                lastResult = (error as? Rejection).map { String(describing: $0) } ?? "motor_error"
+                completion(failure(lastResult))
+            }
+        }
+    }
+
+    @available(iOS 18, *)
+    func inspect(_ direction: MuseDockDirection, cancellation: MuseDockCommandCancellation? = nil,
+                 capture: @escaping (@escaping (CommandResult) -> Void) -> Void,
+                 completion: @escaping (CommandResult) -> Void) {
+        guard let dock = accessory, ready else { completion(failure("dock_unavailable")); return }
+        guard direction.degrees != 0 else { completion(failure("invalid_direction")); return }
+        guard !busy, clock - lastMotion >= 0.6 else { completion(failure("dock_busy")); return }
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            completion(failure("permission_required")); return
+        }
+        let token = beginCommand(cancellation)
+        let restoreFollow = gaze != .fixed
+        lastAction = "inspect_" + direction.rawValue
+        lastResult = "preparing"
+        operationTask = Task { @MainActor in
+            var origin: MuseDockPose?
+            var frame: CommandResult?
+            var issue = "capture_failed"
+            var restored = false
+            do {
+                await trackingTask?.value
+                try checkSession(token)
+                stopCamera()
+                await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+                    sessionQueue.async { waiter.resume() }
+                }
+                try checkSession(token)
+                let home = try await settled(token)
+                let limits = try dock.limits
+                guard let axis = direction.horizontal ? limits.yaw : limits.pitch else { throw Rejection.unsupported_axis }
+                guard let step = direction.displacement(position: direction.horizontal ? home.yaw : home.pitch,
+                                                         range: axis.positionRange) else { throw Rejection.at_limit }
+                let delta = MuseDockPose(pitch: direction.horizontal ? 0 : step, yaw: direction.horizontal ? step : 0)
+                let target = MuseDockPose(pitch: home.pitch + delta.pitch, yaw: home.yaw + delta.yaw)
+                origin = home
+                reportInfo("inspect origin=\(home.pitch),\(home.yaw)")
+                try await rotate(dock, by: delta, token: token)
+                let pose = try await settled(token, near: target)
+                guard home.offset(to: pose).near(delta, tolerance: min(abs(step) / 2, .pi / 90)) else {
+                    throw Rejection.not_settled
+                }
+                reportInfo("inspect stable=\(pose.pitch),\(pose.yaw)")
+                try checkSession(token)
+                lastResult = "capturing"
+                frame = await withCheckedContinuation { waiter in capture { waiter.resume(returning: $0) } }
+                reportInfo("inspect captured=\(frame?.success == true)")
+            } catch {
+                issue = (error as? Rejection).map { String(describing: $0) } ?? "motor_error"
+                reportInfo("inspect failed \(issue)")
+            }
+
+            // A failed exposure must still return home. Never act on a replacement stand.
+            guard token == generation, ready, cancellation?.isCancelled != true else {
+                completion(failure("interrupted")); return
+            }
+            if let home = origin {
+                do {
+                    let current = try await settled(token)
+                    if !current.near(home, tolerance: 0.01) {
+                        let delta = current.offset(to: home)
+                        try await rotate(dock, by: delta, token: token)
+                    }
+                    let final = try await settled(token, near: home)
+                    restored = true
+                    reportInfo("inspect restored=\(final.pitch),\(final.yaw)")
+                } catch { reportInfo("return failed: \(error.localizedDescription)") }
+            }
+            guard token == generation, ready, cancellation?.isCancelled != true else {
+                completion(failure("interrupted")); return
+            }
+            busy = false
+            if (restored || origin == nil) && restoreFollow {
+                lastTrackingUpdate = -.infinity
+                gaze = .follow
+                startCamera()
+            } else { gaze = .fixed }
+            if origin != nil && !restored {
+                lastResult = "return_unconfirmed"
+                completion(failure(lastResult))
+                return
+            }
+            guard let frame else { lastResult = issue; completion(failure(issue)); return }
+            lastResult = frame.success ? "finished" : "capture_failed"
+            var value = frame.value
+            value["returned"] = restored
+            value["mode"] = restoreFollow ? "follow" : "hold"
+            completion(CommandResult(success: frame.success, value: value))
+        }
+    }
+
+    private func failure(_ reason: String) -> CommandResult {
+        reportInfo("rejected \(reason)")
+        return CommandResult(success: false, value: ["error": reason])
+    }
+
+    private func move(name: String, gesture: Bool = true, cancellation: MuseDockCommandCancellation? = nil,
+                      action: @escaping @MainActor (DockAccessory) async throws -> Progress,
+                      completion: @escaping (CommandResult) -> Void) {
+        guard ready, let dock = accessory else { completion(failure("not_docked")); return }
+        guard !busy, clock - lastMotion >= 0.6 else { completion(failure("dock_busy")); return }
+        let token = beginCommand(cancellation)
+        lastMotion = clock
+        operationTask = Task { @MainActor in
+            defer { if token == generation && cancellation?.isCancelled != true { busy = false } }
+            // Drain the last in-flight face update before changing who owns the motors.
+            await trackingTask?.value
+            // Let the last tracking command settle before sampling the reference angle.
+            if gaze != .fixed { try? await Task.sleep(nanoseconds: 350_000_000) }
+            guard token == generation, ready else { completion(failure("interrupted")); return }
+            do {
+                try checkSession(token)
+                let initial = position
+                let started = clock
+                let progress = try await action(dock)
+                guard token == generation, cancellation?.isCancelled != true else {
+                    progress.cancel(); completion(failure("interrupted")); return
+                }
+                moveProgress = progress
+                lastAction = name
+                lastResult = "moving"
+                if gesture {
+                    gaze = .gesture(until: started + 4)
+                } else {
+                    gaze = .fixed
+                    stopCamera()
+                }
+                reportInfo("accepted \(name)")
+                let deadline = clock + 2.5
+                repeat {
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                } while token == generation && !progress.isFinished && !progress.isCancelled && clock < deadline
+                guard token == generation, cancellation?.isCancelled != true else {
+                    progress.cancel(); completion(failure("interrupted")); return
+                }
+                moveProgress = nil
+                let result = progress.isCancelled ? "cancelled" : progress.isFinished ? "finished" : "unconfirmed"
+                if result == "unconfirmed" { progress.cancel() }
+                reportInfo("\(name) \(result) pitch=\(position?.x ?? .nan) yaw=\(position?.y ?? .nan)")
+                busy = false
+                lastResult = result
+                scene.note(name + "_" + result, at: clock)
+                var response: [String: Any] = ["action": name, "result": result,
+                                               "mode": gesture ? "gesture" : "hold"]
+                if let direction = MuseDockDirection(rawValue: name), let initial, let end = position,
+                   sampledAt > started,
+                   let delta = direction.measuredDegrees(from: direction.horizontal ? initial.y : initial.x,
+                                                         to: direction.horizontal ? end.y : end.x) {
+                    response["delta_deg"] = delta
+                    response["observed"] = delta * direction.degrees > 0 && abs(delta) >= 0.5
+                }
+                if result != "finished" { response["error"] = result }
+                completion(CommandResult(success: result == "finished", value: response))
+            } catch let error as Rejection { completion(failure(String(describing: error))) }
+            catch {
+                reportInfo("motor: \(error.localizedDescription)")
+                completion(failure("motor_error"))
+            }
+        }
+    }
+
+    private func subscribeToEvents(of accessory: DockAccessory) {
+        eventsTask?.cancel()
+        guard #available(iOS 17.4, *) else { telemetry.streams[.events] = .unsupported; return }
+        PalDockUSBTrace.record("subscribe", ["stream": "accessory_events"])
+        telemetry.streams[.events] = .waiting
+        eventsTask = Task { @MainActor [weak self] in
+            do {
+                for await event in try accessory.accessoryEvents {
+                    guard let self, self.running, !Task.isCancelled, self.accessory == accessory else { return }
+                    let rawEvent: [String: Any]
+                    switch event {
+                    case let .button(id, pressed): rawEvent = ["type": "button", "id": id, "pressed": pressed]
+                    case .cameraShutter: rawEvent = ["type": "cameraShutter"]
+                    case .cameraFlip: rawEvent = ["type": "cameraFlip"]
+                    case let .cameraZoom(factor): rawEvent = ["type": "cameraZoom", "factor": PalDockUSBTrace.finite(factor)]
+                    @unknown default: rawEvent = ["type": "unknown", "sdk_value": String(describing: event)]
+                    }
+                    self.recordDockFeedback("accessory_event", rawEvent)
+                    let input: PalDockTelemetry.Input
+                    switch event {
+                    case let .button(id, pressed): input = .button(id: id, pressed: pressed)
+                    case .cameraShutter: input = .cameraShutter
+                    case .cameraFlip: input = .cameraFlip
+                    case let .cameraZoom(factor): input = .cameraZoom(factor: factor)
+                    @unknown default: input = .unknown
+                    }
+                    self.telemetry.streams[.events] = .receiving
+                    self.telemetry.record(.init(input: input, receivedAtUptime: self.clock))
+                    if case let .button(_, pressed) = event, pressed, self.ready,
+                       Date().timeIntervalSince(self.lastButton) >= 0.4 {
+                        self.lastButton = Date()
+                        self.onButton?()
+                    }
+                }
+                if let self, !Task.isCancelled, self.accessory == accessory { self.telemetry.streams[.events] = .ended }
+            } catch {
+                guard let self, !Task.isCancelled, self.accessory == accessory else { return }
+                self.recordDockFeedback("stream_error", ["stream": "accessory_events", "error": Self.errorTrace(error)])
+                self.telemetry.streams[.events] = self.telemetryFailure(error)
+                self.reportInfo("stream: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    // MARK: Camera
+
+    private func startCamera() {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            configureAndRunCamera()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                DispatchQueue.main.async {
+                    guard granted, self?.ready == true, self?.gaze != .fixed else { return }
+                    self?.configureAndRunCamera()
+                }
+            }
+        default:
+            reportInfo("camera permission unavailable")
+            // Denied or restricted: the stand button still works, the camera stays off.
+            break
+        }
+    }
+
+    private func configureAndRunCamera() {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if !self.cameraConfigured {
+                self.cameraConfigured = self.configureTrackingCamera()
+            }
+            guard self.cameraConfigured else { return }
+            if !self.session.isRunning { self.session.startRunning() }
+        }
+    }
+
+    // Runs on sessionQueue. Roll back a partial configuration so the next
+    // start (including after an interruption) can retry all required components.
+    private func configureTrackingCamera() -> Bool {
+        session.beginConfiguration()
+        var complete = false
+        defer {
+            if !complete {
+                session.inputs.forEach { session.removeInput($0) }
+                session.outputs.forEach { session.removeOutput($0) }
+            }
+            session.commitConfiguration()
+        }
+        session.sessionPreset = .hd1280x720
+        guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front),
+              let input = try? AVCaptureDeviceInput(device: device),
+              session.canAddInput(input) else { return false }
+        session.addInput(input)
+        visionCameraRotation = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+        guard session.canAddOutput(metadataOutput) else { return false }
+        session.addOutput(metadataOutput)
+        guard metadataOutput.availableMetadataObjectTypes.contains(.face),
+              session.canAddOutput(heartbeat) else { return false }
+        session.addOutput(heartbeat)
+        metadataOutput.metadataObjectTypes = [.face]
+        metadataOutput.setMetadataObjectsDelegate(self, queue: sessionQueue)
+        heartbeat.alwaysDiscardsLateVideoFrames = true
+        heartbeat.setSampleBufferDelegate(self, queue: sessionQueue)
+        complete = true
+        return true
+    }
+
+    private func stopCamera() {
+        setSweepVision(nil)
+        frameAt = -.infinity
+        scene.suspend()
+        telemetry.tracking = nil
+        telemetry.visionFaces = nil
+        telemetry.streams[.vision] = liveTelemetry.enabled ? .waiting : .paused
+        targets.removeAll()
+        sessionQueue.async { [self] in
+            self.frameFaces = 0
+            self.lastFaceMetadata = -.infinity
+            self.lastPresence = nil
+            if self.session.isRunning { self.session.stopRunning() }
+        }
+    }
+
+    private func setSweepVision(_ token: UUID?) {
+        sweepVisionToken = token
+        sweepPrevious = nil
+        sweepConfirmed = nil
+        sessionQueue.async { [weak self] in
+            self?.sweepCameraToken = token
+            self?.lastSweepFrame = -.infinity
+        }
+    }
+
+    func metadataOutput(_ output: AVCaptureMetadataOutput,
+                        didOutput metadataObjects: [AVMetadataObject],
+                        from connection: AVCaptureConnection) {
+        let faces = metadataObjects.filter { $0.type == .face }
+        frameFaces = faces.count
+        lastFaceMetadata = ProcessInfo.processInfo.systemUptime
+        let present = !faces.isEmpty
+        let now = Date()
+        if present != lastPresence || now.timeIntervalSince(lastPresenceReport) >= 0.5 {
+            lastPresence = present
+            lastPresenceReport = now
+            DispatchQueue.main.async { [weak self] in
+                guard self?.ready == true, self?.gaze != .fixed else { return }
+                self?.cameraOrientation = Self.currentCameraOrientation()
+
+            }
+        }
+        guard present, now.timeIntervalSince(lastTrackSent) >= 0.08 else { return }
+        lastTrackSent = now
+        let dimensions = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+            .map { CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription) }
+        DispatchQueue.main.async { [weak self] in
+            self?.track(faces, dimensions: dimensions)
+        }
+    }
+
+    private func track(_ faces: [AVMetadataObject], dimensions: CMVideoDimensions?) {
+        guard following, !awaitingReturn, let accessory, trackingTask == nil else { return }
+        let token = generation
+        let info = DockAccessory.CameraInformation(
+            captureDevice: .builtInWideAngleCamera,
+            cameraPosition: .front,
+            orientation: cameraOrientation,
+            cameraIntrinsics: nil,
+            referenceDimensions: dimensions.map { CGSize(width: Int($0.width), height: Int($0.height)) }
+        )
+        trackingTask = Task { @MainActor [weak self] in
+            defer { if self?.generation == token { self?.trackingTask = nil } }
+            guard self?.following == true, !Task.isCancelled else { return }
+            do {
+                try await accessory.track(faces, cameraInformation: info)
+                if let self, self.generation == token {
+                    if self.lastTrackingUpdate == -.infinity || self.gaze != .follow {
+                        self.reportInfo("follow resumed")
+                        if self.gaze != .fixed && !self.busy { self.gaze = .follow }
+                    }
+                    self.lastTrackingUpdate = self.clock
+                }
+            } catch {
+                guard let self, !self.trackErrorReported else { return }
+                self.trackErrorReported = true
+                self.reportInfo("dock track error: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func reportInfo(_ message: String) {
+        Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "dock")
+            .info("\(message, privacy: .private)")
+        #if DEBUG
+        MuseDockLog.write(message)
+        #endif
+    }
+
+    private func subscribeToBattery(of accessory: DockAccessory) {
+        batteryTask?.cancel()
+        guard #available(iOS 18.0, *) else { telemetry.streams[.battery] = .unsupported; return }
+        PalDockUSBTrace.record("subscribe", ["stream": "battery"])
+        telemetry.streams[.battery] = .waiting
+        batteryTask = Task { @MainActor [weak self] in
+            do {
+                for await state in try accessory.batteryStates {
+                    guard let self, self.running, !Task.isCancelled, self.accessory == accessory else { return }
+                    self.recordDockFeedback("battery", ["name": state.name, "level": PalDockUSBTrace.finite(state.batteryLevel),
+                                                       "low": state.lowBattery, "charge_state": String(describing: state.chargeState)])
+                    let charge: PalDockTelemetry.Charge
+                    switch state.chargeState {
+                    case .charging: charge = .charging
+                    case .notCharging: charge = .notCharging
+                    case .notChargeable: charge = .notChargeable
+                    @unknown default: charge = .unknown
+                    }
+                    let level = state.batteryLevel
+                    self.telemetry.streams[.battery] = .receiving
+                    self.telemetry.record(.init(name: state.name, level: (0.0...1.0).contains(level) ? level : nil,
+                                                low: state.lowBattery, charge: charge, receivedAtUptime: self.clock))
+                    self.batteryLow = state.lowBattery
+                    let report = "dock battery raw=\(state.batteryLevel) low=\(state.lowBattery)\(state.chargeState == .charging ? ", charging" : "")"
+                    if report != self.lastBatteryReport {
+                        self.lastBatteryReport = report
+                        self.reportInfo(report)
+                    }
+                }
+                if let self, !Task.isCancelled, self.accessory == accessory { self.telemetry.streams[.battery] = .ended }
+            } catch {
+                guard let self, !Task.isCancelled, self.accessory == accessory else { return }
+                self.recordDockFeedback("stream_error", ["stream": "battery", "error": Self.errorTrace(error)])
+                self.telemetry.streams[.battery] = self.telemetryFailure(error)
+                self.reportInfo("stream: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private static func currentCameraOrientation() -> DockAccessory.CameraOrientation {
+        switch UIDevice.current.orientation {
+        case .portrait: return .portrait
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        case .faceUp: return .faceUp
+        case .faceDown: return .faceDown
+        default: return .unknown
+        }
+    }
+}
+#endif
+#if DEBUG
+// Local bounded engineering trace, never part of Muse diagnostics uploads.
+enum MuseDockLog {
+    private static let queue = DispatchQueue(label: "PalAgain.dock.trace")
+    static func write(_ message: String) {
+        queue.async {
+            let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("PalDock.log")
+            var lines = (try? String(contentsOf: url, encoding: .utf8))?.components(separatedBy: "\n") ?? []
+            lines.append("\(ISO8601DateFormatter().string(from: Date())) \(message)")
+            try? lines.suffix(600).joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+}
+#endif
+
+#if canImport(DockKit)
+@available(iOS 17.0, *)
+extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
+    private func observeVisionFrame(_ sample: CMSampleBuffer, from connection: AVCaptureConnection,
+                                    at now: TimeInterval) {
+        guard let token = visionCameraToken, !visionBusy, now - lastVisionFrame >= 0.33,
+              let image = CMSampleBufferGetImageBuffer(sample),
+              let rotation = visionCameraRotation?.videoRotationAngleForHorizonLevelCapture else { return }
+        // Analyze the existing buffer with the remaining rotation, not a second capture session.
+        let angle = Double(rotation - connection.videoRotationAngle)
+        guard angle.isFinite else { return }
+        let turns = (Int((angle.truncatingRemainder(dividingBy: 360) / 90).rounded()) % 4 + 4) % 4
+        let orientations: [CGImagePropertyOrientation] = connection.isVideoMirrored
+            ? [.upMirrored, .leftMirrored, .downMirrored, .rightMirrored]
+            : [.up, .right, .down, .left]
+        let orientation = orientations[turns]
+        let detectPeople = now - lastPersonFrame >= 1 && !ProcessInfo.processInfo.isLowPowerModeEnabled
+            && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+        if detectPeople { lastPersonFrame = now }
+        lastVisionFrame = now
+        visionBusy = true
+        visionQueue.async { [weak self] in
+            guard let self else { return }
+            let request = VNDetectFaceLandmarksRequest()
+            let handler = VNImageRequestHandler(cvPixelBuffer: image, orientation: orientation)
+            let result: Result<[PalDockTelemetry.VisionFaces.Face], Error> = Result {
+                try handler.perform([request])
+                return (request.results ?? []).map { face in
+                    .init(bounds: face.boundingBox, angles: .init(
+                        yaw: face.yaw?.doubleValue ?? .nan, pitch: face.pitch?.doubleValue ?? .nan,
+                        roll: face.roll?.doubleValue ?? .nan),
+                        confidence: Double(face.confidence),
+                        hasEyes: face.landmarks?.leftEye != nil && face.landmarks?.rightEye != nil,
+                        hasLips: face.landmarks?.innerLips != nil && face.landmarks?.outerLips != nil)
+                }
+            }
+            // A failed body request must not suppress successful face observations.
+            let people: [VNHumanObservation]? = {
+                guard detectPeople else { return nil }
+                let humans = VNDetectHumanRectanglesRequest()
+                humans.upperBodyOnly = true
+                do { try handler.perform([humans]); return humans.results ?? [] }
+                catch { return nil }
+            }()
+            self.sessionQueue.async { self.visionBusy = false }
+            DispatchQueue.main.async {
+                guard self.visionConsentToken == token, self.liveTelemetry.enabled, self.ready,
+                      self.gaze != .fixed, self.clock - now < 1.5 else { return }
+                if let people {
+                    let seq = self.liveTelemetry.nextSequence
+                    self.recordDockFeedback("vision_people", ["frame_uptime_s": now, "count": people.count,
+                        "camera": "dock_front", "image_exif_orientation": Int(orientation.rawValue)])
+                    for (index, human) in people.prefix(8).enumerated() {
+                        self.recordDockFeedback("vision_person", ["frame_seq": seq, "frame_uptime_s": now,
+                            "person_index": index, "rect": Self.rectTrace(human.boundingBox),
+                            "confidence": Double(human.confidence)])
+                    }
+                }
+                switch result {
+                case .success(let faces):
+                    self.telemetry.streams[.vision] = .receiving
+                    self.telemetry.visionFaces = .init(receivedAtUptime: now, faces: faces)
+                    let frame = self.liveTelemetry.nextSequence
+                    self.recordDockFeedback("vision", [
+                        "face_count": faces.count, "frame_uptime_s": now,
+                        "camera": "dock_front", "image_exif_orientation": Int(orientation.rawValue)
+                    ])
+                    for (index, face) in faces.enumerated() {
+                        self.recordDockFeedback("vision_face", [
+                            "frame_seq": frame, "frame_uptime_s": now, "face_index": index,
+                            "rect": Self.rectTrace(face.bounds), "confidence": PalDockUSBTrace.finite(face.confidence),
+                            "yaw_rad": face.angles.yaw.map { $0 as Any } ?? NSNull(),
+                            "pitch_rad": face.angles.pitch.map { $0 as Any } ?? NSNull(),
+                            "roll_rad": face.angles.roll.map { $0 as Any } ?? NSNull(),
+                            "eye_landmarks_available": face.hasEyes, "lip_landmarks_available": face.hasLips
+                        ])
+                    }
+                case .failure(let error):
+                    if case .failed = self.telemetry.streams[.vision] { return }
+                    self.telemetry.visionFaces = nil
+                    self.telemetry.streams[.vision] = .failed("Vision")
+                    self.recordDockFeedback("stream_error", ["stream": "vision", "error": Self.errorTrace(error)])
+                }
+            }
+        }
+    }
+
+    private func observeSweepFrame(_ sample: CMSampleBuffer, from connection: AVCaptureConnection, at now: Double) {
+        guard let token = sweepCameraToken, !sweepVisionBusy, now - lastSweepFrame >= (ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue ||
+                  ProcessInfo.processInfo.isLowPowerModeEnabled ? 0.14 : 0.062),
+              let image = CMSampleBufferGetImageBuffer(sample),
+              let rotation = visionCameraRotation?.videoRotationAngleForHorizonLevelCapture else { return }
+        let angle = Double(rotation - connection.videoRotationAngle)
+        guard angle.isFinite else { return }
+        let turns = (Int((angle.truncatingRemainder(dividingBy: 360) / 90).rounded()) % 4 + 4) % 4
+        let orientations: [CGImagePropertyOrientation] = connection.isVideoMirrored
+            ? [.upMirrored, .leftMirrored, .downMirrored, .rightMirrored]
+            : [.up, .right, .down, .left]
+        let orientation = orientations[turns]
+        lastSweepFrame = now
+        sweepVisionBusy = true
+        sweepVisionQueue.async { [weak self] in
+            guard let self else { return }
+            let handler = VNImageRequestHandler(cvPixelBuffer: image, orientation: orientation)
+            let faces = VNDetectFaceRectanglesRequest()
+            let bodies = VNDetectHumanRectanglesRequest()
+            bodies.upperBodyOnly = true
+            var observation: SweepFrame?
+            if (try? handler.perform([faces])) != nil,
+               let face = faces.results?.filter({ $0.confidence >= 0.55 }).max(by: {
+                   $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height
+               }) {
+                observation = SweepFrame(at: now, box: face.boundingBox, face: true)
+            } else if (try? handler.perform([bodies])) != nil,
+                      let body = bodies.results?.filter({ $0.confidence >= 0.6 }).max(by: {
+                          $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height
+                      }) {
+                observation = SweepFrame(at: now, box: body.boundingBox, face: false)
+            }
+            self.sessionQueue.async { self.sweepVisionBusy = false }
+            let frame = observation
+            DispatchQueue.main.async {
+                guard self.sweepVisionToken == token, self.searching, self.ready else { return }
+                let latency = self.clock - now
+                self.sweepSamples += 1
+                self.sweepMaxLatency = max(self.sweepMaxLatency, latency)
+                guard latency < 0.6 else { return }
+                if let frame, let previous = self.sweepPrevious, frame.face == previous.face,
+                   now - previous.at <= 0.65, abs(frame.box.midX - previous.box.midX) <= 0.22,
+                   abs(frame.box.midY - previous.box.midY) <= 0.22 {
+                    self.sweepConfirmed = frame
+                } else {
+                    self.sweepConfirmed = nil
+                }
+                self.sweepPrevious = frame
+            }
+        }
+    }
+
+    // No pixels are copied. A frame heartbeat distinguishes an empty view from a stopped camera.
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer,
+                       from connection: AVCaptureConnection) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if sweepCameraToken != nil {
+            observeSweepFrame(sampleBuffer, from: connection, at: now)
+        } else {
+            observeVisionFrame(sampleBuffer, from: connection, at: now)
+        }
+        guard now - lastFrameCheck > 0.25, let camera = (session.inputs.first as? AVCaptureDeviceInput)?.device else { return }
+        lastFrameCheck = now
+        let count = now - lastFaceMetadata < 0.8 ? frameFaces : 0
+        let f = Double(camera.lensAperture)
+        let ev = log2(f * f * 100 / (camera.exposureDuration.seconds * Double(camera.iso)))
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.ready, self.clock - now < 0.6,
+                  self.following || self.searching else { return }
+            self.frameAt = now
+            self.frameCount = count
+            self.frameSerial &+= 1
+            guard self.following else { return }
+            let oldCount = self.scene.faces
+            self.scene.observe(count: count, ev: ev, now: now)
+            if count > 0, self.scene.faces == count, let point = self.freshPose {
+                self.lastSeen = point
+                self.lastSeenAt = now
+            }
+            if let stable = self.scene.faces {
+                if stable > 0 && self.awaitingReturn {
+                    self.awaitingReturn = false
+                    if oldCount != 0 { self.scene.note("found", at: now) }
+                }
+                if oldCount != stable {
+                    self.reportInfo("view count=\(stable)")
+                    if stable == 0 && (oldCount ?? 0) > 0 {
+                        self.scene.note("lost", at: now)
+                        if #available(iOS 18, *) { self.recoverIfNeeded() }
+                    } else if stable > 0 && oldCount == 0 && !self.awaitingReturn { self.scene.note("found", at: now) }
+                }
+                self.onPresence?(stable, self.scene.light)
+            }
+        }
+    }
+
+    private var freshPose: MuseDockPose? {
+        guard let position, position.x.isFinite, position.y.isFinite, clock - sampledAt < 2 else { return nil }
+        return MuseDockPose(pitch: position.x, yaw: position.y)
+    }
+
+    @available(iOS 18, *)
+    private func recoverIfNeeded() {
+        guard following, clock - lastSearch > 60, clock - lastSeenAt < 180, lastSeen != nil else { return }
+        find { _ in }
+    }
+
+    private func subscribeToSubjects(_ dock: DockAccessory) {
+        guard #available(iOS 18, *) else { telemetry.streams[.subjects] = .unsupported; return }
+        PalDockUSBTrace.record("subscribe", ["stream": "tracking"])
+        telemetry.streams[.subjects] = .waiting
+        subjectTask?.cancel()
+        subjectTask = Task { @MainActor [weak self] in
+            do {
+                for await state in try dock.trackingStates {
+                    guard let self, !Task.isCancelled, self.accessory == dock else { return }
+                    let stamp = state.time.timeIntervalSince1970
+                    if self.liveTelemetry.enabled {
+                        let subjects = Self.subjectsTrace(state)
+                        let now = self.clock
+                        let tick = self.liveTelemetry.nextSequence
+                        self.liveTelemetry.record("tracking", payload: [
+                            "sdk_utc_epoch_s": stamp, "subject_count": subjects.count
+                        ], now: now)
+                        for (index, subject) in subjects.enumerated() {
+                            var payload = subject
+                            payload["tracking_seq"] = tick
+                            payload["subject_index"] = index
+                            self.liveTelemetry.record("tracking_subject", payload: payload, now: now)
+                        }
+                    }
+                    PalDockUSBTrace.record("tracking", ["sdk_utc_epoch_s": stamp,
+                                                        "subjects": Self.subjectsTrace(state)])
+                    let subjects = state.trackedSubjects.compactMap { subject -> PalDockTelemetry.Subject? in
+                        switch subject {
+                        case .person(let person):
+                            return .init(kind: .person, sessionID: person.identifier, rect: person.rect,
+                                         saliencyRank: person.saliencyRank, speakingConfidence: person.speakingConfidence,
+                                         lookingAtCameraConfidence: person.lookingAtCameraConfidence)
+                        case .object(let object):
+                            return .init(kind: .object, sessionID: object.identifier, rect: object.rect,
+                                         saliencyRank: object.saliencyRank, speakingConfidence: nil,
+                                         lookingAtCameraConfidence: nil)
+                        @unknown default: return nil
+                        }
+                    }
+                    self.telemetry.streams[.subjects] = .receiving
+                    self.telemetry.tracking = .init(timestamp: state.time, subjects: subjects)
+                    guard self.following else { continue }
+                    self.targets = state.trackedSubjects.compactMap { subject in
+                        guard case .person(let person) = subject else { return nil }
+                        return (person.identifier, Double(person.rect.midX), person.speakingConfidence, person.lookingAtCameraConfidence)
+                    }
+                    self.targetsAt = self.clock
+                }
+                if let self, !Task.isCancelled, self.accessory == dock {
+                    self.telemetry.streams[.subjects] = .ended
+                    self.telemetry.tracking = nil
+                }
+            } catch {
+                guard let self, !Task.isCancelled, self.accessory == dock else { return }
+                self.recordDockFeedback("stream_error", ["stream": "tracking", "error": Self.errorTrace(error)])
+                self.telemetry.streams[.subjects] = self.telemetryFailure(error)
+                self.telemetry.tracking = nil
+                self.reportInfo("subjects unavailable")
+            }
+        }
+    }
+
+    private func watch(_ cursor: String?, cancellation: MuseDockCommandCancellation?, _ done: @escaping (CommandResult) -> Void) {
+        guard !waiting else { done(failure("watch_busy")); return }
+        waiting = true
+        let baseline = scene.watchBaseline(cursor)
+        let task = Task { @MainActor in
+            defer { waiting = false }
+            let deadline = clock + 12
+            while running, !Task.isCancelled, !scene.changed(since: baseline), clock < deadline {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            guard !Task.isCancelled, cancellation?.isCancelled != true else { done(failure("interrupted")); return }
+            guard running else { done(failure("dock_inactive")); return }
+            var data = status()
+            data["changed"] = scene.changed(since: baseline)
+            done(CommandResult(success: true, value: data))
+        }
+        cancellation?.onCancel { task.cancel() }
+    }
+
+    @available(iOS 18, *)
+    func extra(_ name: String, _ args: [String: Any], cancellation: MuseDockCommandCancellation? = nil,
+               _ done: @escaping (CommandResult) -> Void) {
+        guard cancellation?.isCancelled != true else { done(failure("interrupted")); return }
+        if name == "dock.telemetry" {
+            done(liveTelemetry.page(after: args["cursor"] as? String, now: clock))
+            return
+        }
+        if name == "dock.watch" { watch(args["cursor"] as? String, cancellation: cancellation, done); return }
+        #if DEBUG
+        if name == "dock.recipe" {
+            let key = "PalVerifiedStandRecipes.v1"
+            var saved = UserDefaults.standard.dictionary(forKey: key) as? [String: [String: String]] ?? [:]
+            guard let fields = args as? [String: String], let action = fields["action"] else {
+                done(failure("invalid_arguments")); return
+            }
+            if action == "list", fields.count == 1 {
+                done(.init(success: true, value: ["recipes": saved])); return
+            }
+            guard !busy, let label = fields["name"], (1...32).contains(label.count),
+                  label.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }) else {
+                done(failure(busy ? "dock_busy" : "invalid_recipe_name")); return
+            }
+            if action == "forget", fields.count == 2 {
+                guard saved.removeValue(forKey: label) != nil else { done(failure("unknown_recipe")); return }
+                UserDefaults.standard.set(saved, forKey: key)
+                done(.init(success: true, value: ["forgotten": true])); return
+            }
+            let recipe: PalMotionRecipe
+            if action == "learn", saved[label] == nil, saved.count < 16, let plan = PalMotionRecipe(fields) {
+                recipe = plan
+            } else if action == "run", fields.count == 2, let existing = saved[label], let plan = PalMotionRecipe(existing) {
+                recipe = plan
+            } else { done(failure("invalid_or_duplicate_recipe")); return }
+            performTunedMotion(recipe.axis == "yaw" ? .right : .down, gesture: "recipe",
+                               tuning: .init(degrees: nil, duration: recipe.seconds, speed: nil),
+                               recipe: recipe, cancellation: cancellation) { result in
+                guard result.success else { done(result); return }
+                var value = result.value
+                let verified = recipe.verified(result) && cancellation?.isCancelled != true
+                if action == "learn" && verified {
+                    saved[label] = recipe.fields
+                    UserDefaults.standard.set(saved, forKey: key)
+                }
+                value["saved"] = action == "learn" && verified
+                value["verified"] = verified
+                if !verified { value["error"] = "recipe_not_verified" }
+                done(.init(success: verified, value: value))
+            }
+            return
+        }
+        if name == "dock.orientation" {
+            flowTransaction(target: args["target"] as? String ?? "", cancellation: cancellation, done)
+            return
+        }
+        if name == "dock.flow_snapshot" {
+            flowTransaction(target: nil, includeRaw: args["raw"] as? String == "yes", cancellation: cancellation, done)
+            return
+        }
+        if name == "dock.capabilities" {
+            let flow = accessory?.hardwareModel?.localizedCaseInsensitiveContains("Flow 2 Pro") == true
+            let capabilities: [[String: Any]] = [
+                ["command": "dock.telemetry", "kind": "read", "requires_telemetry_permission": true, "history": true],
+                ["command": "dock.flow_snapshot", "kind": "read", "requires_telemetry_permission": true,
+                 "temporarily_pauses_tracking": true, "requires_flow_2_pro": true, "raw_option": "yes"],
+                ["command": "dock.recipe", "kind": "verified_motion", "actions": ["learn", "run", "list", "forget"]],
+                ["command": "dock.orientation", "kind": "movement", "targets": ["portrait", "landscape"],
+                 "requires_flow_2_pro": true, "temporarily_pauses_tracking": true],
+                ["command": "dock.look", "kind": "movement", "parameters": ["direction", "degrees", "duration_s", "speed_deg_s"]],
+                ["command": "dock.gesture", "kind": "movement", "parameters": ["name", "degrees", "duration_s", "speed_deg_s"]],
+                ["command": "dock.find", "kind": "movement"], ["command": "dock.watch", "kind": "read"],
+                ["command": "dock.focus", "kind": "tracking"], ["command": "dock.place", "kind": "movement_or_presets"]
+            ]
+            var axes: [String: Bool] = [:]
+            if let accessory, let limits = try? accessory.limits {
+                axes = ["yaw": limits.yaw != nil, "pitch": limits.pitch != nil, "roll": limits.roll != nil]
+            }
+            done(.init(success: true, value: ["flow_2_pro": flow, "dock_ready": ready, "telemetry_allowed": liveTelemetry.enabled,
+                "dockkit_reported_axes": axes, "model": accessory?.hardwareModel as Any? ?? NSNull(),
+                "orientation_channel": flow ? "insta360_ptz_ble" : "unavailable",
+                "capabilities": capabilities]))
+            return
+        }
+        #endif
+        guard ready, let dock = accessory else { done(failure("dock_unavailable")); return }
+        guard !busy else { done(failure("dock_busy")); return }
+        switch name {
+        case "dock.distance":
+            guard let side = args["camera"] as? String, ["front","back"].contains(side) else {
+                done(failure("invalid_camera")); return
+            }
+            guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+                done(failure("permission_required")); return
+            }
+            let token = beginCommand(cancellation)
+            let resume = gaze != .fixed
+            let reader = PalDepthReader()
+            depthReader = reader
+            stopCamera()
+            operationTask = Task { @MainActor in
+                await trackingTask?.value
+                await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+                    sessionQueue.async { waiter.resume() }
+                }
+                guard generation == token, cancellation?.isCancelled != true, UIApplication.shared.applicationState == .active else {
+                    if generation == token && cancellation?.isCancelled != true { busy = false; depthReader = nil }
+                    done(failure("interrupted")); return
+                }
+                reader.sample(front: side == "front") { [self] result in
+                    guard self.generation == token, cancellation?.isCancelled != true else {
+                        done(CommandResult(success: false, value: ["error":"interrupted"])); return
+                    }
+                    self.busy = false
+                    self.depthReader = nil
+                    if resume { self.startCamera() }
+                    var value = result.value
+                    value["camera"] = side
+                    done(CommandResult(success: result.success, value: value))
+                }
+            }
+        case "dock.gesture":
+            guard following else { done(failure("tracking_paused")); return }
+            let gesture: DockAccessory.Animation
+            let key: String
+            switch args["name"] as? String {
+            case "yes","да","кивни": gesture = .yes; key = "yes"
+            case "no","нет","покачай головой": gesture = .no; key = "no"
+            case "wakeup","проснись": gesture = .wakeup; key = "wakeup"
+            case "kapow","удивись": gesture = .kapow; key = "kapow"
+            default: done(failure("invalid_gesture")); return
+            }
+            guard let tuning = MuseDockTuning.parse(args, maximumDegrees: key == "yes" ? 12 : 10),
+                  tuning.isDefault || key == "yes" || key == "no" else {
+                done(failure("invalid_motion_parameters")); return
+            }
+            if !tuning.isDefault {
+                performTunedMotion(key == "yes" ? .up : .right, gesture: key, tuning: tuning,
+                                   cancellation: cancellation, completion: done)
+                return
+            }
+            onExpression?(["yes":"nod", "no":"shake", "wakeup":"wake", "kapow":"surprise"][key] ?? key)
+            move(name: key, cancellation: cancellation, action: { try await $0.animate(motion: gesture) }, completion: done)
+        case "dock.find": findFast(cancellation: cancellation, done)
+        case "dock.focus":
+            guard following, clock - targetsAt < 1.5, !targets.isEmpty else {
+                done(failure("subjects_unavailable")); return
+            }
+            let target: FocusTarget?
+            switch args["target"] as? String {
+            case "left", "слева": target = targets.min { $0.x < $1.x }
+            case "right", "справа": target = targets.max { $0.x < $1.x }
+            case "speaker", "говорящий": target = targets.filter { ($0.speech ?? 0) >= 0.65 }.max { ($0.speech ?? 0) < ($1.speech ?? 0) }
+            default: done(failure("invalid_target")); return
+            }
+            guard let target else { done(failure("no_speaker_confidence")); return }
+            let token = beginCommand(cancellation)
+            operationTask = Task { @MainActor in
+                defer { if token == generation && cancellation?.isCancelled != true { busy = false } }
+                do {
+                    try checkSession(token)
+                    try await dock.selectSubjects([target.id])
+                    try checkSession(token)
+                    scene.note("focus_requested", at: clock)
+                    done(CommandResult(success: true, value: ["selection":"requested", "x":target.x]))
+                } catch { done(failure("selection_unavailable")) }
+            }
+        case "dock.place":
+            let action = args["action"] as? String
+            if action == "list" { done(CommandResult(success: true, value: ["places": places.keys.sorted()])); return }
+            guard let label = args["name"] as? String, label.count <= 32, !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !label.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { done(failure("invalid_label")); return }
+            let key = label.lowercased()
+            if action == "forget" {
+                guard places.removeValue(forKey: key) != nil else { done(failure("unknown_place")); return }
+                done(CommandResult(success: true, value: ["forgotten":true])); return
+            }
+            guard let pose = freshPose else { done(failure("no_position")); return }
+            if action == "save" {
+                guard places.count < 16 || places[key] != nil else { done(failure("place_limit")); return }
+                places[key] = pose
+                done(CommandResult(success: true, value: ["saved": key,"yaw_deg":pose.yaw * 180 / .pi,"pitch_deg":pose.pitch * 180 / .pi]))
+            } else if action == "go", let target = places[key] {
+                travel(target, cancellation: cancellation, done)
+            } else { done(failure("unknown_place")) }
+        default: done(failure("unsupported_command"))
+        }
+    }
+
+    @available(iOS 18, *)
+    private func travel(_ target: MuseDockPose, cancellation: MuseDockCommandCancellation?, _ done: @escaping (CommandResult) -> Void) {
+        guard let dock = accessory else { done(failure("not_docked")); return }
+        let token = beginCommand(cancellation)
+        gaze = .fixed
+        stopCamera()
+        operationTask = Task { @MainActor in
+            await trackingTask?.value
+            do {
+                let deadline = clock + 19
+                var now = try await settled(token)
+                while !now.near(target) {
+                    guard clock < deadline else { throw Rejection.motor_timeout }
+                    let step = now.offset(to: target).bounded
+                    try await rotate(dock, by: step, token: token)
+                    now = try await settled(token)
+                }
+                try checkSession(token)
+                busy = false
+                lastAction = "go"; lastResult = "finished"
+                scene.note("at_place", at: clock)
+                done(CommandResult(success: true, value: status()))
+            } catch {
+                if generation == token && cancellation?.isCancelled != true { busy = false; scene.note("place_unconfirmed", at: clock) }
+                done(failure("place_unconfirmed"))
+            }
+        }
+    }
+
+    private enum SweepFailure: String, Error {
+        case horizon_unavailable, horizon_out_of_range, forward_zero_unconfirmed, sector_unavailable, camera_unavailable, stopped
+    }
+
+    @available(iOS 18, *)
+    private func sweepMove(_ dock: DockAccessory, pitch: Double, yaw: Double, token: Int,
+                           detect: Bool, scan: Bool = false) async throws -> SweepFrame? {
+        try checkSession(token)
+        guard !cancelSearch else { throw SweepFailure.stopped }
+        let limits = try dock.limits
+        guard let start = position, clock - sampledAt < 0.6 else { throw Rejection.no_position }
+        let component = pitch == 0 ? yaw : pitch
+        guard abs(component) >= 0.008 else { return nil }
+        guard (pitch == 0 || yaw == 0), let axis = pitch == 0 ? limits.yaw : limits.pitch else {
+            throw Rejection.unsupported_axis
+        }
+        let target = (pitch == 0 ? start.y : start.x) + component
+        guard axis.positionRange.contains(target),
+              let duration = PalFastSweep.duration(distance: component, maximumSpeed: axis.maximumSpeed, scanning: scan) else {
+            throw Rejection.at_limit
+        }
+        let gap = max(0, 0.6 - (clock - lastMotion))
+        if gap > 0 { try await Task.sleep(nanoseconds: UInt64(gap * 1_000_000_000)) }
+        try checkSession(token)
+        guard !cancelSearch else { throw SweepFailure.stopped }
+        lastMotion = clock
+        if scan { reportInfo("sweep move yaw_delta_deg=\(Int((yaw * 180 / .pi).rounded())) expected_s=\(duration)") }
+        let progress = try await dock.setOrientation(Vector3D(x: pitch, y: yaw, z: 0),
+                                                     duration: .seconds(duration), relative: true)
+        guard generation == token, !cancelSearch else { progress.cancel(); throw SweepFailure.stopped }
+        moveProgress = progress
+        defer {
+            if !progress.isFinished && !progress.isCancelled { progress.cancel() }
+            if generation == token { moveProgress = nil }
+        }
+        let started = clock
+        let limit = started + duration + 2.0 // Watchdog for this finite motor command only.
+        while clock < limit {
+            try checkSession(token)
+            if cancelSearch { throw SweepFailure.stopped }
+            if detect {
+                guard clock - frameAt < 0.9 else { throw SweepFailure.camera_unavailable }
+                guard clock - sampledAt < 0.9 else { throw Rejection.no_position }
+                if let frame = sweepConfirmed, frame.at >= started - 0.18, clock - frame.at < 0.5 {
+                    progress.cancel()
+                    return frame
+                }
+            }
+            if progress.isCancelled { throw Rejection.interrupted }
+            if progress.isFinished { return nil }
+            try await Task.sleep(nanoseconds: 60_000_000)
+        }
+        throw Rejection.motor_timeout
+    }
+
+    private func sweepElevation(_ motion: CMMotionManager) -> Double? {
+        guard let sample = motion.deviceMotion, clock - sample.timestamp < 0.5 else { return nil }
+        return PalFastSweep.horizonElevation(gravityZ: sample.gravity.z)
+    }
+
+    @available(iOS 18, *)
+    private func levelSweepCamera(_ dock: DockAccessory, motion: CMMotionManager, token: Int,
+                                  knownResponse: Double? = nil) async throws -> Double? {
+        guard let initial = sweepElevation(motion) else { throw SweepFailure.horizon_unavailable }
+        if abs(initial) <= PalFastSweep.levelTolerance { return knownResponse }
+        guard abs(initial) <= 30 * .pi / 180 else { throw SweepFailure.horizon_out_of_range }
+        let response: Double
+        if let knownResponse {
+            response = knownResponse
+        } else {
+            guard let start = try? await settled(token), let axis = try dock.limits.pitch else {
+                throw SweepFailure.horizon_out_of_range
+            }
+            let trial = axis.positionRange.contains(start.pitch + PalFastSweep.trialPitch)
+                ? PalFastSweep.trialPitch : -PalFastSweep.trialPitch
+            _ = try await sweepMove(dock, pitch: trial, yaw: 0, token: token, detect: false)
+            _ = try await settled(token, requireSlowMotion: true)
+            guard let measured = sweepElevation(motion) else { throw SweepFailure.horizon_unavailable }
+            let measuredResponse = (measured - initial) / trial
+            guard (0.35...1.8).contains(abs(measuredResponse)) else {
+                if abs(measured) <= PalFastSweep.levelTolerance { return nil }
+                throw SweepFailure.horizon_out_of_range
+            }
+            response = measuredResponse
+        }
+        for _ in 0..<4 {
+            guard let angle = sweepElevation(motion) else { throw SweepFailure.horizon_unavailable }
+            if abs(angle) <= PalFastSweep.levelTolerance { return response }
+            let bound = PalFastSweep.maximumPitchStep
+            let correction = max(-bound, min(bound, -angle / response))
+            _ = try await sweepMove(dock, pitch: correction, yaw: 0, token: token, detect: false)
+            _ = try await settled(token, requireSlowMotion: true)
+        }
+        guard let angle = sweepElevation(motion), abs(angle) <= PalFastSweep.levelTolerance else {
+            throw SweepFailure.horizon_out_of_range
+        }
+        return response
+    }
+
+    @available(iOS 18, *)
+    private func alignSweepOrigin(_ dock: DockAccessory, motion: CMMotionManager, token: Int) async throws -> MuseDockPose {
+        var response: Double?
+        var previousError = Double.infinity
+        // Measure yaw *after* leveling. A pitch move on a physical stand can also
+        // change the reported yaw. Never use the position captured before that move.
+        for attempt in 1...3 {
+            response = try await levelSweepCamera(dock, motion: motion, token: token, knownResponse: response)
+            let pose = try await settled(token, requireSlowMotion: true)
+            let correction = PalFastSweep.forwardOffset(yaw: pose.yaw)
+            let error = abs(correction)
+            guard let level = sweepElevation(motion) else { throw SweepFailure.horizon_unavailable }
+            reportInfo("sweep origin attempt=\(attempt) yaw_deg=\(pose.yaw * 180 / .pi) correction_deg=\(correction * 180 / .pi) elevation_deg=\(level * 180 / .pi)")
+            if error <= 3 * .pi / 180 {
+                guard abs(level) <= PalFastSweep.levelTolerance else { throw SweepFailure.horizon_out_of_range }
+                return pose
+            }
+            // One missed or undershot turn can be corrected. Do not keep driving if
+            // the measured encoder error does not decrease, or after the last trial.
+            guard attempt < 3, error + 0.5 * .pi / 180 < previousError else {
+                throw SweepFailure.forward_zero_unconfirmed
+            }
+            previousError = error
+            _ = try await sweepMove(dock, pitch: 0, yaw: correction, token: token, detect: false)
+            _ = try await settled(token, requireSlowMotion: true)
+        }
+        throw SweepFailure.forward_zero_unconfirmed
+    }
+
+    @available(iOS 18, *)
+    private func frameSweepTarget(_ dock: DockAccessory, token: Int) async throws -> Bool {
+        let stationary = clock
+        let expiry = stationary + 1.5
+        let timer = ContinuousClock()
+        var tick = timer.now
+        var updates = 0
+        defer { reportInfo("sweep framing updates=\(updates) elapsed_s=\(clock - stationary)") }
+        let camera = DockAccessory.CameraInformation(captureDevice: .builtInWideAngleCamera,
+                                                      cameraPosition: .front, orientation: .corrected,
+                                                      cameraIntrinsics: nil, referenceDimensions: nil)
+        while clock < expiry {
+            try checkSession(token)
+            guard !cancelSearch else { throw SweepFailure.stopped }
+            if let frame = sweepConfirmed, frame.at >= stationary, clock - frame.at < 0.15 {
+                if abs(frame.box.midX - 0.5) < 0.12 { return true }
+                let observation = DockAccessory.Observation(identifier: 0, type: frame.face ? .humanFace : .humanBody,
+                                                           rect: frame.box)
+                try await dock.track([observation], cameraInformation: camera)
+                updates += 1
+            }
+            // 15 Hz while observations are fresh. Skip missed slots, never queue commands.
+            repeat { tick += .milliseconds(67) } while tick <= timer.now
+            try await timer.sleep(until: tick)
+        }
+        return false
+    }
+
+    @available(iOS 18, *)
+    private func findFast(cancellation: MuseDockCommandCancellation?, _ done: @escaping (CommandResult) -> Void) {
+        guard let dock = accessory, ready, !busy, !searching, clock - lastSearch >= 3 else {
+            done(failure("dock_busy")); return
+        }
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+            done(failure("camera_unavailable")); return
+        }
+        guard cancellation?.isCancelled != true else { done(failure("interrupted")); return }
+        let motion = CMMotionManager()
+        guard motion.isDeviceMotionAvailable else { done(failure("horizon_unavailable")); return }
+        let token = beginCommand(cancellation)
+        lastSearch = clock
+        sweepSamples = 0
+        sweepMaxLatency = 0
+        cancelSearch = false
+        searching = true
+        awaitingReturn = false
+        gaze = .follow
+        scene.note("searching", at: clock)
+        onExpression?("search")
+        startCamera()
+        motion.deviceMotionUpdateInterval = 0.05
+        motion.startDeviceMotionUpdates()
+        operationTask = Task { @MainActor in
+            defer { motion.stopDeviceMotionUpdates() }
+            await trackingTask?.value
+            var found: SweepFrame?
+            var centered = false
+            var legs = 0
+            var reachedEdges = 0
+            var plannedSector = 0.0
+            var outcome = "not_found"
+            do {
+                if position == nil || clock - sampledAt >= 0.6 {
+                    reportInfo("sweep refreshing motion")
+                    observeMotion(dock)
+                }
+                try checkSession(token)
+                setSweepVision(UUID())
+                let initial = try await settled(token, requireSlowMotion: true)
+                let waitForCamera = clock + 1.4
+                while (sweepElevation(motion) == nil || clock - frameAt >= 0.7), clock < waitForCamera {
+                    try checkSession(token)
+                    guard !cancelSearch else { throw SweepFailure.stopped }
+                    try await Task.sleep(nanoseconds: 80_000_000)
+                }
+                guard clock - frameAt < 0.7 else { throw SweepFailure.camera_unavailable }
+                try checkSession(token)
+                guard !cancelSearch else { throw SweepFailure.stopped }
+                let aligned = PalFastSweep.aligned(yaw: initial.yaw, elevation: sweepElevation(motion))
+                    && freshPose?.near(initial, tolerance: 0.008) == true
+                    && clock - lastSearch < 0.65
+                let center: MuseDockPose
+                if aligned {
+                    center = initial
+                } else {
+                    setSweepVision(nil)
+                    center = try await alignSweepOrigin(dock, motion: motion, token: token)
+                    setSweepVision(UUID()) // reject every pre-alignment observation
+                }
+                let motorZero = center.yaw + PalFastSweep.forwardOffset(yaw: center.yaw)
+                guard let yaw = try dock.limits.yaw else { throw SweepFailure.sector_unavailable }
+                let ends = PalFastSweep.edges(center: motorZero, range: yaw.positionRange,
+                                              hint: lastSeen?.yaw, age: clock - lastSeenAt)
+                plannedSector = abs(ends[0] - ends[1]) * 180 / .pi
+                guard plannedSector >= 8 else { throw SweepFailure.sector_unavailable }
+                reportInfo("sweep ready_s=\(clock - lastSearch) aligned_start=\(aligned) first_delta=\(ends[0] - motorZero)")
+                let firstLook = aligned ? max(clock + 0.06, lastSearch + 0.4) : clock + 0.4
+                while clock < firstLook {
+                    try checkSession(token)
+                    guard !cancelSearch else { throw SweepFailure.stopped }
+                    if let frame = sweepConfirmed, clock - frame.at < 0.5 { found = frame; break }
+                    try await Task.sleep(nanoseconds: 60_000_000)
+                }
+                var current = center
+                // Both passes keep the established pitch setpoint.
+                for end in ends where found == nil {
+                    let delta = current.offset(to: .init(pitch: current.pitch, yaw: end)).yaw
+                    guard abs(delta) >= 0.008 else { continue }
+                    legs += 1
+                    found = try await sweepMove(dock, pitch: 0, yaw: delta, token: token, detect: true, scan: true)
+                    current = try await settled(token, requireSlowMotion: true)
+                    let reached = abs(current.offset(to: .init(pitch: current.pitch, yaw: end)).yaw) <= 3 * .pi / 180
+                    let offset = -PalFastSweep.forwardOffset(yaw: current.yaw) * 180 / .pi
+                    reportInfo("sweep leg=\(legs) reached=\(reached) yaw_from_zero_deg=\(offset) elevation_deg=\(sweepElevation(motion).map { $0 * 180 / .pi } ?? .nan)")
+                    if reached { reachedEdges += 1 }
+                    else if found == nil { throw SweepFailure.sector_unavailable }
+                    if found == nil, let frame = sweepConfirmed, clock - frame.at < 0.5 { found = frame }
+                }
+                if found != nil {
+                    reportInfo("sweep stopped_s=\(clock - lastSearch) detected_s=\((found?.at ?? clock) - lastSearch)")
+                    do { centered = try await frameSweepTarget(dock, token: token) }
+                    catch {
+                        try checkSession(token)
+                        reportInfo("sweep framing error=\(error.localizedDescription)")
+                    }
+                    outcome = "found"
+                }
+            } catch let failure as SweepFailure { outcome = failure.rawValue }
+              catch Rejection.no_position { outcome = "motor_position_unavailable" }
+              catch Rejection.not_settled {
+                  outcome = position == nil || clock - sampledAt >= 0.6
+                      ? "motor_position_unavailable" : "motor_not_settled"
+              }
+              catch Rejection.at_limit { outcome = "motor_limit" }
+              catch Rejection.motor_timeout { outcome = "motor_timeout" }
+              catch { outcome = "search_interrupted"; reportInfo("sweep SDK: \(error.localizedDescription)") }
+            guard token == generation, cancellation?.isCancelled != true else { done(failure("interrupted")); return }
+            if cancelSearch { outcome = "stopped" }
+            setSweepVision(nil)
+            searching = false
+            busy = false
+            activeCommand = nil
+            lastAction = "find"
+            lastResult = outcome
+            scene.suspend()
+            scene.note(outcome, at: clock)
+            reportInfo("sweep elapsed_s=\(clock - lastSearch) samples=\(sweepSamples) max_vision_ms=\(Int(sweepMaxLatency * 1000))")
+            reportInfo("sweep \(outcome) legs=\(legs) sector_deg=\(Int(plannedSector.rounded())) reached_edges=\(reachedEdges) centered=\(centered)")
+            if outcome == "found" {
+                lastSeen = freshPose
+                lastSeenAt = clock
+                awaitingReturn = false
+                gaze = .follow
+                onExpression?("found")
+            } else if outcome == "not_found" {
+                awaitingReturn = true
+                gaze = .follow
+            } else {
+                gaze = .fixed
+                stopCamera()
+            }
+            var result = status()
+            result["search_method"] = "local_horizon_sweep"
+            result["sector_degrees"] = plannedSector
+            result["reached_edges"] = reachedEdges
+            result["steps"] = legs
+            result["found"] = outcome == "found"
+            result["centered"] = outcome == "found" && centered
+            if outcome != "found" { result["error"] = outcome }
+            done(CommandResult(success: outcome == "found", value: result))
+        }
+    }
+
+    @available(iOS 18, *)
+    private func find(cancellation: MuseDockCommandCancellation? = nil, _ done: @escaping (CommandResult) -> Void) {
+        guard let dock = accessory, ready, !busy, !searching, clock - lastSearch >= 3 else { done(failure("dock_busy")); return }
+        guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { done(failure("camera_unavailable")); return }
+        let token = beginCommand(cancellation)
+        awaitingReturn = false
+        searching = true
+        cancelSearch = false
+        lastSearch = clock
+        let deadline = lastSearch + 18
+        let hint = clock - lastSeenAt < 180 ? lastSeen : nil
+        scene.note("searching", at: clock)
+        onExpression?("search")
+        gaze = .follow
+        startCamera()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 18) { [weak self] in
+            guard let self, self.searching, self.generation == token, self.lastSearch + 18 == deadline else { return }
+            self.cancelSearch = true
+            self.moveProgress?.cancel()
+        }
+        operationTask = Task { @MainActor in
+            await trackingTask?.value
+            var outcome = "not_found"
+            var steps = 0
+            do {
+                let origin = try await settled(token)
+                let points = PalSearch.sector(origin: origin, hint: hint)
+                var current = origin
+                search: for goal in [origin] + points {
+                    repeat {
+                        try checkSession(token)
+                        if cancelSearch { outcome = "stopped"; break search }
+                        if clock >= deadline - 1.5 || steps >= 10 { outcome = "search_timeout"; break search }
+                        if !current.near(goal) {
+                            let delta = current.offset(to: goal).bounded
+                            try await rotate(dock, by: delta, token: token)
+                            steps += 1
+                            current = try await settled(token)
+                        }
+                        let frameDeadline = min(deadline, clock + (steps == 0 ? 1.6 : 1.05))
+                        var hits = 0
+                        var last = frameSerial
+                        let observedAfter = clock
+                        while clock < frameDeadline && !cancelSearch {
+                            try await Task.sleep(nanoseconds: 80_000_000)
+                            try checkSession(token)
+                            if frameSerial != last && frameAt > observedAfter {
+                                last = frameSerial
+                                hits = frameCount > 0 ? hits + 1 : 0
+                                if hits >= 2 {
+                                    lastSeen = current
+                                    lastSeenAt = clock
+                                    outcome = "found"
+                                    break search
+                                }
+                            }
+                        }
+                        if frameAt <= observedAfter && !cancelSearch { outcome = "camera_unavailable"; break search }
+                    } while !current.near(goal)
+                }
+            } catch { outcome = "search_interrupted" }
+            guard token == generation, cancellation?.isCancelled != true else { done(failure("interrupted")); return }
+            if cancelSearch { outcome = clock >= deadline ? "search_timeout" : "stopped" }
+            searching = false
+            busy = false
+            lastAction = "find"
+            lastResult = outcome
+            scene.suspend()
+            scene.note(outcome, at: clock)
+            reportInfo("search \(outcome) steps=\(steps)")
+            if outcome == "not_found" || outcome == "search_timeout" {
+                // Keep the camera available but never run another sweep until a real return.
+                awaitingReturn = true
+                gaze = .follow
+            } else if outcome == "found" { gaze = .follow; onExpression?("found") }
+            else { gaze = .fixed; stopCamera() }
+            var result = status()
+            result["steps"] = steps
+            result["found"] = outcome == "found"
+            if outcome != "found" { result["error"] = outcome }
+            done(CommandResult(success: outcome == "found", value: result))
+        }
+    }
+}
+#endif
