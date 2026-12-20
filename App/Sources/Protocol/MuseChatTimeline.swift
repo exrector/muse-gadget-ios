@@ -752,7 +752,7 @@ struct MuseServerCallCaptionGate {
     func needsLocalPlayback(_ messageID: String) -> Bool { voiceOnly.contains(messageID) }
 
     mutating func accepts(_ event: [String: Any], callID: String, threadID: String?, messageID: String,
-                          allowVoiceSource: Bool = false, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+                          allowVoiceSource: Bool = false, playing: Bool = false, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         guard !callID.isEmpty, event["type"] as? String == "event",
               let name = event["event"] as? String,
               let payload = event["payload"] as? [String: Any],
@@ -784,9 +784,12 @@ struct MuseServerCallCaptionGate {
             let source = metadata["source"] as? String
             if source == "runtime" {
                 // A generic runtime event alone is never evidence of a call.
-                guard !voiceOnly.isEmpty, let end = completedAt, (0...5).contains(now - end) else { return false }
+                guard !voiceOnly.isEmpty, let end = completedAt, now >= end else { return false }
                 if let parent, parent != messageID {
                     guard parent == user || parents.contains(parent) || bound.contains(parent) else { return false }
+                    // A long spoken introduction can outlast the ordinary five-second
+                    // window. Only extend it for a live, explicitly linked voice turn.
+                    guard now - end <= 5 || (playing && (parent == user || voiceOnly.contains(parent))) else { return false }
                 } else {
                     // Self-parented rows exist on dedicated gadget threads.
                     guard user != nil, now - end <= 2 else { return false }

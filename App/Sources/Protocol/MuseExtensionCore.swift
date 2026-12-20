@@ -650,6 +650,27 @@ struct MuseCallBand {
     }
 }
 
+/// A local Modern request can have several cumulative reply snapshots.
+/// Keep the full pending text outside the bounded two-line presentation model.
+struct MuseChatCaptionStream {
+    private var order: [String] = []
+    private var parts: [String: String] = [:]
+    private var band = MuseCallBand()
+
+    mutating func receive(id: String, text: String, done: Bool, now: Date, fits: (String) -> Bool) {
+        guard !text.isEmpty else { return }
+        if parts[id] == nil { order.append(id) }
+        parts[id] = text
+        let joined = order.compactMap { parts[$0] }.joined(separator: " ")
+        band.receive(joined, id: "request", done: done && id == order.last,
+                     waitForAudio: false, now: now, fits: fits)
+    }
+
+    mutating func visible(now: Date) -> String? {
+        band.visible(now: now, playing: false)
+    }
+}
+
 /// Ephemeral display-only subtitle, never persisted to chat history or sent to Muse.
 struct MuseModernSubtitle: Equatable {
     private(set) var text = ""

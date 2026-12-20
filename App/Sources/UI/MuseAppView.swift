@@ -448,7 +448,27 @@ final class MuseAppModel: ObservableObject {
     }
     @Published private(set) var modernChatSubtitle = MuseModernSubtitle()
 
+    private var chatCaptionStream = MuseChatCaptionStream()
+    private var chatCaptionTick: AnyCancellable?
+
+    private func receiveChatCaption(id: String, text: String, done: Bool) {
+        let now = Date()
+        chatCaptionStream.receive(id: id, text: text, done: done, now: now, fits: voiceCall.lineFits)
+        advanceChatCaption(now)
+        guard chatCaptionTick == nil, !modernChatSubtitle.text.isEmpty else { return }
+        chatCaptionTick = Timer.publish(every: 0.15, on: .main, in: .common).autoconnect()
+            .sink { [weak self] in self?.advanceChatCaption($0) }
+    }
+
+    private func advanceChatCaption(_ now: Date) {
+        let page = chatCaptionStream.visible(now: now) ?? ""
+        if page != modernChatSubtitle.text { modernChatSubtitle.replace(page, now: now) }
+        if page.isEmpty { chatCaptionTick = nil }
+    }
+
     private func clearModernChatSubtitle() {
+        chatCaptionTick = nil
+        chatCaptionStream = MuseChatCaptionStream()
         modernChatSubtitle.clear()
         chatTimeline.cancelCaptionReply()
     }
@@ -2110,7 +2130,7 @@ final class MuseAppModel: ObservableObject {
             case .reply(let messageID, let text, let done):
                 if !voiceCall.phase.isActive, chatTimeline.ownsCaptionReply(messageID),
                    Self.resourceKeys(in: text).isEmpty {
-                    modernChatSubtitle.replace(text)
+                    receiveChatCaption(id: messageID, text: text, done: done)
                 }
                 if let itemID = replyItemIDs[messageID],
                    let index = chatItems.firstIndex(where: { $0.id == itemID }) {
@@ -4516,6 +4536,30 @@ private struct MuseAdaptiveName: View {
 
 /// Portrait iPad keeps identity and controls centered in their own middle column between avatar and cards.
 /// Compact actions shared by every main-screen layout. Files belong to the composer's + menu.
+/// Draw the slash ourselves so the off state also works with the iOS 15 symbol set.
+private struct HeyMuseGlyph: View {
+    let enabled: Bool
+    let size: CGFloat
+
+    var body: some View {
+        Image(systemName: "waveform")
+            .renderingMode(.template)
+            .symbolRenderingMode(.monochrome)
+            .font(.system(size: size, weight: .semibold))
+            .overlay {
+                if !enabled {
+                    ZStack {
+                        Capsule().frame(width: size * 1.5, height: size * 0.25)
+                            .blendMode(.destinationOut)
+                        Capsule().frame(width: size * 1.5, height: size * 0.12)
+                    }
+                    .rotationEffect(.degrees(45))
+                }
+            }
+            .compositingGroup()
+    }
+}
+
 private struct MuseCompactChatTools: View {
     @ObservedObject var model: MuseAppModel
     @ObservedObject var call: MuseVoiceCall
@@ -4550,7 +4594,15 @@ private struct MuseCompactChatTools: View {
             .accessibilityLabel(micToolLabel)
 
             Button(action: model.toggleHeyMuseFromMainScreen) {
-                toolIcon(heyMuseIcon, color: model.heyMuseAvailable ? MuseTheme.mint : .red)
+                if prominent {
+                    HeyMuseGlyph(enabled: model.heyMuseEnabled, size: 22)
+                        .foregroundColor(model.heyMuseAvailable ? MuseTheme.mint : .red)
+                        .frame(width: 44, height: 44)
+                        .background(MuseTheme.elevated, in: Circle())
+                } else {
+                    toolIcon(model.heyMuseEnabled ? "waveform.circle.fill" : "waveform.circle",
+                             color: model.heyMuseAvailable ? MuseTheme.mint : .red)
+                }
             }
             .accessibilityLabel(model.heyMuseLabel)
 
@@ -4624,12 +4676,6 @@ private struct MuseCompactChatTools: View {
         call.isMuted ? PalL10n.text("Включить микрофон") : PalL10n.text("Выключить микрофон")
     }
 
-    private var heyMuseIcon: String {
-        if prominent {
-            return model.heyMuseEnabled ? "waveform" : "waveform.slash"
-        }
-        return model.heyMuseEnabled ? "waveform.circle.fill" : "waveform.circle"
-    }
 }
 
 /// What Muse puts on the screen beside the chat: its card, its picture and its caption.
@@ -8277,7 +8323,7 @@ private struct MuseMinimalStageView: View {
     /// Uses the same authenticated transcript as Classic. A chat response is shown only when
     /// linked to this device's acknowledged request; history and late replies are never captions.
     @ViewBuilder
-    private func subtitlePanel(isWide: Bool) -> some View {
+    private func subtitlePanel() -> some View {
         if !isChatOverlayOpen && model.isPaired &&
             (call.phase.isActive ? subtitlesEnabled && (!call.modernSubtitle.text.isEmpty || !call.callerSubtitle.text.isEmpty) : !model.modernChatSubtitle.text.isEmpty) {
             TimelineView(.periodic(from: Date(), by: 1)) { _ in
@@ -8287,10 +8333,10 @@ private struct MuseMinimalStageView: View {
                                                  : model.modernChatSubtitle.visibleText()
                 VStack(spacing: 4) {
                     if let caller {
-                        captionRow(caller, caller: true, lines: 2)
+                        captionRow(caller, caller: true)
                     }
                     if let answer {
-                        captionRow(answer, caller: false, lines: isWide ? 2 : 3)
+                        captionRow(answer, caller: false)
                     }
                 }
                 .allowsHitTesting(false)
@@ -8298,7 +8344,7 @@ private struct MuseMinimalStageView: View {
         }
     }
 
-    private func captionRow(_ text: String, caller: Bool, lines: Int) -> some View {
+    private func captionRow(_ text: String, caller: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             if call.phase.isActive {
                 Image(systemName: caller ? "person.fill" : "waveform")
@@ -8309,8 +8355,8 @@ private struct MuseMinimalStageView: View {
                 .font(.body.weight(.medium))
                 .foregroundColor(.black)
                 .multilineTextAlignment(.center)
-                .lineLimit(call.phase.isActive ? nil : lines)
-                .fixedSize(horizontal: false, vertical: call.phase.isActive)
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
@@ -8334,7 +8380,7 @@ private struct MuseMinimalStageView: View {
         let horizontalInset = isWide && showHUD
             ? max(74, geo.safeAreaInsets.trailing + 65) : 20
 
-        return subtitlePanel(isWide: isWide)
+        return subtitlePanel()
             .padding(.horizontal, horizontalInset)
             .padding(.bottom, inset)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
@@ -8438,9 +8484,8 @@ private struct MuseMinimalStageView: View {
 
         // 3. Hey Muse (голосовая активация)
         Button(action: model.toggleHeyMuseFromMainScreen) {
-            Image(systemName: model.heyMuseEnabled ? "waveform" : "waveform.slash")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(.white.opacity(0.95))
+            HeyMuseGlyph(enabled: model.heyMuseEnabled, size: 16)
+                .foregroundStyle(Color.white)
                 .frame(width: controlDiameter, height: controlDiameter)
                 .background((model.heyMuseAvailable ? MuseTheme.mint : Color.red).opacity(0.85))
                 .clipShape(Circle())

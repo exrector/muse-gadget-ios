@@ -353,7 +353,7 @@ final class MuseVoiceCall: ObservableObject {
     private var audioTurn = 0
     var captionWidth: CGFloat = 260
 
-    private func lineFits(_ text: String) -> Bool {
+    func lineFits(_ text: String) -> Bool {
         #if os(iOS)
         let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .body).pointSize, weight: .medium)
         return (text as NSString).size(withAttributes: [.font: font]).width <= captionWidth
@@ -442,7 +442,8 @@ final class MuseVoiceCall: ObservableObject {
             let time = ProcessInfo.processInfo.systemUptime
             let before = serverCallCaptionGate.segmentCount
             guard serverCallCaptionGate.accepts(event, callID: callID, threadID: room,
-                                                messageID: id, allowVoiceSource: true, now: time),
+                                                messageID: id, allowVoiceSource: true,
+                                                playing: isVoiceAudible || phase == .speaking, now: time),
                   let reply = serverCallCaptionGate.snapshot(id: id, text: text, done: done, now: time) else {
                 if event["event"] as? String == "delta.message_start" { trace("video_caption_start_rejected") }
                 continue

@@ -1606,6 +1606,55 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertFalse(gate.accepts(user, callID: "mine", threadID: "side", messageID: "user"))
     }
 
+    func testModernLongChatShowsEveryWordAcrossBurstsAndFinalSnapshots() {
+        let start = Date(timeIntervalSince1970: 100)
+        for width in [18, 52] {
+            var stream = MuseChatCaptionStream()
+            let words = (1...280).map { "слово\($0)" }
+            let fits: (String) -> Bool = { $0.count <= width }
+            stream.receive(id: "a", text: "Начало", done: true, now: start, fits: fits)
+            for n in [40, 120, 280, 280] {
+                stream.receive(id: "b", text: words.prefix(n).joined(separator: " "),
+                               done: n == 280, now: start, fits: fits)
+            }
+            var seen = [String]()
+            var overlay = MuseModernSubtitle()
+            for tick in 0...350 {
+                let now = start.addingTimeInterval(Double(tick) * 2)
+                guard let page = stream.visible(now: now) else { break }
+                // A timer can sample the same page again during the final reading interval.
+                if overlay.text == page { continue }
+                overlay.replace(page, now: now)
+                XCTAssertEqual(overlay.visibleText(now: now), page)
+                let lines = page.split(separator: "\n")
+                XCTAssertLessThanOrEqual(lines.count, 2)
+                seen += lines.last!.split(separator: " ").map(String.init)
+            }
+            XCTAssertEqual(seen, ["Начало"] + words)
+            XCTAssertNil(stream.visible(now: start.addingTimeInterval(800)))
+        }
+    }
+
+    func testLongPlayingVideoIntroAllowsLinkedContinuationOnly() throws {
+        var gate = MuseServerCallCaptionGate()
+        gate.beginUser("speaker")
+        func accept(_ id: String, parent: String, playing: Bool, room: String = "room") -> Bool {
+            let event = chatEvent("delta.message_start", ["session_id": room, "reply_to_message_id": parent,
+                "metadata": ["source": id == "intro" ? "runtime.voice_audio" : "runtime"]])
+            return gate.accepts(event, callID: "live", threadID: "room", messageID: id,
+                                allowVoiceSource: true, playing: playing, now: id == "intro" ? 1 : 17)
+        }
+        XCTAssertTrue(accept("intro", parent: "speaker", playing: false))
+        _ = gate.snapshot(id: "intro", text: "Вступление", done: true, now: 2)
+        XCTAssertFalse(accept("late", parent: "intro", playing: false))
+        XCTAssertFalse(accept("another", parent: "other", playing: true))
+        XCTAssertFalse(accept("unrelated", parent: "speaker", playing: true, room: "other"))
+        XCTAssertFalse(accept("self", parent: "self", playing: true))
+        XCTAssertTrue(accept("tail", parent: "intro", playing: true))
+        let result = try XCTUnwrap(gate.snapshot(id: "tail", text: "Продолжение", done: true, now: 18))
+        XCTAssertEqual(result.text, "Вступление Продолжение")
+    }
+
     func testModernSubtitleOnlyShowsRecentBoundedText() {
         let start = Date(timeIntervalSince1970: 100)
         var subtitle = MuseModernSubtitle()
