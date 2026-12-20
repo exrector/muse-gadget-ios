@@ -179,6 +179,8 @@ Apache License 2.0; see `LICENSE` and `NOTICE`. Upstream source retains its own 
 
 The App Store purchase provides a ready-to-use signed build and supports independent development, compatibility testing and the Apple Developer Program (about $100/year). It does not purchase access to Muse; users supply their own SDK tokens. Anyone can inspect, contribute to or build the public source.
 
+A personal thank-you to everyone who's bought the ready-to-install version of [Pal Again on the App Store](https://apps.apple.com/us/app/pal-again/id6830354776) for about a dollar. I know some of you still use the TestFlight beta or build the app yourselves, and you bought it anyway just to support my work. That means a lot to me. It tells me this project is useful to someone besides me, and it makes me want to keep building it and finding new jobs for old devices.
+
 You can also leave a tip on [Buy Me a Coffee](https://buymeacoffee.com/exrector):
 
 <p>
