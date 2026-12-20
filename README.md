@@ -48,16 +48,16 @@ See [`MacApp/USER-GUIDE.md`](MacApp/USER-GUIDE.md) and [`MacApp/README.md`](MacA
 #### Classic
 
 <p align="center">
-  <a href="Docs/images/ad_pal_again.mp4"><img src="Docs/images/ad_pal_again.gif" height="280" alt="Pal Again demo"></a>
-  <img src="Docs/images/iphone-6s-1.jpg" height="280" alt="Pal Again chat and timer on iPhone 6s (portrait)">
-  <img src="Docs/images/iphone-6s-2.jpg" height="280" alt="Pal Again chat and timer on iPhone 6s (landscape)">
-  <img src="Docs/images/iphone-6s-3.jpg" height="280" alt="Pal Again live call on iPhone 6s (landscape)">
-  <img src="Docs/images/iphone-6s-4.jpg" height="280" alt="Pal Again on iPhone 6s">
-  <img src="Docs/images/ipad-6-1.jpg" height="280" alt="Pal Again live call and chat on iPad 6th gen (landscape)">
-  <img src="Docs/images/ipad-6-2.jpg" height="280" alt="Pal Again live call and timer on iPad 6th gen (portrait)">
-  <img src="Docs/images/ipad-6-3.jpg" height="280" alt="Pal Again live call with timer on iPad 6th gen (landscape)">
+  <a href="Docs/images/ad_pal_again.mp4"><img src="Docs/images/ad_pal_again.gif" width="10%" alt="Pal Again demo"></a>
+  <a href="Docs/images/iphone-6s-1.jpg"><img src="Docs/images/iphone-6s-1.jpg" width="6%" alt="Pal Again chat and timer on iPhone 6s (portrait)"></a>
+  <a href="Docs/images/iphone-6s-2.jpg"><img src="Docs/images/iphone-6s-2.jpg" width="18%" alt="Pal Again chat and timer on iPhone 6s (landscape)"></a>
+  <a href="Docs/images/iphone-6s-3.jpg"><img src="Docs/images/iphone-6s-3.jpg" width="18%" alt="Pal Again live call on iPhone 6s (landscape)"></a>
+  <a href="Docs/images/iphone-6s-4.jpg"><img src="Docs/images/iphone-6s-4.jpg" width="6%" alt="Pal Again on iPhone 6s"></a>
+  <a href="Docs/images/ipad-6-1.jpg"><img src="Docs/images/ipad-6-1.jpg" width="14%" alt="Pal Again live call and chat on iPad 6th gen (landscape)"></a>
+  <a href="Docs/images/ipad-6-2.jpg"><img src="Docs/images/ipad-6-2.jpg" width="8%" alt="Pal Again live call and timer on iPad 6th gen (portrait)"></a>
+  <a href="Docs/images/ipad-6-3.jpg"><img src="Docs/images/ipad-6-3.jpg" width="14%" alt="Pal Again live call with timer on iPad 6th gen (landscape)"></a>
 </p>
-<p align="center"><sub>Promo preview (<a href="Docs/images/ad_pal_again.mp4">MP4</a>) · iPhone 6s with iOS 15 · iPad (6th generation) with iPadOS 17</sub></p>
+<p align="center"><sub>Promo preview (<a href="Docs/images/ad_pal_again.mp4">MP4</a>) · iPhone 6s with iOS 15 · iPad (6th generation) with iPadOS 17 · Tap a screenshot to view it at full resolution.</sub></p>
 
 > **Make Old Devices Smart Again.**
 
