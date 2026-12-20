@@ -49,6 +49,7 @@
 		A1000000000000000000001F /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = C20000000000000000000002 /* InfoPlist.strings */; };
 		A10000000000000000000020 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000021 /* LICENSE */; };
 		A10000000000000000000021 /* NOTICE in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000022 /* NOTICE */; };
+		A10000000000000000000022 /* Apache-2.0.txt in Resources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000023 /* Apache-2.0.txt */; };
 		A10000000000000000000F10 /* MuseWidgetContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F10 /* MuseWidgetContent.swift */; };
 		A10000000000000000000F11 /* MuseWidgetPublisher.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F11 /* MuseWidgetPublisher.swift */; };
 		A10000000000000000000F12 /* MuseWidgetContent.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000F10 /* MuseWidgetContent.swift */; };
@@ -196,6 +197,7 @@
 		B10000000000000000000020 /* PalLocalization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UI/PalLocalization.swift; sourceTree = "<group>"; };
 		B10000000000000000000021 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = LICENSE; sourceTree = "<group>"; };
 		B10000000000000000000022 /* NOTICE */ = {isa = PBXFileReference; lastKnownFileType = text; path = NOTICE; sourceTree = "<group>"; };
+		B10000000000000000000023 /* Apache-2.0.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = "Apache-2.0.txt"; path = "LICENSES/Apache-2.0.txt"; sourceTree = "<group>"; };
 		B20000000000000000000001 /* en Localizable.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Localizable.strings; sourceTree = "<group>"; };
 		B20000000000000000000002 /* ru Localizable.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ru; path = ru.lproj/Localizable.strings; sourceTree = "<group>"; };
 		B20000000000000000000003 /* en InfoPlist.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
@@ -275,7 +277,7 @@
 /* Begin PBXGroup section */
 		G10000000000000000000001 = {
 			isa = PBXGroup;
-			children = (G10000000000000000000002 /* App */, G10000000000000000000009 /* ShareExtension */, G10000000000000000000008 /* MacApp */, G10000000000000000000005 /* Tests */, G10000000000000000000007 /* Widget */, B10000000000000000000021 /* LICENSE */, B10000000000000000000022 /* NOTICE */, G10000000000000000000006 /* Products */);
+			children = (G10000000000000000000002 /* App */, G10000000000000000000009 /* ShareExtension */, G10000000000000000000008 /* MacApp */, G10000000000000000000005 /* Tests */, G10000000000000000000007 /* Widget */, B10000000000000000000021 /* LICENSE */, B10000000000000000000022 /* NOTICE */, B10000000000000000000023 /* Apache-2.0.txt */, G10000000000000000000006 /* Products */);
 			sourceTree = "<group>";
 		};
 		G10000000000000000000002 /* App */ = {
@@ -382,7 +384,7 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
-		J10000000000000000000001 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000F17, A1000000000000000000000F, A1000000000000000000001E, A1000000000000000000001F, A10000000000000000000020, A10000000000000000000021); runOnlyForDeploymentPostprocessing = 0; };
+		J10000000000000000000001 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000F17, A1000000000000000000000F, A1000000000000000000001E, A1000000000000000000001F, A10000000000000000000020, A10000000000000000000021, A10000000000000000000022); runOnlyForDeploymentPostprocessing = 0; };
 		J10000000000000000000002 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		J10000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000F14, A10000000000000000000F18); runOnlyForDeploymentPostprocessing = 0; };
 		J10000000000000000000004 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000M13, A10000000000000000000M27, A10000000000000000000M99); runOnlyForDeploymentPostprocessing = 0; };

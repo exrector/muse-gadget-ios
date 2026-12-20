@@ -329,7 +329,7 @@
 "Для того, что Muse произносит вслух. Кнопки громкости устройства тоже действуют" = "Para lo que Muse dice en voz alta. Los botones de volumen del dispositivo siguen funcionando";
 "Записывать заметки и голос для Muse, пока приложение открыто" = "Graba notas de voz y audio para Muse mientras la app esté abierta";
 "После этого удалите это устройство и в приложении Muse: Settings → Devices. Иначе создать пару заново не получится. SDK Token останется в Связке ключей." = "Después, elimina también este dispositivo en la app de Muse: Settings → Devices. De lo contrario no podrás volver a emparejarlo. Tu SDK Token permanecerá en el Llavero.";
-"Pal Again — независимый проект сообщества с открытым исходным кодом. Muse и связанные товарные знаки принадлежат их правообладателям." = "Pal Again es un proyecto comunitario independiente de código abierto. Muse y las marcas relacionadas pertenecen a sus respectivos propietarios.";
+"about.licensing.summary" = "El código fuente para iOS y iPadOS está disponible públicamente. MITNC-1.0 se aplica al material original de Pal Again; Apache 2.0 y las demás licencias existentes siguen aplicándose a los componentes excluidos. Muse y las marcas relacionadas pertenecen a sus titulares.";
 "Разрешено" = "Permitido";
 "settings.approved_count_format" = "%d aprobados";
 "Включаем Bluetooth…" = "Activando Bluetooth…";

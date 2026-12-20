@@ -5332,6 +5332,10 @@ private struct MacSettingsView: View {
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let licenseURL = URL(string: "https://github.com/exrector/muse-gadget-ios/blob/main/LICENSES/Apache-2.0.txt") {
+                        Link("Apache License 2.0", destination: licenseURL)
+                            .font(.caption2)
+                    }
                     HStack(spacing: 8) {
                         Button(PalL10n.text("about.user_guide")) {
                             if let url = URL(string: "https://github.com/exrector/muse-gadget-ios/blob/main/MacApp/USER-GUIDE.md") {
