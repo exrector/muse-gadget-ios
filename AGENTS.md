@@ -136,3 +136,7 @@ ideviceinstaller -u "$UDID" -w upgrade /tmp/muse-ios-ipa/PalAgain.ipa
 ```
 
 > Note: If `ideviceinstaller` / `ideviceinfo` reports `Could not connect to lockdownd: Mux error (-8)` on `iPhone 6s`, the USB mux session is stale or the phone is locked — unlock the phone and replug the Lightning cable, then retry.
+
+## USB Screen Recording (QuickTime / `Valeria`)
+
+On iOS, enabling `VoiceProcessingIO` (`setVoiceProcessingEnabled(true)`, used by Full Duplex on speaker) breaks audio routing to QuickTime USB screen capture (`Valeria`). Native Muse (`HatchApp`) uses plain `Remote IO` (`hasEchoCancelledInput = NO`). `MuseVoiceCall` automatically falls back to `Remote IO` when `isScreenOrSystemAudioCaptured()` is true (`UIScreen.main.isCaptured`, `.airPlay`, or `Valeria`).

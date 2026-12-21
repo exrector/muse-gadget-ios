@@ -1581,7 +1581,7 @@ final class PalMacState: ObservableObject {
         self.museGreetsFirst = MuseVoiceCall.greets
         self.callIdleTimeout = MuseVoiceCall.idleTimeoutOption
         self.wakeWordEnabled = defaults.bool(forKey: Self.wakeWordEnabledKey)
-        self.wakeWordSensitivity = PalWakeWordSensitivity(rawValue: defaults.string(forKey: Self.wakeWordSensitivityKey) ?? "") ?? .default
+        self.wakeWordSensitivity = PalWakeWordSensitivity(rawValue: defaults.string(forKey: Self.wakeWordSensitivityKey) ?? "") ?? .automatic
         let savedScale = defaults.object(forKey: Self.skinScaleKey) as? Double ?? 1.0
         self.skinScale = min(max(savedScale, 0.70), 1.35)
         self.companionBallVariant = CompanionBallVariant(rawValue: defaults.string(forKey: Self.companionBallVariantKey) ?? "") ?? .classic
@@ -3175,8 +3175,6 @@ final class PalMacState: ObservableObject {
         }
     }
 
-    private var downloadedVMPaths = Set<String>()
-
     func toggleChatWindow() {
         onToggleChatWindow?()
     }
@@ -3444,111 +3442,37 @@ final class PalMacState: ObservableObject {
     private func handleIncomingChatRecord(_ record: [String: Any]) {
         voiceCall.ingestVideoCaption(record)
         updateLiveCompactChat(from: record)
-        let role = (record["role"] as? String) ?? (record["sender"] as? String) ?? ""
+        let eventName = ((record["event"] as? String) ?? "").lowercased()
+        let payload = record["payload"] as? [String: Any] ?? [:]
+        let role = ((payload["role"] as? String) ?? (record["role"] as? String) ?? (record["sender"] as? String) ?? "").lowercased()
         if !role.isEmpty {
             let keys = record.keys.sorted().joined(separator: ",")
-            appendLog("[ChatIn] role=\(role) keys=[\(keys)]")
+            appendLog("[ChatIn] event=\(eventName) role=\(role) keys=[\(keys)]")
         }
-        let textCandidate = (record["text"] as? String)
+        // Показываем в списке недавних сообщений только обычные ответы assistant (как в официальном SDK).
+        // Файлы сохраняются в ~/Downloads только по явной команде `display.draw_file`,
+        // а не через слепое сканирование `workspace/...` в истории чата.
+        guard eventName == "message.assistant", role.isEmpty || role == "assistant" else { return }
+        let textCandidate = (payload["text"] as? String)
+            ?? (payload["content"] as? String)
+            ?? (record["text"] as? String)
             ?? (record["content"] as? String)
             ?? (record["message"] as? String)
             ?? ""
         let trimmedText = textCandidate.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedText.isEmpty && role != "user" {
-            let entry = GadgetChatEntry(
-                id: (record["id"] as? String) ?? UUID().uuidString,
-                role: role.isEmpty ? "assistant" : role,
-                text: trimmedText,
-                timestamp: Date()
-            )
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                if !self.recentChatMessages.contains(where: { $0.id == entry.id }) {
-                    self.recentChatMessages.append(entry)
-                    if self.recentChatMessages.count > 40 {
-                        self.recentChatMessages.removeFirst(self.recentChatMessages.count - 40)
-                    }
-                }
-            }
-        }
-        // Не скачиваем обратно собственные сообщения пользователя
-        if role == "user" { return }
-        // Игнорируем промежуточные служебные события инструментов (браузера/суб-агентов),
-        // чтобы их внутренние скриншоты не забивали ~/Downloads.
-        let eventType = ((record["event"] as? String) ?? (record["type"] as? String) ?? "").lowercased()
-        if eventType.contains("tool") || eventType.contains("browser") || eventType.contains("subagent") {
-            return
-        }
-
-        func isUserFacingVMFilePath(_ path: String) -> Bool {
-            let components = path.split(separator: "/")
-            // Любая скрытая директория/файл (напр. workspace/.hatch-browser/, .cache/, .tmp/) — служебная
-            if components.contains(where: { $0.hasPrefix(".") }) { return false }
-            let lower = path.lowercased()
-            // Эхо файлов, которые сам пользователь загрузил в чат — не скачиваем обратно в ~/Downloads
-            if lower.hasPrefix("workspace/user/media_library/")
-                || lower.hasPrefix("workspace/user/uploads/")
-                || lower.hasPrefix("workspace/user/files/") { return false }
-            if lower.contains("/tmp/") || lower.contains("/temp/") { return false }
-            let fileName = (path as NSString).lastPathComponent.lowercased()
-            if fileName.hasPrefix("ga-child-tool-") || fileName.hasPrefix("tool-call-") || fileName == "mac-screen.jpg" || fileName == "mac-camera.jpg" {
-                return false
-            }
-            return true
-        }
-
-        var foundPaths: [String] = []
-        func normalizeVMPath(_ raw: String) -> String? {
-            var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if s.hasPrefix("sandbox://") { s = String(s.dropFirst("sandbox://".count)) }
-            else if s.hasPrefix("sandbox:") { s = String(s.dropFirst("sandbox:".count)) }
-            while s.hasPrefix("/") { s.removeFirst() }
-            if s.hasPrefix("workspace/"), MuseVMImageService.isValidVMPath(s), isUserFacingVMFilePath(s) {
-                return s
-            }
-            return nil
-        }
-
-        func scanValue(_ value: Any?) {
-            if let str = value as? String {
-                if let p = normalizeVMPath(str) {
-                    foundPaths.append(p)
-                } else if str.contains("workspace/") {
-                    let pattern = #"(?:sandbox:/*|/)?(workspace/[A-Za-z0-9._/\-]+)"#
-                    if let regex = try? NSRegularExpression(pattern: pattern) {
-                        let ns = str as NSString
-                        for match in regex.matches(in: str, range: NSRange(location: 0, length: ns.length)) {
-                            if match.numberOfRanges > 1 {
-                                let candidate = ns.substring(with: match.range(at: 1))
-                                    .trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?)]}\"'"))
-                                if MuseVMImageService.isValidVMPath(candidate), isUserFacingVMFilePath(candidate) {
-                                    foundPaths.append(candidate)
-                                }
-                            }
-                        }
-                    }
-                }
-            } else if let dict = value as? [String: Any] {
-                for (_, v) in dict { scanValue(v) }
-            } else if let arr = value as? [Any] {
-                for v in arr { scanValue(v) }
-            }
-        }
-
-        scanValue(record)
-
-        var unique: [String] = []
-        for p in foundPaths where !unique.contains(p) {
-            unique.append(p)
-        }
-        guard !unique.isEmpty else { return }
-        for path in unique {
-            guard !downloadedVMPaths.contains(path) else { continue }
-            downloadedVMPaths.insert(path)
-            appendLog("[Downloads] Найден файл от Muse в чате: \(path) -> скачиваем в Загрузки")
-            downloadVMFileToDownloads(path: path) { [weak self] ok, info in
-                if !ok {
-                    self?.appendLog("[Downloads] Не удалось скачать \(path): \(info)")
+        guard !trimmedText.isEmpty else { return }
+        let entry = GadgetChatEntry(
+            id: (payload["message_id"] as? String) ?? (payload["id"] as? String) ?? (record["id"] as? String) ?? UUID().uuidString,
+            role: "assistant",
+            text: trimmedText,
+            timestamp: Date()
+        )
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if !self.recentChatMessages.contains(where: { $0.id == entry.id }) {
+                self.recentChatMessages.append(entry)
+                if self.recentChatMessages.count > 40 {
+                    self.recentChatMessages.removeFirst(self.recentChatMessages.count - 40)
                 }
             }
         }
@@ -3923,6 +3847,8 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         state.onChatAlwaysOnTopChanged = { [weak self] onTop in
             self?.chatPanel?.level = onTop ? .floating : .normal
         }
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(handleToggleOrbNotification), name: Notification.Name("com.exrector.pal.toggleOrb"), object: nil)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(handleToggleCallNotification), name: Notification.Name("com.exrector.pal.toggleCall"), object: nil)
         state.onOpenPairingWindow = { [weak self] autoStart in
             self?.openPairingWindow(autoStart: autoStart)
         }
@@ -4232,6 +4158,25 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             expandFromEdge()
         } else {
             minimizeToEdge()
+        }
+    }
+
+    @objc private func handleToggleOrbNotification() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if NSApp.isHidden { NSApp.unhide(nil) }
+            self.togglePanel()
+        }
+    }
+
+    @objc private func handleToggleCallNotification() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if NSApp.isHidden { NSApp.unhide(nil) }
+            if self.state.isMinimizedToEdge {
+                self.expandFromEdge()
+            }
+            self.state.toggleCall()
         }
     }
 
@@ -4960,21 +4905,23 @@ private struct MacSettingsView: View {
                     Text(PalL10n.text("mac.settings.calls_section"))
                         .font(.subheadline.weight(.medium))
                     rightToggle(PalL10n.text("mac.settings.hey_muse"), isOn: $state.wakeWordEnabled)
-                    if state.wakeWordEnabled {
-                        HStack {
-                            Text(PalL10n.text("mac.settings.hey_muse_sensitivity"))
-                                .font(.subheadline)
-                            Spacer()
-                            UniformMacPopUpButton(
-                                items: PalWakeWordSensitivity.allCases.map { .init(title: $0.title) },
-                                selectedIndex: PalWakeWordSensitivity.allCases.firstIndex(of: state.wakeWordSensitivity) ?? 0,
-                                onSelect: { idx in
-                                    state.wakeWordSensitivity = PalWakeWordSensitivity.allCases[idx]
-                                }
-                            )
-                            .frame(width: menuWidth, height: 24)
-                        }
+                    HStack {
+                        Text(PalL10n.text("mac.settings.hey_muse_sensitivity"))
+                            .font(.subheadline)
+                        Spacer()
+                        UniformMacPopUpButton(
+                            items: PalWakeWordSensitivity.allCases.map { .init(title: $0.title) },
+                            selectedIndex: PalWakeWordSensitivity.allCases.firstIndex(of: state.wakeWordSensitivity) ?? 0,
+                            onSelect: { idx in
+                                state.wakeWordSensitivity = PalWakeWordSensitivity.allCases[idx]
+                            }
+                        )
+                        .frame(width: menuWidth, height: 24)
                     }
+                    Text(state.wakeWordSensitivity.hint)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     rightToggle(PalL10n.text("mac.settings.video_calls"), isOn: $state.videoCallsWithAvatar)
                     rightToggle(PalL10n.text("mac.settings.full_duplex"), isOn: $state.fullDuplexCalls)
                     rightToggle(PalL10n.text("mac.settings.muse_greets"), isOn: $state.museGreetsFirst)

@@ -1665,7 +1665,9 @@ final class MuseVoiceCall: ObservableObject {
             engine.connect(sourceNode, to: engine.mainMixerNode, format: playbackFormat48k)
         }
         #if os(iOS)
-        let wantVoiceProcessing = Self.fullDuplex && !Self.isUsingHeadphones()
+        // Use plain Remote IO when using headphones or capturing the screen/audio (QuickTime USB
+        // `Valeria` / AirPlay); VoiceProcessingIO drops audio routing to `Valeria` on iOS.
+        let wantVoiceProcessing = Self.fullDuplex && !Self.isUsingHeadphones() && !Self.isScreenOrSystemAudioCaptured()
         #else
         let wantVoiceProcessing = Self.fullDuplex
         #endif
@@ -1959,6 +1961,17 @@ final class MuseVoiceCall: ObservableObject {
             .headphones, .headsetMic, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .usbAudio
         ]
         return AVAudioSession.sharedInstance().currentRoute.outputs.contains { headphonePorts.contains($0.portType) }
+    }
+
+    /// True while the screen or system audio is captured (e.g. QuickTime USB `Valeria`, AirPlay,
+    /// or iOS screen recording). `VoiceProcessingIO` is incompatible with `Valeria` and silences
+    /// the captured audio track, whereas plain Remote IO (used by native Muse / HatchApp) works.
+    private static func isScreenOrSystemAudioCaptured() -> Bool {
+        if UIScreen.main.isCaptured { return true }
+        return AVAudioSession.sharedInstance().currentRoute.outputs.contains { output in
+            output.portType == .airPlay
+                || output.uid.localizedCaseInsensitiveContains("Valeria")
+        }
     }
     #endif
 

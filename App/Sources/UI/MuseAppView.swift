@@ -8131,7 +8131,7 @@ private struct MuseMinimalStageView: View {
     private var showsMicrophoneMode: Bool { call.phase.isActive && MuseVoiceCall.canPickMicrophoneMode }
     private var topTrailingReserve: CGFloat {
         guard call.phase.isActive else { return 14 }
-        return showsMicrophoneMode ? 118 : 66 // fits both 44 pt buttons, spacing and edge padding
+        return showsMicrophoneMode ? 170 : 118 // fits interrupt, optional mic mode, captions, spacing and edge padding
     }
 
     private let controlDiameter: CGFloat = 46
@@ -8248,6 +8248,7 @@ private struct MuseMinimalStageView: View {
         .overlay(alignment: .topTrailing) {
             if showHUD && call.phase.isActive {
                 HStack(spacing: 8) {
+                    interruptButton
                     if showsMicrophoneMode { microphoneModeButton }
                     subtitlesButton
                 }
@@ -8426,6 +8427,22 @@ private struct MuseMinimalStageView: View {
             }
             .padding(.bottom, bottomPad)
         }
+    }
+
+    private var interruptButton: some View {
+        let canInterrupt = call.phase == .speaking
+        return Button(action: call.interrupt) {
+            Image(systemName: "hand.raised.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundColor(canInterrupt ? .white : .white.opacity(0.45))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!canInterrupt)
+        .modifier(MuseStageCapsule())
+        .accessibilityIdentifier("modern.call.interrupt")
+        .accessibilityLabel(PalL10n.text("Перебить"))
     }
 
     private var microphoneModeButton: some View {
