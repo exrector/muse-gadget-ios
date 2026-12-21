@@ -681,6 +681,11 @@
 "mac.edge.person" = "Assistant";
 
 "mac.settings.hey_muse_sensitivity" = "Hey Muse sensitivity";
+"mac.wakeword.sensitivity.automatic" = "Automatic";
+"mac.wakeword.sensitivity.automatic.hint" = "Adjusts quiet input for Hey Muse without changing the system microphone level.";
+"mac.wakeword.sensitivity.low.hint" = "Use if Hey Muse often activates by accident.";
+"mac.wakeword.sensitivity.default.hint" = "Standard sensitivity for speaking near your Mac.";
+"mac.wakeword.sensitivity.high.hint" = "Use if you have to repeat yourself. Accidental activations are possible.";
 "mac.wakeword.sensitivity.low" = "Low (fewer false triggers)";
 "mac.wakeword.sensitivity.default" = "Default";
 "mac.wakeword.sensitivity.high" = "High";
@@ -823,3 +828,6 @@
 "mac.captions.preview" = "I can hear you.";
 "cc.enable" = "Enable captions";
 "cc.disable" = "Disable captions";
+
+"settings.call_sounds.title" = "Call sound cues";
+"settings.call_sounds.hint" = "Play short tones when a call starts, connects, and ends.";

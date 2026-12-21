@@ -1187,6 +1187,11 @@ final class PalMacState: ObservableObject {
             UserDefaults.standard.set(fullDuplexCalls, forKey: MuseVoiceCall.fullDuplexKey)
         }
     }
+    @Published var callSoundsEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(callSoundsEnabled, forKey: MuseVoiceCall.callSoundsEnabledKey)
+        }
+    }
     @Published var museGreetsFirst: Bool {
         didSet {
             UserDefaults.standard.set(museGreetsFirst, forKey: MuseVoiceCall.greetingKey)
@@ -1578,6 +1583,7 @@ final class PalMacState: ObservableObject {
         self.customEdgeIconPath = defaults.string(forKey: Self.customEdgeIconPathKey)
         self.videoCallsWithAvatar = defaults.object(forKey: MuseVoiceCall.videoCallsKey) as? Bool ?? true
         self.fullDuplexCalls = MuseVoiceCall.fullDuplex
+        self.callSoundsEnabled = MuseVoiceCall.callSoundsEnabled
         self.museGreetsFirst = MuseVoiceCall.greets
         self.callIdleTimeout = MuseVoiceCall.idleTimeoutOption
         self.wakeWordEnabled = defaults.bool(forKey: Self.wakeWordEnabledKey)
@@ -4924,6 +4930,7 @@ private struct MacSettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                     rightToggle(PalL10n.text("mac.settings.video_calls"), isOn: $state.videoCallsWithAvatar)
                     rightToggle(PalL10n.text("mac.settings.full_duplex"), isOn: $state.fullDuplexCalls)
+                    rightToggle(PalL10n.text("settings.call_sounds.title"), isOn: $state.callSoundsEnabled)
                     rightToggle(PalL10n.text("mac.settings.muse_greets"), isOn: $state.museGreetsFirst)
                     HStack {
                         Text(PalL10n.text("mac.settings.idle_timeout"))

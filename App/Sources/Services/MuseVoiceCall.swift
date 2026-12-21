@@ -332,6 +332,9 @@ final class MuseVoiceCall: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle {
         didSet {
+            if phase == .listening && oldValue == .connecting && !isSpeakerMuted {
+                playCallCue(named: "call_listening")
+            }
             if !phase.isActive && oldValue.isActive { clearModernSubtitle() }
             #if os(iOS)
             // Permission and audio startup failures can end a call before end() runs.
@@ -582,6 +585,7 @@ final class MuseVoiceCall: ObservableObject {
     private static let readyTimeout: TimeInterval = 40
     static let idleTimeoutKey = "callIdleTimeoutSeconds"
     static let fullDuplexKey = "callFullDuplex"
+    static let callSoundsEnabledKey = "callSoundsEnabled"
 
     static var idleTimeoutOption: MuseCallIdleTimeout {
         let raw = UserDefaults.standard.integer(forKey: idleTimeoutKey)
@@ -590,6 +594,10 @@ final class MuseVoiceCall: ObservableObject {
 
     static var fullDuplex: Bool {
         UserDefaults.standard.object(forKey: fullDuplexKey) as? Bool ?? true
+    }
+
+    static var callSoundsEnabled: Bool {
+        UserDefaults.standard.object(forKey: callSoundsEnabledKey) as? Bool ?? true
     }
 
     private static var idleTimeout: TimeInterval { TimeInterval(idleTimeoutOption.rawValue) }
@@ -674,6 +682,12 @@ final class MuseVoiceCall: ObservableObject {
     private var backgroundObserver: NSObjectProtocol?
     private var wentBackgroundDuringCall = false
     private var engineSampleRate = 0
+    #if os(iOS)
+    private var callCuePlayer: AVAudioPlayer?
+    #else
+    private var callCueSound: NSSound?
+    #endif
+    private var callEndReleaseWork: DispatchWorkItem?
     #if os(iOS)
     private var syncingMuteFromCallKit = false
     private var usingCallKit = false
@@ -925,6 +939,8 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     private func connect() {
+        callEndReleaseWork?.cancel()
+        callEndReleaseWork = nil
         let newCallID = UUID().uuidString.lowercased()
         callID = newCallID
         sessionID = nil
@@ -959,39 +975,51 @@ final class MuseVoiceCall: ObservableObject {
             phase = .ended(PalL10n.text("Не удалось включить микрофон и динамик"))
             return
         }
-        usingCallKit = true
-        callKit.startOutgoingCall(
-            callID: newCallID,
-            isVideo: isVideoCall,
-            displayName: MuseAgentName.saved ?? "Muse",
-            onStarted: { [weak self] in
-                guard let self, self.phase.isActive, self.callID == newCallID else { return }
-                // `isMuted` may have been inherited from the pre-call microphone preference
-                // before CallKit had an active UUID. Keep the system call state in sync now;
-                // the audio gate was already muted before any transport could start.
-                if self.isMuted {
-                    self.callKit.setMuted(true, callID: newCallID)
-                }
-                self.trace("callkit=started")
-                if self.callKitAudioActivated, !self.engineRunning {
-                    self.startAudioEngineFromCallKit()
-                }
-                self.startTransport(expectedCallID: newCallID)
-            },
-            onFallback: { [weak self] error in
-                guard let self, self.phase.isActive, self.callID == newCallID else { return }
-                self.usingCallKit = false
-                self.trace("callkit_fallback=\(MuseDiagnostics.label(error))")
-                do {
-                    try self.startAudio()
+        let startCueDelay = isSpeakerMuted ? 0 : playCallCue(named: "call_start")
+        let beginCallKit = { [weak self] in
+            guard let self, self.phase.isActive, self.callID == newCallID else { return }
+            self.usingCallKit = true
+            self.callKit.startOutgoingCall(
+                callID: newCallID,
+                isVideo: self.isVideoCall,
+                displayName: MuseAgentName.saved ?? "Muse",
+                onStarted: { [weak self] in
+                    guard let self, self.phase.isActive, self.callID == newCallID else { return }
+                    // `isMuted` may have been inherited from the pre-call microphone preference
+                    // before CallKit had an active UUID. Keep the system call state in sync now;
+                    // the audio gate was already muted before any transport could start.
+                    if self.isMuted {
+                        self.callKit.setMuted(true, callID: newCallID)
+                    }
+                    self.trace("callkit=started")
+                    if self.callKitAudioActivated, !self.engineRunning {
+                        self.startAudioEngineFromCallKit()
+                    }
                     self.startTransport(expectedCallID: newCallID)
-                } catch {
-                    self.stopAudio()
-                    self.phase = .ended(PalL10n.text("Не удалось включить микрофон и динамик"))
+                },
+                onFallback: { [weak self] error in
+                    guard let self, self.phase.isActive, self.callID == newCallID else { return }
+                    self.usingCallKit = false
+                    self.trace("callkit_fallback=\(MuseDiagnostics.label(error))")
+                    do {
+                        try self.startAudio()
+                        self.startTransport(expectedCallID: newCallID)
+                    } catch {
+                        self.stopAudio()
+                        self.phase = .ended(PalL10n.text("Не удалось включить микрофон и динамик"))
+                    }
                 }
-            }
-        )
+            )
+        }
+        if startCueDelay > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + startCueDelay + 0.05, execute: beginCallKit)
+        } else {
+            beginCallKit()
+        }
         #else
+        if !isSpeakerMuted {
+            _ = playCallCue(named: "call_start")
+        }
         trace("mac_start_audio")
         do {
             try startAudio()
@@ -1267,18 +1295,38 @@ final class MuseVoiceCall: ObservableObject {
         videoRevealWork = nil
         firstFrameQueued = false
         video.reset()
+        let speakerWasMuted = isSpeakerMuted
         hasVideo = false
         isVideoHidden = false
         isSpeakerMuted = false
         videoSize = nil
         videoSubject = nil
-        stopAudio()
         #if os(iOS)
+        let cueDuration = speakerWasMuted ? 0 : playCallCue(named: "call_end")
+        stopAudio(deferSessionReleaseBy: cueDuration)
         if usingCallKit {
             let endedByUser = cause == .userHangup || cause == .callKitEnd
-            callKit.endCall(callID: callID, remoteEnded: !endedByUser)
+            let endedCallID = callID
             usingCallKit = false
             callKitAudioActivated = false
+            if cueDuration > 0 {
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self else { return }
+                    self.callKit.endCall(callID: endedCallID, remoteEnded: !endedByUser)
+                    MuseAudioSessionCoordinator.shared.release(id: self.audioLeaseID, deactivateIfLast: true)
+                    self.callEndReleaseWork = nil
+                }
+                callEndReleaseWork?.cancel()
+                callEndReleaseWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + cueDuration + 0.15, execute: work)
+            } else {
+                callKit.endCall(callID: endedCallID, remoteEnded: !endedByUser)
+            }
+        }
+        #else
+        stopAudio()
+        if !speakerWasMuted {
+            _ = playCallCue(named: "call_end")
         }
         #endif
         ringBuffer.flush()
@@ -1577,6 +1625,46 @@ final class MuseVoiceCall: ObservableObject {
 
     // MARK: Audio
 
+    @discardableResult
+    private func playCallCue(named resourceName: String) -> TimeInterval {
+        guard Self.callSoundsEnabled else { return 0 }
+        guard let url = Bundle.main.url(forResource: resourceName, withExtension: "wav") else {
+            trace("call_cue_missing=\(resourceName)")
+            return 0
+        }
+        #if os(iOS)
+        guard let player = try? AVAudioPlayer(contentsOf: url) else {
+            trace("call_cue_error=\(resourceName)")
+            return 0
+        }
+        player.volume = 0.85
+        player.prepareToPlay()
+        callCuePlayer = player
+        let ok = player.play()
+        trace("call_cue=\(resourceName),ok=\(ok)")
+        return ok ? player.duration : 0
+        #else
+        let playOnMain: () -> TimeInterval = { [weak self] in
+            guard let self, let sound = NSSound(contentsOf: url, byReference: true) else {
+                self?.trace("call_cue_error=\(resourceName)")
+                return 0
+            }
+            sound.volume = 0.85
+            self.callCueSound?.stop()
+            self.callCueSound = sound
+            let ok = sound.play()
+            self.trace("call_cue=\(resourceName),ok=\(ok)")
+            return ok ? sound.duration : 0
+        }
+        if Thread.isMainThread {
+            return playOnMain()
+        } else {
+            DispatchQueue.main.async { _ = playOnMain() }
+            return 0.7
+        }
+        #endif
+    }
+
     #if os(iOS)
     private func configureAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
@@ -1874,7 +1962,7 @@ final class MuseVoiceCall: ObservableObject {
         }
     }
 
-    private func stopAudio() {
+    private func stopAudio(deferSessionReleaseBy delay: TimeInterval = 0) {
         if let routeObserver {
             NotificationCenter.default.removeObserver(routeObserver)
             self.routeObserver = nil
@@ -1917,7 +2005,19 @@ final class MuseVoiceCall: ObservableObject {
         }
         #endif
         #if os(iOS)
-        MuseAudioSessionCoordinator.shared.release(id: audioLeaseID, deactivateIfLast: !usingCallKit)
+        if delay > 0 {
+            let shouldDeactivate = !usingCallKit
+            let leaseID = audioLeaseID
+            let work = DispatchWorkItem { [weak self] in
+                MuseAudioSessionCoordinator.shared.release(id: leaseID, deactivateIfLast: shouldDeactivate)
+                self?.callEndReleaseWork = nil
+            }
+            callEndReleaseWork?.cancel()
+            callEndReleaseWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay + 0.15, execute: work)
+        } else {
+            MuseAudioSessionCoordinator.shared.release(id: audioLeaseID, deactivateIfLast: !usingCallKit)
+        }
         #endif
     }
 

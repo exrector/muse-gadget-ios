@@ -3,6 +3,7 @@ import AVFoundation
 import Foundation
 
 enum PalWakeWordSensitivity: String, CaseIterable, Identifiable {
+    case automatic
     case low
     case `default`
     case high
@@ -12,16 +13,41 @@ enum PalWakeWordSensitivity: String, CaseIterable, Identifiable {
     var cValue: ww_sensitivity_t {
         switch self {
         case .low: return WW_SENSITIVITY_LOW
-        case .default: return WW_SENSITIVITY_DEFAULT
+        case .automatic, .default: return WW_SENSITIVITY_DEFAULT
         case .high: return WW_SENSITIVITY_HIGH
         }
     }
 
-    var title: String {
-        switch self {
-        case .low: return PalL10n.text("mac.wakeword.sensitivity.low")
-        case .default: return PalL10n.text("mac.wakeword.sensitivity.default")
-        case .high: return PalL10n.text("mac.wakeword.sensitivity.high")
+    var title: String { PalL10n.text("mac.wakeword.sensitivity.\(rawValue)") }
+    var hint: String { PalL10n.text("mac.wakeword.sensitivity.\(rawValue).hint") }
+}
+
+// Local to the 16 kHz wake-word stream. Keep the SDK decision threshold fixed.
+// Estimate background slowly, boost only above it and limit peaks before Int16 conversion.
+struct WakeInputLevel {
+    private var floorRMS = 80.0
+    private(set) var gain = 1.0
+
+    mutating func apply(_ samples: UnsafeMutablePointer<Int16>, count: Int) {
+        guard count > 0 else { return }
+        var power = 0.0, peak = 0.0
+        for i in 0..<count {
+            let x = Double(samples[i])
+            power += x * x
+            peak = max(peak, abs(x))
+        }
+        let rms = sqrt(power / Double(count))
+        let seconds = Double(count) / 16_000
+        floorRMS += (rms - floorRMS) * (1 - exp(-seconds / (rms < floorRMS ? 0.15 : 3)))
+        let target = rms > max(100, floorRMS * 2.5) ? min(4, max(1, 2400 / rms)) : 1
+        let start = gain
+        gain += (target - gain) * (1 - exp(-seconds / (target > gain ? 0.04 : 0.12)))
+        let limit = max(1, 30_000 / max(1, peak))
+        gain = min(gain, limit)
+        guard max(start, gain) > 1.001 else { return }
+        for i in 0..<count {
+            let factor = start + (gain - start) * Double(i + 1) / Double(count)
+            samples[i] = Int16(Double(samples[i]) * min(limit, factor))
         }
     }
 }
@@ -54,7 +80,12 @@ final class MacWakeWordService: ObservableObject {
     private var sleeping = false
     private var preparingRunner = false
     private var hasDetectedWakeWord = false
-    private var sensitivity: PalWakeWordSensitivity = .default
+    private var sensitivity: PalWakeWordSensitivity = .automatic
+    // Runner mode and gain are confined to processingQueue.
+    private var activeGeneration: Int?
+    private var runnerMode: PalWakeWordSensitivity?
+    private var level = WakeInputLevel()
+    private var generation = 0
     private var retryCount = 0
     private var retryWorkItem: DispatchWorkItem?
     private var observers: [NSObjectProtocol] = []
@@ -91,14 +122,7 @@ final class MacWakeWordService: ObservableObject {
         self.enabled = enabled
         self.runtimeReady = runtimeReady
         self.callActive = callActive
-        if sensitivityChanged {
-            stopCapture()
-            let oldRunner = self.runner
-            self.runner = nil
-            if let oldRunner {
-                processingQueue.async { ww_runner_destroy(oldRunner) }
-            }
-        }
+        if sensitivityChanged { stopCapture() }
         refresh()
     }
 
@@ -136,14 +160,23 @@ final class MacWakeWordService: ObservableObject {
 
     private func prepareRunnerAndStart() {
         preparingRunner = true
+        let mode = sensitivity
+        let token = generation
         processingQueue.async { [weak self] in
             guard let self else { return }
+            if self.runnerMode != mode, let previous = self.runner {
+                ww_runner_destroy(previous)
+                self.runner = nil
+            }
+            self.activeGeneration = token
+            self.runnerMode = mode
+            self.level = WakeInputLevel()
             if self.runner == nil {
                 var config = ww_config_t(
                     model: nil,
                     model_len: 0,
                     sample_rate_hz: 16_000,
-                    sensitivity: self.sensitivity.cValue,
+                    sensitivity: mode.cValue,
                     vad: WW_VAD_ENERGY
                 )
                 self.runner = withUnsafePointer(to: &config) { ww_runner_create($0) }
@@ -156,6 +189,7 @@ final class MacWakeWordService: ObservableObject {
             }
             DispatchQueue.main.async {
                 self.preparingRunner = false
+                guard self.generation == token else { self.refresh(); return }
                 guard self.shouldListen else { return }
                 guard ready else {
                     self.onLog?("Не удалось загрузить модель hey_muse.pte")
@@ -176,10 +210,11 @@ final class MacWakeWordService: ObservableObject {
             return
         }
 
+        let token = generation
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let copy = Self.copyBuffer(buffer) else { return }
             self?.processingQueue.async {
-                self?.processBuffer(copy)
+                self?.processBuffer(copy, token: token)
             }
         }
         tapInstalled = true
@@ -209,6 +244,7 @@ final class MacWakeWordService: ObservableObject {
     }
 
     private func stopCapture() {
+        generation &+= 1
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
@@ -223,6 +259,7 @@ final class MacWakeWordService: ObservableObject {
         }
         processingQueue.async { [weak self] in
             guard let self else { return }
+            self.activeGeneration = nil
             self.converter = nil
             self.inputFormat = nil
             if let runner = self.runner {
@@ -232,8 +269,8 @@ final class MacWakeWordService: ObservableObject {
         }
     }
 
-    private func processBuffer(_ buffer: AVAudioPCMBuffer) {
-        guard !hasDetectedWakeWord, let runner else { return }
+    private func processBuffer(_ buffer: AVAudioPCMBuffer, token: Int) {
+        guard activeGeneration == token, !hasDetectedWakeWord, let runner else { return }
         if inputFormat != buffer.format {
             inputFormat = buffer.format
             let conv = AVAudioConverter(from: buffer.format, to: outputFormat)
@@ -261,12 +298,15 @@ final class MacWakeWordService: ObservableObject {
         }
         guard convError == nil, converted.frameLength > 0, let ch = converted.int16ChannelData else { return }
 
+        if runnerMode == .automatic {
+            level.apply(ch[0], count: Int(converted.frameLength))
+        }
         let event = ww_runner_feed(runner, ch[0], Int(converted.frameLength))
         if event == WW_EVENT_WAKE {
             hasDetectedWakeWord = true
             ww_runner_set_listening(runner, false)
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.generation == token, self.shouldListen else { return }
                 self.onLog?("Обнаружено «Hey Muse» -> запуск звонка!")
                 self.stopCapture()
                 self.onWakeWord?()

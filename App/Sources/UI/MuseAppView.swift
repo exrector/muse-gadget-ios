@@ -609,6 +609,9 @@ final class MuseAppModel: ObservableObject {
     @Published var fullDuplexCalls = MuseVoiceCall.fullDuplex {
         didSet { UserDefaults.standard.set(fullDuplexCalls, forKey: MuseVoiceCall.fullDuplexKey) }
     }
+    @Published var callSoundsEnabled = MuseVoiceCall.callSoundsEnabled {
+        didSet { UserDefaults.standard.set(callSoundsEnabled, forKey: MuseVoiceCall.callSoundsEnabledKey) }
+    }
     @Published var callIdleTimeout = MuseVoiceCall.idleTimeoutOption {
         didSet { UserDefaults.standard.set(callIdleTimeout.rawValue, forKey: MuseVoiceCall.idleTimeoutKey) }
     }
@@ -6956,6 +6959,12 @@ private struct MuseSettingsView: View {
                                 title: "Полный дуплекс — перебивать голосом (бета)",
                                 detail: PalL10n.text("Микрофон остаётся открытым, пока Muse говорит: можно перебивать голосом без кнопки. Лучше всего работает в наушниках; на динамике включает системное эхоподавление"),
                                 isOn: $model.fullDuplexCalls
+                            )
+                            Divider().overlay(MuseTheme.stroke)
+                            SettingsToggleRow(
+                                title: "settings.call_sounds.title",
+                                detail: PalL10n.text("settings.call_sounds.hint"),
+                                isOn: $model.callSoundsEnabled
                             )
                             Divider().overlay(MuseTheme.stroke)
                             VStack(alignment: .leading, spacing: 6) {

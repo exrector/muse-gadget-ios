@@ -111,6 +111,17 @@ Right-click anywhere on the orb for quick access to:
   - If the orb is minimized to the screen edge, saying **"Hey Muse"** automatically expands it and starts the call.
   - When the call ends (or when your Mac wakes from sleep), **"Hey Muse"** automatically resumes listening.
 
+### Hey Muse sensitivity
+
+Open **Settings → Calls (Audio / Video) → Hey Muse sensitivity**. The selector stays visible even when Hey Muse is off. Changing the setting does not enable listening.
+
+- **Automatic** is the starting setting unless you saved a manual choice. It estimates background level and boosts quieter sounds above that level by up to four times. The detector uses its standard threshold. This only changes the local wake-word input. System microphone volume and call audio stay unchanged.
+- **Low** reduces accidental activations.
+- **Default** uses standard sensitivity without automatic gain.
+- **High** can help when you have to repeat yourself. It can also trigger more accidental calls.
+
+The app reads the sample rate from incoming buffers and converts them to 16 kHz mono for the model on both Intel and Apple silicon. There is no need to change the system sample rate.
+
 ### Call Settings
 - **Video calls with avatar** — show live animated video during calls (disable for audio-only).
 - **Allow barge-in (Full Duplex)** — interrupt Muse naturally while it is speaking.

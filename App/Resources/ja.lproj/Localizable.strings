@@ -681,6 +681,11 @@
 "mac.edge.person" = "アシスタント";
 
 "mac.settings.hey_muse_sensitivity" = "「Hey Muse」の感度";
+"mac.wakeword.sensitivity.automatic" = "自動";
+"mac.wakeword.sensitivity.automatic.hint" = "システムのマイク音量を変えずに、Hey Muse 用に小さな音を調整します。";
+"mac.wakeword.sensitivity.low.hint" = "誤って起動することが多い場合に。";
+"mac.wakeword.sensitivity.default.hint" = "Mac の近くで話すときの標準感度です。";
+"mac.wakeword.sensitivity.high.hint" = "何度も呼びかける必要がある場合に。誤って起動することがあります。";
 "mac.wakeword.sensitivity.low" = "低（誤反応を減らす）";
 "mac.wakeword.sensitivity.default" = "標準";
 "mac.wakeword.sensitivity.high" = "高";
@@ -823,3 +828,6 @@
 "mac.captions.preview" = "聞こえます。";
 "cc.enable" = "字幕をオンにする";
 "cc.disable" = "字幕をオフにする";
+
+"settings.call_sounds.title" = "通話のサウンド";
+"settings.call_sounds.hint" = "通話の開始・接続・終了時に短い音を鳴らします。";

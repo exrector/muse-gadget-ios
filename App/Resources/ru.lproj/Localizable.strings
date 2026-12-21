@@ -681,6 +681,11 @@
 "mac.edge.person" = "Ассистент";
 
 "mac.settings.hey_muse_sensitivity" = "Чувствительность «Hey Muse»";
+"mac.wakeword.sensitivity.automatic" = "Авто";
+"mac.wakeword.sensitivity.automatic.hint" = "Подстраивает громкость тихой речи для Hey Muse. Системная громкость микрофона не меняется.";
+"mac.wakeword.sensitivity.low.hint" = "Если Hey Muse часто срабатывает случайно.";
+"mac.wakeword.sensitivity.default.hint" = "Обычная чувствительность для разговора рядом с Mac.";
+"mac.wakeword.sensitivity.high.hint" = "Если приходится повторять фразу. Возможны случайные срабатывания.";
 "mac.wakeword.sensitivity.low" = "Низкая (меньше ложных)";
 "mac.wakeword.sensitivity.default" = "Средняя";
 "mac.wakeword.sensitivity.high" = "Высокая";
@@ -823,3 +828,6 @@
 "mac.captions.preview" = "Я вас слышу.";
 "cc.enable" = "Включить субтитры";
 "cc.disable" = "Выключить субтитры";
+
+"settings.call_sounds.title" = "Звуки звонка";
+"settings.call_sounds.hint" = "Короткие сигналы при старте звонка, подключении и завершении.";

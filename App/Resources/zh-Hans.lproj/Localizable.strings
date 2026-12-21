@@ -681,6 +681,11 @@
 "mac.edge.person" = "助手";
 
 "mac.settings.hey_muse_sensitivity" = "“Hey Muse” 灵敏度";
+"mac.wakeword.sensitivity.automatic" = "自动";
+"mac.wakeword.sensitivity.automatic.hint" = "为 Hey Muse 调整较轻的声音，不改变系统麦克风音量。";
+"mac.wakeword.sensitivity.low.hint" = "适用于经常误唤醒的情况。";
+"mac.wakeword.sensitivity.default.hint" = "在 Mac 附近说话时的标准灵敏度。";
+"mac.wakeword.sensitivity.high.hint" = "适用于需要重复唤醒词的情况。可能会误唤醒。";
 "mac.wakeword.sensitivity.low" = "低（减少误触发）";
 "mac.wakeword.sensitivity.default" = "默认";
 "mac.wakeword.sensitivity.high" = "高";
@@ -823,3 +828,6 @@
 "mac.captions.preview" = "我能听见。";
 "cc.enable" = "开启字幕";
 "cc.disable" = "关闭字幕";
+
+"settings.call_sounds.title" = "通话提示音";
+"settings.call_sounds.hint" = "在通话开始、接通和结束时播放短提示音。";

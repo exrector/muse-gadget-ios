@@ -681,6 +681,11 @@
 "mac.edge.person" = "Asistente";
 
 "mac.settings.hey_muse_sensitivity" = "Sensibilidad de «Hey Muse»";
+"mac.wakeword.sensitivity.automatic" = "Automática";
+"mac.wakeword.sensitivity.automatic.hint" = "Ajusta el audio bajo para Hey Muse sin cambiar el nivel del micrófono del sistema.";
+"mac.wakeword.sensitivity.low.hint" = "Si Hey Muse se activa por error con frecuencia.";
+"mac.wakeword.sensitivity.default.hint" = "Sensibilidad normal para hablar cerca del Mac.";
+"mac.wakeword.sensitivity.high.hint" = "Si tienes que repetir la frase. Puede activarse por error.";
 "mac.wakeword.sensitivity.low" = "Baja (menos falsos positivos)";
 "mac.wakeword.sensitivity.default" = "Predeterminada";
 "mac.wakeword.sensitivity.high" = "Alta";
@@ -823,3 +828,6 @@
 "mac.captions.preview" = "Te escucho.";
 "cc.enable" = "Activar subtítulos";
 "cc.disable" = "Desactivar subtítulos";
+
+"settings.call_sounds.title" = "Sonidos de llamada";
+"settings.call_sounds.hint" = "Reproducir tonos cortos al iniciar, conectar y finalizar la llamada.";
