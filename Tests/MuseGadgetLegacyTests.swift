@@ -1762,6 +1762,16 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(ModernClockLayout.captionLeading(clockRight: nil, stageLeft: 0, minimum: 20), 20)
     }
 
+    func testModernClockStyleDefaultsEnabledWhenMissingInSavedProfile() throws {
+        let json = #"{"step":3,"font":"serif","format":"twentyFour","automatic":false,"red":0.2,"green":0.4,"blue":0.6}"#
+        let decoded = try JSONDecoder().decode(ModernClockStyle.self, from: Data(json.utf8))
+        XCTAssertTrue(decoded.enabled)
+        XCTAssertEqual(decoded.step, 3)
+        XCTAssertEqual(decoded.font, .serif)
+        XCTAssertEqual(decoded.format, .twentyFour)
+        XCTAssertFalse(decoded.automatic)
+    }
+
     func testModernLongChatShowsEveryWordAcrossBurstsAndFinalSnapshots() {
         let start = Date(timeIntervalSince1970: 100)
         for width in [18, 52] {

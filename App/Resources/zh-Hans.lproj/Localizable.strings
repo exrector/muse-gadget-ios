@@ -848,3 +848,5 @@
 "clock.smaller" = "缩小时钟";
 "clock.larger" = "放大时钟";
 "clock.resizeHint" = "在主界面长按时钟，然后轻点“−”或“+”调整大小。";
+"clock.enabled" = "显示时钟";
+"clock.autoHint" = "深色背景使用白色数字，浅色背景使用黑色数字。手动选择颜色时会自动关闭。";

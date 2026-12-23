@@ -848,3 +848,5 @@
 "clock.smaller" = "Reducir el reloj";
 "clock.larger" = "Ampliar el reloj";
 "clock.resizeHint" = "Mantén pulsado el reloj en la pantalla principal y ajusta el tamaño con − y +.";
+"clock.enabled" = "Mostrar reloj";
+"clock.autoHint" = "Dígitos blancos en fondos oscuros y negros en claros. Se desactiva automáticamente si eliges un color.";

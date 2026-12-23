@@ -8204,6 +8204,7 @@ private extension ModernClockFont {
 }
 
 struct ModernClockStyle: Codable, Equatable {
+    var enabled = true
     var step = ModernClockLayout.defaultStep
     var font = ModernClockFont.rounded
     var format = ModernClockFormat.system
@@ -8211,6 +8212,20 @@ struct ModernClockStyle: Codable, Equatable {
     var red = 1.0
     var green = 1.0
     var blue = 1.0
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        step = try c.decodeIfPresent(Int.self, forKey: .step) ?? ModernClockLayout.defaultStep
+        font = try c.decodeIfPresent(ModernClockFont.self, forKey: .font) ?? .rounded
+        format = try c.decodeIfPresent(ModernClockFormat.self, forKey: .format) ?? .system
+        automatic = try c.decodeIfPresent(Bool.self, forKey: .automatic) ?? true
+        red = try c.decodeIfPresent(Double.self, forKey: .red) ?? 1.0
+        green = try c.decodeIfPresent(Double.self, forKey: .green) ?? 1.0
+        blue = try c.decodeIfPresent(Double.self, forKey: .blue) ?? 1.0
+    }
 
     static func legacy(_ defaults: UserDefaults) -> Self {
         var style = Self()
@@ -8369,42 +8384,51 @@ private struct ModernClockSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             SettingsSectionLabel(title: PalL10n.text("clock.title"))
-            HStack(spacing: 12) {
-                ModernClockFace(size: 31, width: 100, background: background, style: style)
-                    .frame(width: 112, height: 60)
-                    .background(background, in: RoundedRectangle(cornerRadius: 12))
-                Text(PalL10n.text("clock.resizeHint"))
-                    .font(.footnote)
-                    .foregroundColor(MuseTheme.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            HStack {
-                Text(PalL10n.text("clock.font"))
-                Spacer()
-                Picker(PalL10n.text("clock.font"), selection: $style.font) {
-                    ForEach(ModernClockFont.available, id: \.self) { face in
-                        Text(verbatim: face.title).tag(face)
-                    }
+            Toggle(PalL10n.text("clock.enabled"), isOn: $style.enabled)
+            if style.enabled {
+                HStack(spacing: 12) {
+                    ModernClockFace(size: 31, width: 100, background: background, style: style)
+                        .frame(width: 112, height: 60)
+                        .background(background, in: RoundedRectangle(cornerRadius: 12))
+                    Text(PalL10n.text("clock.resizeHint"))
+                        .font(.footnote)
+                        .foregroundColor(MuseTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-            }
-            HStack {
-                Text(PalL10n.text("clock.format"))
-                Spacer()
-                Picker(PalL10n.text("clock.format"), selection: $style.format) {
-                    ForEach(ModernClockFormat.allCases, id: \.self) { format in
-                        Text(PalL10n.text("clock." + format.rawValue)).tag(format)
+                HStack {
+                    Text(PalL10n.text("clock.font"))
+                    Spacer()
+                    Picker(PalL10n.text("clock.font"), selection: $style.font) {
+                        ForEach(ModernClockFont.available, id: \.self) { face in
+                            Text(verbatim: face.title).tag(face)
+                        }
                     }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
+                HStack {
+                    Text(PalL10n.text("clock.format"))
+                    Spacer()
+                    Picker(PalL10n.text("clock.format"), selection: $style.format) {
+                        ForEach(ModernClockFormat.allCases, id: \.self) { format in
+                            Text(PalL10n.text("clock." + format.rawValue)).tag(format)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(PalL10n.text("clock.auto"), isOn: $style.automatic)
+                    Text(PalL10n.text("clock.autoHint"))
+                        .font(.caption)
+                        .foregroundColor(MuseTheme.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ColorPicker(PalL10n.text("clock.color"), selection: Binding(
+                    get: { style.automatic ? style.ink(on: background) : style.customColor },
+                    set: { style.customColor = $0 }), supportsOpacity: false)
             }
-            Toggle(PalL10n.text("clock.auto"), isOn: $style.automatic)
-            ColorPicker(PalL10n.text("clock.color"), selection: Binding(
-                get: { style.automatic ? style.ink(on: background) : style.customColor },
-                set: { style.customColor = $0 }), supportsOpacity: false)
         }
         .font(.subheadline.weight(.semibold))
         .museCard()
@@ -8690,20 +8714,36 @@ private struct MuseMinimalStageView: View {
             GeometryReader { available in
                 let size = available.size
                 let wide = size.width > size.height * 1.15
-                MuseModernClock(wide: wide, shortSide: min(size.width, size.height), longSide: max(size.width, size.height),
-                                background: model.avatarBackgroundColor, draft: $clockDraft, style: model.clockStyle)
-                    .onAppear { model.clockWide = wide }
-                    .onChange(of: wide) { newWide in
-                        // The stage, not the iPad settings sheet, owns the orientation.
-                        if let step = clockDraft {
-                            model.clockStyle.step = step
-                            clockDraft = nil
-                        }
-                        model.clockWide = newWide
+                Group {
+                    if model.clockStyle.enabled {
+                        MuseModernClock(wide: wide, shortSide: min(size.width, size.height), longSide: max(size.width, size.height),
+                                        background: model.avatarBackgroundColor, draft: $clockDraft, style: model.clockStyle)
+                            .padding(.top, wide ? 0 : ModernClockLayout.top)
+                            .padding([.leading, .bottom], wide ? ModernClockLayout.cornerInset : 0)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: wide ? .bottomLeading : .top)
+                    } else {
+                        Color.clear
+                            .onAppear {
+                                clockRight = nil
+                                clockDraft = nil
+                            }
                     }
-                    .padding(.top, wide ? 0 : ModernClockLayout.top)
-                    .padding([.leading, .bottom], wide ? ModernClockLayout.cornerInset : 0)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: wide ? .bottomLeading : .top)
+                }
+                .onAppear { model.clockWide = wide }
+                .onChange(of: wide) { newWide in
+                    // The stage, not the iPad settings sheet, owns the orientation.
+                    if let step = clockDraft {
+                        model.clockStyle.step = step
+                        clockDraft = nil
+                    }
+                    model.clockWide = newWide
+                }
+            }
+            .onChange(of: model.clockStyle.enabled) { enabled in
+                if !enabled {
+                    clockRight = nil
+                    clockDraft = nil
+                }
             }
             .onPreferenceChange(ModernClockRightEdge.self) { clockRight = $0 }
             .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
