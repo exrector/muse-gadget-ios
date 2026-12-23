@@ -1683,6 +1683,73 @@ final class MuseGadgetLegacyTests: XCTestCase {
         }
     }
 
+    func testModernClockProfilesFollowUntilEditedInEitherOrder() throws {
+        for first in [false, true] {
+            let name = "ClockTests." + UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+            defer { defaults.removePersistentDomain(forName: name) }
+            var profiles = ModernClockProfiles(defaults: defaults)
+            profiles[first].step = 3
+            let inherited = profiles[!first]
+            profiles[!first] = inherited
+            profiles[first].font = .typewriter
+            profiles[first].format = .twelve
+            profiles[first].automatic = false
+            profiles[first].green = 0.25
+            XCTAssertEqual(profiles[!first], profiles[first])
+            profiles.save(to: defaults)
+            profiles = ModernClockProfiles(defaults: defaults)
+            profiles[first].red = 0.5
+            XCTAssertEqual(profiles[!first].red, 0.5)
+            profiles[!first].step = -1
+            XCTAssertEqual(profiles[!first].font, .typewriter)
+            XCTAssertEqual(profiles[!first].green, 0.25)
+            profiles[first].font = .mono
+            profiles[!first].blue = 0.75
+            profiles[!first].format = .twentyFour
+            XCTAssertEqual(profiles[first].step, 3)
+            XCTAssertEqual(profiles[first].blue, 1)
+            XCTAssertEqual(profiles[first].format, .twelve)
+            XCTAssertEqual(profiles[!first].font, .typewriter)
+            profiles.save(to: defaults)
+            XCTAssertEqual(ModernClockProfiles(defaults: defaults), profiles)
+        }
+    }
+
+    func testModernClockLegacySettingsStartLinked() throws {
+        let name = "ClockTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set(0, forKey: "PalAgain.modernClockSize")
+        defaults.set("Futura-CondensedExtraBold", forKey: "PalAgain.clock.font")
+        defaults.set("twentyFour", forKey: "PalAgain.clock.format")
+        defaults.set(false, forKey: "PalAgain.clock.autoColor")
+        defaults.set(0.0, forKey: "PalAgain.clock.red")
+        var profiles = ModernClockProfiles(defaults: defaults)
+        XCTAssertEqual(profiles[false], profiles[true])
+        XCTAssertEqual(profiles[false].step, 0)
+        XCTAssertEqual(profiles[false].font, .futura)
+        XCTAssertEqual(profiles[true].format, .twentyFour)
+        XCTAssertFalse(profiles[true].automatic)
+        XCTAssertEqual(profiles[true].red, 0)
+        profiles[true].step = 4
+        XCTAssertEqual(profiles[false].step, 4)
+    }
+
+    func testModernClockMatchingProfilesRemainIndependent() throws {
+        let name = "ClockTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        var profiles = ModernClockProfiles(defaults: defaults)
+        profiles[false].step = 1
+        profiles[true].step = 2
+        profiles[true].step = 1
+        profiles.save(to: defaults)
+        profiles = ModernClockProfiles(defaults: defaults)
+        profiles[false].font = .serif
+        XCTAssertEqual(profiles[true].font, .rounded)
+    }
+
     func testLandscapeClockReservesCaptionSpace() {
         XCTAssertEqual(ModernClockLayout.captionLeading(clockRight: 240, stageLeft: 20, minimum: 74), 232)
         XCTAssertEqual(ModernClockLayout.captionLeading(clockRight: 240, stageLeft: 20, minimum: 20), 232)

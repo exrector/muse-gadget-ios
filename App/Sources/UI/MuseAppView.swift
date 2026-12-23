@@ -617,6 +617,15 @@ final class MuseAppModel: ObservableObject {
         didSet { UserDefaults.standard.set(callIdleTimeout.rawValue, forKey: MuseVoiceCall.idleTimeoutKey) }
     }
     /// Минималистичный полноэкранный режим (только аватар и видеозвонок без чата, HUD поверх).
+    @Published var clockWide = false
+    @Published private var clockProfiles = ModernClockProfiles() {
+        didSet { if clockProfiles != oldValue { clockProfiles.save() } }
+    }
+    var clockStyle: ModernClockStyle {
+        get { clockProfiles[clockWide] }
+        set { clockProfiles[clockWide] = newValue }
+    }
+
     @Published var minimalMode = UserDefaults.standard.bool(forKey: "PalAgain.minimalMode") {
         didSet { UserDefaults.standard.set(minimalMode, forKey: "PalAgain.minimalMode") }
     }
@@ -6667,7 +6676,7 @@ private struct MuseSettingsView: View {
                 .museCard()
 
                 if model.minimalMode {
-                    ModernClockSettings(background: model.avatarBackgroundColor)
+                    ModernClockSettings(background: model.avatarBackgroundColor, style: $model.clockStyle)
                 }
 
                 VStack(spacing: 15) {
@@ -8128,7 +8137,7 @@ enum MuseModernCaptionLayout {
     }
 }
 
-enum ModernClockFormat: String, CaseIterable {
+enum ModernClockFormat: String, CaseIterable, Codable {
     case system, twelve, twentyFour
 
     func parts(_ date: Date, calendar: Calendar = .current) -> (digits: String, period: String) {
@@ -8144,7 +8153,7 @@ enum ModernClockFormat: String, CaseIterable {
     }
 }
 
-private enum ModernClockFont: String, CaseIterable {
+enum ModernClockFont: String, CaseIterable, Codable {
     case rounded, standard, serif, mono
     case futura = "Futura-CondensedExtraBold"
     case typewriter = "AmericanTypewriter-Bold"
@@ -8155,7 +8164,10 @@ private enum ModernClockFont: String, CaseIterable {
     case din = "DINAlternate-Bold"
     case copperplate = "Copperplate-Bold"
 
-    private var systemDesign: UIFontDescriptor.SystemDesign? {
+}
+
+private extension ModernClockFont {
+    var systemDesign: UIFontDescriptor.SystemDesign? {
         switch self {
         case .rounded: return .rounded
         case .standard: return .default
@@ -8191,17 +8203,62 @@ private enum ModernClockFont: String, CaseIterable {
     }
 }
 
-private struct ModernClockStyle: DynamicProperty {
-    @AppStorage("PalAgain.clock.font") var font = ModernClockFont.rounded
-    @AppStorage("PalAgain.clock.format") var format = ModernClockFormat.system
-    @AppStorage("PalAgain.clock.autoColor") var automatic = true
-    @AppStorage("PalAgain.clock.red") var red = 1.0
-    @AppStorage("PalAgain.clock.green") var green = 1.0
-    @AppStorage("PalAgain.clock.blue") var blue = 1.0
+struct ModernClockStyle: Codable, Equatable {
+    var step = ModernClockLayout.defaultStep
+    var font = ModernClockFont.rounded
+    var format = ModernClockFormat.system
+    var automatic = true
+    var red = 1.0
+    var green = 1.0
+    var blue = 1.0
 
+    static func legacy(_ defaults: UserDefaults) -> Self {
+        var style = Self()
+        if let step = defaults.object(forKey: "PalAgain.modernClockSize") as? Int,
+           ModernClockLayout.steps.contains(step) { style.step = step }
+        style.font = defaults.string(forKey: "PalAgain.clock.font").flatMap(ModernClockFont.init(rawValue:)) ?? .rounded
+        style.format = defaults.string(forKey: "PalAgain.clock.format").flatMap(ModernClockFormat.init(rawValue:)) ?? .system
+        style.automatic = defaults.object(forKey: "PalAgain.clock.autoColor") as? Bool ?? true
+        style.red = defaults.object(forKey: "PalAgain.clock.red") as? Double ?? 1
+        style.green = defaults.object(forKey: "PalAgain.clock.green") as? Double ?? 1
+        style.blue = defaults.object(forKey: "PalAgain.clock.blue") as? Double ?? 1
+        return style
+    }
+}
+
+struct ModernClockProfiles: Codable, Equatable {
+    private static let key = "PalAgain.clock.profiles.v1"
+    private let initial: ModernClockStyle
+    private var portrait: ModernClockStyle?
+    private var landscape: ModernClockStyle?
+
+    init(defaults: UserDefaults = .standard) {
+        if let data = defaults.data(forKey: Self.key),
+           let saved = try? JSONDecoder().decode(Self.self, from: data) {
+            self = saved
+        } else {
+            initial = .legacy(defaults)
+        }
+    }
+
+    // Missing profiles follow the other orientation until the first real change.
+    subscript(wide: Bool) -> ModernClockStyle {
+        get { (wide ? landscape ?? portrait : portrait ?? landscape) ?? initial }
+        set {
+            guard newValue != self[wide] else { return }
+            if wide { landscape = newValue } else { portrait = newValue }
+        }
+    }
+
+    func save(to defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
+    }
+}
+
+private extension ModernClockStyle {
     var customColor: Color {
         get { Color(red: red, green: green, blue: blue) }
-        nonmutating set {
+        set {
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             guard UIColor(newValue).getRed(&r, green: &g, blue: &b, alpha: &a) else { return }
             red = Double(r); green = Double(g); blue = Double(b)
@@ -8223,13 +8280,7 @@ private struct ModernCornerClock: View {
     let size: CGFloat
     let width: CGFloat
     let background: Color
-    private var style = ModernClockStyle()
-
-    init(size: CGFloat, width: CGFloat, background: Color) {
-        self.size = size
-        self.width = width
-        self.background = background
-    }
+    let style: ModernClockStyle
 
     var body: some View {
         TimelineView(.everyMinute) { context in
@@ -8269,13 +8320,7 @@ private struct ModernClockFace: View {
     let size: CGFloat
     let width: CGFloat
     let background: Color
-    private var style = ModernClockStyle()
-
-    init(size: CGFloat, width: CGFloat, background: Color) {
-        self.size = size
-        self.width = width
-        self.background = background
-    }
+    let style: ModernClockStyle
 
     var body: some View {
         TimelineView(.everyMinute) { context in
@@ -8319,17 +8364,14 @@ private struct ModernClockSizeButton: View {
 
 private struct ModernClockSettings: View {
     let background: Color
-    private var style = ModernClockStyle()
-
-    @AppStorage("PalAgain.modernClockSize") private var step = ModernClockLayout.defaultStep
+    @Binding var style: ModernClockStyle
 
     private func sizeButton(_ delta: Int) -> some View {
-        ModernClockSizeButton(delta: delta, step: step) { step = $0 }
+        ModernClockSizeButton(delta: delta, step: style.step) { style.step = $0 }
             .foregroundColor(MuseTheme.accent)
             .background(MuseTheme.accent.opacity(0.12), in: Circle())
     }
 
-    init(background: Color) { self.background = background }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -8338,8 +8380,8 @@ private struct ModernClockSettings: View {
                 sizeButton(-1)
                 GeometryReader { area in
                     let width = max(1, area.size.width - 8)
-                    let scale = ModernClockLayout.previewScale(step)
-                    ModernClockFace(size: min(50, width / 3), width: width, background: background)
+                    let scale = ModernClockLayout.previewScale(style.step)
+                    ModernClockFace(size: min(50, width / 3), width: width, background: background, style: style)
                         .scaleEffect(scale)
                         .frame(width: area.size.width, height: area.size.height)
                 }
@@ -8350,7 +8392,7 @@ private struct ModernClockSettings: View {
             HStack {
                 Text(PalL10n.text("clock.font"))
                 Spacer()
-                Picker(PalL10n.text("clock.font"), selection: style.$font) {
+                Picker(PalL10n.text("clock.font"), selection: $style.font) {
                     ForEach(ModernClockFont.available, id: \.self) { face in
                         Text(verbatim: face.title).tag(face)
                     }
@@ -8361,7 +8403,7 @@ private struct ModernClockSettings: View {
             HStack {
                 Text(PalL10n.text("clock.format"))
                 Spacer()
-                Picker(PalL10n.text("clock.format"), selection: style.$format) {
+                Picker(PalL10n.text("clock.format"), selection: $style.format) {
                     ForEach(ModernClockFormat.allCases, id: \.self) { format in
                         Text(PalL10n.text("clock." + format.rawValue)).tag(format)
                     }
@@ -8369,7 +8411,7 @@ private struct ModernClockSettings: View {
                 .pickerStyle(.menu)
                 .labelsHidden()
             }
-            Toggle(PalL10n.text("clock.auto"), isOn: style.$automatic)
+            Toggle(PalL10n.text("clock.auto"), isOn: $style.automatic)
             ColorPicker(PalL10n.text("clock.color"), selection: Binding(
                 get: { style.automatic ? style.ink(on: background) : style.customColor },
                 set: { style.customColor = $0 }), supportsOpacity: false)
@@ -8430,7 +8472,8 @@ private struct MuseModernClock: View {
     let longSide: CGFloat
     let background: Color
     @Binding var draft: Int?
-    let saved: Int
+    let style: ModernClockStyle
+    private var saved: Int { style.step }
 
     private func adjust(_ delta: Int) -> some View {
         ModernClockSizeButton(delta: delta, step: draft ?? saved) { draft = $0 }
@@ -8460,9 +8503,9 @@ private struct MuseModernClock: View {
             if wide { adjustment.frame(width: max(100, width * scale)) }
             Group {
                 if wide {
-                    ModernCornerClock(size: size, width: width, background: background)
+                    ModernCornerClock(size: size, width: width, background: background, style: style)
                 } else {
-                    ModernClockFace(size: size, width: width, background: background)
+                    ModernClockFace(size: size, width: width, background: background, style: style)
                 }
             }
                 .frame(width: width, height: size)
@@ -8491,7 +8534,6 @@ private struct MuseMinimalStageView: View {
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage("modernCallSubtitlesEnabled") private var subtitlesEnabled = true
-    @AppStorage("PalAgain.modernClockSize") private var clockSize = ModernClockLayout.defaultStep
     @State private var clockDraft: Int?
     @State private var clockRight: CGFloat?
     @State private var showHUD = true
@@ -8584,7 +8626,7 @@ private struct MuseMinimalStageView: View {
                     .contentShape(Rectangle())
                     .onTapGesture {
                         if let step = clockDraft {
-                            clockSize = step
+                            model.clockStyle.step = step
                             clockDraft = nil
                         } else if isChatOverlayOpen && !isPad {
                             withAnimation(.easeInOut(duration: 0.2)) {
@@ -8650,7 +8692,16 @@ private struct MuseMinimalStageView: View {
                 let size = available.size
                 let wide = size.width > size.height * 1.15
                 MuseModernClock(wide: wide, shortSide: min(size.width, size.height), longSide: max(size.width, size.height),
-                                background: model.avatarBackgroundColor, draft: $clockDraft, saved: clockSize)
+                                background: model.avatarBackgroundColor, draft: $clockDraft, style: model.clockStyle)
+                    .onAppear { model.clockWide = wide }
+                    .onChange(of: wide) { newWide in
+                        // The stage, not the iPad settings sheet, owns the orientation.
+                        if let step = clockDraft {
+                            model.clockStyle.step = step
+                            clockDraft = nil
+                        }
+                        model.clockWide = newWide
+                    }
                     .padding(.top, wide ? 0 : ModernClockLayout.top)
                     .padding([.leading, .bottom], wide ? ModernClockLayout.cornerInset : 0)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: wide ? .bottomLeading : .top)
@@ -8665,7 +8716,7 @@ private struct MuseMinimalStageView: View {
         }
         .onChange(of: model.isSettingsOpen) { open in
             if open, let step = clockDraft {
-                clockSize = step
+                model.clockStyle.step = step
                 clockDraft = nil
             }
         }
