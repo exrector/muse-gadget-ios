@@ -8126,12 +8126,23 @@ enum MuseModernCaptionLayout {
 enum ModernClockLayout {
     static let steps = -3...4
     static let top: CGFloat = 56 // status pill and call controls, including their top inset
-    static let rail: CGFloat = 86 // right-hand menu, its margin and a gap
+    // Captions and clock are in different safe-area containers.
+    static func captionLeading(clockRight: CGFloat?, stageLeft: CGFloat, minimum: CGFloat) -> CGFloat {
+        guard let clockRight else { return minimum }
+        return max(minimum, clockRight - stageLeft + 12)
+    }
 
     static func pointSize(shortSide: CGFloat, wide: Bool, step: Int) -> CGFloat {
         let base = min(92, max(44, shortSide * (wide ? 0.115 : 0.15)))
         let level = min(steps.upperBound, max(steps.lowerBound, step))
         return (base * (1 + 0.13 * CGFloat(level))).rounded()
+    }
+}
+
+private struct ModernClockRightEdge: PreferenceKey {
+    static let defaultValue: CGFloat? = nil
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        value = nextValue() ?? value
     }
 }
 
@@ -8162,9 +8173,23 @@ private struct MuseModernClock: View {
         .accessibilityIdentifier(delta < 0 ? "modern.clock.minus" : "modern.clock.plus")
     }
 
+    @ViewBuilder
+    private var adjustment: some View {
+        if draft != nil {
+            HStack(spacing: 4) {
+                adjust(-1)
+                Divider().frame(height: 20)
+                adjust(1)
+            }
+            .foregroundColor(.white)
+            .modifier(MuseStageCapsule())
+        }
+    }
+
     var body: some View {
         let size = ModernClockLayout.pointSize(shortSide: shortSide, wide: wide, step: draft ?? saved)
         VStack(spacing: 4) {
+            if wide { adjustment }
             TimelineView(.everyMinute) { context in
                 Text(context.date, style: .time)
                     .font(.system(size: size, weight: .semibold, design: .rounded))
@@ -8178,17 +8203,16 @@ private struct MuseModernClock: View {
                     .accessibilityIdentifier("modern.clock")
                     .onLongPressGesture { if draft == nil { draft = saved } }
             }
-            if draft != nil {
-                HStack(spacing: 4) {
-                    adjust(-1)
-                    Divider().frame(height: 20)
-                    adjust(1)
+            if !wide { adjustment }
+        }
+        .background {
+            if wide {
+                GeometryReader { bounds in
+                    Color.clear.preference(key: ModernClockRightEdge.self, value: bounds.frame(in: .global).maxX)
                 }
-                .foregroundColor(.white)
-                .modifier(MuseStageCapsule())
             }
         }
-        .frame(maxWidth: wide ? shortSide * 0.55 : shortSide - 32, alignment: wide ? .trailing : .center)
+        .frame(maxWidth: wide ? shortSide * 0.55 : shortSide - 32, alignment: wide ? .leading : .center)
     }
 }
 
@@ -8200,6 +8224,7 @@ private struct MuseMinimalStageView: View {
     @AppStorage("modernCallSubtitlesEnabled") private var subtitlesEnabled = true
     @AppStorage("PalAgain.modernClockSize") private var clockSize = 0
     @State private var clockDraft: Int?
+    @State private var clockRight: CGFloat?
     @State private var showHUD = true
     @State private var isChatOverlayOpen = false
     @State private var isChatExpanded = false
@@ -8347,11 +8372,12 @@ private struct MuseMinimalStageView: View {
                 let wide = size.width > size.height * 1.15
                 MuseModernClock(wide: wide, shortSide: min(size.width, size.height),
                                 background: model.avatarBackgroundColor, draft: $clockDraft, saved: clockSize)
-                    .padding(.top, ModernClockLayout.top)
-                    .padding(.trailing, wide ? ModernClockLayout.rail : 0)
-                    .frame(maxWidth: .infinity, alignment: wide ? .trailing : .center)
+                    .padding(.top, wide ? 0 : ModernClockLayout.top)
+                    .padding(.leading, wide ? 14 : 0)
+                    .padding(.bottom, wide ? 12 : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: wide ? .bottomLeading : .top)
             }
-            .ignoresSafeArea(.container, edges: .horizontal)
+            .onPreferenceChange(ModernClockRightEdge.self) { clockRight = $0 }
             .ignoresSafeArea(.keyboard)
         }
         // Only the stage extends behind the keyboard. The chat uses the available safe area.
@@ -8485,8 +8511,11 @@ private struct MuseMinimalStageView: View {
         let horizontalInset = isWide && showHUD
             ? max(74, geo.safeAreaInsets.trailing + 65) : 20
 
+        let leading = ModernClockLayout.captionLeading(clockRight: isWide ? clockRight : nil,
+                                                       stageLeft: geo.frame(in: .global).minX, minimum: horizontalInset)
         return subtitlePanel()
-            .padding(.horizontal, horizontalInset)
+            .padding(.leading, leading)
+            .padding(.trailing, horizontalInset)
             .padding(.bottom, inset)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .allowsHitTesting(false)

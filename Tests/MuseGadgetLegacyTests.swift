@@ -1620,7 +1620,12 @@ final class MuseGadgetLegacyTests: XCTestCase {
             }
         }
         XCTAssertGreaterThan(ModernClockLayout.top, 44 + 6)
-        XCTAssertGreaterThan(ModernClockLayout.rail, 46 + 16 + 14)
+    }
+
+    func testLandscapeClockReservesCaptionSpace() {
+        XCTAssertEqual(ModernClockLayout.captionLeading(clockRight: 240, stageLeft: 20, minimum: 74), 232)
+        XCTAssertEqual(ModernClockLayout.captionLeading(clockRight: 240, stageLeft: 20, minimum: 20), 232)
+        XCTAssertEqual(ModernClockLayout.captionLeading(clockRight: nil, stageLeft: 0, minimum: 20), 20)
     }
 
     func testModernLongChatShowsEveryWordAcrossBurstsAndFinalSnapshots() {
