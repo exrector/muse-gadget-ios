@@ -8124,7 +8124,8 @@ enum MuseModernCaptionLayout {
 }
 
 enum ModernClockLayout {
-    static let steps = -3...4
+    static let steps = -3...5
+    static let defaultStep = steps.upperBound
     static let top: CGFloat = 56 // status pill and call controls, including their top inset
     // Captions and clock are in different safe-area containers.
     static func captionLeading(clockRight: CGFloat?, stageLeft: CGFloat, minimum: CGFloat) -> CGFloat {
@@ -8135,6 +8136,10 @@ enum ModernClockLayout {
     static func pointSize(shortSide: CGFloat, wide: Bool, step: Int) -> CGFloat {
         let base = min(92, max(44, shortSide * (wide ? 0.115 : 0.15)))
         let level = min(steps.upperBound, max(steps.lowerBound, step))
+        // Keep existing manual sizes. The new largest step scales beyond the old tablet cap.
+        if level == steps.upperBound {
+            return max(base * 1.65, shortSide * (wide ? 0.165 : 0.215)).rounded()
+        }
         return (base * (1 + 0.13 * CGFloat(level))).rounded()
     }
 }
@@ -8212,7 +8217,7 @@ private struct MuseModernClock: View {
                 }
             }
         }
-        .frame(maxWidth: wide ? shortSide * 0.55 : shortSide - 32, alignment: wide ? .leading : .center)
+        .frame(maxWidth: wide ? shortSide * 0.62 : shortSide - 32, alignment: wide ? .leading : .center)
     }
 }
 
@@ -8222,7 +8227,7 @@ private struct MuseMinimalStageView: View {
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage("modernCallSubtitlesEnabled") private var subtitlesEnabled = true
-    @AppStorage("PalAgain.modernClockSize") private var clockSize = 0
+    @AppStorage("PalAgain.modernClockSize") private var clockSize = ModernClockLayout.defaultStep
     @State private var clockDraft: Int?
     @State private var clockRight: CGFloat?
     @State private var showHUD = true
