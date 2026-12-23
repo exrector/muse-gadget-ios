@@ -90,6 +90,13 @@ Turn your device into a screen, microphone, speaker, camera, health, smart-home 
 >   <img src="Docs/images/muse-call-button.jpg" width="440" alt="Call button in the official Muse app — required for live calls to work in Pal Again">
 > </p>
 
+> **NO MUSE SPACES INTEGRATION (AND WHY):** **Pal Again does not support Meta Muse Spaces, and we will not add a workaround via shared links.**
+> - **`muse-gadget-sdk` has no Spaces API:** gadget tokens and pairing do not grant access to private Spaces, their list, or their data.
+> - **Share links are not live dashboards:** sharing creates a separate public copy without authentication that anyone with the link can view, and it does **not** auto-update (it only refreshes manually via *Sync updates* in the official Muse app).
+> - **If Meta adds official private Spaces support to `muse-gadget-sdk`, we can revisit it.** Until then, Muse can send data, cards, or files directly to the gadget.
+>
+> **НЕТ ИНТЕГРАЦИИ С MUSE SPACES:** `muse-gadget-sdk` не даёт доступа к приватным Spaces, а публичная ссылка — это не живой дашборд: её может открыть любой без авторизации, и обновляется она только вручную (*Sync updates*).
+
 ## DockKit — SUPER MEGA PRE-ALPHA · СУПЕР-МЕГА-ПРЕ-АЛЬФА
 
 > **Experimental iPhone feature in this source branch.** A motorized stand can move the phone. Check clearance and cable slack before enabling it. Support varies by stand, firmware and iOS version.
