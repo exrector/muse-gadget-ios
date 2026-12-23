@@ -1638,10 +1638,12 @@ final class MuseAppModel: ObservableObject {
         )
     }
 
-    /// Appearance changed: re-pick the server's light/dark avatar variants and refresh the backdrop.
+    /// Appearance changed: swap to the cached light/dark avatar immediately, then sync updates.
     func refreshAvatarAppearance(preferDark: Bool? = nil) {
-        refreshAvatarBackground(preferDark: preferDark)
-        environment.vmImages.syncFromVM(preferDark: preferDark)
+        let expectDark = preferDark ?? MuseVMImageService.currentAppearanceIsDark
+        environment.vmImages.setPreferredAppearance(dark: expectDark)
+        refreshAvatarBackground(preferDark: expectDark)
+        environment.vmImages.syncFromVM(preferDark: expectDark)
     }
 
     var chatStatus: String {
