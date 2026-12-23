@@ -831,3 +831,17 @@
 
 "settings.call_sounds.title" = "通話のサウンド";
 "settings.call_sounds.hint" = "通話の開始・接続・終了時に短い音を鳴らします。";
+
+/* Modern clock */
+"clock.title" = "時計";
+"clock.font" = "フォント";
+"clock.rounded" = "丸ゴシック";
+"clock.standard" = "システム";
+"clock.serif" = "セリフ";
+"clock.mono" = "等幅";
+"clock.format" = "時刻の形式";
+"clock.system" = "システム";
+"clock.twelve" = "AM/PM";
+"clock.twentyFour" = "24時間";
+"clock.auto" = "自動カラー";
+"clock.color" = "数字の色";

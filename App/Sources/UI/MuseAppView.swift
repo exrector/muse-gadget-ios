@@ -6665,6 +6665,10 @@ private struct MuseSettingsView: View {
                 }
                 .museCard()
 
+                if model.minimalMode {
+                    ModernClockSettings(background: model.avatarBackgroundColor)
+                }
+
                 VStack(spacing: 15) {
                     SettingsLine(
                         icon: model.hasStoredPairing ? "checkmark.seal.fill" : "exclamationmark.circle.fill",
@@ -8123,8 +8127,137 @@ enum MuseModernCaptionLayout {
     }
 }
 
+enum ModernClockFormat: String, CaseIterable {
+    case system, twelve, twentyFour
+
+    func parts(_ date: Date, calendar: Calendar = .current) -> (digits: String, period: String) {
+        if self == .system {
+            return (DateFormatter.localizedString(from: date, dateStyle: .none, timeStyle: .short), "")
+        }
+        let hour = calendar.component(.hour, from: date)
+        let minute = calendar.component(.minute, from: date)
+        if self == .twelve {
+            return (String(format: "%d:%02d", (hour + 11) % 12 + 1, minute), hour < 12 ? "AM" : "PM")
+        }
+        return (String(format: "%02d:%02d", hour, minute), "")
+    }
+}
+
+private enum ModernClockFont: String, CaseIterable {
+    case rounded, standard, serif, mono
+    var design: Font.Design {
+        switch self {
+        case .rounded: return .rounded
+        case .standard: return .default
+        case .serif: return .serif
+        case .mono: return .monospaced
+        }
+    }
+}
+
+private struct ModernClockStyle: DynamicProperty {
+    @AppStorage("PalAgain.clock.font") var font = ModernClockFont.rounded
+    @AppStorage("PalAgain.clock.format") var format = ModernClockFormat.system
+    @AppStorage("PalAgain.clock.autoColor") var automatic = true
+    @AppStorage("PalAgain.clock.red") var red = 1.0
+    @AppStorage("PalAgain.clock.green") var green = 1.0
+    @AppStorage("PalAgain.clock.blue") var blue = 1.0
+
+    var customColor: Color {
+        get { Color(red: red, green: green, blue: blue) }
+        nonmutating set {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            guard UIColor(newValue).getRed(&r, green: &g, blue: &b, alpha: &a) else { return }
+            red = Double(r); green = Double(g); blue = Double(b)
+            automatic = false
+        }
+    }
+
+    func ink(on background: Color) -> Color {
+        guard automatic else { return customColor }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard UIColor(background).getRed(&r, green: &g, blue: &b, alpha: &a) else { return .white }
+        return r * 0.299 + g * 0.587 + b * 0.114 > 0.56 ? .black : .white
+    }
+}
+
+private struct ModernClockFace: View {
+    let size: CGFloat
+    let width: CGFloat
+    let background: Color
+    private var style = ModernClockStyle()
+
+    init(size: CGFloat, width: CGFloat, background: Color) {
+        self.size = size
+        self.width = width
+        self.background = background
+    }
+
+    var body: some View {
+        TimelineView(.everyMinute) { context in
+            let time = style.format.parts(context.date)
+            let color = style.ink(on: background)
+            // Condense only when the chosen height would otherwise force a smaller line.
+            let natural = size * (time.period.isEmpty ? 3.05 : 3.62)
+            let scale = max(0.56, min(1, width / natural))
+            let digits = Text(verbatim: time.digits).font(.system(size: size, weight: .semibold, design: style.font.design))
+            let period = Text(verbatim: time.period.isEmpty ? "" : " " + time.period)
+                .font(.system(size: size * 0.34, weight: .bold, design: style.font.design))
+            (digits + period)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.55)
+                .foregroundColor(color)
+                .shadow(color: (color == .black ? Color.white : Color.black).opacity(0.55), radius: 3, y: 1)
+                .frame(width: min(width / scale, natural))
+                .scaleEffect(x: scale, y: 1)
+                .frame(width: min(width, natural), height: max(44, size * 0.92))
+        }
+    }
+}
+
+private struct ModernClockSettings: View {
+    let background: Color
+    private var style = ModernClockStyle()
+
+    init(background: Color) { self.background = background }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SettingsSectionLabel(title: PalL10n.text("clock.title"))
+            ModernClockFace(size: 42, width: 210, background: background)
+                .frame(maxWidth: .infinity, minHeight: 70)
+                .background(background, in: RoundedRectangle(cornerRadius: 14))
+            HStack {
+                Text(PalL10n.text("clock.font"))
+                Spacer()
+                Picker(PalL10n.text("clock.font"), selection: style.$font) {
+                    ForEach(ModernClockFont.allCases, id: \.self) { face in
+                        Text(PalL10n.text("clock." + face.rawValue)).tag(face)
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+            }
+            Picker(PalL10n.text("clock.format"), selection: style.$format) {
+                ForEach(ModernClockFormat.allCases, id: \.self) { format in
+                    Text(PalL10n.text("clock." + format.rawValue)).tag(format)
+                }
+            }
+            .pickerStyle(.segmented)
+            Toggle(PalL10n.text("clock.auto"), isOn: style.$automatic)
+            ColorPicker(PalL10n.text("clock.color"), selection: Binding(
+                get: { style.automatic ? style.ink(on: background) : style.customColor },
+                set: { style.customColor = $0 }), supportsOpacity: false)
+        }
+        .font(.subheadline.weight(.semibold))
+        .museCard()
+    }
+}
+
+
 enum ModernClockLayout {
-    static let steps = -3...5
+    static let steps = -3...9
     static let defaultStep = steps.upperBound
     static let top: CGFloat = 56 // status pill and call controls, including their top inset
     // Captions and clock are in different safe-area containers.
@@ -8133,12 +8266,16 @@ enum ModernClockLayout {
         return max(minimum, clockRight - stageLeft + 12)
     }
 
-    static func pointSize(shortSide: CGFloat, wide: Bool, step: Int) -> CGFloat {
+    static func pointSize(shortSide: CGFloat, wide: Bool, step: Int, longSide: CGFloat? = nil) -> CGFloat {
         let base = min(92, max(44, shortSide * (wide ? 0.115 : 0.15)))
         let level = min(steps.upperBound, max(steps.lowerBound, step))
-        // Keep existing manual sizes. The new largest step scales beyond the old tablet cap.
-        if level == steps.upperBound {
-            return max(base * 1.65, shortSide * (wide ? 0.165 : 0.215)).rounded()
+        // Preserve previous levels, then grow toward the available width and height.
+        if level >= 5 {
+            let previous = max(base * 1.65, shortSide * (wide ? 0.165 : 0.215))
+            let length = longSide ?? shortSide * 2
+            let target = min(shortSide * (wide ? 0.31 : 0.46), length * (wide ? 0.16 : 0.24))
+            let maximum = max(previous + 8, target)
+            return (previous + (maximum - previous) * CGFloat(level - 5) / 4).rounded()
         }
         return (base * (1 + 0.13 * CGFloat(level))).rounded()
     }
@@ -8154,15 +8291,10 @@ private struct ModernClockRightEdge: PreferenceKey {
 private struct MuseModernClock: View {
     let wide: Bool
     let shortSide: CGFloat
+    let longSide: CGFloat
     let background: Color
     @Binding var draft: Int?
     let saved: Int
-
-    private var ink: Color {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        guard UIColor(background).getRed(&r, green: &g, blue: &b, alpha: &a) else { return .white }
-        return r * 0.299 + g * 0.587 + b * 0.114 > 0.56 ? .black : .white
-    }
 
     private func adjust(_ delta: Int) -> some View {
         let next = (draft ?? saved) + delta
@@ -8192,22 +8324,14 @@ private struct MuseModernClock: View {
     }
 
     var body: some View {
-        let size = ModernClockLayout.pointSize(shortSide: shortSide, wide: wide, step: draft ?? saved)
+        let size = ModernClockLayout.pointSize(shortSide: shortSide, wide: wide, step: draft ?? saved, longSide: longSide)
+        let width = wide ? min(shortSide * 0.78, longSide * 0.38) : shortSide - 24
         VStack(spacing: 4) {
             if wide { adjustment }
-            TimelineView(.everyMinute) { context in
-                Text(context.date, style: .time)
-                    .font(.system(size: size, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.55)
-                    .foregroundColor(ink)
-                    .shadow(color: (ink == .white ? Color.black : Color.white).opacity(0.55), radius: 3, y: 1)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                    .accessibilityIdentifier("modern.clock")
-                    .onLongPressGesture { if draft == nil { draft = saved } }
-            }
+            ModernClockFace(size: size, width: width, background: background)
+                .contentShape(Rectangle())
+                .accessibilityIdentifier("modern.clock")
+                .onLongPressGesture { if draft == nil { draft = saved } }
             if !wide { adjustment }
         }
         .background {
@@ -8217,7 +8341,7 @@ private struct MuseModernClock: View {
                 }
             }
         }
-        .frame(maxWidth: wide ? shortSide * 0.62 : shortSide - 32, alignment: wide ? .leading : .center)
+        .frame(maxWidth: width, alignment: wide ? .leading : .center)
     }
 }
 
@@ -8375,7 +8499,7 @@ private struct MuseMinimalStageView: View {
             GeometryReader { available in
                 let size = available.size
                 let wide = size.width > size.height * 1.15
-                MuseModernClock(wide: wide, shortSide: min(size.width, size.height),
+                MuseModernClock(wide: wide, shortSide: min(size.width, size.height), longSide: max(size.width, size.height),
                                 background: model.avatarBackgroundColor, draft: $clockDraft, saved: clockSize)
                     .padding(.top, wide ? 0 : ModernClockLayout.top)
                     .padding(.leading, wide ? 14 : 0)

@@ -831,3 +831,17 @@
 
 "settings.call_sounds.title" = "通话提示音";
 "settings.call_sounds.hint" = "在通话开始、接通和结束时播放短提示音。";
+
+/* Modern clock */
+"clock.title" = "时钟";
+"clock.font" = "字体";
+"clock.rounded" = "圆体";
+"clock.standard" = "系统";
+"clock.serif" = "衬线体";
+"clock.mono" = "等宽";
+"clock.format" = "时间格式";
+"clock.system" = "系统";
+"clock.twelve" = "AM/PM";
+"clock.twentyFour" = "24小时";
+"clock.auto" = "自动颜色";
+"clock.color" = "数字颜色";

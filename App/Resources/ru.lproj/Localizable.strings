@@ -831,3 +831,17 @@
 
 "settings.call_sounds.title" = "Звуки звонка";
 "settings.call_sounds.hint" = "Короткие сигналы при старте звонка, подключении и завершении.";
+
+/* Modern clock */
+"clock.title" = "Часы";
+"clock.font" = "Шрифт";
+"clock.rounded" = "Скруглённый";
+"clock.standard" = "Системный";
+"clock.serif" = "С засечками";
+"clock.mono" = "Моноширинный";
+"clock.format" = "Формат времени";
+"clock.system" = "Система";
+"clock.twelve" = "AM/PM";
+"clock.twentyFour" = "24 ч";
+"clock.auto" = "Автоцвет";
+"clock.color" = "Цвет цифр";

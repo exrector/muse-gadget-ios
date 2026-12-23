@@ -831,3 +831,17 @@
 
 "settings.call_sounds.title" = "Sonidos de llamada";
 "settings.call_sounds.hint" = "Reproducir tonos cortos al iniciar, conectar y finalizar la llamada.";
+
+/* Modern clock */
+"clock.title" = "Reloj";
+"clock.font" = "Fuente";
+"clock.rounded" = "Redondeada";
+"clock.standard" = "Sistema";
+"clock.serif" = "Con serifas";
+"clock.mono" = "Monoespaciada";
+"clock.format" = "Formato de hora";
+"clock.system" = "Sistema";
+"clock.twelve" = "AM/PM";
+"clock.twentyFour" = "24 h";
+"clock.auto" = "Color automático";
+"clock.color" = "Color de los dígitos";

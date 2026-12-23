@@ -1636,6 +1636,29 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(ModernClockLayout.pointSize(shortSide: 430, wide: false, step: 4), 98)
     }
 
+    func testModernClockLargeScreenAndPreviousMaximum() {
+        let largest = ModernClockLayout.defaultStep
+        XCTAssertEqual(ModernClockLayout.pointSize(shortSide: 430, wide: false, step: 5), 106)
+        XCTAssertEqual(ModernClockLayout.pointSize(shortSide: 430, wide: false, step: largest, longSide: 839), 198)
+        XCTAssertLessThan(ModernClockLayout.pointSize(shortSide: 375, wide: false, step: largest, longSide: 647), 198)
+        XCTAssertGreaterThan(ModernClockLayout.pointSize(shortSide: 768, wide: false, step: largest, longSide: 984), 198)
+    }
+
+    func testModernClockExplicitFormats() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        for (hour, short, period, full) in [(0, "12:03", "AM", "00:03"), (12, "12:03", "PM", "12:03"),
+                                            (21, "9:03", "PM", "21:03")] {
+            let date = Date(timeIntervalSince1970: TimeInterval(hour * 3600 + 180))
+            let twelve = ModernClockFormat.twelve.parts(date, calendar: calendar)
+            XCTAssertEqual(twelve.digits, short)
+            XCTAssertEqual(twelve.period, period)
+            let twentyFour = ModernClockFormat.twentyFour.parts(date, calendar: calendar)
+            XCTAssertEqual(twentyFour.digits, full)
+            XCTAssertTrue(twentyFour.period.isEmpty)
+        }
+    }
+
     func testLandscapeClockReservesCaptionSpace() {
         XCTAssertEqual(ModernClockLayout.captionLeading(clockRight: 240, stageLeft: 20, minimum: 74), 232)
         XCTAssertEqual(ModernClockLayout.captionLeading(clockRight: 240, stageLeft: 20, minimum: 20), 232)
