@@ -4,6 +4,8 @@ Muse Gadget turns an iPhone or iPad you no longer use every day into a gadget fo
 
 Pal Again follows the language and Light/Dark appearance selected in iOS. English, Russian, Spanish, Japanese and Simplified Chinese are included; you can override the language for Pal Again in iOS Settings without changing the language of the whole device. [Руководство на русском](USER-GUIDE.ru.md).
 
+> **Light & Dark avatar caching:** Pal Again stores separate local caches for light and dark avatar animations. The first few times you switch between Light and Dark Mode (or automatic system appearance changes), it downloads and prepares the matching animation pack, so the switch may take a moment. Once both caches are saved on device, switching themes happens instantly.
+
 Install it from the [App Store](https://apps.apple.com/us/app/pal-again/id6830354776), from the [TestFlight beta](https://testflight.apple.com/join/jWYJWgHz), or [build it yourself](BUILDING.md) with a Mac. This guide describes version 2.0, which is tested through its own [TestFlight link](https://testflight.apple.com/join/C3nYXZ7W) and replaces Pal Again 1.x on the device. What is new in 2.0 is marked as such.
 
 ## What you need
@@ -42,6 +44,7 @@ In **Settings → Interface**, you can switch between two full-featured layouts 
   - **Top-left pill:** online status indicator (green/orange) and **Settings**.
   - **Live status pill:** displays what Muse is doing right now (*Connecting…*, *Thinking…*, *Listening for "Hey Muse"*, *Speaking*).
   - **Floating control bar** (bottom in portrait, right edge in landscape): **Call / Hang up**, **Microphone mute**, **Hey Muse**, **Speaker mute**, **Settings**, and **Chat overlay** — a draggable floating glass window on iPad or a compact half-screen translucent panel on iPhone so you can read or type without hiding the avatar. Tap empty space on the avatar to hide or show the controls. Use the chevron next to Close to expand the chat to the available height or restore its previous size.
+  - **Clock:** shows the time over the avatar with its own settings in **Settings → Clock** — **Show clock** toggle, typeface, time format (system / AM/PM / 24 h), **Automatic color** (white digits on dark backgrounds, black on light ones; turns off automatically when you pick a custom color), and independent settings for portrait and landscape. Touch and hold the clock on the main screen to resize it with **−** and **+**.
   - On iPad, drag the chat window by its title bar.
 
 [View Modern on iPhone 6s and iPad in portrait and landscape](../README.md#modern)
