@@ -847,3 +847,4 @@
 "clock.color" = "Color de los dígitos";
 "clock.smaller" = "Reducir el reloj";
 "clock.larger" = "Ampliar el reloj";
+"clock.resizeHint" = "Mantén pulsado el reloj en la pantalla principal y ajusta el tamaño con − y +.";

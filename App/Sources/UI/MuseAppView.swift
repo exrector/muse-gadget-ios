@@ -8366,28 +8366,18 @@ private struct ModernClockSettings: View {
     let background: Color
     @Binding var style: ModernClockStyle
 
-    private func sizeButton(_ delta: Int) -> some View {
-        ModernClockSizeButton(delta: delta, step: style.step) { style.step = $0 }
-            .foregroundColor(MuseTheme.accent)
-            .background(MuseTheme.accent.opacity(0.12), in: Circle())
-    }
-
-
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             SettingsSectionLabel(title: PalL10n.text("clock.title"))
-            HStack(spacing: 8) {
-                sizeButton(-1)
-                GeometryReader { area in
-                    let width = max(1, area.size.width - 8)
-                    let scale = ModernClockLayout.previewScale(style.step)
-                    ModernClockFace(size: min(50, width / 3), width: width, background: background, style: style)
-                        .scaleEffect(scale)
-                        .frame(width: area.size.width, height: area.size.height)
-                }
-                .frame(height: 70)
-                .background(background, in: RoundedRectangle(cornerRadius: 14))
-                sizeButton(1)
+            HStack(spacing: 12) {
+                ModernClockFace(size: 31, width: 100, background: background, style: style)
+                    .frame(width: 112, height: 60)
+                    .background(background, in: RoundedRectangle(cornerRadius: 12))
+                Text(PalL10n.text("clock.resizeHint"))
+                    .font(.footnote)
+                    .foregroundColor(MuseTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
                 Text(PalL10n.text("clock.font"))
@@ -8426,11 +8416,6 @@ enum ModernClockLayout {
     static let cornerInset: CGFloat = 16
     static let steps = -3...9
     static let defaultStep = steps.upperBound
-    static func previewScale(_ step: Int) -> CGFloat {
-        let level = min(steps.upperBound, max(steps.lowerBound, step))
-        return 0.4 + 0.6 * CGFloat(level - steps.lowerBound) / CGFloat(steps.upperBound - steps.lowerBound)
-    }
-
     static let top: CGFloat = 56 // status pill and call controls, including their top inset
     // Captions and clock are in different safe-area containers.
     static func captionLeading(clockRight: CGFloat?, stageLeft: CGFloat, minimum: CGFloat) -> CGFloat {
@@ -8528,6 +8513,23 @@ private struct MuseModernClock: View {
     }
 }
 
+enum ModernControlLayout {
+    static let diameter: CGFloat = 46
+    static let spacing: CGFloat = 10
+    static let sidePadding: CGFloat = 8
+    static let endPadding: CGFloat = 10
+    static let edge: CGFloat = 14
+    static let top: CGFloat = 6
+    static let railHeight = 6 * diameter + 5 * spacing + 2 * endPadding
+    static let railWidth = diameter + 2 * sidePadding
+
+    static func trailingInset(for size: CGSize) -> CGFloat {
+        let wide = size.width > size.height * 1.15
+        let railTop = (size.height - railHeight) / 2
+        return wide && railTop < top + 44 + spacing ? edge + railWidth + spacing : edge
+    }
+}
+
 private struct MuseMinimalStageView: View {
     @ObservedObject var model: MuseAppModel
     @ObservedObject var call: MuseVoiceCall
@@ -8545,12 +8547,7 @@ private struct MuseMinimalStageView: View {
     private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     private var isOnline: Bool { model.runtimeState == .registered }
     private var showsMicrophoneMode: Bool { call.phase.isActive && MuseVoiceCall.canPickMicrophoneMode }
-    private var topTrailingReserve: CGFloat {
-        guard call.phase.isActive else { return 14 }
-        return showsMicrophoneMode ? 170 : 118 // fits interrupt, optional mic mode, captions, spacing and edge padding
-    }
-
-    private let controlDiameter: CGFloat = 46
+    private let controlDiameter = ModernControlLayout.diameter
     private let portraitControlVerticalPadding: CGFloat = 8
     private let captionControlGap: CGFloat = 10
 
@@ -8652,27 +8649,29 @@ private struct MuseMinimalStageView: View {
             }
         }
         .ignoresSafeArea()
-        // This overlay is outside the edge-to-edge stage, inside the top/leading safe area.
-        .overlay(alignment: .topLeading) {
+        // Keep the status and call actions on one row, clear of the vertical control rail.
+        .overlay(alignment: .top) {
             if showHUD {
-                MuseConnectionDockHUD(model: model, dockButtonID: "modern.dock.follow",
-                                      activityTitle: liveStatus, activitySymbol: statusSymbol,
-                                      activityBusy: isBusyStatus)
-                    .padding(.top, 6)
-                    .padding(.leading, 14)
-                    .padding(.trailing, topTrailingReserve)
-                    .transition(.opacity)
-            }
-        }
-        .overlay(alignment: .topTrailing) {
-            if showHUD && call.phase.isActive {
-                HStack(spacing: 8) {
-                    interruptButton
-                    if showsMicrophoneMode { microphoneModeButton }
-                    subtitlesButton
+                GeometryReader { available in
+                    HStack(spacing: 8) {
+                        MuseConnectionDockHUD(model: model, dockButtonID: "modern.dock.follow",
+                                              activityTitle: liveStatus, activitySymbol: statusSymbol,
+                                              activityBusy: isBusyStatus)
+                        Spacer(minLength: 0)
+                        if call.phase.isActive {
+                            HStack(spacing: 8) {
+                                interruptButton
+                                if showsMicrophoneMode { microphoneModeButton }
+                                subtitlesButton
+                            }
+                            .fixedSize()
+                        }
+                    }
+                    .padding(.top, ModernControlLayout.top)
+                    .padding(.leading, ModernControlLayout.edge)
+                    .padding(.trailing, ModernControlLayout.trailingInset(for: available.size))
                 }
-                .padding(.top, 6)
-                .padding(.trailing, 14)
+                .ignoresSafeArea(.keyboard)
                 .transition(.opacity)
             }
         }
@@ -8851,14 +8850,14 @@ private struct MuseMinimalStageView: View {
     @ViewBuilder
     private func hudOverlay(geo: GeometryProxy, isWide: Bool) -> some View {
         let bottomPad = max(16, geo.safeAreaInsets.bottom + 12)
-        let rightPad = max(14, geo.safeAreaInsets.trailing + 10)
+        let rightPad = max(ModernControlLayout.edge, geo.safeAreaInsets.trailing + 10)
 
         if isWide {
             HStack {
                 Spacer()
-                VStack(spacing: 10) { minimalControlButtons }
-                    .padding(.vertical, 10)
-                    .padding(.horizontal, 8)
+                VStack(spacing: ModernControlLayout.spacing) { minimalControlButtons }
+                    .padding(.vertical, ModernControlLayout.endPadding)
+                    .padding(.horizontal, ModernControlLayout.sidePadding)
                     .background(.ultraThinMaterial)
                     .background(Color.black.opacity(0.32))
                     .clipShape(Capsule())

@@ -847,3 +847,4 @@
 "clock.color" = "数字の色";
 "clock.smaller" = "時計を小さくする";
 "clock.larger" = "時計を大きくする";
+"clock.resizeHint" = "メイン画面で時計を長押しし、− と + で大きさを調整します。";

@@ -847,3 +847,4 @@
 "clock.color" = "数字颜色";
 "clock.smaller" = "缩小时钟";
 "clock.larger" = "放大时钟";
+"clock.resizeHint" = "在主界面长按时钟，然后轻点“−”或“+”调整大小。";

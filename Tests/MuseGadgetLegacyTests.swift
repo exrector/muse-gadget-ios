@@ -1674,12 +1674,18 @@ final class MuseGadgetLegacyTests: XCTestCase {
         }
     }
 
-    func testModernClockSettingsPreviewRespondsToEverySizeStep() {
-        let steps = ModernClockLayout.steps
-        XCTAssertEqual(ModernClockLayout.previewScale(steps.upperBound), 1, accuracy: 0.001)
-        XCTAssertGreaterThan(ModernClockLayout.previewScale(steps.lowerBound), 0)
-        for step in steps.dropLast() {
-            XCTAssertLessThan(ModernClockLayout.previewScale(step), ModernClockLayout.previewScale(step + 1))
+    func testModernCallActionsClearSideControlsOnShortScreens() {
+        for size in [CGSize(width: 667, height: 375), CGSize(width: 812, height: 375),
+                     CGSize(width: 932, height: 430), CGSize(width: 1024, height: 768)] {
+            let right = ModernControlLayout.trailingInset(for: size)
+            let railLeft = size.width - ModernControlLayout.edge - ModernControlLayout.railWidth
+            let railTop = (size.height - ModernControlLayout.railHeight) / 2
+            let actions = CGRect(x: size.width - right - 148, y: ModernControlLayout.top, width: 148, height: 44)
+            let rail = CGRect(x: railLeft, y: railTop, width: ModernControlLayout.railWidth, height: ModernControlLayout.railHeight)
+            XCTAssertFalse(actions.insetBy(dx: -9, dy: -9).intersects(rail))
+        }
+        for size in [CGSize(width: 375, height: 667), CGSize(width: 1024, height: 768)] {
+            XCTAssertEqual(ModernControlLayout.trailingInset(for: size), ModernControlLayout.edge)
         }
     }
 
