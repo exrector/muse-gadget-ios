@@ -8123,12 +8123,83 @@ enum MuseModernCaptionLayout {
     }
 }
 
+enum ModernClockLayout {
+    static let steps = -3...4
+    static let top: CGFloat = 56 // status pill and call controls, including their top inset
+    static let rail: CGFloat = 86 // right-hand menu, its margin and a gap
+
+    static func pointSize(shortSide: CGFloat, wide: Bool, step: Int) -> CGFloat {
+        let base = min(92, max(44, shortSide * (wide ? 0.115 : 0.15)))
+        let level = min(steps.upperBound, max(steps.lowerBound, step))
+        return (base * (1 + 0.13 * CGFloat(level))).rounded()
+    }
+}
+
+private struct MuseModernClock: View {
+    let wide: Bool
+    let shortSide: CGFloat
+    let background: Color
+    @Binding var draft: Int?
+    let saved: Int
+
+    private var ink: Color {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard UIColor(background).getRed(&r, green: &g, blue: &b, alpha: &a) else { return .white }
+        return r * 0.299 + g * 0.587 + b * 0.114 > 0.56 ? .black : .white
+    }
+
+    private func adjust(_ delta: Int) -> some View {
+        let next = (draft ?? saved) + delta
+        return Button { draft = next } label: {
+            Image(systemName: delta < 0 ? "minus" : "plus")
+                .font(.system(size: 18, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!ModernClockLayout.steps.contains(next))
+        .opacity(ModernClockLayout.steps.contains(next) ? 1 : 0.35)
+        .accessibilityIdentifier(delta < 0 ? "modern.clock.minus" : "modern.clock.plus")
+    }
+
+    var body: some View {
+        let size = ModernClockLayout.pointSize(shortSide: shortSide, wide: wide, step: draft ?? saved)
+        VStack(spacing: 4) {
+            TimelineView(.everyMinute) { context in
+                Text(context.date, style: .time)
+                    .font(.system(size: size, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.55)
+                    .foregroundColor(ink)
+                    .shadow(color: (ink == .white ? Color.black : Color.white).opacity(0.55), radius: 3, y: 1)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityIdentifier("modern.clock")
+                    .onLongPressGesture { if draft == nil { draft = saved } }
+            }
+            if draft != nil {
+                HStack(spacing: 4) {
+                    adjust(-1)
+                    Divider().frame(height: 20)
+                    adjust(1)
+                }
+                .foregroundColor(.white)
+                .modifier(MuseStageCapsule())
+            }
+        }
+        .frame(maxWidth: wide ? shortSide * 0.55 : shortSide - 32, alignment: wide ? .trailing : .center)
+    }
+}
+
 private struct MuseMinimalStageView: View {
     @ObservedObject var model: MuseAppModel
     @ObservedObject var call: MuseVoiceCall
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @AppStorage("modernCallSubtitlesEnabled") private var subtitlesEnabled = true
+    @AppStorage("PalAgain.modernClockSize") private var clockSize = 0
+    @State private var clockDraft: Int?
     @State private var showHUD = true
     @State private var isChatOverlayOpen = false
     @State private var isChatExpanded = false
@@ -8218,7 +8289,10 @@ private struct MuseMinimalStageView: View {
                     .frame(width: geo.size.width, height: geo.size.height)
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        if isChatOverlayOpen && !isPad {
+                        if let step = clockDraft {
+                            clockSize = step
+                            clockDraft = nil
+                        } else if isChatOverlayOpen && !isPad {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 isChatOverlayOpen = false
                             }
@@ -8265,6 +8339,20 @@ private struct MuseMinimalStageView: View {
                 .padding(.trailing, 14)
                 .transition(.opacity)
             }
+        }
+        // Reserve the same space even with the HUD hidden, so taps never move the clock.
+        .overlay {
+            GeometryReader { available in
+                let size = available.size
+                let wide = size.width > size.height * 1.15
+                MuseModernClock(wide: wide, shortSide: min(size.width, size.height),
+                                background: model.avatarBackgroundColor, draft: $clockDraft, saved: clockSize)
+                    .padding(.top, ModernClockLayout.top)
+                    .padding(.trailing, wide ? ModernClockLayout.rail : 0)
+                    .frame(maxWidth: .infinity, alignment: wide ? .trailing : .center)
+            }
+            .ignoresSafeArea(.container, edges: .horizontal)
+            .ignoresSafeArea(.keyboard)
         }
         // Only the stage extends behind the keyboard. The chat uses the available safe area.
         .overlay {

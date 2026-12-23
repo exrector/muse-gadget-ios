@@ -1606,6 +1606,23 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertFalse(gate.accepts(user, callID: "mine", threadID: "side", messageID: "user"))
     }
 
+    func testModernClockStepsFitPhoneAndTablet() {
+        for side: CGFloat in [320, 375, 430, 768, 1024] {
+            for wide in [false, true] {
+                func size(_ step: Int) -> CGFloat {
+                    ModernClockLayout.pointSize(shortSide: side, wide: wide, step: step)
+                }
+                let steps = ModernClockLayout.steps
+                XCTAssertEqual(size(-100), size(steps.lowerBound))
+                XCTAssertEqual(size(100), size(steps.upperBound))
+                for step in steps.dropLast() { XCTAssertGreaterThan(size(step + 1), size(step)) }
+                XCTAssertGreaterThanOrEqual(size(steps.lowerBound), 26)
+            }
+        }
+        XCTAssertGreaterThan(ModernClockLayout.top, 44 + 6)
+        XCTAssertGreaterThan(ModernClockLayout.rail, 46 + 16 + 14)
+    }
+
     func testModernLongChatShowsEveryWordAcrossBurstsAndFinalSnapshots() {
         let start = Date(timeIntervalSince1970: 100)
         for width in [18, 52] {
