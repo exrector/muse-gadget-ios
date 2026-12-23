@@ -633,7 +633,8 @@ final class MuseAppModel: ObservableObject {
     @Published var appearanceMode = MuseAppearanceMode.stored {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: MuseAppearanceMode.defaultsKey)
-            refreshAvatarAppearance()
+            let overrideDark: Bool? = appearanceMode == .dark ? true : (appearanceMode == .light ? false : nil)
+            refreshAvatarAppearance(preferDark: overrideDark)
         }
     }
     @Published var isVoiceCallOpen = false {
@@ -1614,26 +1615,33 @@ final class MuseAppModel: ObservableObject {
         refreshAvatarBackground()
     }
 
-    private func refreshAvatarBackground() {
+    private func refreshAvatarBackground(preferDark overridePreferDark: Bool? = nil) {
+        let expectDark = overridePreferDark ?? MuseVMImageService.currentAppearanceIsDark
         let sampled = avatarFiles[MuseAvatarState.idle.rawValue]
             .flatMap { MuseVMImageService.backgroundColor(ofVideoAt: $0) }
             ?? agentAvatar.flatMap { MuseVMImageService.backgroundColor(from: $0) }
-        if let cg = sampled {
+        if let cg = sampled, let comps = cg.components, comps.count >= 3 {
+            let luminance = 0.299 * comps[0] + 0.587 * comps[1] + 0.114 * comps[2]
+            let sampledIsDark = luminance < 0.5
+            // Do not keep a light backdrop stuck during Dark Mode switch (or vice versa)
+            // while the matching avatar variant is still downloading from the VM.
+            avatarBackgroundColor = (sampledIsDark == expectDark) ? Color(cg) : (expectDark ? .black : .white)
+        } else if let cg = sampled {
             avatarBackgroundColor = Color(cg)
         } else {
-            avatarBackgroundColor = MuseVMImageService.currentAppearanceIsDark ? .black : .white
+            avatarBackgroundColor = expectDark ? .black : .white
         }
         Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "avatar")
-            .info("avatar background dark=\(MuseVMImageService.currentAppearanceIsDark, privacy: .public) sampled=\(sampled != nil, privacy: .public)")
+            .info("avatar background dark=\(expectDark, privacy: .public) sampled=\(sampled != nil, privacy: .public)")
         NotificationCenter.default.post(
             name: .museAvatarBackgroundChanged, object: UIColor(avatarBackgroundColor)
         )
     }
 
     /// Appearance changed: re-pick the server's light/dark avatar variants and refresh the backdrop.
-    func refreshAvatarAppearance() {
-        refreshAvatarBackground()
-        environment.vmImages.syncFromVM()
+    func refreshAvatarAppearance(preferDark: Bool? = nil) {
+        refreshAvatarBackground(preferDark: preferDark)
+        environment.vmImages.syncFromVM(preferDark: preferDark)
     }
 
     var chatStatus: String {
@@ -2994,8 +3002,11 @@ struct MuseAppView: View {
                         MuseMainTabs(model: model)
                     }
                 }
-                    .onChange(of: colorScheme) { _ in model.refreshAvatarAppearance() }
                     .preferredColorScheme(model.appearanceMode.preferredColorScheme)
+                    .onChange(of: colorScheme) { newScheme in
+                        guard model.appearanceMode == .system else { return }
+                        model.refreshAvatarAppearance(preferDark: newScheme == .dark)
+                    }
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
                     .alert(
                         model.approvalPrompt?.title ?? "",

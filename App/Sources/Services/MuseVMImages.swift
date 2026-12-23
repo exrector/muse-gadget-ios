@@ -548,14 +548,16 @@ final class MuseVMImageService {
     }
 
     /// Fetches what is new on the VM. Needs no chat message and costs nothing when all is current.
-    func syncFromVM() {
+    /// Pass `preferDark` directly from SwiftUI `colorScheme` changes so we do not read a stale
+    /// `UIScreen.main.traitCollection.userInterfaceStyle`.
+    func syncFromVM(preferDark overridePreferDark: Bool? = nil) {
         guard !UserDefaults.standard.bool(forKey: Self.syncOffKey) else { return }
         guard let requestGadgetAPI else {
             syncLegacyManifest()
             return
         }
-        let preferDark = Self.currentAppearanceIsDark
-        Self.logger.info("avatar sync preferDark=\(preferDark, privacy: .public) main=\(Thread.isMainThread, privacy: .public)")
+        let preferDark = overridePreferDark ?? Self.currentAppearanceIsDark
+        Self.logger.info("avatar sync preferDark=\(preferDark, privacy: .public) override=\(overridePreferDark != nil, privacy: .public) main=\(Thread.isMainThread, privacy: .public)")
         Task { [weak self] in
             guard let self else { return }
             let hasOfficialAvatar = await self.syncGadgetAvatar(using: requestGadgetAPI, preferDark: preferDark)
