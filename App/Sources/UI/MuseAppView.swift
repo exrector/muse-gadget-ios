@@ -8146,13 +8146,48 @@ enum ModernClockFormat: String, CaseIterable {
 
 private enum ModernClockFont: String, CaseIterable {
     case rounded, standard, serif, mono
-    var design: Font.Design {
+    case futura = "Futura-CondensedExtraBold"
+    case typewriter = "AmericanTypewriter-Bold"
+    case chalk = "ChalkboardSE-Bold"
+    case noteworthy = "Noteworthy-Bold"
+    case didot = "Didot"
+    case avenir = "AvenirNext-UltraLight"
+    case din = "DINAlternate-Bold"
+    case copperplate = "Copperplate-Bold"
+
+    private var systemDesign: UIFontDescriptor.SystemDesign? {
         switch self {
         case .rounded: return .rounded
         case .standard: return .default
         case .serif: return .serif
         case .mono: return .monospaced
+        default: return nil
         }
+    }
+
+    static let available = allCases.filter {
+        $0.systemDesign != nil || UIFont(name: $0.rawValue, size: 24) != nil
+    }
+
+    var title: String {
+        switch self {
+        case .futura: return "Futura Condensed"
+        case .typewriter: return "American Typewriter"
+        case .chalk: return "Chalkboard SE"
+        case .noteworthy: return "Noteworthy"
+        case .didot: return "Didot"
+        case .avenir: return "Avenir Next Ultra Light"
+        case .din: return "DIN Alternate"
+        case .copperplate: return "Copperplate"
+        default: return PalL10n.text("clock." + rawValue)
+        }
+    }
+
+    func font(_ pointSize: CGFloat, weight: UIFont.Weight) -> UIFont {
+        if systemDesign == nil, let named = UIFont(name: rawValue, size: pointSize) { return named }
+        let base = UIFont.monospacedDigitSystemFont(ofSize: pointSize, weight: weight)
+        let descriptor = base.fontDescriptor.withDesign(systemDesign ?? .rounded) ?? base.fontDescriptor
+        return UIFont(descriptor: descriptor, size: pointSize)
     }
 }
 
@@ -8196,18 +8231,6 @@ private struct ModernCornerClock: View {
         self.background = background
     }
 
-    private func font(_ pointSize: CGFloat, weight: UIFont.Weight) -> UIFont {
-        let design: UIFontDescriptor.SystemDesign
-        switch style.font {
-        case .standard: design = .default
-        case .rounded: design = .rounded
-        case .serif: design = .serif
-        case .mono: design = .monospaced
-        }
-        let base = UIFont.monospacedDigitSystemFont(ofSize: pointSize, weight: weight)
-        return UIFont(descriptor: base.fontDescriptor.withDesign(design) ?? base.fontDescriptor, size: pointSize)
-    }
-
     var body: some View {
         TimelineView(.everyMinute) { context in
             let time = style.format.parts(context.date)
@@ -8215,10 +8238,10 @@ private struct ModernCornerClock: View {
             let label = time.digits + (time.period.isEmpty ? "" : " " + time.period)
             Canvas { canvas, box in
                 let text = NSMutableAttributedString(string: label, attributes: [
-                    .font: font(size, weight: .semibold), .foregroundColor: UIColor(color)
+                    .font: style.font.font(size, weight: .semibold), .foregroundColor: UIColor(color)
                 ])
                 if !time.period.isEmpty {
-                    text.addAttribute(.font, value: font(size * 0.34, weight: .bold),
+                    text.addAttribute(.font, value: style.font.font(size * 0.34, weight: .bold),
                                       range: NSRange(location: time.digits.utf16.count,
                                                      length: text.length - time.digits.utf16.count))
                 }
@@ -8258,9 +8281,9 @@ private struct ModernClockFace: View {
         TimelineView(.everyMinute) { context in
             let time = style.format.parts(context.date)
             let color = style.ink(on: background)
-            let digits = Text(verbatim: time.digits).font(.system(size: size, weight: .semibold, design: style.font.design))
+            let digits = Text(verbatim: time.digits).font(Font(style.font.font(size, weight: .semibold)))
             let period = Text(verbatim: time.period.isEmpty ? "" : " " + time.period)
-                .font(.system(size: size * 0.34, weight: .bold, design: style.font.design))
+                .font(Font(style.font.font(size * 0.34, weight: .bold)))
             (digits + period)
                 .monospacedDigit()
                 .lineLimit(1)
@@ -8272,35 +8295,80 @@ private struct ModernClockFace: View {
     }
 }
 
+private struct ModernClockSizeButton: View {
+    let delta: Int
+    let step: Int
+    let change: (Int) -> Void
+
+    var body: some View {
+        let next = step + delta
+        let allowed = ModernClockLayout.steps.contains(next)
+        Button { change(next) } label: {
+            Image(systemName: delta < 0 ? "minus" : "plus")
+                .font(.system(size: 18, weight: .semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!allowed)
+        .opacity(allowed ? 1 : 0.35)
+        .accessibilityLabel(PalL10n.text(delta < 0 ? "clock.smaller" : "clock.larger"))
+        .accessibilityIdentifier(delta < 0 ? "modern.clock.minus" : "modern.clock.plus")
+    }
+}
+
 private struct ModernClockSettings: View {
     let background: Color
     private var style = ModernClockStyle()
+
+    @AppStorage("PalAgain.modernClockSize") private var step = ModernClockLayout.defaultStep
+
+    private func sizeButton(_ delta: Int) -> some View {
+        ModernClockSizeButton(delta: delta, step: step) { step = $0 }
+            .foregroundColor(MuseTheme.accent)
+            .background(MuseTheme.accent.opacity(0.12), in: Circle())
+    }
 
     init(background: Color) { self.background = background }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             SettingsSectionLabel(title: PalL10n.text("clock.title"))
-            ModernClockFace(size: 42, width: 210, background: background)
-                .frame(maxWidth: .infinity, minHeight: 70)
+            HStack(spacing: 8) {
+                sizeButton(-1)
+                GeometryReader { area in
+                    let width = max(1, area.size.width - 8)
+                    let scale = ModernClockLayout.previewScale(step)
+                    ModernClockFace(size: min(50, width / 3), width: width, background: background)
+                        .scaleEffect(scale)
+                        .frame(width: area.size.width, height: area.size.height)
+                }
+                .frame(height: 70)
                 .background(background, in: RoundedRectangle(cornerRadius: 14))
+                sizeButton(1)
+            }
             HStack {
                 Text(PalL10n.text("clock.font"))
                 Spacer()
                 Picker(PalL10n.text("clock.font"), selection: style.$font) {
-                    ForEach(ModernClockFont.allCases, id: \.self) { face in
-                        Text(PalL10n.text("clock." + face.rawValue)).tag(face)
+                    ForEach(ModernClockFont.available, id: \.self) { face in
+                        Text(verbatim: face.title).tag(face)
                     }
                 }
                 .pickerStyle(.menu)
                 .labelsHidden()
             }
-            Picker(PalL10n.text("clock.format"), selection: style.$format) {
-                ForEach(ModernClockFormat.allCases, id: \.self) { format in
-                    Text(PalL10n.text("clock." + format.rawValue)).tag(format)
+            HStack {
+                Text(PalL10n.text("clock.format"))
+                Spacer()
+                Picker(PalL10n.text("clock.format"), selection: style.$format) {
+                    ForEach(ModernClockFormat.allCases, id: \.self) { format in
+                        Text(PalL10n.text("clock." + format.rawValue)).tag(format)
+                    }
                 }
+                .pickerStyle(.menu)
+                .labelsHidden()
             }
-            .pickerStyle(.segmented)
             Toggle(PalL10n.text("clock.auto"), isOn: style.$automatic)
             ColorPicker(PalL10n.text("clock.color"), selection: Binding(
                 get: { style.automatic ? style.ink(on: background) : style.customColor },
@@ -8316,6 +8384,11 @@ enum ModernClockLayout {
     static let cornerInset: CGFloat = 16
     static let steps = -3...9
     static let defaultStep = steps.upperBound
+    static func previewScale(_ step: Int) -> CGFloat {
+        let level = min(steps.upperBound, max(steps.lowerBound, step))
+        return 0.4 + 0.6 * CGFloat(level - steps.lowerBound) / CGFloat(steps.upperBound - steps.lowerBound)
+    }
+
     static let top: CGFloat = 56 // status pill and call controls, including their top inset
     // Captions and clock are in different safe-area containers.
     static func captionLeading(clockRight: CGFloat?, stageLeft: CGFloat, minimum: CGFloat) -> CGFloat {
@@ -8360,17 +8433,7 @@ private struct MuseModernClock: View {
     let saved: Int
 
     private func adjust(_ delta: Int) -> some View {
-        let next = (draft ?? saved) + delta
-        return Button { draft = next } label: {
-            Image(systemName: delta < 0 ? "minus" : "plus")
-                .font(.system(size: 18, weight: .semibold))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!ModernClockLayout.steps.contains(next))
-        .opacity(ModernClockLayout.steps.contains(next) ? 1 : 0.35)
-        .accessibilityIdentifier(delta < 0 ? "modern.clock.minus" : "modern.clock.plus")
+        ModernClockSizeButton(delta: delta, step: draft ?? saved) { draft = $0 }
     }
 
     @ViewBuilder
@@ -8599,6 +8662,12 @@ private struct MuseMinimalStageView: View {
         }
         .onChange(of: isChatOverlayOpen) { open in
             if !open { isChatExpanded = false }
+        }
+        .onChange(of: model.isSettingsOpen) { open in
+            if open, let step = clockDraft {
+                clockSize = step
+                clockDraft = nil
+            }
         }
         .sheet(isPresented: $model.isSettingsOpen) {
             MuseSettingsCover(model: model)

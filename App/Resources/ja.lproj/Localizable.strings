@@ -845,3 +845,5 @@
 "clock.twentyFour" = "24時間";
 "clock.auto" = "自動カラー";
 "clock.color" = "数字の色";
+"clock.smaller" = "時計を小さくする";
+"clock.larger" = "時計を大きくする";

@@ -845,3 +845,5 @@
 "clock.twentyFour" = "24小时";
 "clock.auto" = "自动颜色";
 "clock.color" = "数字颜色";
+"clock.smaller" = "缩小时钟";
+"clock.larger" = "放大时钟";

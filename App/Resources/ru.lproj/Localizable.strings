@@ -845,3 +845,5 @@
 "clock.twentyFour" = "24 ч";
 "clock.auto" = "Автоцвет";
 "clock.color" = "Цвет цифр";
+"clock.smaller" = "Уменьшить часы";
+"clock.larger" = "Увеличить часы";

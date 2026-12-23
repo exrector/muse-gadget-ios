@@ -845,3 +845,5 @@
 "clock.twentyFour" = "24 h";
 "clock.auto" = "Automatic color";
 "clock.color" = "Digit color";
+"clock.smaller" = "Make clock smaller";
+"clock.larger" = "Make clock larger";
