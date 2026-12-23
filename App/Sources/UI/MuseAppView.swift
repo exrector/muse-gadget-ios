@@ -8197,21 +8197,16 @@ private struct ModernClockFace: View {
         TimelineView(.everyMinute) { context in
             let time = style.format.parts(context.date)
             let color = style.ink(on: background)
-            // Condense only when the chosen height would otherwise force a smaller line.
-            let natural = size * (time.period.isEmpty ? 3.05 : 3.62)
-            let scale = max(0.56, min(1, width / natural))
             let digits = Text(verbatim: time.digits).font(.system(size: size, weight: .semibold, design: style.font.design))
             let period = Text(verbatim: time.period.isEmpty ? "" : " " + time.period)
                 .font(.system(size: size * 0.34, weight: .bold, design: style.font.design))
             (digits + period)
                 .monospacedDigit()
                 .lineLimit(1)
-                .minimumScaleFactor(0.55)
+                .minimumScaleFactor(0.35)
                 .foregroundColor(color)
                 .shadow(color: (color == .black ? Color.white : Color.black).opacity(0.55), radius: 3, y: 1)
-                .frame(width: min(width / scale, natural))
-                .scaleEffect(x: scale, y: 1)
-                .frame(width: min(width, natural), height: max(44, size * 0.92))
+                .frame(width: width)
         }
     }
 }
@@ -8264,6 +8259,12 @@ enum ModernClockLayout {
     static func captionLeading(clockRight: CGFloat?, stageLeft: CGFloat, minimum: CGFloat) -> CGFloat {
         guard let clockRight else { return minimum }
         return max(minimum, clockRight - stageLeft + 12)
+    }
+
+    // Lay out the time once at the largest size. All steps transform the same face uniformly.
+    static func scale(shortSide: CGFloat, longSide: CGFloat, wide: Bool, step: Int) -> CGFloat {
+        let largest = pointSize(shortSide: shortSide, wide: wide, step: steps.upperBound, longSide: longSide)
+        return pointSize(shortSide: shortSide, wide: wide, step: step, longSide: longSide) / largest
     }
 
     static func pointSize(shortSide: CGFloat, wide: Bool, step: Int, longSide: CGFloat? = nil) -> CGFloat {
@@ -8324,11 +8325,18 @@ private struct MuseModernClock: View {
     }
 
     var body: some View {
-        let size = ModernClockLayout.pointSize(shortSide: shortSide, wide: wide, step: draft ?? saved, longSide: longSide)
-        let width = wide ? min(shortSide * 0.78, longSide * 0.38) : shortSide - 24
+        let width = wide ? min(shortSide * 1.1, longSide * 0.50) : shortSide - 16
+        let scale = ModernClockLayout.scale(shortSide: shortSide, longSide: longSide,
+                                            wide: wide, step: draft ?? saved)
+        let maximum = ModernClockLayout.pointSize(shortSide: shortSide, wide: wide,
+                                                 step: ModernClockLayout.steps.upperBound, longSide: longSide)
+        let size = min(maximum, width / 2.65)
         VStack(spacing: 4) {
             if wide { adjustment }
             ModernClockFace(size: size, width: width, background: background)
+                .frame(width: width, height: size)
+                .scaleEffect(scale)
+                .frame(width: width * scale, height: max(44, size * scale))
                 .contentShape(Rectangle())
                 .accessibilityIdentifier("modern.clock")
                 .onLongPressGesture { if draft == nil { draft = saved } }

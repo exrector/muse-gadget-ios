@@ -1659,6 +1659,21 @@ final class MuseGadgetLegacyTests: XCTestCase {
         }
     }
 
+    func testModernClockEveryStepScalesTheWholeFace() {
+        for (short, long): (CGFloat, CGFloat) in [(375, 647), (430, 839), (768, 984), (1024, 1320)] {
+            for wide in [false, true] {
+                var previous: CGFloat = 0
+                for step in ModernClockLayout.steps {
+                    let scale = ModernClockLayout.scale(shortSide: short, longSide: long, wide: wide, step: step)
+                    XCTAssertGreaterThan(scale, previous)
+                    XCTAssertLessThanOrEqual(scale, 1)
+                    previous = scale
+                }
+                XCTAssertEqual(previous, 1)
+            }
+        }
+    }
+
     func testLandscapeClockReservesCaptionSpace() {
         XCTAssertEqual(ModernClockLayout.captionLeading(clockRight: 240, stageLeft: 20, minimum: 74), 232)
         XCTAssertEqual(ModernClockLayout.captionLeading(clockRight: 240, stageLeft: 20, minimum: 20), 232)
