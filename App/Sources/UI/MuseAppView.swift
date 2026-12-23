@@ -1,4 +1,5 @@
 import SwiftUI
+import CoreText
 import UIKit
 import AVKit
 import Combine
@@ -8181,6 +8182,66 @@ private struct ModernClockStyle: DynamicProperty {
     }
 }
 
+// Pin visible glyphs to the corner. Font bearings and the line's descent
+// are different for every typeface and must not add to the screen inset.
+private struct ModernCornerClock: View {
+    let size: CGFloat
+    let width: CGFloat
+    let background: Color
+    private var style = ModernClockStyle()
+
+    init(size: CGFloat, width: CGFloat, background: Color) {
+        self.size = size
+        self.width = width
+        self.background = background
+    }
+
+    private func font(_ pointSize: CGFloat, weight: UIFont.Weight) -> UIFont {
+        let design: UIFontDescriptor.SystemDesign
+        switch style.font {
+        case .standard: design = .default
+        case .rounded: design = .rounded
+        case .serif: design = .serif
+        case .mono: design = .monospaced
+        }
+        let base = UIFont.monospacedDigitSystemFont(ofSize: pointSize, weight: weight)
+        return UIFont(descriptor: base.fontDescriptor.withDesign(design) ?? base.fontDescriptor, size: pointSize)
+    }
+
+    var body: some View {
+        TimelineView(.everyMinute) { context in
+            let time = style.format.parts(context.date)
+            let color = style.ink(on: background)
+            let label = time.digits + (time.period.isEmpty ? "" : " " + time.period)
+            Canvas { canvas, box in
+                let text = NSMutableAttributedString(string: label, attributes: [
+                    .font: font(size, weight: .semibold), .foregroundColor: UIColor(color)
+                ])
+                if !time.period.isEmpty {
+                    text.addAttribute(.font, value: font(size * 0.34, weight: .bold),
+                                      range: NSRange(location: time.digits.utf16.count,
+                                                     length: text.length - time.digits.utf16.count))
+                }
+                let line = CTLineCreateWithAttributedString(text)
+                let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+                guard !ink.isEmpty else { return }
+                let fit = min(1, box.width / ink.width, box.height / ink.height)
+                canvas.withCGContext { cg in
+                    cg.textMatrix = .identity
+                    cg.translateBy(x: 0, y: box.height)
+                    cg.scaleBy(x: fit, y: -fit)
+                    cg.textPosition = CGPoint(x: -ink.minX, y: -ink.minY)
+                    CTLineDraw(line, cg)
+                }
+            }
+            .frame(width: width, height: size)
+            .shadow(color: (color == .black ? Color.white : Color.black).opacity(0.55), radius: 3, y: 1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: label))
+        }
+    }
+}
+
 private struct ModernClockFace: View {
     let size: CGFloat
     let width: CGFloat
@@ -8252,6 +8313,7 @@ private struct ModernClockSettings: View {
 
 
 enum ModernClockLayout {
+    static let cornerInset: CGFloat = 16
     static let steps = -3...9
     static let defaultStep = steps.upperBound
     static let top: CGFloat = 56 // status pill and call controls, including their top inset
@@ -8331,12 +8393,19 @@ private struct MuseModernClock: View {
         let maximum = ModernClockLayout.pointSize(shortSide: shortSide, wide: wide,
                                                  step: ModernClockLayout.steps.upperBound, longSide: longSide)
         let size = min(maximum, width / 2.65)
-        VStack(spacing: 4) {
-            if wide { adjustment }
-            ModernClockFace(size: size, width: width, background: background)
+        VStack(alignment: wide ? .leading : .center, spacing: 4) {
+            if wide { adjustment.frame(width: max(100, width * scale)) }
+            Group {
+                if wide {
+                    ModernCornerClock(size: size, width: width, background: background)
+                } else {
+                    ModernClockFace(size: size, width: width, background: background)
+                }
+            }
                 .frame(width: width, height: size)
                 .scaleEffect(scale)
-                .frame(width: width * scale, height: max(44, size * scale))
+                .frame(width: width * scale, height: size * scale)
+                .frame(minHeight: 44, alignment: .bottom)
                 .contentShape(Rectangle())
                 .accessibilityIdentifier("modern.clock")
                 .onLongPressGesture { if draft == nil { draft = saved } }
@@ -8502,21 +8571,6 @@ private struct MuseMinimalStageView: View {
                 .transition(.opacity)
             }
         }
-        // Reserve the same space even with the HUD hidden, so taps never move the clock.
-        .overlay {
-            GeometryReader { available in
-                let size = available.size
-                let wide = size.width > size.height * 1.15
-                MuseModernClock(wide: wide, shortSide: min(size.width, size.height), longSide: max(size.width, size.height),
-                                background: model.avatarBackgroundColor, draft: $clockDraft, saved: clockSize)
-                    .padding(.top, wide ? 0 : ModernClockLayout.top)
-                    .padding(.leading, wide ? 14 : 0)
-                    .padding(.bottom, wide ? 12 : 0)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: wide ? .bottomLeading : .top)
-            }
-            .onPreferenceChange(ModernClockRightEdge.self) { clockRight = $0 }
-            .ignoresSafeArea(.keyboard)
-        }
         // Only the stage extends behind the keyboard. The chat uses the available safe area.
         .overlay {
             if isChatOverlayOpen {
@@ -8526,6 +8580,22 @@ private struct MuseMinimalStageView: View {
                 }
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
+        }
+        // Reserve the same space even with the HUD hidden, so taps never move the clock.
+        .overlay {
+            GeometryReader { available in
+                let size = available.size
+                let wide = size.width > size.height * 1.15
+                MuseModernClock(wide: wide, shortSide: min(size.width, size.height), longSide: max(size.width, size.height),
+                                background: model.avatarBackgroundColor, draft: $clockDraft, saved: clockSize)
+                    .padding(.top, wide ? 0 : ModernClockLayout.top)
+                    .padding([.leading, .bottom], wide ? ModernClockLayout.cornerInset : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: wide ? .bottomLeading : .top)
+            }
+            .onPreferenceChange(ModernClockRightEdge.self) { clockRight = $0 }
+            .ignoresSafeArea(.container, edges: [.horizontal, .bottom])
+            .ignoresSafeArea(.keyboard)
+            .allowsHitTesting(!isChatOverlayOpen)
         }
         .onChange(of: isChatOverlayOpen) { open in
             if !open { isChatExpanded = false }
