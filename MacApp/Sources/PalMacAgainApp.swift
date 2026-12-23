@@ -3855,6 +3855,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(handleToggleOrbNotification), name: Notification.Name("com.exrector.pal.toggleOrb"), object: nil)
         DistributedNotificationCenter.default().addObserver(self, selector: #selector(handleToggleCallNotification), name: Notification.Name("com.exrector.pal.toggleCall"), object: nil)
+        DistributedNotificationCenter.default().addObserver(self, selector: #selector(handleToggleMuteNotification), name: Notification.Name("com.exrector.pal.toggleMute"), object: nil)
         state.onOpenPairingWindow = { [weak self] autoStart in
             self?.openPairingWindow(autoStart: autoStart)
         }
@@ -4183,6 +4184,12 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
                 self.expandFromEdge()
             }
             self.state.toggleCall()
+        }
+    }
+
+    @objc private func handleToggleMuteNotification() {
+        DispatchQueue.main.async { [weak self] in
+            self?.state.toggleMute()
         }
     }
 
