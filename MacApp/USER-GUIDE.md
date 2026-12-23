@@ -21,8 +21,8 @@ Available in **5 languages**: English, Русский, Español, 简体中文, a
 
 **Two editions are built from the same source code:**
 1. **TestFlight / Mac App Store Edition (App Sandbox):** full floating companion with 18 skins, compact floating chat, calls, **"Hey Muse"**, `camera.capture`, `screen.capture`, `call.status` & `device.health`, `app.list`/`app.open`, `timer.set`/`list`/`cancel`, `audio.devices`, `display.info`, `downloads.list`, user-selected folder access (`fs.roots/list/read/write/mkdir/move/delete/search` via Settings → *+ Add folder…*), Apple Shortcuts (`shortcuts://`), Calendar, Reminders, Contacts, and Notifications.
-2. **GitHub Direct / Power Edition (`.dmg`, no App Sandbox):** includes everything above **plus** **Computer Use Engine** (`computer.status`, `move`, `click`, `drag`, `scroll`, `type`, `key`, `inspect`, `action` via Accessibility + CoreGraphics, opt-in toggle in Settings), **`system.run`** (terminal `/bin/zsh` execution with approval prompt), **`applescript.run`** (`osascript` with approval), `app.quit`, `window.list`, CLI `shortcuts.list` / `shortcuts.run`, `audio.volume`, and `media.control`.
-   - *First launch of Pre-Alpha Direct `.dmg`:* drag `Pal Again.app` to `/Applications`, then run `xattr -cr "/Applications/Pal Again.app"` once in Terminal if Gatekeeper warns about an unnotarized Pre-Alpha build.
+2. **Direct / Power Edition (build from source, no App Sandbox):** includes everything above **plus** **Computer Use Engine** (`computer.status`, `move`, `click`, `drag`, `scroll`, `type`, `key`, `inspect`, `action` via Accessibility + CoreGraphics, opt-in toggle in Settings), **`system.run`** (terminal `/bin/zsh` execution with approval prompt), **`applescript.run`** (`osascript` with approval), `app.quit`, `window.list`, CLI `shortcuts.list` / `shortcuts.run`, `audio.volume`, and `media.control`.
+   - See the [macOS build instructions](README.md) to build locally using your own signing identity.
 
 | Feature | Apple Silicon (macOS 14+) | Intel Mac (macOS 14+) | macOS 12–13 |
 |---|---|---|---|

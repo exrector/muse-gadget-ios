@@ -5,7 +5,7 @@ Native Swift clients with publicly available source for [Muse Gadgets](https://g
 | App | Platform | Version | Status | Documentation |
 |---|---|---|---|---|
 | **Pal Again** | iPhone, iPad, iPod touch (iOS/iPadOS 15+) | 2.2 | [App Store](https://apps.apple.com/us/app/pal-again/id6830354776) · [TestFlight](https://testflight.apple.com/join/C3nYXZ7W) | [User Guide](Docs/USER-GUIDE.md) · [на русском](Docs/USER-GUIDE.ru.md) |
-| **Pal Again for macOS** | macOS 12+ (Apple Silicon & Intel) | 1.0.1 Direct · 1.0 App Store | [TestFlight](https://testflight.apple.com/join/C3nYXZ7W) · [GitHub Direct DMG (Notarized)](https://github.com/exrector/muse-gadget-ios/releases/tag/macos-v1.0.1) | [User Guide (EN)](MacApp/USER-GUIDE.md) · [Техническая документация (RU)](MacApp/README.md) |
+| **Pal Again for macOS** | macOS 12+ (Apple Silicon & Intel) | 1.0.1 Direct · 1.0 App Store | [TestFlight](https://testflight.apple.com/join/C3nYXZ7W) · [Direct source](MacApp/) | [User Guide (EN)](MacApp/USER-GUIDE.md) · [Техническая документация (RU)](MacApp/README.md) |
 
 ---
 
@@ -18,11 +18,11 @@ Native Swift clients with publicly available source for [Muse Gadgets](https://g
 **A native floating desktop companion for Muse on macOS (Apple Silicon & Intel, macOS 12 Monterey through macOS 26 Tahoe), available in two editions from the same codebase:**
 
 - **Mac App Store / TestFlight Edition (App Sandbox):** safe sandboxed build with **19 procedural skins** (including the new **Floating Square** spatial-glass tile), compact floating chat, dedicated visual Bluetooth pairing window (with `api.muse.ai` reachability check and countdown), live voice/video calls, on-device **"Hey Muse"**, Screen Marker docking, lossless Drag & Drop file exchange (`≤ 2 MB` direct + automatic lossless `file.read_chunk` with SHA-256 for larger files, up to `128 MB` VM→Mac downloads via `display.draw_file`), `camera.capture`, `screen.capture`, `call.status` & `device.health`, `app.list`/`app.open`, `timer.set`/`list`/`cancel`, `audio.devices`, `display.info`, `downloads.list`, user-selected folder access (`fs.roots`, `fs.list`, `fs.read`, `fs.write`, `fs.mkdir`, `fs.move`, `fs.delete`, `fs.search`), Apple Shortcuts (`shortcuts://`), Calendar, Reminders, Contacts, Notifications, built-in **Doctor** diagnostics, and OS-version-aware Privacy & Security permission checks.
-- **Direct / Power Edition ([GitHub Releases `.dmg`](https://github.com/exrector/muse-gadget-ios/releases/tag/macos-v1.0.1), signed & Apple-notarized, no App Sandbox):** everything above **plus**:
+- **Direct / Power Edition (build from source, no App Sandbox):** everything above **plus**:
   - **Computer Use Engine:** `computer.status`, `computer.move`, `computer.click`, `computer.drag`, `computer.scroll`, `computer.type`, `computer.key`, `computer.inspect`, `computer.action` via macOS Accessibility + CoreGraphics (opt-in toggle in Settings).
   - **System & Automation:** `system.run` (`/bin/zsh` with approval), `applescript.run` (`osascript` with approval), `app.quit`, `window.list`, full CLI `shortcuts.list` / `shortcuts.run`, `audio.volume`, `media.control`.
   - **Always-On & Extensibility:** `LaunchAgent` auto-start with optional crash **KeepAlive** (works even on macOS 12 Monterey), local Unix socket CLI (`~/Library/Application Support/PalAgain/pal-send`) so any script or app can send messages to Muse, and user-defined **Custom JSON Commands** (`~/Library/Application Support/PalAgain/commands.json`) without recompiling the app.
-  - **Signed & Notarized by Apple:** signed with `Developer ID Application` and notarized via Apple Notary Service (`spctl` accepted — opens cleanly on macOS without Gatekeeper warnings).
+  - **Distribution** — GitHub releases provide source code for local builds. Maintainer-signed Direct installers are no longer distributed through GitHub.
 
 See [`MacApp/USER-GUIDE.md`](MacApp/USER-GUIDE.md) and [`MacApp/README.md`](MacApp/README.md) for setup, skins, permissions and build instructions.
 
