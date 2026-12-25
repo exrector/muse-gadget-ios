@@ -164,8 +164,8 @@ struct CompanionBallCharmView: View {
                         activeTint: item.activeTint,
                         action: item.action
                     )
-                    .offset(x: Darwin.cos(rad) * r, y: Darwin.sin(rad) * r)
                     .help(item.help)
+                    .offset(x: Darwin.cos(rad) * r, y: Darwin.sin(rad) * r)
                 }
 
                 // Compact close latch pill tucked cleanly on the upper shell rim
@@ -187,8 +187,8 @@ struct CompanionBallCharmView: View {
                         )
                 }
                 .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
-                .offset(y: -shellSeparation - closedDiameter * 0.5 + 14)
                 .help(PalL10n.text("mac.ball.close"))
+                .offset(y: -shellSeparation - closedDiameter * 0.5 + 14)
             }
 
             // 5. Activation Light Flash Burst

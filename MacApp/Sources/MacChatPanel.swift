@@ -934,8 +934,8 @@ private struct MacChatBubbleRow: View {
                                     .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
                             }
                             .buttonStyle(.plain)
-                            .offset(x: isUser ? -10 : 10, y: -8)
                             .help(PalL10n.text("mac.chat.copy"))
+                            .offset(x: isUser ? -10 : 10, y: -8)
                         }
                     }
 

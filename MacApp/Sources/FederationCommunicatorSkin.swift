@@ -272,8 +272,8 @@ struct FederationCommunicatorCharmView: View {
                     .overlay(Capsule().stroke(Color.black.opacity(0.55), lineWidth: 0.8))
             }
             .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
-            .offset(y: hingeTopY)
             .help(isLidOpen ? PalL10n.text("mac.comm.close_lid") : PalL10n.text("mac.comm.open_lid"))
+            .offset(y: hingeTopY)
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
     }

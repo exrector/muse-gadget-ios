@@ -750,23 +750,111 @@ struct TactileButtonStyle: ButtonStyle {
     }
 }
 
-/// Контракт для авторов скинов: каждый орган управления скина обязан нести системную
-/// подсказку `.help(action.help)` (нативный macOS tooltip, NSView.toolTip) — как `chatTheme(state:)`.
-/// Общие кнопочные компоненты (SmokedBezelButton, LiquidGlassSegmentButton, WatchSideButton,
-/// CommunicatorStudButton и ретро-контролы) уже принимают `help` и ставят `.help` сами;
-/// новые скины, рисующие кнопки inline, обязаны ставить `.help` явно. Самописные оверлеи-подсказки
-/// не использовать: подсказка — системная функция, единая для всех скинов.
+/// Единый нативный AppKit tooltip для кольцевых/полярных сегментов (Floating/LiquidGlass,
+/// GlassPetal и любых будущих дуговых скинов), где SwiftUI `.help()` ломается из-за
+/// перекрывающихся прямоугольных 240×240 рамок в ZStack.
+final class PalNativeToolTip {
+    static let shared = PalNativeToolTip()
+    private var panel: NSPanel?
+    private var label: NSTextField?
+    private var showWork: DispatchWorkItem?
+    private var activeText: String?
 
+    private init() {}
+
+    func show(_ text: String, delay: TimeInterval = 0.18) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { hide(); return }
+        if activeText == trimmed, panel?.isVisible == true { return }
+        showWork?.cancel()
+        activeText = trimmed
+        let work = DispatchWorkItem { [weak self] in
+            self?.presentNow(trimmed)
+        }
+        showWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    func hide() {
+        showWork?.cancel()
+        showWork = nil
+        activeText = nil
+        panel?.orderOut(nil)
+    }
+
+    private func ensurePanel() -> (NSPanel, NSTextField) {
+        if let panel, let label { return (panel, label) }
+        let p = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 120, height: 22),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        p.level = .popUpMenu
+        p.ignoresMouseEvents = true
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.hidesOnDeactivate = false
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
+        box.wantsLayer = true
+        box.layer?.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.96).cgColor
+        box.layer?.cornerRadius = 5
+        box.layer?.borderWidth = 0.6
+        box.layer?.borderColor = NSColor.separatorColor.cgColor
+
+        let tf = NSTextField(labelWithString: "")
+        tf.font = .systemFont(ofSize: 11, weight: .regular)
+        tf.textColor = .labelColor
+        tf.lineBreakMode = .byTruncatingTail
+        tf.frame = NSRect(x: 8, y: 3, width: 100, height: 16)
+        box.addSubview(tf)
+        p.contentView = box
+
+        self.panel = p
+        self.label = tf
+        return (p, tf)
+    }
+
+    private func presentNow(_ text: String) {
+        let (p, tf) = ensurePanel()
+        tf.stringValue = text
+        tf.sizeToFit()
+        let w = ceil(tf.frame.width) + 16
+        let h = ceil(tf.frame.height) + 6
+        tf.frame = NSRect(x: 8, y: 3, width: tf.frame.width, height: tf.frame.height)
+        p.contentView?.frame = NSRect(x: 0, y: 0, width: w, height: h)
+        let mouse = NSEvent.mouseLocation
+        var origin = NSPoint(x: mouse.x + 12, y: mouse.y - h - 16)
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main {
+            let vf = screen.visibleFrame
+            if origin.x + w > vf.maxX - 4 { origin.x = vf.maxX - w - 4 }
+            if origin.x < vf.minX + 4 { origin.x = vf.minX + 4 }
+            if origin.y < vf.minY + 4 { origin.y = mouse.y + 18 }
+        }
+        p.setFrame(NSRect(origin: origin, size: NSSize(width: w, height: h)), display: true)
+        p.orderFrontRegardless()
+    }
+}
+
+/// Контракт для авторов скинов:
+/// - Для обычных кнопок (в т.ч. радиальных с `.offset`): ставьте `.help(action.help)` **ДО** `.offset(...)`
+///   (иначе AppKit закрепит область подсказки в (0, 0) под аватаром!).
+/// - Для дуговых/полярных сегментов с общим frame в ZStack: передавайте `tooltips: actions.map(\.help)`
+///   в `.ringSegmentHover(...)` — подсказки заработают автоматически через `PalNativeToolTip`.
 extension View {
     /// Точный полярный hover для кольцевых сегментов/лепестков (решает баг macOS SwiftUI,
-    /// где `.onHover` использует прямоугольный frame и последний сегмент перехватывает наведение).
+    /// где `.onHover` и `.help()` используют прямоугольный frame и последний сегмент перехватывает всё).
     @ViewBuilder
     func ringSegmentHover(
         size: CGFloat,
         innerRadius: CGFloat,
         outerRadius: CGFloat,
         count: Int,
-        hoveredIndex: Binding<Int?>
+        hoveredIndex: Binding<Int?>,
+        tooltips: [String] = []
     ) -> some View {
         if #available(macOS 13.0, *) {
             self.onContinuousHover { phase in
@@ -776,7 +864,10 @@ extension View {
                     let dy = pt.y - size * 0.5
                     let r = hypot(dx, dy)
                     guard r >= innerRadius && r <= outerRadius + 6, count > 0 else {
-                        if hoveredIndex.wrappedValue != nil { hoveredIndex.wrappedValue = nil }
+                        if hoveredIndex.wrappedValue != nil {
+                            hoveredIndex.wrappedValue = nil
+                            if !tooltips.isEmpty { PalNativeToolTip.shared.hide() }
+                        }
                         return
                     }
                     let step = 360.0 / Double(count)
@@ -786,10 +877,17 @@ extension View {
                     let idx = Int(shifted / step) % count
                     if hoveredIndex.wrappedValue != idx {
                         hoveredIndex.wrappedValue = idx
+                        if idx < tooltips.count {
+                            PalNativeToolTip.shared.show(tooltips[idx])
+                        }
                     }
                 case .ended:
                     if hoveredIndex.wrappedValue != nil { hoveredIndex.wrappedValue = nil }
+                    if !tooltips.isEmpty { PalNativeToolTip.shared.hide() }
                 }
+            }
+            .onDisappear {
+                if !tooltips.isEmpty { PalNativeToolTip.shared.hide() }
             }
         } else {
             self
@@ -998,8 +1096,8 @@ private struct CircuitGlassDialView: View {
                     help: item.help,
                     action: item.action
                 )
-                .offset(x: Darwin.cos(rad) * buttonRadius, y: Darwin.sin(rad) * buttonRadius)
                 .help(item.help)
+                .offset(x: Darwin.cos(rad) * buttonRadius, y: Darwin.sin(rad) * buttonRadius)
             }
         }
         .onAppear {
@@ -1231,7 +1329,6 @@ private struct SegmentedLiquidGlassView: View {
                     help: item.help,
                     action: item.action
                 )
-                .help(item.help)
             }
 
             // Central screen with fixed diameter (156pt), thin glass rim and subtle inner highlight
@@ -1292,7 +1389,8 @@ private struct SegmentedLiquidGlassView: View {
             innerRadius: PalMacLayout.avatarDiameter * 0.5 + 4,
             outerRadius: PalMacLayout.avatarDiameter * 0.5 + 39,
             count: count,
-            hoveredIndex: $hoveredSegment
+            hoveredIndex: $hoveredSegment,
+            tooltips: actions.map(\.help)
         )
     }
 }
@@ -1437,8 +1535,8 @@ private struct StopwatchCharmView: View {
                     help: item.help,
                     action: item.action
                 )
-                .offset(x: Darwin.cos(rad) * pusherRadius, y: Darwin.sin(rad) * pusherRadius)
                 .help(item.help)
+                .offset(x: Darwin.cos(rad) * pusherRadius, y: Darwin.sin(rad) * pusherRadius)
             }
 
             // Sculpted titanium bezel (15pt wall) around fixed 156pt avatar display -> 186pt outer case

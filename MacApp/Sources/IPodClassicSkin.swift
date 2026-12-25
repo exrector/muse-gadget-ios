@@ -77,8 +77,8 @@ struct IPodClassicCharmView: View {
                 .fill(Color(white: 0.30))
                 .frame(width: 7, height: 7)
                 .overlay(Circle().stroke(Color.black.opacity(0.5), lineWidth: 0.7))
-                .offset(x: -70, y: -(bodyH / 2) + 7)
                 .help("Headphones")
+                .offset(x: -70, y: -(bodyH / 2) + 7)
 
             Capsule()
                 .fill(Color(white: 0.82))
@@ -91,8 +91,8 @@ struct IPodClassicCharmView: View {
                         .offset(x: -9),
                     alignment: .center
                 )
-                .offset(x: 62, y: -(bodyH / 2) + 7)
                 .help("Hold")
+                .offset(x: 62, y: -(bodyH / 2) + 7)
         }
     }
 

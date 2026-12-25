@@ -146,8 +146,8 @@ struct CeramicCharmView: View {
                     activeTint: item.activeTint,
                     action: item.action
                 )
-                .offset(off)
                 .help(item.help)
+                .offset(off)
             }
 
             // Inner display well + slightly domed glass over fixed 156pt avatar
@@ -389,8 +389,8 @@ struct EclipseCharmView: View {
                     gadgetHovered: isHovered,
                     action: item.action
                 )
-                .offset(off)
                 .help(item.help)
+                .offset(off)
             }
 
             SkinStatusPill(state: state, isHovered: isHovered, isDropTargeted: isDropTargeted)
@@ -596,8 +596,8 @@ struct UnibodyCharmView: View {
                     finish: finish,
                     action: item.action
                 )
-                .offset(off)
                 .help(item.help)
+                .offset(off)
             }
 
             // Thin black glass bezel around the central display
@@ -735,7 +735,6 @@ struct PetalCharmView: View {
                     hovering: hoveredPetal == index,
                     action: item.action
                 )
-                .help(item.help)
             }
             .animation(.spring(response: 0.34, dampingFraction: 0.74), value: isHovered)
 
@@ -784,7 +783,8 @@ struct PetalCharmView: View {
             innerRadius: innerR - 2,
             outerRadius: outerR + 6,
             count: count,
-            hoveredIndex: $hoveredPetal
+            hoveredIndex: $hoveredPetal,
+            tooltips: actions.map(\.help)
         )
     }
 }
@@ -1004,8 +1004,8 @@ struct ApertureCharmView: View {
                     activeTint: item.activeTint,
                     action: item.action
                 )
-                .offset(off)
                 .help(item.help)
+                .offset(off)
             }
 
             // Optical glass central display (fixed 156pt avatar)
@@ -1163,8 +1163,8 @@ struct FloatingCharmView: View {
                     activeTint: item.activeTint,
                     action: item.action
                 )
-                .offset(off)
                 .help(item.help)
+                .offset(off)
             }
             .animation(.spring(response: 0.32, dampingFraction: 0.76), value: isHovered)
         }
@@ -1330,8 +1330,8 @@ struct FloatingSquareCharmView: View {
                     activeTint: item.activeTint,
                     action: item.action
                 )
-                .offset(off)
                 .help(item.help)
+                .offset(off)
             }
             .animation(.spring(response: 0.32, dampingFraction: 0.76), value: isHovered)
         }

@@ -196,8 +196,8 @@ struct GameBoyClassicCharmView: View {
                 .font(.system(size: 5.5, weight: .semibold))
                 .foregroundColor(Color(white: 0.85))
         }
-        .offset(x: -96, y: -18)
         .help("Connection status")
+        .offset(x: -96, y: -18)
     }
 
     private var brandLine: some View {

@@ -169,8 +169,8 @@ struct Macintosh1984CharmView: View {
             .frame(width: 5, height: 5)
             .opacity(state.isOnline || state.isConnectingOrSyncing ? 1 : 0.35)
             .shadow(color: (state.isOnline ? Color.green : Color.orange).opacity(0.7), radius: 2.5)
-            .offset(x: -40, y: 62)
             .help("Connection status")
+            .offset(x: -40, y: 62)
     }
 
     /// Recessed keyboard band: the app's own buttons as beige keycaps plus a speaker thumbwheel.
