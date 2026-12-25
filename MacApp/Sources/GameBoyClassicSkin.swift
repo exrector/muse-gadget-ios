@@ -278,7 +278,7 @@ struct GameBoyClassicCharmView: View {
             }
         }
         .frame(width: 70, height: 56)
-        .offset(x: 76, y: 152)
+        .offset(x: 76, y: 170)
         .allowsHitTesting(false)
     }
 

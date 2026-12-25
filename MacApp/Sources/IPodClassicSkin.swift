@@ -128,8 +128,8 @@ struct IPodClassicCharmView: View {
         }
     }
 
-    /// Click Wheel with the original engraved legends; each legend is an app button
-    /// (MENU = settings, ⏭ = speaker, ⏯ = Hey Muse, ⏮ = mute, hub = call) and tints when active.
+    /// Click Wheel in the original form, but the sector glyphs are the app's own icons
+    /// (settings / speaker / Hey Muse / mute, hub = call), engraved grey and tinted when active.
     private var clickWheel: some View {
         ZStack {
             Circle()
@@ -140,32 +140,32 @@ struct IPodClassicCharmView: View {
 
             if let a = action("settings") {
                 ClickWheelSector(start: .degrees(225), end: .degrees(315), action: a) {
-                    Text("MENU")
-                        .font(.system(size: 10, weight: .semibold))
+                    Image(systemName: a.icon)
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(a.activeTint ?? engraving)
                 }
                 .offset(y: -(wheelSize / 2 - 15))
             }
             if let a = action("speaker") {
                 ClickWheelSector(start: .degrees(315), end: .degrees(45), action: a) {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 10, weight: .semibold))
+                    Image(systemName: a.icon)
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(a.activeTint ?? engraving)
                 }
                 .offset(x: wheelSize / 2 - 15)
             }
             if let a = action("wakeword") {
                 ClickWheelSector(start: .degrees(45), end: .degrees(135), action: a) {
-                    Image(systemName: "playpause.fill")
-                        .font(.system(size: 10, weight: .semibold))
+                    Image(systemName: a.icon)
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(a.activeTint ?? engraving)
                 }
                 .offset(y: wheelSize / 2 - 15)
             }
             if let a = action("mute") {
                 ClickWheelSector(start: .degrees(135), end: .degrees(225), action: a) {
-                    Image(systemName: "backward.fill")
-                        .font(.system(size: 10, weight: .semibold))
+                    Image(systemName: a.icon)
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(a.activeTint ?? engraving)
                 }
                 .offset(x: -(wheelSize / 2 - 15))
