@@ -418,7 +418,8 @@ final class MuseWakeWordService: ObservableObject {
 
     private func publishDiagnosticIfNeeded() {
         let now = Date()
-        guard now.timeIntervalSince(lastDiagnosticAt) >= 5 else { return }
+        let isNearMiss = diagnosticPeakScore >= 0.05
+        guard isNearMiss || now.timeIntervalSince(lastDiagnosticAt) >= 300 else { return }
         lastDiagnosticAt = now
         let detail = String(format: "pcm_peak=%d,score=%.3f", diagnosticPeakPCM, diagnosticPeakScore)
         diagnosticPeakPCM = 0

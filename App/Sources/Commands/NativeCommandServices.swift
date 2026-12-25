@@ -1111,6 +1111,8 @@ private final class NativeSpeechService: NSObject, AVSpeechSynthesizerDelegate, 
     private let activity: NativeAudioActivity
     private var speechID: String?
     private var activeUtterance: AVSpeechUtterance?
+    private let audioLeaseID = UUID()
+    private var ownsAudioSession = false
 
     init(activity: NativeAudioActivity) {
         self.activity = activity
@@ -1134,14 +1136,29 @@ private final class NativeSpeechService: NSObject, AVSpeechSynthesizerDelegate, 
             return
         }
 
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
-            try session.setActive(true)
-        } catch {
+        let activeLease = MuseAudioSessionCoordinator.shared.activeHighestLease
+        if activeLease == .call {
             activity.end()
-            NativeCommandServices.deliver(.failure("audio_session_failed"), to: completion)
+            NativeCommandServices.deliver(.failure("busy"), to: completion)
             return
+        }
+        // Only reconfigure and later deactivate AVAudioSession when Hey Muse is not holding it.
+        // Switching .playAndRecord -> .playback and calling setActive(false) killed Hey Muse
+        // and caused Session activation failed / -10868 errors seen in D1 telemetry.
+        if activeLease == .wakeWord {
+            ownsAudioSession = false
+        } else {
+            do {
+                try MuseAudioSessionCoordinator.shared.acquire(id: audioLeaseID, kind: .speech, activate: true) {
+                    let session = AVAudioSession.sharedInstance()
+                    try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+                }
+                ownsAudioSession = true
+            } catch {
+                activity.end()
+                NativeCommandServices.deliver(.failure("audio_session_failed"), to: completion)
+                return
+            }
         }
 
         let identifier = UUID().uuidString.lowercased()
@@ -1179,7 +1196,10 @@ private final class NativeSpeechService: NSObject, AVSpeechSynthesizerDelegate, 
         activeUtterance = nil
         speechID = nil
         NotificationCenter.default.post(name: .museDeviceAudioChanged, object: nil)
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        if ownsAudioSession {
+            ownsAudioSession = false
+            MuseAudioSessionCoordinator.shared.release(id: audioLeaseID, deactivateIfLast: true)
+        }
         activity.end()
     }
 }
