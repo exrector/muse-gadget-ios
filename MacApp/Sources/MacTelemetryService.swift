@@ -84,6 +84,11 @@ final class MacTelemetryService: ObservableObject {
 
     func record(_ event: String, detail: String? = nil) {
         guard enabled, Self.allowedEvents.contains(event) else { return }
+        if event == "runtime_state", let detail {
+            if detail == "fetchingVM" || detail == "connecting" || detail == "handshaking" || detail == "registering" {
+                return
+            }
+        }
         enqueue(event: event, detail: detail)
     }
 

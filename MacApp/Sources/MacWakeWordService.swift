@@ -88,6 +88,9 @@ final class MacWakeWordService: ObservableObject {
     private var generation = 0
     private var retryCount = 0
     private var retryWorkItem: DispatchWorkItem?
+    private let bufferTimeLock = NSLock()
+    private var lastAudioBufferUptime: TimeInterval = 0
+    private var watchdogTimer: Timer?
     private var observers: [NSObjectProtocol] = []
 
     init() {
@@ -106,6 +109,8 @@ final class MacWakeWordService: ObservableObject {
 
     deinit {
         observers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
+        watchdogTimer?.invalidate()
+        watchdogTimer = nil
         stopCapture()
         let runner = self.runner
         self.runner = nil
@@ -182,11 +187,6 @@ final class MacWakeWordService: ObservableObject {
                 self.runner = withUnsafePointer(to: &config) { ww_runner_create($0) }
             }
             let ready = self.runner.map { ww_runner_ok($0) } ?? false
-            if ready, let runner = self.runner {
-                self.hasDetectedWakeWord = false
-                ww_runner_reset(runner)
-                ww_runner_set_listening(runner, true)
-            }
             DispatchQueue.main.async {
                 self.preparingRunner = false
                 guard self.generation == token else { self.refresh(); return }
@@ -226,6 +226,14 @@ final class MacWakeWordService: ObservableObject {
             retryCount = 0
             retryWorkItem?.cancel()
             retryWorkItem = nil
+            setLastAudioBufferUptime(ProcessInfo.processInfo.systemUptime)
+            startWatchdog()
+            processingQueue.async { [weak self] in
+                guard let self, self.activeGeneration == token, let runner = self.runner else { return }
+                self.hasDetectedWakeWord = false
+                ww_runner_reset(runner)
+                ww_runner_set_listening(runner, true)
+            }
             onLog?("Слушает «Hey Muse» (\(Int(format.sampleRate)) Hz / \(format.channelCount) ch)")
         } catch {
             stopCapture()
@@ -243,7 +251,39 @@ final class MacWakeWordService: ObservableObject {
         }
     }
 
+    private func setLastAudioBufferUptime(_ value: TimeInterval) {
+        bufferTimeLock.lock()
+        lastAudioBufferUptime = value
+        bufferTimeLock.unlock()
+    }
+
+    private func getLastAudioBufferUptime() -> TimeInterval {
+        bufferTimeLock.lock()
+        defer { bufferTimeLock.unlock() }
+        return lastAudioBufferUptime
+    }
+
+    private func startWatchdog() {
+        watchdogTimer?.invalidate()
+        watchdogTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            guard let self, self.isListening, self.shouldListen else { return }
+            let silentFor = ProcessInfo.processInfo.systemUptime - self.getLastAudioBufferUptime()
+            if !self.engine.isRunning || silentFor > 2.5 {
+                let running = self.engine.isRunning
+                self.onLog?(String(format: "Watchdog: перезапуск захвата Hey Muse (eng=%d, silent=%.1fs)", running ? 1 : 0, silentFor))
+                self.stopCapture()
+                let work = DispatchWorkItem { [weak self] in self?.refresh() }
+                self.retryWorkItem?.cancel()
+                self.retryWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+            }
+        }
+    }
+
     private func stopCapture() {
+        watchdogTimer?.invalidate()
+        watchdogTimer = nil
+        let stopGeneration = generation
         generation &+= 1
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
@@ -259,6 +299,8 @@ final class MacWakeWordService: ObservableObject {
         }
         processingQueue.async { [weak self] in
             guard let self else { return }
+            // Do not clobber a newer capture session that already started.
+            guard self.activeGeneration == nil || self.activeGeneration == stopGeneration else { return }
             self.activeGeneration = nil
             self.converter = nil
             self.inputFormat = nil
@@ -271,6 +313,7 @@ final class MacWakeWordService: ObservableObject {
 
     private func processBuffer(_ buffer: AVAudioPCMBuffer, token: Int) {
         guard activeGeneration == token, !hasDetectedWakeWord, let runner else { return }
+        setLastAudioBufferUptime(ProcessInfo.processInfo.systemUptime)
         if inputFormat != buffer.format {
             inputFormat = buffer.format
             let conv = AVAudioConverter(from: buffer.format, to: outputFormat)
