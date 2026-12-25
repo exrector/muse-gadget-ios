@@ -135,6 +135,9 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
     case wastelandTerminal = "wasteland_terminal"
     case federationCommunicator = "federation_communicator"
     case medicalTricorder = "medical_tricorder"
+    case macintosh1984 = "macintosh_1984"
+    case ipodClassic = "ipod_classic"
+    case gameBoyClassic = "game_boy_classic"
 
     var id: String { rawValue }
 
@@ -147,13 +150,17 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .wastelandTerminal: return NSSize(width: 404, height: 296)
         case .federationCommunicator: return NSSize(width: 256, height: 448)
         case .medicalTricorder: return NSSize(width: 266, height: 448)
+        case .macintosh1984: return NSSize(width: 300, height: 352)
+        case .ipodClassic: return NSSize(width: 256, height: 432)
+        case .gameBoyClassic: return NSSize(width: 300, height: 472)
         default: return PalMacLayout.panelSize
         }
     }
 
     var isCircularHitRegion: Bool {
         switch self {
-        case .floatingSquare, .wastelandTerminal, .federationCommunicator, .medicalTricorder:
+        case .floatingSquare, .wastelandTerminal, .federationCommunicator, .medicalTricorder,
+             .macintosh1984, .ipodClassic, .gameBoyClassic:
             return false
         default:
             return true
@@ -190,6 +197,9 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .wastelandTerminal: return "Wasteland Terminal"
         case .federationCommunicator: return "Federation Communicator"
         case .medicalTricorder: return "Medical Tricorder"
+        case .macintosh1984: return "Macintosh 1984"
+        case .ipodClassic: return "iPod Classic"
+        case .gameBoyClassic: return "Game Boy Classic"
         }
     }
 
@@ -214,6 +224,9 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
         case .wastelandTerminal: return "tv.inset.filled"
         case .federationCommunicator: return "flipphone"
         case .medicalTricorder: return "cross.case.fill"
+        case .macintosh1984: return "desktopcomputer"
+        case .ipodClassic: return "ipod"
+        case .gameBoyClassic: return "gamecontroller.fill"
         }
     }
 
@@ -355,6 +368,28 @@ enum PalMacSkin: String, CaseIterable, Identifiable {
                 headerTint: Color(red: 0.05, green: 0.12, blue: 0.15).opacity(0.66),
                 surfaceTint: Color(red: 0.04, green: 0.10, blue: 0.12).opacity(0.24),
                 cornerRadius: 18,
+                prefersLightHeaderContent: true
+            )
+        case .macintosh1984:
+            return PalMacChatTheme(
+                accent: Color(red: 0.45, green: 0.36, blue: 0.22),
+                headerTint: Color(red: 0.87, green: 0.82, blue: 0.72).opacity(0.85),
+                surfaceTint: Color(red: 0.94, green: 0.90, blue: 0.82).opacity(0.55),
+                cornerRadius: 10
+            )
+        case .ipodClassic:
+            return PalMacChatTheme(
+                accent: Color(red: 0.20, green: 0.45, blue: 0.85),
+                headerTint: Color(white: 0.93).opacity(0.85),
+                surfaceTint: Color(white: 0.97).opacity(0.55),
+                cornerRadius: 10
+            )
+        case .gameBoyClassic:
+            return PalMacChatTheme(
+                accent: Color(red: 0.55, green: 0.12, blue: 0.30),
+                headerTint: Color(red: 0.32, green: 0.32, blue: 0.36).opacity(0.80),
+                surfaceTint: Color(red: 0.55, green: 0.62, blue: 0.48).opacity(0.30),
+                cornerRadius: 8,
                 prefersLightHeaderContent: true
             )
         }
@@ -526,6 +561,27 @@ struct CharmSkinHostView: View {
                     isHovered: isHovered,
                     isDropTargeted: isDropTargeted
                 )
+            case .macintosh1984:
+                Macintosh1984CharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
+            case .ipodClassic:
+                IPodClassicCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
+            case .gameBoyClassic:
+                GameBoyClassicCharmView(
+                    state: state,
+                    actions: actions,
+                    isHovered: isHovered,
+                    isDropTargeted: isDropTargeted
+                )
             }
         }
         .frame(
@@ -591,6 +647,9 @@ struct CharmSkinHostView: View {
             }
             Button(PalL10n.text(state.callCaptionsEnabled ? "cc.disable" : "cc.enable")) {
                 state.callCaptionsEnabled.toggle()
+            }
+            Button(PalL10n.text(state.isChatOpen ? "mac.action.close_chat" : "mac.action.open_chat")) {
+                state.toggleChatWindow()
             }
             if let lastFile = state.lastSavedDownloadURL {
                 Divider()
