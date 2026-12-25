@@ -132,6 +132,7 @@ struct AncientDialCharmView: View {
                         handleKeyPress(globalIdx: globalIdx, funcKind: funcKind)
                     }
                 )
+                .help(helpText(for: funcKind))
             }
 
             // 3. Recessed Bronze Socket Collar around Central Red Crystal
@@ -333,6 +334,19 @@ struct AncientDialCharmView: View {
             level = max(level, 0.88)
         }
         return min(1.0, level)
+    }
+
+    /// Системная подсказка (нативный macOS tooltip) для функциональной клавиши диска.
+    private func helpText(for kind: DHDFunctionKind?) -> String {
+        switch kind {
+        case .settings: return PalL10n.text("mac.action.settings")
+        case .mic: return state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute")
+        case .chat: return state.isChatOpen ? PalL10n.text("mac.action.close_chat") : PalL10n.text("mac.action.open_chat")
+        case .call: return state.isInCall ? PalL10n.text("mac.action.end_call") : PalL10n.text("mac.action.start_call")
+        case .camera: return PalL10n.text(state.isVideoHidden ? "mac.menu.show_video" : "mac.menu.hide_video")
+        case .power: return PalL10n.text("mac.action.hide_to_edge")
+        case .none: return ""
+        }
     }
 
     private func handleKeyPress(globalIdx: Int, funcKind: DHDFunctionKind?) {

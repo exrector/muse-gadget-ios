@@ -581,6 +581,7 @@ struct WastelandTerminalCharmView: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+        .help(title)
     }
 
     private func permTag(_ st: MacPermissionStatus) -> String {

@@ -558,6 +558,5 @@ private struct CommunicatorStudButton: View {
         .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
         .disabled(isDisabled)
         .onHover { hovering = $0 }
-        .skinTooltip(help)
     }
 }

@@ -750,39 +750,12 @@ struct TactileButtonStyle: ButtonStyle {
     }
 }
 
-/// Базовая инфраструктура скинов: всплывающая подсказка при наведении на любой орган управления.
-/// Контракт для авторов скинов: каждая кнопка скина обязана нести `.skinTooltip(action.help)`
-/// (как `chatTheme(state:)`), чтобы назначение кнопки читалось без угадывания по значку.
-struct SkinTooltipModifier: ViewModifier {
-    let text: String
-    @State private var hovering = false
-
-    func body(content: Content) -> some View {
-        content
-            .onHover { hovering = $0 }
-            .overlay(alignment: .top) {
-                if hovering && !text.isEmpty {
-                    Text(text)
-                        .font(.caption2.weight(.medium))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(Color.black.opacity(0.80)))
-                        .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 0.6))
-                        .fixedSize()
-                        .offset(y: -26)
-                        .allowsHitTesting(false)
-                        .transition(.opacity.animation(.easeOut(duration: 0.12)))
-                }
-            }
-    }
-}
-
-extension View {
-    func skinTooltip(_ text: String) -> some View {
-        modifier(SkinTooltipModifier(text: text))
-    }
-}
+/// Контракт для авторов скинов: каждый орган управления скина обязан нести системную
+/// подсказку `.help(action.help)` (нативный macOS tooltip, NSView.toolTip) — как `chatTheme(state:)`.
+/// Общие кнопочные компоненты (SmokedBezelButton, LiquidGlassSegmentButton, WatchSideButton,
+/// CommunicatorStudButton и ретро-контролы) уже принимают `help` и ставят `.help` сами;
+/// новые скины, рисующие кнопки inline, обязаны ставить `.help` явно. Самописные оверлеи-подсказки
+/// не использовать: подсказка — системная функция, единая для всех скинов.
 
 extension View {
     /// Точный полярный hover для кольцевых сегментов/лепестков (решает баг macOS SwiftUI,
@@ -1084,7 +1057,6 @@ private struct SmokedBezelButton: View {
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.91))
         .onHover { hovering = $0 }
-        .skinTooltip(help)
     }
 }
 
@@ -1387,7 +1359,6 @@ private struct LiquidGlassSegmentButton: View {
             .animation(.spring(response: 0.24, dampingFraction: 0.76), value: hovering)
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.96))
-        .skinTooltip(help)
     }
 }
 
@@ -1634,7 +1605,6 @@ private struct WatchSideButton: View {
         .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
         .rotationEffect(.degrees(rotation))
         .onHover { hovering = $0 }
-        .skinTooltip(help)
     }
 }
 

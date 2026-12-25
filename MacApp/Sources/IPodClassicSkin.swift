@@ -204,7 +204,6 @@ struct IPodClassicCharmView: View {
                 .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
                 .disabled(!state.isPaired)
                 .help(a.help)
-                .skinTooltip(a.help)
                 .accessibilityLabel(Text(a.help))
             }
         }
@@ -236,7 +235,6 @@ private struct IPodAuxButton: View {
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
         .help(action.help)
-        .skinTooltip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 
@@ -263,7 +261,6 @@ private struct ClickWheelSector<Legend: View>: View {
         .buttonStyle(TactileButtonStyle(pressedScale: 0.94))
         .onHover { hovering = $0 }
         .help(action.help)
-        .skinTooltip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 }

@@ -566,6 +566,7 @@ struct InlineGadgetChatPanel: View {
                         .foregroundColor(.white.opacity(0.68))
                 }
                 .buttonStyle(.plain)
+                .help(PalL10n.text("mac.action.close_chat"))
             }
 
             ScrollViewReader { proxy in
@@ -620,6 +621,7 @@ struct InlineGadgetChatPanel: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !state.isOnline)
+                .help(PalL10n.text("mac.chat.send"))
             }
         }
         .padding(10)
