@@ -167,7 +167,7 @@ struct AncientDialCharmView: View {
                 DHDRedCrystalOverlay(
                     glowIntensity: speakingBoost + (state.isOnline ? 0.18 : 0.05) + (isDropTargeted ? 0.4 : 0),
                     isInCall: state.isInCall,
-                    pulsePhase: reduceMotion ? 0 : sin(time * 2.6) * 0.5 + 0.5
+                    pulsePhase: reduceMotion ? 0 : Darwin.sin(time * 2.6) * 0.5 + 0.5
                 )
                 .frame(width: PalMacLayout.avatarDiameter, height: PalMacLayout.avatarDiameter)
                 .allowsHitTesting(false)
@@ -321,7 +321,7 @@ struct AncientDialCharmView: View {
             }
         }
         if listeningActive {
-            let bandWave = 0.5 + 0.5 * sin(Double(localIdx) * 0.95 + (isOuter ? 0 : 1.4))
+            let bandWave = 0.5 + 0.5 * Darwin.sin(Double(localIdx) * 0.95 + (isOuter ? 0 : 1.4))
             let reactive = state.micLevel * (0.45 + 0.55 * bandWave)
             level = max(level, min(0.95, 0.25 + reactive * 0.85))
         }
@@ -448,7 +448,7 @@ private struct DHDArtifactBaseView: View {
                     let seed = Double(i) * 1.6180339
                     let r = (0.30 + 0.68 * ((seed * 17.3).truncatingRemainder(dividingBy: 1.0))) * rOuter
                     let a = (seed * 41.7).truncatingRemainder(dividingBy: 2.0 * .pi)
-                    let pt = CGPoint(x: c.x + cos(a) * r, y: c.y + sin(a) * r)
+                    let pt = CGPoint(x: c.x + CGFloat(Darwin.cos(a)) * r, y: c.y + CGFloat(Darwin.sin(a)) * r)
                     let d = 1.2 + ((seed * 7.1).truncatingRemainder(dividingBy: 1.0)) * 2.2
                     let isLight = i % 3 == 0
                     ctx.fill(
@@ -475,14 +475,14 @@ private struct DHDArtifactBaseView: View {
                 for i in 0..<19 {
                     let aOuter = (-90.0 + (360.0 / 19.0) * (Double(i) - 0.5)) * .pi / 180.0
                     var p = Path()
-                    p.move(to: CGPoint(x: c.x + cos(aOuter) * 117, y: c.y + sin(aOuter) * 117))
-                    p.addLine(to: CGPoint(x: c.x + cos(aOuter) * 149, y: c.y + sin(aOuter) * 149))
+                    p.move(to: CGPoint(x: c.x + Darwin.cos(aOuter) * 117, y: c.y + Darwin.sin(aOuter) * 117))
+                    p.addLine(to: CGPoint(x: c.x + Darwin.cos(aOuter) * 149, y: c.y + Darwin.sin(aOuter) * 149))
                     ctx.stroke(p, with: .color(Color.black.opacity(0.55)), lineWidth: 1.4)
 
                     let aInner = (-90.0 + (360.0 / 19.0) * Double(i)) * .pi / 180.0
                     var p2 = Path()
-                    p2.move(to: CGPoint(x: c.x + cos(aInner) * 84, y: c.y + sin(aInner) * 84))
-                    p2.addLine(to: CGPoint(x: c.x + cos(aInner) * 115, y: c.y + sin(aInner) * 115))
+                    p2.move(to: CGPoint(x: c.x + Darwin.cos(aInner) * 84, y: c.y + Darwin.sin(aInner) * 84))
+                    p2.addLine(to: CGPoint(x: c.x + Darwin.cos(aInner) * 115, y: c.y + Darwin.sin(aInner) * 115))
                     ctx.stroke(p2, with: .color(Color.black.opacity(0.55)), lineWidth: 1.4)
                 }
             }
@@ -534,7 +534,7 @@ private struct DHDWedgeKeyView: View {
         )
         let midR = (innerRadius + outerRadius) * 0.5
         let rad = midAngleDegrees * .pi / 180.0
-        let pos = CGSize(width: cos(rad) * midR, height: sin(rad) * midR)
+        let pos = CGSize(width: Darwin.cos(rad) * midR, height: Darwin.sin(rad) * midR)
         let isDisabled = functionOverlay?.isDisabled ?? false
 
         Button(action: onTrigger) {
@@ -658,8 +658,8 @@ private struct DHDConstellationGlyph: View {
             } else {
                 let count = 4 + (index % 3)
                 for i in 0..<count {
-                    let s1 = sin(Double(index * 31 + i * 17) * 1.13)
-                    let s2 = cos(Double(index * 47 + i * 29) * 0.87)
+                    let s1 = Darwin.sin(Double(index * 31 + i * 17) * 1.13)
+                    let s2 = Darwin.cos(Double(index * 47 + i * 29) * 0.87)
                     let x = w * (0.20 + 0.60 * ((s1 * 0.5) + 0.5))
                     let y = h * (0.18 + 0.64 * ((s2 * 0.5) + 0.5))
                     nodes.append(CGPoint(x: x, y: y))
@@ -725,9 +725,9 @@ private struct DHDRedCrystalOverlay: View {
                 for i in 0..<12 {
                     let a1 = Double(i) * (.pi / 6.0)
                     let a2 = a1 + (.pi / 12.0)
-                    facetPath.move(to: CGPoint(x: c.x + cos(a1) * rOuter, y: c.y + sin(a1) * rOuter))
-                    facetPath.addLine(to: CGPoint(x: c.x + cos(a2) * rInner, y: c.y + sin(a2) * rInner))
-                    facetPath.addLine(to: CGPoint(x: c.x + cos(a1 + .pi / 6.0) * rOuter, y: c.y + sin(a1 + .pi / 6.0) * rOuter))
+                    facetPath.move(to: CGPoint(x: c.x + Darwin.cos(a1) * rOuter, y: c.y + Darwin.sin(a1) * rOuter))
+                    facetPath.addLine(to: CGPoint(x: c.x + Darwin.cos(a2) * rInner, y: c.y + Darwin.sin(a2) * rInner))
+                    facetPath.addLine(to: CGPoint(x: c.x + Darwin.cos(a1 + .pi / 6.0) * rOuter, y: c.y + Darwin.sin(a1 + .pi / 6.0) * rOuter))
                 }
                 ctx.stroke(
                     facetPath,

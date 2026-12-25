@@ -164,7 +164,7 @@ struct CompanionBallCharmView: View {
                         activeTint: item.activeTint,
                         action: item.action
                     )
-                    .offset(x: cos(rad) * r, y: sin(rad) * r)
+                    .offset(x: Darwin.cos(rad) * r, y: Darwin.sin(rad) * r)
                     .help(item.help)
                 }
 

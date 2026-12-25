@@ -464,17 +464,17 @@ private struct CommunicatorMoireSpinner: View {
                 let a = (Double(i) / Double(spokes)) * 2.0 * .pi + rotA
                 var p = Path()
                 p.move(to: c)
-                p.addLine(to: CGPoint(x: c.x + cos(a) * r, y: c.y + sin(a) * r))
+                p.addLine(to: CGPoint(x: c.x + Darwin.cos(a) * r, y: c.y + Darwin.sin(a) * r))
                 ctx.stroke(p, with: .color(Color(red: 0.95, green: 0.76, blue: 0.24).opacity(0.55 * activeStrength)), lineWidth: 1.5)
             }
 
             // Layer 2: Counter-rotating eccentric spiral/spoke interference grid
-            let centerB = CGPoint(x: c.x + cos(rotB) * 5.0, y: c.y + sin(rotB) * 5.0)
+            let centerB = CGPoint(x: c.x + Darwin.cos(rotB) * 5.0, y: c.y + Darwin.sin(rotB) * 5.0)
             for i in 0..<spokes {
                 let a = (Double(i) / Double(spokes)) * 2.0 * .pi + rotB
                 var p = Path()
                 p.move(to: centerB)
-                p.addLine(to: CGPoint(x: centerB.x + cos(a) * r, y: centerB.y + sin(a) * r))
+                p.addLine(to: CGPoint(x: centerB.x + Darwin.cos(a) * r, y: centerB.y + Darwin.sin(a) * r))
                 ctx.stroke(p, with: .color(Color.black.opacity(0.70 * activeStrength)), lineWidth: 1.3)
             }
 

@@ -36,7 +36,7 @@ private func radialAngleDegrees(index: Int, count: Int) -> Double {
 
 private func radialOffset(degrees: Double, radius: CGFloat) -> CGSize {
     let rad = degrees * .pi / 180.0
-    return CGSize(width: cos(rad) * radius, height: sin(rad) * radius)
+    return CGSize(width: CGFloat(Darwin.cos(rad)) * radius, height: CGFloat(Darwin.sin(rad)) * radius)
 }
 
 private func assistantRingColor(state: PalMacState, isDropTargeted: Bool, idleColor: Color) -> Color {
@@ -859,7 +859,7 @@ private struct GlassPetalButton: View {
                 Image(systemName: icon)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(iconColor ?? .primary.opacity(hovering ? 0.96 : 0.80))
-                    .offset(x: cos(midRadians) * midR, y: sin(midRadians) * midR)
+                    .offset(x: Darwin.cos(midRadians) * midR, y: Darwin.sin(midRadians) * midR)
             }
             .frame(width: 244, height: 244)
             .contentShape(shape)

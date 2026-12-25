@@ -166,14 +166,14 @@ struct ArcReactorCharmView: View {
                     let rad = deg * .pi / 180.0
                     let r = PalMacLayout.avatarDiameter * 0.5 + 6.8
                     MachinedHexBolt(diameter: 6.2)
-                        .offset(x: cos(rad) * r, y: sin(rad) * r)
+                        .offset(x: Darwin.cos(rad) * r, y: Darwin.sin(rad) * r)
                 }
             }
             .allowsHitTesting(false)
 
             // 4. Inner Palladium Light Ring surrounding Central Optical Display
             let innerGlow = isThinking && !reduceMotion
-                ? 0.45 + 0.55 * (0.5 + 0.5 * sin(time * 5.2))
+                ? 0.45 + 0.55 * (0.5 + 0.5 * Darwin.sin(time * 5.2))
                 : basePower * (isSpeaking ? (0.65 + 0.35 * state.speakerLevel) : 0.85)
 
             Circle()
@@ -272,15 +272,15 @@ struct ArcReactorCharmView: View {
     ) -> Double {
         var e = basePower * 0.52
         if isListening {
-            let harmonic = 0.5 + 0.5 * sin(Double(index) * 1.3 + time * 4.5)
+            let harmonic = 0.5 + 0.5 * Darwin.sin(Double(index) * 1.3 + time * 4.5)
             e = max(e, 0.30 + state.micLevel * (0.45 + 0.55 * harmonic))
         }
         if isThinking && !reduceMotion {
-            let wave = 0.5 + 0.5 * sin(time * 4.8 - Double(index) * 0.62)
+            let wave = 0.5 + 0.5 * Darwin.sin(time * 4.8 - Double(index) * 0.62)
             e = max(e, 0.25 + 0.70 * wave)
         }
         if isSpeaking {
-            let harmonic = 0.6 + 0.4 * cos(Double(index) * 1.1 + time * 5.0)
+            let harmonic = 0.6 + 0.4 * Darwin.cos(Double(index) * 1.1 + time * 5.0)
             e = max(e, 0.38 + state.speakerLevel * 0.62 * harmonic)
         }
         if hoveredModuleIndex == index {
@@ -340,7 +340,7 @@ private struct ArcCopperCoilModule: View {
     var body: some View {
         let midR = (innerRadius + outerRadius) * 0.5
         let rad = midAngleDegrees * .pi / 180.0
-        let pos = CGSize(width: cos(rad) * midR, height: sin(rad) * midR)
+        let pos = CGSize(width: Darwin.cos(rad) * midR, height: Darwin.sin(rad) * midR)
         let moduleW: CGFloat = 20.5
         let moduleH: CGFloat = outerRadius - innerRadius - 2
 

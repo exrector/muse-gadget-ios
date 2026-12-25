@@ -376,9 +376,9 @@ struct WastelandTerminalCharmView: View {
                 for i in 0...steps {
                     let x = (CGFloat(i) / CGFloat(steps)) * size.width
                     let normX = Double(i) / Double(steps)
-                    let env = sin(normX * .pi)
+                    let env = Darwin.sin(normX * .pi)
                     let yOff = state.isInCall
-                        ? sin(normX * 18.0 + time * 14.0) * cos(normX * 7.0 - time * 9.0) * Double(amp) * env
+                        ? Darwin.sin(normX * 18.0 + time * 14.0) * Darwin.cos(normX * 7.0 - time * 9.0) * Double(amp) * env
                         : 0.0
                     let pt = CGPoint(x: x, y: midY + CGFloat(yOff))
                     if i == 0 { wave.move(to: pt) } else { wave.addLine(to: pt) }
@@ -633,7 +633,7 @@ struct WastelandTerminalCharmView: View {
             return min(0.95, 0.22 + audioLevel * 0.72)
         }
         if state.isOnline {
-            return reduceMotion ? 0.42 : (0.38 + 0.06 * sin(time * 2.1))
+            return reduceMotion ? 0.42 : (0.38 + 0.06 * Darwin.sin(time * 2.1))
         }
         return 0.10
     }
@@ -822,7 +822,7 @@ private struct PipBoyAnalogMeter: View {
                 let rad = deg * .pi / 180.0
                 var needle = Path()
                 needle.move(to: pivot)
-                needle.addLine(to: CGPoint(x: pivot.x + cos(rad) * r, y: pivot.y + sin(rad) * r))
+                needle.addLine(to: CGPoint(x: pivot.x + Darwin.cos(rad) * r, y: pivot.y + Darwin.sin(rad) * r))
                 ctx.stroke(needle, with: .color(Color(red: 1.0, green: 0.38, blue: 0.22)), lineWidth: 1.3)
             }
             .frame(width: 38, height: 28)

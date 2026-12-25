@@ -931,7 +931,7 @@ private struct CircuitGlassDialView: View {
                     activeTint: item.activeTint,
                     action: item.action
                 )
-                .offset(x: cos(rad) * buttonRadius, y: sin(rad) * buttonRadius)
+                .offset(x: Darwin.cos(rad) * buttonRadius, y: Darwin.sin(rad) * buttonRadius)
                 .help(item.help)
             }
         }
@@ -1004,7 +1004,7 @@ private struct SmokedGlassInternalCanvas: View {
 
             func polar(_ r: CGFloat, _ deg: Double) -> CGPoint {
                 let rad = deg * .pi / 180.0
-                return CGPoint(x: c.x + cos(rad) * r, y: c.y + sin(rad) * r)
+                return CGPoint(x: c.x + CGFloat(Darwin.cos(rad)) * r, y: c.y + CGFloat(Darwin.sin(rad)) * r)
             }
 
             // 1. Dark graphite matte PCB ring substrate
@@ -1281,7 +1281,7 @@ private struct LiquidGlassSegmentButton: View {
                     .foregroundStyle(
                         iconColor.map { AnyShapeStyle($0) } ?? AnyShapeStyle(Color.primary.opacity(hovering ? 0.96 : 0.82))
                     )
-                    .offset(x: cos(rad) * iconRadius, y: sin(rad) * iconRadius)
+                    .offset(x: Darwin.cos(rad) * iconRadius, y: Darwin.sin(rad) * iconRadius)
             }
             .frame(width: 240, height: 240)
             .contentShape(shape)
@@ -1312,7 +1312,7 @@ struct RoundedRingArcSegment: Shape {
         let dIn = cr / max(1, rIn)
 
         func pt(_ r: CGFloat, _ a: CGFloat) -> CGPoint {
-            CGPoint(x: c.x + cos(a) * r, y: c.y + sin(a) * r)
+            CGPoint(x: c.x + Darwin.cos(a) * r, y: c.y + Darwin.sin(a) * r)
         }
 
         var p = Path()
@@ -1366,7 +1366,7 @@ private struct StopwatchCharmView: View {
                     rotation: deg + 90.0,
                     action: item.action
                 )
-                .offset(x: cos(rad) * pusherRadius, y: sin(rad) * pusherRadius)
+                .offset(x: Darwin.cos(rad) * pusherRadius, y: Darwin.sin(rad) * pusherRadius)
                 .help(item.help)
             }
 

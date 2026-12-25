@@ -50,8 +50,8 @@ struct PersonalityCoreCharmView: View {
     @ViewBuilder
     private func coreBody(time: TimeInterval) -> some View {
         let breathOffset: CGSize = reduceMotion ? .zero : CGSize(
-            width: sin(time * 0.85) * 1.1,
-            height: cos(time * 1.1) * 1.2
+            width: Darwin.sin(time * 0.85) * 1.1,
+            height: Darwin.cos(time * 1.1) * 1.2
         )
         let activeGaze = CGSize(
             width: gazeOffset.width + breathOffset.width,
@@ -59,7 +59,7 @@ struct PersonalityCoreCharmView: View {
         )
         let ringRotation = (state.avatarState == .thinking || state.isConnectingOrSyncing) && !reduceMotion
             ? time * 26.0
-            : (reduceMotion ? 0 : sin(time * 0.5) * 4.0)
+            : (reduceMotion ? 0 : Darwin.sin(time * 0.5) * 4.0)
         let audioLevel = state.avatarState == .speaking ? state.speakerLevel : state.micLevel
         let lidOpenFactor = max(
             0.0,
@@ -97,8 +97,8 @@ struct PersonalityCoreCharmView: View {
                 let startDeg = -84.0 + Double(plateIdx) * 90.0
                 let endDeg = startDeg + 78.0
                 let microShift: CGSize = reduceMotion ? .zero : CGSize(
-                    width: cos((startDeg + 39.0) * .pi / 180.0) * (isHovered ? 1.8 : 0.4),
-                    height: sin((startDeg + 39.0) * .pi / 180.0) * (isHovered ? 1.8 : 0.4)
+                    width: Darwin.cos((startDeg + 39.0) * .pi / 180.0) * (isHovered ? 1.8 : 0.4),
+                    height: Darwin.sin((startDeg + 39.0) * .pi / 180.0) * (isHovered ? 1.8 : 0.4)
                 )
                 CoreCeramicPlate(
                     startAngle: .degrees(startDeg),
@@ -420,7 +420,7 @@ private struct CoreCeramicPlate: View {
                     Rectangle().fill(Color(white: 0.35)).frame(width: 5, height: 2.5)
                 }
                 .rotationEffect(.radians(midRad + .pi / 2))
-                .offset(x: cos(midRad) * r, y: sin(midRad) * r)
+                .offset(x: Darwin.cos(midRad) * r, y: Darwin.sin(midRad) * r)
                 .allowsHitTesting(false)
             }
         }
@@ -577,7 +577,7 @@ private struct CoreCeramicSegmentButton: View {
                 Image(systemName: icon)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(iconColor ?? Color(white: hovering ? 0.12 : 0.24))
-                    .offset(x: cos(rad) * midR, y: sin(rad) * midR)
+                    .offset(x: Darwin.cos(rad) * midR, y: Darwin.sin(rad) * midR)
             }
             .frame(width: canvasSize, height: canvasSize)
             .contentShape(shape)

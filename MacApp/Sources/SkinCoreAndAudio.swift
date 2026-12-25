@@ -277,8 +277,8 @@ final class RetroAudioSynth {
                     let env = envIn * envOut
                     if freq > 0 {
                         phase += 2.0 * Double.pi * freq / sampleRate
-                        let fundamental = sin(phase)
-                        let harmonic = 0.20 * sin(phase * 2.0)
+                        let fundamental = Darwin.sin(phase)
+                        let harmonic = 0.20 * Darwin.sin(phase * 2.0)
                         channel[offset + i] = Float((fundamental + harmonic) * seg.gain * env)
                     } else {
                         channel[offset + i] = 0
@@ -466,14 +466,14 @@ struct FacetedJewelLED: View {
                         for i in 0..<6 {
                             let a = Double(i) * .pi / 3.0
                             p.move(to: c)
-                            p.addLine(to: CGPoint(x: c.x + cos(a) * r, y: c.y + sin(a) * r))
+                            p.addLine(to: CGPoint(x: c.x + Darwin.cos(a) * r, y: c.y + Darwin.sin(a) * r))
                         }
                         ctx.stroke(p, with: .color(Color.white.opacity(isLit ? 0.42 : 0.14)), lineWidth: 0.55)
                         let innerR = r * 0.52
                         var poly = Path()
                         for i in 0..<6 {
                             let a = Double(i) * .pi / 3.0
-                            let pt = CGPoint(x: c.x + cos(a) * innerR, y: c.y + sin(a) * innerR)
+                            let pt = CGPoint(x: c.x + Darwin.cos(a) * innerR, y: c.y + Darwin.sin(a) * innerR)
                             if i == 0 { poly.move(to: pt) } else { poly.addLine(to: pt) }
                         }
                         poly.closeSubpath()
@@ -532,7 +532,7 @@ struct RegularPolygonShape: Shape {
         var p = Path()
         for i in 0..<sides {
             let a = (Double(i) / Double(sides)) * 2.0 * .pi - .pi / 2.0
-            let pt = CGPoint(x: c.x + cos(a) * r, y: c.y + sin(a) * r)
+            let pt = CGPoint(x: c.x + Darwin.cos(a) * r, y: c.y + Darwin.sin(a) * r)
             if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
         }
         p.closeSubpath()

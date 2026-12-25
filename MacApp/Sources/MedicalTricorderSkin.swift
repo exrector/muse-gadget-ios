@@ -84,7 +84,7 @@ struct MedicalTricorderCharmView: View {
 
                                 // Diagnostic Sweep Overlay during thinking / processing
                                 if isThinking && !reduceMotion {
-                                    let sweepY = CGFloat(sin(time * 3.8)) * 66.0
+                                    let sweepY = CGFloat(Darwin.sin(time * 3.8)) * 66.0
                                     Rectangle()
                                         .fill(
                                             LinearGradient(
