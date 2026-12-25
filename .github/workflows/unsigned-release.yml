@@ -1,0 +1,95 @@
+name: Unsigned GitHub Release (iOS + macOS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.2-b31-unsigned)"
+        required: true
+        type: string
+      title:
+        description: "Release title"
+        required: false
+        type: string
+  push:
+    tags:
+      - "*-unsigned"
+
+permissions:
+  contents: write
+
+jobs:
+  release-unsigned:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Determine tag and title
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TITLE="${{ github.event.inputs.title || github.event.inputs.tag || github.ref_name }}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
+
+      - name: Build unsigned iOS IPA
+        run: |
+          xcodebuild \
+            -project MuseGadgetLegacy.xcodeproj \
+            -scheme MuseGadgetLegacy \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-unsigned" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            build
+          mkdir -p "$RUNNER_TEMP/out/Payload"
+          cp -R "$RUNNER_TEMP/ios-unsigned/Build/Products/Release-iphoneos/MuseGadgetLegacy.app" "$RUNNER_TEMP/out/Payload/"
+          (cd "$RUNNER_TEMP/out" && zip -qry Pal-Again-iOS-unsigned.ipa Payload && rm -rf Payload)
+          (cd "$RUNNER_TEMP/out" && shasum -a 256 Pal-Again-iOS-unsigned.ipa > Pal-Again-iOS-unsigned.ipa.sha256)
+
+      - name: Build unsigned macOS app zip
+        run: |
+          xcodebuild \
+            -project MuseGadgetLegacy.xcodeproj \
+            -scheme PalMacAgain \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/mac-unsigned" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+          mkdir -p "$RUNNER_TEMP/mac-out"
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$RUNNER_TEMP/mac-unsigned/Build/Products/Release/Pal Again.app" \
+            "$RUNNER_TEMP/out/Pal-Again-macOS-unsigned.zip"
+          (cd "$RUNNER_TEMP/out" && shasum -a 256 Pal-Again-macOS-unsigned.zip > Pal-Again-macOS-unsigned.zip.sha256)
+
+      - name: Publish unsigned GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          TITLE="${{ steps.meta.outputs.title }}"
+          NOTES="Unsigned builds compiled directly from \`${GITHUB_SHA:0:7}\` on GitHub Actions (\`CODE_SIGNING_ALLOWED=NO\`). No developer signature is included — sign/sideload with your own Apple ID (iOS) or approve locally in System Settings (macOS)."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber \
+              "$RUNNER_TEMP/out/Pal-Again-iOS-unsigned.ipa" \
+              "$RUNNER_TEMP/out/Pal-Again-iOS-unsigned.ipa.sha256" \
+              "$RUNNER_TEMP/out/Pal-Again-macOS-unsigned.zip" \
+              "$RUNNER_TEMP/out/Pal-Again-macOS-unsigned.zip.sha256"
+          else
+            gh release create "$TAG" \
+              --title "$TITLE" \
+              --notes "$NOTES" \
+              "$RUNNER_TEMP/out/Pal-Again-iOS-unsigned.ipa" \
+              "$RUNNER_TEMP/out/Pal-Again-iOS-unsigned.ipa.sha256" \
+              "$RUNNER_TEMP/out/Pal-Again-macOS-unsigned.zip" \
+              "$RUNNER_TEMP/out/Pal-Again-macOS-unsigned.zip.sha256"
+          fi
