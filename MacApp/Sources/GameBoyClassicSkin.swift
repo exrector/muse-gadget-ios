@@ -21,6 +21,10 @@ struct GameBoyClassicCharmView: View {
     private let bezelGray = Color(red: 0.32, green: 0.32, blue: 0.36)
     private let maroon = Color(red: 0.55, green: 0.12, blue: 0.30)
 
+    private func action(_ id: String) -> PalMacDialAction? {
+        actions.first(where: { $0.id == id })
+    }
+
     private var needsAnimationLoop: Bool {
         !reduceMotion && (state.isConnectingOrSyncing || state.isInCall)
     }
@@ -83,11 +87,12 @@ struct GameBoyClassicCharmView: View {
         .allowsHitTesting(false)
     }
 
+    /// One dark bezel holding the legend, the LED and the avatar screen — no nested frames.
     private func displayBezel(time: TimeInterval) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(bezelGray)
-                .frame(width: 236, height: 206)
+                .frame(width: 216, height: 206)
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(Color.black.opacity(0.5), lineWidth: 1.2)
@@ -96,10 +101,29 @@ struct GameBoyClassicCharmView: View {
 
             VStack(spacing: 6) {
                 bezelLegend
-                screenArea
+                CharmAvatarCenter(
+                    state: state,
+                    isDropTargeted: isDropTargeted,
+                    diameter: PalMacLayout.avatarDiameter,
+                    iconSize: 38,
+                    accentColor: Color(red: 0.61, green: 0.74, blue: 0.06),
+                    cornerRadius: 4,
+                    showsStatusRing: false
+                )
             }
 
             batteryLED(time: time)
+
+            if isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
+                Text(isDropTargeted ? PalL10n.text("mac.drop.send_to_muse") : state.statusBadge)
+                    .font(.caption2.weight(.medium))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.black.opacity(0.72)))
+                    .offset(y: 76)
+                    .allowsHitTesting(false)
+            }
         }
         .offset(y: -108)
     }
@@ -118,35 +142,6 @@ struct GameBoyClassicCharmView: View {
         VStack(spacing: 2) {
             Rectangle().fill(maroon).frame(width: 26, height: 2)
             Rectangle().fill(Color(red: 0.20, green: 0.25, blue: 0.60)).frame(width: 26, height: 2)
-        }
-    }
-
-    private var screenArea: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                .fill(Color(red: 0.55, green: 0.62, blue: 0.48))
-                .frame(width: 176, height: 168)
-
-            // The live avatar keeps its natural colours on the DMG screen
-            CharmAvatarCenter(
-                state: state,
-                isDropTargeted: isDropTargeted,
-                diameter: PalMacLayout.avatarDiameter,
-                iconSize: 38,
-                accentColor: Color(red: 0.61, green: 0.74, blue: 0.06),
-                cornerRadius: 4
-            )
-
-            if isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
-                Text(isDropTargeted ? PalL10n.text("mac.drop.send_to_muse") : state.statusBadge)
-                    .font(.caption2.weight(.medium))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.black.opacity(0.72)))
-                    .offset(y: 60)
-                    .allowsHitTesting(false)
-            }
         }
     }
 
@@ -169,7 +164,7 @@ struct GameBoyClassicCharmView: View {
                 .font(.system(size: 5.5, weight: .semibold))
                 .foregroundColor(Color(white: 0.75))
         }
-        .offset(x: -100, y: -20)
+        .offset(x: -92, y: -6)
         .help("Connection status")
     }
 
@@ -182,6 +177,8 @@ struct GameBoyClassicCharmView: View {
             .allowsHitTesting(false)
     }
 
+    /// D-pad arms carry the app's own buttons: up Hey Muse, down Settings,
+    /// left Captions, right Chat — with the app icons on the arms.
     private var dpadCluster: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -194,62 +191,47 @@ struct GameBoyClassicCharmView: View {
                 .fill(Color.black.opacity(0.35))
                 .frame(width: 16, height: 16)
 
-            DPadArm(direction: .up, tint: Color(red: 0.20, green: 0.45, blue: 0.85), isActive: state.wakeWordEnabled,
-                    help: state.wakeWordEnabled ? PalL10n.text("mac.action.hey_muse_off") : PalL10n.text("mac.action.hey_muse_on"),
-                    action: { state.wakeWordEnabled.toggle() })
-            DPadArm(direction: .down, tint: Color(white: 0.45), isActive: false,
-                    help: PalL10n.text("mac.action.settings"),
-                    action: { actions.first(where: { $0.id == "settings" })?.action() })
-            DPadArm(direction: .left, tint: Color(red: 0.20, green: 0.45, blue: 0.85), isActive: state.callCaptionsEnabled,
-                    help: PalL10n.text(state.callCaptionsEnabled ? "cc.disable" : "cc.enable"),
-                    action: { state.callCaptionsEnabled.toggle() })
-            DPadArm(direction: .right, tint: Color(red: 0.85, green: 0.45, blue: 0.10), isActive: state.isVideoHidden,
-                    help: PalL10n.text(state.isVideoHidden ? "mac.menu.show_video" : "mac.menu.hide_video"),
-                    action: { state.toggleVideoHidden() })
+            if let a = action("wakeword") {
+                DPadArm(direction: .up, action: a)
+            }
+            if let a = action("settings") {
+                DPadArm(direction: .down, action: a)
+            }
+            if let a = action("captions") {
+                DPadArm(direction: .left, action: a)
+            }
+            if let a = action("chat") {
+                DPadArm(direction: .right, action: a)
+            }
         }
         .offset(x: -66, y: 76)
     }
 
     private var actionButtons: some View {
         ZStack {
-            GameBoyRoundButton(
-                label: "A",
-                tint: state.isInCall ? Color(red: 0.75, green: 0.15, blue: 0.15) : Color(red: 0.20, green: 0.55, blue: 0.25),
-                isActive: state.isInCall,
-                isDisabled: !state.isPaired,
-                help: state.isInCall ? PalL10n.text("mac.action.end_call") : PalL10n.text("mac.action.start_call"),
-                action: { state.toggleCall() }
-            )
-            .offset(x: 82, y: 52)
-            GameBoyRoundButton(
-                label: "B",
-                tint: Color(red: 0.75, green: 0.15, blue: 0.15),
-                isActive: state.isMuted,
-                isDisabled: !state.isInCall,
-                help: state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"),
-                action: { state.toggleMute() }
-            )
-            .offset(x: 48, y: 76)
+            if let a = action("call") {
+                GameBoyRoundButton(label: "A", action: a, isDisabled: !state.isPaired)
+                    .offset(x: 82, y: 52)
+            }
+            if let a = action("mute") {
+                GameBoyRoundButton(label: "B", action: a, isDisabled: !state.isInCall)
+                    .offset(x: 48, y: 76)
+            }
         }
     }
 
     private var startSelectButtons: some View {
         ZStack {
-            GameBoyPillButton(
-                label: "SELECT",
-                tint: Color(red: 0.85, green: 0.45, blue: 0.10),
-                isActive: state.isSpeakerMuted,
-                help: state.isSpeakerMuted ? PalL10n.text("mac.menu.unmute_speaker") : PalL10n.text("mac.menu.mute_speaker"),
-                action: { state.toggleSpeakerMute() }
-            )
-            .offset(x: -22, y: 152)
+            if let a = action("speaker") {
+                GameBoyPillButton(label: "SELECT", action: a)
+                    .offset(x: -22, y: 152)
+            }
             GameBoyPillButton(
                 label: "START",
-                tint: Color(red: 0.20, green: 0.45, blue: 0.85),
-                isActive: state.isChatOpen,
-                isDisabled: !state.isPaired,
-                help: state.isChatOpen ? PalL10n.text("mac.action.close_chat") : PalL10n.text("mac.action.open_chat"),
-                action: { state.toggleChatWindow() }
+                icon: state.isVideoHidden ? "video.slash.fill" : "video.fill",
+                tint: state.isVideoHidden ? Color(red: 0.85, green: 0.45, blue: 0.10) : nil,
+                help: PalL10n.text(state.isVideoHidden ? "mac.menu.show_video" : "mac.menu.hide_video"),
+                action: { state.toggleVideoHidden() }
             )
             .offset(x: 26, y: 152)
         }
@@ -294,37 +276,34 @@ private enum DPadDirection { case up, down, left, right }
 
 private struct DPadArm: View {
     let direction: DPadDirection
-    let tint: Color
-    let isActive: Bool
-    let help: String
-    let action: () -> Void
+    let action: PalMacDialAction
 
     @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
-            armLabel
+        Button(action: action.action) {
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(armGradient)
+                .frame(width: armSize.width, height: armSize.height)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .stroke(Color.black.opacity(0.6), lineWidth: 0.8)
+                )
+                .overlay(
+                    Image(systemName: action.icon)
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundColor(action.activeTint ?? action.iconColor ?? Color(white: 0.75))
+                )
+                .offset(armOffset)
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
         .onHover { hovering = $0 }
-        .help(help)
-        .accessibilityLabel(Text(help))
-    }
-
-    private var armLabel: some View {
-        RoundedRectangle(cornerRadius: 5, style: .continuous)
-            .fill(armGradient)
-            .frame(width: armSize.width, height: armSize.height)
-            .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .stroke(Color.black.opacity(0.6), lineWidth: 0.8)
-            )
-            .overlay(arrow.rotationEffect(arrowAngle))
-            .offset(armOffset)
+        .help(action.help)
+        .accessibilityLabel(Text(action.help))
     }
 
     private var armGradient: LinearGradient {
-        if isActive {
+        if let tint = action.activeTint {
             return LinearGradient(colors: [tint.opacity(0.85), tint.opacity(0.55)], startPoint: .top, endPoint: .bottom)
         }
         return LinearGradient(
@@ -332,21 +311,6 @@ private struct DPadArm: View {
             startPoint: .top,
             endPoint: .bottom
         )
-    }
-
-    private var arrow: some View {
-        Image(systemName: "triangle.fill")
-            .font(.system(size: 6, weight: .bold))
-            .foregroundColor(Color(white: 0.45))
-    }
-
-    private var arrowAngle: Angle {
-        switch direction {
-        case .up: return .degrees(0)
-        case .right: return .degrees(90)
-        case .down: return .degrees(180)
-        case .left: return .degrees(270)
-        }
     }
 
     private var armSize: CGSize {
@@ -368,26 +332,28 @@ private struct DPadArm: View {
 
 private struct GameBoyRoundButton: View {
     let label: String
-    let tint: Color
-    let isActive: Bool
+    let action: PalMacDialAction
     var isDisabled: Bool = false
-    let help: String
-    let action: () -> Void
 
     @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
-            ZStack {
-                Circle()
-                    .fill(buttonGradient)
-                    .frame(width: 34, height: 34)
-                    .overlay(Circle().stroke(Color.black.opacity(0.55), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.4), radius: 2, y: 1.5)
+        Button(action: action.action) {
+            VStack(spacing: 2) {
+                ZStack {
+                    Circle()
+                        .fill(buttonGradient)
+                        .frame(width: 34, height: 34)
+                        .overlay(Circle().stroke(Color.black.opacity(0.55), lineWidth: 1))
+                        .shadow(color: Color.black.opacity(0.4), radius: 2, y: 1.5)
 
+                    Image(systemName: action.icon)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(Color(white: 0.95))
+                }
                 Text(label)
-                    .font(.system(size: 12, weight: .heavy, design: .rounded))
-                    .foregroundColor(Color(white: 0.92))
+                    .font(.system(size: 9, weight: .heavy, design: .rounded))
+                    .foregroundColor(Color(red: 0.20, green: 0.22, blue: 0.55))
             }
             .scaleEffect(hovering ? 1.06 : 1.0)
             .animation(.easeOut(duration: 0.14), value: hovering)
@@ -395,12 +361,12 @@ private struct GameBoyRoundButton: View {
         .buttonStyle(TactileButtonStyle(pressedScale: 0.88))
         .disabled(isDisabled)
         .onHover { hovering = $0 }
-        .help(help)
-        .accessibilityLabel(Text(help))
+        .help(action.help)
+        .accessibilityLabel(Text(action.help))
     }
 
     private var buttonGradient: RadialGradient {
-        if isActive {
+        if let tint = action.activeTint {
             return RadialGradient(colors: [tint.opacity(0.95), tint.opacity(0.65)], center: .topLeading, startRadius: 2, endRadius: 26)
         }
         return RadialGradient(
@@ -414,20 +380,43 @@ private struct GameBoyRoundButton: View {
 
 private struct GameBoyPillButton: View {
     let label: String
-    let tint: Color
-    let isActive: Bool
-    var isDisabled: Bool = false
-    let help: String
-    let action: () -> Void
+    var icon: String? = nil
+    var tint: Color? = nil
+    var help: String? = nil
+    var action: (() -> Void)? = nil
+    var dialAction: PalMacDialAction? = nil
+
+    init(label: String, action: PalMacDialAction) {
+        self.label = label
+        self.dialAction = action
+    }
+
+    init(label: String, icon: String, tint: Color?, help: String, action: @escaping () -> Void) {
+        self.label = label
+        self.icon = icon
+        self.tint = tint
+        self.help = help
+        self.action = action
+    }
+
+    private var resolvedIcon: String { dialAction?.icon ?? icon ?? "circle" }
+    private var resolvedTint: Color? { dialAction?.activeTint ?? tint }
+    private var resolvedHelp: String { dialAction?.help ?? help ?? label }
+    private var resolvedAction: () -> Void { dialAction?.action ?? action ?? {} }
 
     var body: some View {
-        Button(action: action) {
+        Button(action: resolvedAction) {
             VStack(spacing: 3) {
                 Capsule()
                     .fill(pillGradient)
-                    .frame(width: 34, height: 9)
+                    .frame(width: 34, height: 12)
                     .overlay(Capsule().stroke(Color.black.opacity(0.5), lineWidth: 0.7))
-                    .shadow(color: .black.opacity(0.3), radius: 1, y: 1)
+                    .overlay(
+                        Image(systemName: resolvedIcon)
+                            .font(.system(size: 6.5, weight: .bold))
+                            .foregroundColor(Color(white: 0.92))
+                    )
+                    .shadow(color: Color.black.opacity(0.3), radius: 1, y: 1)
                 Text(label)
                     .font(.system(size: 6.5, weight: .bold))
                     .foregroundColor(Color(red: 0.20, green: 0.22, blue: 0.55))
@@ -435,14 +424,13 @@ private struct GameBoyPillButton: View {
             .rotationEffect(.degrees(-25))
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
-        .disabled(isDisabled)
-        .help(help)
-        .accessibilityLabel(Text(help))
+        .help(resolvedHelp)
+        .accessibilityLabel(Text(resolvedHelp))
     }
 
     private var pillGradient: LinearGradient {
-        if isActive {
-            return LinearGradient(colors: [tint.opacity(0.9), tint.opacity(0.6)], startPoint: .top, endPoint: .bottom)
+        if let t = resolvedTint {
+            return LinearGradient(colors: [t.opacity(0.9), t.opacity(0.6)], startPoint: .top, endPoint: .bottom)
         }
         return LinearGradient(colors: [Color(white: 0.45), Color(white: 0.28)], startPoint: .top, endPoint: .bottom)
     }

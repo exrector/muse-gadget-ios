@@ -1605,6 +1605,8 @@ struct CharmAvatarCenter: View {
     let iconSize: CGFloat
     let accentColor: Color
     var cornerRadius: CGFloat? = nil
+    /// Skins that draw their own single bezel (e.g. Macintosh 1984) opt out of the extra status ring.
+    var showsStatusRing: Bool = true
 
     @Environment(\.palMacAvatarTap) private var onAvatarTap
     @State private var spinAngle: Double = 0
@@ -1674,16 +1676,18 @@ struct CharmAvatarCenter: View {
                     .background(state.avatarBackgroundColor)
                     .clipShape(shape)
 
-                ringShape
-                    .stroke(
-                        onlineRingColor.opacity(state.isOnline ? 0.92 : 0.90),
-                        lineWidth: 2.5
-                    )
-                    .frame(width: diameter + 2.5, height: diameter + 2.5)
-                    .animation(.easeInOut(duration: 0.35), value: state.isOnline)
-                    .allowsHitTesting(false)
+                if showsStatusRing {
+                    ringShape
+                        .stroke(
+                            onlineRingColor.opacity(state.isOnline ? 0.92 : 0.90),
+                            lineWidth: 2.5
+                        )
+                        .frame(width: diameter + 2.5, height: diameter + 2.5)
+                        .animation(.easeInOut(duration: 0.35), value: state.isOnline)
+                        .allowsHitTesting(false)
+                }
 
-                if state.isConnectingOrSyncing {
+                if showsStatusRing && state.isConnectingOrSyncing {
                     let perimeter: CGFloat = max(200, (diameter + 3.0) * 4.0 - r * (8.0 - 2.0 * .pi))
                     ringShape
                         .stroke(
@@ -1711,16 +1715,18 @@ struct CharmAvatarCenter: View {
                     .clipShape(Circle())
 
                 // Постоянная цветовая полоска статуса сети строго СНАРУЖИ фиксированного диаметра аватара (156pt не трогаем)
-                Circle()
-                    .stroke(
-                        onlineRingColor.opacity(state.isOnline ? 0.92 : 0.90),
-                        lineWidth: 2.5
-                    )
-                    .frame(width: diameter + 2.5, height: diameter + 2.5)
-                    .animation(.easeInOut(duration: 0.35), value: state.isOnline)
-                    .allowsHitTesting(false)
+                if showsStatusRing {
+                    Circle()
+                        .stroke(
+                            onlineRingColor.opacity(state.isOnline ? 0.92 : 0.90),
+                            lineWidth: 2.5
+                        )
+                        .frame(width: diameter + 2.5, height: diameter + 2.5)
+                        .animation(.easeInOut(duration: 0.35), value: state.isOnline)
+                        .allowsHitTesting(false)
+                }
 
-                if state.isConnectingOrSyncing {
+                if showsStatusRing && state.isConnectingOrSyncing {
                     Circle()
                         .trim(from: 0, to: 0.28)
                         .stroke(
