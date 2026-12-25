@@ -182,7 +182,7 @@ git clone --recurse-submodules https://github.com/exrector/muse-gadget-ios.git
 
 [![Pal Again licensing: MIT + NO CLAUDE](https://img.shields.io/badge/Pal_Again-MITNC--1.0-red.svg)](LICENSE-SCOPE.md)
 
-Pal Again for iOS and iPadOS participates in the [MIT + NO CLAUDE initiative](https://github.com/the-shop/mitnc). [MITNC-1.0](LICENSE) applies to original Pal Again material as described in the [licensing scope](LICENSE-SCOPE.md). The standalone macOS client remains under [Apache 2.0](LICENSES/Apache-2.0.txt). Upstream and other excluded files retain their existing terms and [notices](NOTICE). Muse and related marks belong to their respective owners. Muse service and token access are governed separately by the [Muse Gadget SDK Token Terms](https://gadgets.muse.ai/sdk-terms).
+Pal Again for iOS, iPadOS, and macOS participates in the [MIT + NO CLAUDE initiative](https://github.com/the-shop/mitnc). [MITNC-1.0](LICENSE) applies to original Pal Again material (including `MacApp/` and `DiagnosticsBackend/`) as described in the [licensing scope](LICENSE-SCOPE.md). Upstream and other excluded files retain their existing terms and [notices](NOTICE). Muse and related marks belong to their respective owners. Muse service and token access are governed separately by the [Muse Gadget SDK Token Terms](https://gadgets.muse.ai/sdk-terms).
 
 ## Support development
 
