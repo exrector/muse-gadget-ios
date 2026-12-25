@@ -133,7 +133,7 @@ struct FederationCommunicatorCharmView: View {
                                 intensity: state.isOnline ? 0.95 : 0.55,
                                 diameter: 11
                             )
-                            .help("Connection status")
+                            .palToolTip("Connection status")
 
                             FacetedJewelLED(
                                 color: Color(red: 1.0, green: 0.74, blue: 0.16),
@@ -141,7 +141,7 @@ struct FederationCommunicatorCharmView: View {
                                 intensity: 0.65 + 0.35 * state.micLevel,
                                 diameter: 11
                             )
-                            .help("Microphone activity")
+                            .palToolTip("Microphone activity")
 
                             FacetedJewelLED(
                                 color: Color(red: 0.24, green: 0.78, blue: 1.0),
@@ -149,7 +149,7 @@ struct FederationCommunicatorCharmView: View {
                                 intensity: state.avatarState == .speaking ? (0.7 + 0.3 * state.speakerLevel) : 0.85,
                                 diameter: 11
                             )
-                            .help("Call status")
+                            .palToolTip("Call status")
                         }
 
                         // Lower Control Studs flanking Coronet-Windsor Brass Mic Grille
@@ -165,7 +165,7 @@ struct FederationCommunicatorCharmView: View {
                                     state.toggleCall()
                                 }
                             )
-                            .help(state.isInCall ? PalL10n.text("mac.action.end_call") : PalL10n.text("mac.action.start_call"))
+                            .palToolTip(state.isInCall ? PalL10n.text("mac.action.end_call") : PalL10n.text("mac.action.start_call"))
 
                             CommunicatorStudButton(
                                 icon: state.isMuted ? "mic.slash.fill" : "mic.fill",
@@ -175,7 +175,7 @@ struct FederationCommunicatorCharmView: View {
                                 help: state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"),
                                 action: { state.toggleMute() }
                             )
-                            .help(state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"))
+                            .palToolTip(state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"))
 
                             // Coronet-Windsor Brass Mic Mesh Grille (tap to toggle Moire/Avatar!)
                             Button {
@@ -187,7 +187,7 @@ struct FederationCommunicatorCharmView: View {
                                     .frame(width: 44, height: 22)
                             }
                             .buttonStyle(TactileButtonStyle(pressedScale: 0.95))
-                            .help("Toggle Moiré / Avatar view")
+                            .palToolTip("Toggle Moiré / Avatar view")
 
                             CommunicatorStudButton(
                                 icon: "keyboard",
@@ -199,7 +199,7 @@ struct FederationCommunicatorCharmView: View {
                                     state.toggleChatWindow()
                                 }
                             )
-                            .help(state.isChatOpen ? PalL10n.text("mac.action.close_chat") : PalL10n.text("mac.action.open_chat"))
+                            .palToolTip(state.isChatOpen ? PalL10n.text("mac.action.close_chat") : PalL10n.text("mac.action.open_chat"))
 
                             CommunicatorStudButton(
                                 icon: "gearshape.fill",
@@ -209,7 +209,7 @@ struct FederationCommunicatorCharmView: View {
                                 help: PalL10n.text("mac.action.settings"),
                                 action: { actions.first(where: { $0.id == "settings" })?.action() }
                             )
-                            .help(PalL10n.text("mac.action.settings"))
+                            .palToolTip(PalL10n.text("mac.action.settings"))
                         }
                     }
                     .padding(.bottom, 6)
@@ -243,7 +243,7 @@ struct FederationCommunicatorCharmView: View {
             .onTapGesture {
                 toggleLid()
             }
-            .help(isLidOpen ? PalL10n.text("mac.comm.close_lid") : PalL10n.text("mac.comm.open_lid"))
+            .palToolTip(isLidOpen ? PalL10n.text("mac.comm.close_lid") : PalL10n.text("mac.comm.open_lid"))
 
             // 3. Machined Brass Barrel Hinge Pins along the top seam of the body
             HStack(spacing: 112) {
@@ -272,7 +272,7 @@ struct FederationCommunicatorCharmView: View {
                     .overlay(Capsule().stroke(Color.black.opacity(0.55), lineWidth: 0.8))
             }
             .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
-            .help(isLidOpen ? PalL10n.text("mac.comm.close_lid") : PalL10n.text("mac.comm.open_lid"))
+            .palToolTip(isLidOpen ? PalL10n.text("mac.comm.close_lid") : PalL10n.text("mac.comm.open_lid"))
             .offset(y: hingeTopY)
         }
         .frame(width: canvasSize.width, height: canvasSize.height)

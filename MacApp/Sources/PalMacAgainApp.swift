@@ -3627,6 +3627,7 @@ final class FloatingCharmPanel: NSPanel {
         isMovableByWindowBackground = false
         hidesOnDeactivate = false
         acceptsMouseMovedEvents = true
+        allowsToolTipsWhenApplicationIsInactive = true
     }
 
     var allowsKeyInput = false
@@ -3703,6 +3704,7 @@ final class MedicalScannerPanel: NSPanel {
         isMovableByWindowBackground = false
         hidesOnDeactivate = false
         acceptsMouseMovedEvents = true
+        allowsToolTipsWhenApplicationIsInactive = true
     }
 
     override var canBecomeKey: Bool { false }

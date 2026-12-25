@@ -77,7 +77,7 @@ struct IPodClassicCharmView: View {
                 .fill(Color(white: 0.30))
                 .frame(width: 7, height: 7)
                 .overlay(Circle().stroke(Color.black.opacity(0.5), lineWidth: 0.7))
-                .help("Headphones")
+                .palToolTip("Headphones")
                 .offset(x: -70, y: -(bodyH / 2) + 7)
 
             Capsule()
@@ -91,7 +91,7 @@ struct IPodClassicCharmView: View {
                         .offset(x: -9),
                     alignment: .center
                 )
-                .help("Hold")
+                .palToolTip("Hold")
                 .offset(x: 62, y: -(bodyH / 2) + 7)
         }
     }
@@ -203,7 +203,7 @@ struct IPodClassicCharmView: View {
                 }
                 .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
                 .disabled(!state.isPaired)
-                .help(a.help)
+                .palToolTip(a.help)
                 .accessibilityLabel(Text(a.help))
             }
         }
@@ -234,7 +234,7 @@ private struct IPodAuxButton: View {
                 )
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
-        .help(action.help)
+        .palToolTip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 
@@ -260,7 +260,7 @@ private struct ClickWheelSector<Legend: View>: View {
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.94))
         .onHover { hovering = $0 }
-        .help(action.help)
+        .palToolTip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 }

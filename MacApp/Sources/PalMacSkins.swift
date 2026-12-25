@@ -840,13 +840,37 @@ final class PalNativeToolTip {
 }
 
 /// Контракт для авторов скинов:
-/// - Для обычных кнопок (в т.ч. радиальных с `.offset`): ставьте `.help(action.help)` **ДО** `.offset(...)`
-///   (иначе AppKit закрепит область подсказки в (0, 0) под аватаром!).
+/// - На любом органе управления скина используйте `.palToolTip(action.help)` (ДО `.offset(...)`):
+///   он показывает единый системный AppKit-тултип (`PalNativeToolTip`, работает даже в неактивном
+///   `.nonactivatingPanel` и через `0.18 сек`) и дублирует `.help(text)` для VoiceOver.
 /// - Для дуговых/полярных сегментов с общим frame в ZStack: передавайте `tooltips: actions.map(\.help)`
-///   в `.ringSegmentHover(...)` — подсказки заработают автоматически через `PalNativeToolTip`.
+///   в `.ringSegmentHover(...)`.
+struct PalToolTipModifier: ViewModifier {
+    let text: String
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { inside in
+                if inside {
+                    PalNativeToolTip.shared.show(text)
+                } else {
+                    PalNativeToolTip.shared.hide()
+                }
+            }
+            .onDisappear {
+                PalNativeToolTip.shared.hide()
+            }
+            .help(text)
+    }
+}
+
 extension View {
+    func palToolTip(_ text: String) -> some View {
+        modifier(PalToolTipModifier(text: text))
+    }
+
     /// Точный полярный hover для кольцевых сегментов/лепестков (решает баг macOS SwiftUI,
-    /// где `.onHover` и `.help()` используют прямоугольный frame и последний сегмент перехватывает всё).
+    /// где `.onHover` и `.palToolTip()` используют прямоугольный frame и последний сегмент перехватывает всё).
     @ViewBuilder
     func ringSegmentHover(
         size: CGFloat,
@@ -1096,7 +1120,7 @@ private struct CircuitGlassDialView: View {
                     help: item.help,
                     action: item.action
                 )
-                .help(item.help)
+                .palToolTip(item.help)
                 .offset(x: Darwin.cos(rad) * buttonRadius, y: Darwin.sin(rad) * buttonRadius)
             }
         }
@@ -1535,7 +1559,7 @@ private struct StopwatchCharmView: View {
                     help: item.help,
                     action: item.action
                 )
-                .help(item.help)
+                .palToolTip(item.help)
                 .offset(x: Darwin.cos(rad) * pusherRadius, y: Darwin.sin(rad) * pusherRadius)
             }
 
@@ -1867,7 +1891,7 @@ struct CharmAvatarCenter: View {
         .onTapGesture {
             onAvatarTap?()
         }
-        .help(PalL10n.text("mac.action.hide_to_edge"))
+        .palToolTip(PalL10n.text("mac.action.hide_to_edge"))
         .onAppear {
             withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
                 pulseScale = 1.025

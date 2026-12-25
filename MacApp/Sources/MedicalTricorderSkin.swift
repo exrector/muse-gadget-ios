@@ -65,7 +65,7 @@ struct MedicalTricorderCharmView: View {
                                     .overlay(Capsule().stroke(Color.black.opacity(0.6), lineWidth: 0.6))
                             }
                             .buttonStyle(.plain)
-                            .help(topHoodOpen ? "Close upper hood" : "Open upper hood")
+                            .palToolTip(topHoodOpen ? "Close upper hood" : "Open upper hood")
                             Spacer()
                             MachinedHexBolt(diameter: 6)
                         }
@@ -158,7 +158,7 @@ struct MedicalTricorderCharmView: View {
                                     intensity: 0.95,
                                     diameter: 10
                                 )
-                                .help("Muse VM Link")
+                                .palToolTip("Muse VM Link")
 
                                 FacetedJewelLED(
                                     color: Color(red: 0.22, green: 0.78, blue: 1.0),
@@ -166,7 +166,7 @@ struct MedicalTricorderCharmView: View {
                                     intensity: 0.60 + 0.40 * state.micLevel,
                                     diameter: 10
                                 )
-                                .help("Microphone Signal")
+                                .palToolTip("Microphone Signal")
 
                                 FacetedJewelLED(
                                     color: Color(red: 1.0, green: 0.56, blue: 0.18),
@@ -174,7 +174,7 @@ struct MedicalTricorderCharmView: View {
                                     intensity: 0.65 + 0.35 * state.speakerLevel,
                                     diameter: 10
                                 )
-                                .help("Voice Output")
+                                .palToolTip("Voice Output")
 
                                 Spacer()
 
@@ -209,7 +209,7 @@ struct MedicalTricorderCharmView: View {
                                     isDisabled: !state.isPaired,
                                     action: { state.toggleCall() }
                                 )
-                                .help(state.isInCall ? PalL10n.text("mac.action.end_call") : PalL10n.text("mac.action.start_call"))
+                                .palToolTip(state.isInCall ? PalL10n.text("mac.action.end_call") : PalL10n.text("mac.action.start_call"))
 
                                 TricorderCrownButton(
                                     icon: state.isMuted ? "mic.slash.fill" : "mic.fill",
@@ -218,7 +218,7 @@ struct MedicalTricorderCharmView: View {
                                     isDisabled: !state.isInCall,
                                     action: { state.toggleMute() }
                                 )
-                                .help(state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"))
+                                .palToolTip(state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"))
 
                                 TricorderCrownButton(
                                     icon: state.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
@@ -227,7 +227,7 @@ struct MedicalTricorderCharmView: View {
                                     isDisabled: !state.isInCall,
                                     action: { state.toggleSpeakerMute() }
                                 )
-                                .help(state.isSpeakerMuted ? PalL10n.text("mac.menu.unmute_speaker") : PalL10n.text("mac.menu.mute_speaker"))
+                                .palToolTip(state.isSpeakerMuted ? PalL10n.text("mac.menu.unmute_speaker") : PalL10n.text("mac.menu.mute_speaker"))
 
                                 TricorderCrownButton(
                                     icon: "keyboard",
@@ -238,7 +238,7 @@ struct MedicalTricorderCharmView: View {
                                         state.toggleChatWindow()
                                     }
                                 )
-                                .help(state.isChatOpen ? PalL10n.text("mac.action.close_chat") : PalL10n.text("mac.action.open_chat"))
+                                .palToolTip(state.isChatOpen ? PalL10n.text("mac.action.close_chat") : PalL10n.text("mac.action.open_chat"))
 
                                 TricorderCrownButton(
                                     icon: "gearshape.fill",
@@ -247,7 +247,7 @@ struct MedicalTricorderCharmView: View {
                                     isDisabled: false,
                                     action: { actions.first(where: { $0.id == "settings" })?.action() }
                                 )
-                                .help(PalL10n.text("mac.action.settings"))
+                                .palToolTip(PalL10n.text("mac.action.settings"))
                             }
                         }
 
@@ -291,7 +291,7 @@ struct MedicalTricorderCharmView: View {
                                 }
                             }
                             .buttonStyle(TactileButtonStyle(pressedScale: 0.94))
-                            .help(state.tricorderScannerDetached ? PalL10n.text("mac.tricorder.dock") : PalL10n.text("mac.tricorder.detach"))
+                            .palToolTip(state.tricorderScannerDetached ? PalL10n.text("mac.tricorder.dock") : PalL10n.text("mac.tricorder.detach"))
                         }
                     }
                     .padding(.horizontal, 12)
@@ -458,7 +458,7 @@ struct MedicalScannerFloatingView: View {
                         }
                         .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
                         .disabled(!state.isPaired)
-                        .help(state.isInCall ? PalL10n.text("mac.action.end_call") : PalL10n.text("mac.action.start_call"))
+                        .palToolTip(state.isInCall ? PalL10n.text("mac.action.end_call") : PalL10n.text("mac.action.start_call"))
 
                         // Mic Mute Button
                         Button {
@@ -473,7 +473,7 @@ struct MedicalScannerFloatingView: View {
                         }
                         .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
                         .disabled(!state.isInCall)
-                        .help(state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"))
+                        .palToolTip(state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"))
 
                         Spacer(minLength: 4)
                     }
@@ -490,7 +490,7 @@ struct MedicalScannerFloatingView: View {
                             .overlay(Capsule().stroke(Color.white.opacity(0.28), lineWidth: 0.7))
                     }
                     .buttonStyle(TactileButtonStyle())
-                    .help(state.tricorderMainBodyHidden ? "Show Tricorder" : "Hide Tricorder")
+                    .palToolTip(state.tricorderMainBodyHidden ? "Show Tricorder" : "Hide Tricorder")
 
                     Button(action: onDockBack) {
                         Image(systemName: "arrow.down.left.and.arrow.up.right")
@@ -501,7 +501,7 @@ struct MedicalScannerFloatingView: View {
                             .overlay(Capsule().stroke(Color.cyan.opacity(0.45), lineWidth: 0.7))
                     }
                     .buttonStyle(TactileButtonStyle())
-                    .help(PalL10n.text("mac.tricorder.dock"))
+                    .palToolTip(PalL10n.text("mac.tricorder.dock"))
                 }
             }
             .frame(width: 108, height: 168)

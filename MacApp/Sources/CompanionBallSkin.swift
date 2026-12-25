@@ -143,7 +143,7 @@ struct CompanionBallCharmView: View {
                         openBallWithFlash()
                     }
                 )
-                .help(PalL10n.text("mac.ball.open"))
+                .palToolTip(PalL10n.text("mac.ball.open"))
             } else {
                 // Radial Functional Controls flanking left & right equatorial arcs when open
                 let allButtons = buildOpenButtons()
@@ -164,7 +164,7 @@ struct CompanionBallCharmView: View {
                         activeTint: item.activeTint,
                         action: item.action
                     )
-                    .help(item.help)
+                    .palToolTip(item.help)
                     .offset(x: Darwin.cos(rad) * r, y: Darwin.sin(rad) * r)
                 }
 
@@ -187,7 +187,7 @@ struct CompanionBallCharmView: View {
                         )
                 }
                 .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
-                .help(PalL10n.text("mac.ball.close"))
+                .palToolTip(PalL10n.text("mac.ball.close"))
                 .offset(y: -shellSeparation - closedDiameter * 0.5 + 14)
             }
 

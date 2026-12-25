@@ -215,7 +215,7 @@ struct PersonalityCoreCharmView: View {
                             .background(Circle().fill(Color.black.opacity(0.60)))
                     }
                     .buttonStyle(TactileButtonStyle())
-                    .help("Open optical shutter")
+                    .palToolTip("Open optical shutter")
                 }
 
                 if isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
@@ -253,7 +253,7 @@ struct PersonalityCoreCharmView: View {
                     hovering: hoveredSegment == index,
                     action: btn.action
                 )
-                .help(btn.help)
+                .palToolTip(btn.help)
             }
         }
         .frame(width: canvasSize.width, height: canvasSize.height)

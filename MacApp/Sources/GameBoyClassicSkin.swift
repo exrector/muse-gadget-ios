@@ -196,7 +196,7 @@ struct GameBoyClassicCharmView: View {
                 .font(.system(size: 5.5, weight: .semibold))
                 .foregroundColor(Color(white: 0.85))
         }
-        .help("Connection status")
+        .palToolTip("Connection status")
         .offset(x: -96, y: -18)
     }
 
@@ -338,7 +338,7 @@ private struct DPadArm: View {
         .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
         .offset(armOffset)
         .onHover { hovering = $0 }
-        .help(action.help)
+        .palToolTip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 
@@ -400,7 +400,7 @@ private struct GameBoyRoundButton: View {
         .buttonStyle(TactileButtonStyle(pressedScale: 0.88))
         .disabled(isDisabled)
         .onHover { hovering = $0 }
-        .help(action.help)
+        .palToolTip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 
@@ -463,7 +463,7 @@ private struct GameBoyPillButton: View {
             .rotationEffect(.degrees(-20))
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
-        .help(resolvedHelp)
+        .palToolTip(resolvedHelp)
         .accessibilityLabel(Text(resolvedHelp))
     }
 

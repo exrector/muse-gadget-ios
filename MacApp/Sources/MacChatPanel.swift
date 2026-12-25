@@ -563,7 +563,7 @@ struct MacChatPanelView: View {
                 .buttonStyle(.plain)
                 .focusable(false)
                 .foregroundColor(headerSecondary)
-                .help(PalL10n.text("mac.chat.sync_now"))
+                .palToolTip(PalL10n.text("mac.chat.sync_now"))
 
                 Menu {
                     Section {
@@ -618,7 +618,7 @@ struct MacChatPanelView: View {
                 .menuIndicator(.hidden)
                 .focusable(false)
                 .frame(width: 22, height: 22)
-                .help(PalL10n.text("mac.chat.settings"))
+                .palToolTip(PalL10n.text("mac.chat.settings"))
 
                 Button(action: onClose) {
                     Image(systemName: "xmark")
@@ -628,7 +628,7 @@ struct MacChatPanelView: View {
                 }
                 .buttonStyle(.plain)
                 .focusable(false)
-                .help(PalL10n.text("mac.action.close_chat"))
+                .palToolTip(PalL10n.text("mac.action.close_chat"))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -795,7 +795,7 @@ struct MacChatPanelView: View {
                     .background(Color.primary.opacity(0.09), in: Circle())
             }
             .buttonStyle(.plain)
-            .help(PalL10n.text("mac.chat.attach_file"))
+            .palToolTip(PalL10n.text("mac.chat.attach_file"))
 
             chatTextField
                 .padding(.horizontal, 10)
@@ -819,7 +819,7 @@ struct MacChatPanelView: View {
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
-            .help(PalL10n.text("mac.chat.send"))
+            .palToolTip(PalL10n.text("mac.chat.send"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
@@ -934,7 +934,7 @@ private struct MacChatBubbleRow: View {
                                     .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
                             }
                             .buttonStyle(.plain)
-                            .help(PalL10n.text("mac.chat.copy"))
+                            .palToolTip(PalL10n.text("mac.chat.copy"))
                             .offset(x: isUser ? -10 : 10, y: -8)
                         }
                     }

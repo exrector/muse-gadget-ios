@@ -169,7 +169,7 @@ struct Macintosh1984CharmView: View {
             .frame(width: 5, height: 5)
             .opacity(state.isOnline || state.isConnectingOrSyncing ? 1 : 0.35)
             .shadow(color: (state.isOnline ? Color.green : Color.orange).opacity(0.7), radius: 2.5)
-            .help("Connection status")
+            .palToolTip("Connection status")
             .offset(x: -40, y: 62)
     }
 
@@ -237,7 +237,7 @@ private struct MacintoshKeycap: View {
         .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
         .disabled(isDisabled)
         .onHover { hovering = $0 }
-        .help(action.help)
+        .palToolTip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 }
@@ -265,7 +265,7 @@ private struct MacintoshEjectKey: View {
                 .shadow(color: Color.black.opacity(0.3), radius: 0.8, y: 0.8)
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.88))
-        .help(action.help)
+        .palToolTip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 }
@@ -297,7 +297,7 @@ private struct MacintoshThumbwheel: View {
             }
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
-        .help(action.help)
+        .palToolTip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 }

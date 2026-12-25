@@ -132,7 +132,7 @@ struct AncientDialCharmView: View {
                         handleKeyPress(globalIdx: globalIdx, funcKind: funcKind)
                     }
                 )
-                .help(helpText(for: funcKind))
+                .palToolTip(helpText(for: funcKind))
             }
 
             // 3. Recessed Bronze Socket Collar around Central Red Crystal
@@ -642,7 +642,7 @@ private struct DHDWedgeKeyView: View {
         }
         .buttonStyle(.plain)
         .disabled(isDisabled)
-        .help(functionOverlay?.help ?? "Glyph \(globalIndex + 1)")
+        .palToolTip(functionOverlay?.help ?? "Glyph \(globalIndex + 1)")
     }
 }
 

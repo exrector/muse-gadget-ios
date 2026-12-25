@@ -105,6 +105,8 @@ final class EdgeDockPanel: NSPanel {
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
+        acceptsMouseMovedEvents = true
+        allowsToolTipsWhenApplicationIsInactive = true
         isMovableByWindowBackground = false
         hidesOnDeactivate = false
         contentView = NSHostingView(rootView: rootView)
@@ -237,7 +239,7 @@ struct EdgeDockHandleView: View {
                 pulse = true
             }
         }
-        .help(PalL10n.text("mac.edge.help"))
+        .palToolTip(PalL10n.text("mac.edge.help"))
     }
 
     @ViewBuilder

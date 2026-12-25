@@ -441,7 +441,7 @@ private struct ArcCopperCoilModule: View {
                     .animation(.easeOut(duration: 0.14), value: isHovering)
             }
             .buttonStyle(TactileButtonStyle(pressedScale: 0.94))
-            .help(item.help)
+            .palToolTip(item.help)
             .offset(pos)
         } else {
             coilGraphic

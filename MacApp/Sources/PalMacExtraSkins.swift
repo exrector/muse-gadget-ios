@@ -146,7 +146,7 @@ struct CeramicCharmView: View {
                     activeTint: item.activeTint,
                     action: item.action
                 )
-                .help(item.help)
+                .palToolTip(item.help)
                 .offset(off)
             }
 
@@ -389,7 +389,7 @@ struct EclipseCharmView: View {
                     gadgetHovered: isHovered,
                     action: item.action
                 )
-                .help(item.help)
+                .palToolTip(item.help)
                 .offset(off)
             }
 
@@ -596,7 +596,7 @@ struct UnibodyCharmView: View {
                     finish: finish,
                     action: item.action
                 )
-                .help(item.help)
+                .palToolTip(item.help)
                 .offset(off)
             }
 
@@ -1004,7 +1004,7 @@ struct ApertureCharmView: View {
                     activeTint: item.activeTint,
                     action: item.action
                 )
-                .help(item.help)
+                .palToolTip(item.help)
                 .offset(off)
             }
 
@@ -1163,7 +1163,7 @@ struct FloatingCharmView: View {
                     activeTint: item.activeTint,
                     action: item.action
                 )
-                .help(item.help)
+                .palToolTip(item.help)
                 .offset(off)
             }
             .animation(.spring(response: 0.32, dampingFraction: 0.76), value: isHovered)
@@ -1330,7 +1330,7 @@ struct FloatingSquareCharmView: View {
                     activeTint: item.activeTint,
                     action: item.action
                 )
-                .help(item.help)
+                .palToolTip(item.help)
                 .offset(off)
             }
             .animation(.spring(response: 0.32, dampingFraction: 0.76), value: isHovered)

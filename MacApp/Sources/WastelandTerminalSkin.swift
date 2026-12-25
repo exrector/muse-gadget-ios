@@ -90,7 +90,7 @@ struct WastelandTerminalCharmView: View {
                         accent: palette.phosphor,
                         action: { actions.first(where: { $0.id == "settings" })?.action() }
                     )
-                    .help(PalL10n.text("mac.action.settings"))
+                    .palToolTip(PalL10n.text("mac.action.settings"))
 
                     PipBoyPhysicalPushButton(
                         icon: "minus.rectangle.fill",
@@ -99,7 +99,7 @@ struct WastelandTerminalCharmView: View {
                         accent: palette.phosphor,
                         action: { onHideToEdge?() }
                     )
-                    .help(PalL10n.text("mac.action.hide_to_edge"))
+                    .palToolTip(PalL10n.text("mac.action.hide_to_edge"))
                 }
                 .frame(width: 46)
                 .padding(.vertical, 12)
@@ -206,7 +206,7 @@ struct WastelandTerminalCharmView: View {
                         accent: crtOn ? palette.phosphor : .orange,
                         action: toggleCRTPower
                     )
-                    .help("Toggle CRT display")
+                    .palToolTip("Toggle CRT display")
 
                     // Ribbed Rotary Scroll Wheel (supports real trackpad/mouse wheel!)
                     PipBoyScrollWheel(
@@ -219,7 +219,7 @@ struct WastelandTerminalCharmView: View {
                             }
                         }
                     )
-                    .help("Scroll wheel: switch tabs")
+                    .palToolTip("Scroll wheel: switch tabs")
 
                     // Physical Call Switch
                     PipBoyPhysicalPushButton(
@@ -230,7 +230,7 @@ struct WastelandTerminalCharmView: View {
                         isDisabled: !state.isPaired,
                         action: { state.toggleCall() }
                     )
-                    .help(state.isInCall ? PalL10n.text("mac.action.end_call") : PalL10n.text("mac.action.start_call"))
+                    .palToolTip(state.isInCall ? PalL10n.text("mac.action.end_call") : PalL10n.text("mac.action.start_call"))
 
                     // Physical Mic Mute Switch
                     PipBoyPhysicalPushButton(
@@ -241,7 +241,7 @@ struct WastelandTerminalCharmView: View {
                         isDisabled: !state.isInCall,
                         action: { state.toggleMute() }
                     )
-                    .help(state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"))
+                    .palToolTip(state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"))
                 }
                 .frame(width: 48)
                 .padding(.vertical, 10)
@@ -581,7 +581,7 @@ struct WastelandTerminalCharmView: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
-        .help(title)
+        .palToolTip(title)
     }
 
     private func permTag(_ st: MacPermissionStatus) -> String {
