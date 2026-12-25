@@ -1320,7 +1320,16 @@ final class MuseAppModel: ObservableObject {
         }
         environment.runtime.onCommandFinished = { [weak self] command, succeeded in
             self?.showToast(for: command, succeeded: succeeded)
-            self?.environment.diagnostics.record("command_finish", detail: "\(command.prefix(96)):\(succeeded ? "success" : "failure")")
+        }
+        environment.runtime.onCommandOutcome = { [weak self] command, succeeded, reason in
+            let detail: String
+            if succeeded {
+                detail = "\(command.prefix(80)):success"
+            } else {
+                let code = (reason ?? "failed").prefix(64)
+                detail = "\(command.prefix(64)):failure:\(code)"
+            }
+            self?.environment.diagnostics.record("command_finish", detail: detail)
         }
         if runtimeState == .registered { drainVoiceOutbox() }
         agentAvatar = environment.vmImages.currentAvatar()

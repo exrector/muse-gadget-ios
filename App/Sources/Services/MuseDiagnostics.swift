@@ -223,6 +223,7 @@ final class MuseDiagnostics: NSObject, ObservableObject {
             }
             persistBreadcrumbs()
             guard consent == .enabled else { return }
+            guard Self.shouldUploadTelemetry(event: safeEvent, detail: safeDetail) else { return }
             appendTelemetryLocked(TelemetryEvent(id: UUID(), at: now, event: safeEvent, detail: safeDetail))
             if telemetryEvents.count >= Self.maxTelemetryBatch {
                 uploadTelemetryLocked()
@@ -230,6 +231,22 @@ final class MuseDiagnostics: NSObject, ObservableObject {
                 scheduleTelemetryUploadLocked()
             }
         }
+    }
+
+    static func shouldUploadTelemetry(event: String, detail: String?) -> Bool {
+        if event == "runtime_state", let detail {
+            // Keep registered and all failure/retry states; drop normal intermediate churn.
+            if detail == "fetchingVM" || detail == "connecting" || detail == "handshaking" || detail == "registering" {
+                return false
+            }
+        }
+        if event == "call", let detail {
+            // Raw streaming transcription deltas stay in local breadcrumbs, not D1.
+            if detail.hasPrefix("event=conversation.item.input_audio_transcription.") {
+                return false
+            }
+        }
+        return true
     }
 
     func sendCurrentSnapshot() {

@@ -265,6 +265,8 @@ final class MuseWakeWordService: ObservableObject {
                 Self.logger.notice("Hey Muse waiting for audio lease (retry=\(self.retryCount, privacy: .public))")
                 if shouldListen && retryCount < 20 {
                     scheduleRetry(delay: 0.25, resetCounter: false)
+                } else if shouldListen {
+                    onDiagnostic?("lease_wait_timeout[retries=\(retryCount),lease=\(audioLeaseLabel)]")
                 }
                 return
             }
@@ -326,10 +328,16 @@ final class MuseWakeWordService: ObservableObject {
             Self.logger.notice("Hey Muse \(info, privacy: .public)")
             onDiagnostic?(info)
         } catch {
+            let session = AVAudioSession.sharedInstance()
             let sr = Int(engine.inputNode.inputFormat(forBus: 0).sampleRate)
-            let inputs = AVAudioSession.sharedInstance().currentRoute.inputs.map(\.portType.rawValue).joined(separator: "+")
-            Self.logger.error("Audio capture failed: \(String(describing: error), privacy: .public) sr=\(sr) in=\(inputs, privacy: .public)")
-            onDiagnostic?("capture_error:\(error.localizedDescription)[sr=\(sr),in=\(inputs)]")
+            let inputs = session.currentRoute.inputs.map(\.portType.rawValue).joined(separator: "+")
+            let outputs = session.currentRoute.outputs.map(\.portType.rawValue).joined(separator: "+")
+            let cat = session.category.rawValue
+            let mode = session.mode.rawValue
+            let other = session.isOtherAudioPlaying ? 1 : 0
+            let diag = "capture_error:\(error.localizedDescription)[sr=\(sr),in=\(inputs),out=\(outputs),cat=\(cat),mode=\(mode),lease=\(audioLeaseLabel),other=\(other)]"
+            Self.logger.error("\(diag, privacy: .public)")
+            onDiagnostic?(diag)
             stopCapture()
             if shouldListen && retryCount < 6 {
                 let delay = retryCount < 4 ? 0.4 : 1.5
@@ -403,8 +411,11 @@ final class MuseWakeWordService: ObservableObject {
             self.publishDiagnosticIfNeeded()
             guard event == WW_EVENT_WAKE else { return }
             self.hasDetectedWakeWord = true
+            let sr = Int(inputFormat.sampleRate)
+            let score = self.diagnosticPeakScore
             DispatchQueue.main.async {
                 guard self.shouldListen else { return }
+                self.onDiagnostic?(String(format: "detected[sr=%d,score=%.3f]", sr, score))
                 self.callActive = true
                 self.refresh()
                 self.onWakeWord?()
@@ -439,6 +450,15 @@ final class MuseWakeWordService: ObservableObject {
         return lastAudioBufferUptime
     }
 
+    private var audioLeaseLabel: String {
+        switch MuseAudioSessionCoordinator.shared.activeHighestLease {
+        case .call: return "call"
+        case .wakeWord: return "wakeWord"
+        case .speech: return "speech"
+        case nil: return "none"
+        }
+    }
+
     private func startWatchdog() {
         watchdogTimer?.invalidate()
         let timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
@@ -447,7 +467,9 @@ final class MuseWakeWordService: ObservableObject {
             let silentFor = now - self.getLastAudioBufferUptime()
             if !self.engine.isRunning || silentFor > 2.5 {
                 let running = self.engine.isRunning
-                Self.logger.notice("Hey Muse watchdog restarting stalled capture (engineRunning=\(running, privacy: .public), silentFor=\(silentFor, privacy: .public)s)")
+                let msg = String(format: "watchdog_restart[eng=%d,silent=%.1f,lease=%@]", running ? 1 : 0, silentFor, self.audioLeaseLabel)
+                Self.logger.notice("Hey Muse \(msg, privacy: .public)")
+                self.onDiagnostic?(msg)
                 self.stopCapture()
                 self.scheduleRetry(delay: 0.25, resetCounter: true)
             }

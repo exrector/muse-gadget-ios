@@ -642,6 +642,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     var onChatRecord: (([String: Any]) -> Void)?
     var onAgentIdentity: ((MuseAgentIdentity) -> Void)?
     var onCommandFinished: ((String, Bool) -> Void)?
+    var onCommandOutcome: ((String, Bool, String?) -> Void)?
     var onRegistered: (() -> Void)?
 
     private let identity: DeviceIdentity
@@ -2054,8 +2055,12 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                     return
                 }
                 let outcome = success ? "ok" : value["error"] as? String ?? "failed"
+                let failureReason: String? = success ? nil : (value["error"] as? String ?? "failed")
                 self.log("Command \(command): \(outcome)")
-                DispatchQueue.main.async { self.onCommandFinished?(command, success) }
+                DispatchQueue.main.async {
+                    self.onCommandFinished?(command, success)
+                    self.onCommandOutcome?(command, success, failureReason)
+                }
                 var response: [String: Any] = [
                     "method": "link.result",
                     "id": invokeID,
