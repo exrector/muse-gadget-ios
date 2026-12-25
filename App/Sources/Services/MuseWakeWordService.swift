@@ -64,6 +64,10 @@ final class MuseWakeWordService: ObservableObject {
     private var lastDiagnosticAt = Date.distantPast
     private var retryWorkItem: DispatchWorkItem?
     private var retryCount = 0
+    private var captureGeneration: UInt64 = 0
+    private let bufferTimeLock = NSLock()
+    private var lastAudioBufferUptime: TimeInterval = 0
+    private var watchdogTimer: Timer?
 
     init() {
         processingQueue.setSpecific(key: processingQueueKey, value: 1)
@@ -84,6 +88,17 @@ final class MuseWakeWordService: ObservableObject {
             self?.foreground = true
             self?.audioInterrupted = false
             self?.refresh()
+        })
+        observers.append(center.addObserver(
+            forName: .museAudioSessionCallLeaseReleased,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            Self.logger.notice("Hey Muse received callLeaseReleased; restarting capture")
+            self.audioInterrupted = false
+            self.stopCapture()
+            self.scheduleRetry(delay: 0.25, resetCounter: true)
         })
         observers.append(center.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -117,6 +132,8 @@ final class MuseWakeWordService: ObservableObject {
 
     deinit {
         observers.forEach(NotificationCenter.default.removeObserver)
+        watchdogTimer?.invalidate()
+        watchdogTimer = nil
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
         }
@@ -227,11 +244,6 @@ final class MuseWakeWordService: ObservableObject {
                 }
             }
             let ready = self.runner.map { ww_runner_ok($0) } ?? false
-            if ready, let runner = self.runner {
-                self.hasDetectedWakeWord = false
-                ww_runner_reset(runner)
-                ww_runner_set_listening(runner, true)
-            }
             DispatchQueue.main.async {
                 self.preparingRunner = false
                 guard self.shouldListen else { return }
@@ -249,8 +261,9 @@ final class MuseWakeWordService: ObservableObject {
     private func startCapture() {
         do {
             guard MuseAudioSessionCoordinator.shared.canActivate(kind: .wakeWord) else {
-                // After a call ends, audio lease release can be deferred briefly while call_end.wav finishes.
-                if shouldListen && retryCount < 8 {
+                // After a call ends, audio lease release / CallKit teardown can take a few seconds.
+                Self.logger.notice("Hey Muse waiting for audio lease (retry=\(self.retryCount, privacy: .public))")
+                if shouldListen && retryCount < 20 {
                     scheduleRetry(delay: 0.25, resetCounter: false)
                 }
                 return
@@ -297,6 +310,16 @@ final class MuseWakeWordService: ObservableObject {
             isListening = true
             retryCount = 0
             retryWorkItem?.cancel()
+            setLastAudioBufferUptime(ProcessInfo.processInfo.systemUptime)
+            startWatchdog()
+            captureGeneration &+= 1
+            let generation = captureGeneration
+            processingQueue.async { [weak self] in
+                guard let self, self.captureGeneration == generation, let runner = self.runner else { return }
+                self.hasDetectedWakeWord = false
+                ww_runner_reset(runner)
+                ww_runner_set_listening(runner, true)
+            }
             retryWorkItem = nil
             status = PalL10n.text("Hey Muse слушает локально")
             let info = "listening[sr=\(Int(hardwareFormat.sampleRate)),ch=\(hardwareFormat.channelCount)]"
@@ -330,6 +353,7 @@ final class MuseWakeWordService: ObservableObject {
     }
 
     private func process(_ input: AVAudioPCMBuffer) {
+        setLastAudioBufferUptime(ProcessInfo.processInfo.systemUptime)
         let format = input.format
         if inputFormat?.isEqual(format) != true {
             inputFormat = format
@@ -402,7 +426,37 @@ final class MuseWakeWordService: ObservableObject {
         DispatchQueue.main.async { [weak self] in self?.onDiagnostic?(detail) }
     }
 
+    private func setLastAudioBufferUptime(_ value: TimeInterval) {
+        bufferTimeLock.lock()
+        lastAudioBufferUptime = value
+        bufferTimeLock.unlock()
+    }
+
+    private func getLastAudioBufferUptime() -> TimeInterval {
+        bufferTimeLock.lock()
+        defer { bufferTimeLock.unlock() }
+        return lastAudioBufferUptime
+    }
+
+    private func startWatchdog() {
+        watchdogTimer?.invalidate()
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            guard let self, self.isListening, self.shouldListen else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let silentFor = now - self.getLastAudioBufferUptime()
+            if !self.engine.isRunning || silentFor > 2.5 {
+                let running = self.engine.isRunning
+                Self.logger.notice("Hey Muse watchdog restarting stalled capture (engineRunning=\(running, privacy: .public), silentFor=\(silentFor, privacy: .public)s)")
+                self.stopCapture()
+                self.scheduleRetry(delay: 0.25, resetCounter: true)
+            }
+        }
+        watchdogTimer = timer
+    }
+
     private func stopCapture() {
+        watchdogTimer?.invalidate()
+        watchdogTimer = nil
         isListening = false
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
@@ -419,8 +473,10 @@ final class MuseWakeWordService: ObservableObject {
             // Do not deactivate AVAudioSession when handing straight off to a live call.
             MuseAudioSessionCoordinator.shared.release(id: audioLeaseID, deactivateIfLast: !callActive)
         }
+        captureGeneration &+= 1
+        let generation = captureGeneration
         processingQueue.async { [weak self] in
-            guard let self, let runner = self.runner else { return }
+            guard let self, self.captureGeneration == generation, let runner = self.runner else { return }
             ww_runner_set_listening(runner, false)
             ww_runner_reset(runner)
             self.hasDetectedWakeWord = false
@@ -432,11 +488,13 @@ final class MuseWakeWordService: ObservableObject {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         switch type {
         case .began:
+            Self.logger.notice("Hey Muse interruption began (callActive=\(self.callActive, privacy: .public))")
             guard !callActive else { return }
             audioInterrupted = true
             stopCapture()
             status = PalL10n.text("Hey Muse приостановлен аудиопрерыванием")
         case .ended:
+            Self.logger.notice("Hey Muse interruption ended")
             audioInterrupted = false
             refresh()
         @unknown default:

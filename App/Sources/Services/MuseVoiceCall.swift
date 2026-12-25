@@ -2830,6 +2830,7 @@ final class MuseCallKitCoordinator: NSObject, CXProviderDelegate {
 extension Notification.Name {
     static let museAudioSessionMediaServicesReset = Notification.Name("MuseAudioSessionCoordinator.mediaServicesReset")
     static let museAudioSessionMediaServicesLost = Notification.Name("MuseAudioSessionCoordinator.mediaServicesLost")
+    static let museAudioSessionCallLeaseReleased = Notification.Name("MuseAudioSessionCoordinator.callLeaseReleased")
 }
 
 /// Centralized AVAudioSession lease coordinator for calls, wake-word listening, and native speech,
@@ -2915,11 +2916,17 @@ final class MuseAudioSessionCoordinator {
 
     func release(id: UUID, deactivateIfLast: Bool = true) {
         lock.lock()
-        leases.removeValue(forKey: id)
+        let removed = leases.removeValue(forKey: id)
         let isEmpty = leases.isEmpty
+        let hasCallLeft = leases.values.contains(.call)
         lock.unlock()
         if isEmpty, deactivateIfLast {
             try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
+        }
+        if removed == .call && !hasCallLeft {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .museAudioSessionCallLeaseReleased, object: nil)
+            }
         }
     }
 }
