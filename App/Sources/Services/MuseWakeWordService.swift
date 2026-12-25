@@ -248,7 +248,13 @@ final class MuseWakeWordService: ObservableObject {
 
     private func startCapture() {
         do {
-            guard MuseAudioSessionCoordinator.shared.canActivate(kind: .wakeWord) else { return }
+            guard MuseAudioSessionCoordinator.shared.canActivate(kind: .wakeWord) else {
+                // After a call ends, audio lease release can be deferred briefly while call_end.wav finishes.
+                if shouldListen && retryCount < 8 {
+                    scheduleRetry(delay: 0.25, resetCounter: false)
+                }
+                return
+            }
             try MuseAudioSessionCoordinator.shared.acquire(id: audioLeaseID, kind: .wakeWord, activate: true) {
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .palAllowBluetoothHFP])

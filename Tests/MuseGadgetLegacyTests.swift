@@ -692,7 +692,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
         let observer = NotificationCenter.default.addObserver(
             forName: .museAvatarChanged, object: nil, queue: .main
         ) { _ in
-            guard !didFulfill, store.load() != nil else { return }
+            guard !didFulfill, service.currentAvatar() != nil else { return }
             didFulfill = true
             syncedStill.fulfill()
         }
@@ -716,7 +716,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
 
         service.syncFromVM()
         wait(for: [syncedStill], timeout: 3.0)
-        XCTAssertNotNil(store.load())
+        XCTAssertNotNil(service.currentAvatar())
     }
 
     func testCameraCaptureAcceptsFrontAndBackAndRejectsUnknownArguments() {
