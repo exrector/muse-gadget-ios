@@ -339,6 +339,7 @@ private struct DPadArm: View {
         .offset(armOffset)
         .onHover { hovering = $0 }
         .help(action.help)
+        .skinTooltip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 
@@ -401,6 +402,7 @@ private struct GameBoyRoundButton: View {
         .disabled(isDisabled)
         .onHover { hovering = $0 }
         .help(action.help)
+        .skinTooltip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 
@@ -464,6 +466,7 @@ private struct GameBoyPillButton: View {
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
         .help(resolvedHelp)
+        .skinTooltip(resolvedHelp)
         .accessibilityLabel(Text(resolvedHelp))
     }
 

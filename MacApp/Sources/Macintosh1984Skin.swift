@@ -238,6 +238,7 @@ private struct MacintoshKeycap: View {
         .disabled(isDisabled)
         .onHover { hovering = $0 }
         .help(action.help)
+        .skinTooltip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 }
@@ -266,6 +267,7 @@ private struct MacintoshEjectKey: View {
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.88))
         .help(action.help)
+        .skinTooltip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 }
@@ -298,6 +300,7 @@ private struct MacintoshThumbwheel: View {
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
         .help(action.help)
+        .skinTooltip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 }

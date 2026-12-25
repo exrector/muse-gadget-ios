@@ -592,7 +592,7 @@ struct CharmSkinHostView: View {
             // These four skins draw their own controls instead of iterating over the dial.
             if [.ancientDial, .wastelandTerminal, .federationCommunicator, .medicalTricorder].contains(state.selectedSkin),
                let cc = actions.first(where: { $0.id == "captions" }) {
-                SmokedBezelButton(icon: cc.icon, iconColor: cc.iconColor, activeTint: cc.activeTint, action: cc.action)
+                SmokedBezelButton(icon: cc.icon, iconColor: cc.iconColor, activeTint: cc.activeTint, help: cc.help, action: cc.action)
                     .help(cc.help)
                     .accessibilityLabel(Text(cc.help))
                     .padding(state.selectedSkin == .ancientDial ? 59 : 14)
@@ -747,6 +747,40 @@ struct TactileButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? pressedScale : 1.0)
             .brightness(configuration.isPressed ? -0.04 : 0.0)
             .animation(.spring(response: 0.22, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
+/// Базовая инфраструктура скинов: всплывающая подсказка при наведении на любой орган управления.
+/// Контракт для авторов скинов: каждая кнопка скина обязана нести `.skinTooltip(action.help)`
+/// (как `chatTheme(state:)`), чтобы назначение кнопки читалось без угадывания по значку.
+struct SkinTooltipModifier: ViewModifier {
+    let text: String
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { hovering = $0 }
+            .overlay(alignment: .top) {
+                if hovering && !text.isEmpty {
+                    Text(text)
+                        .font(.caption2.weight(.medium))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.black.opacity(0.80)))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 0.6))
+                        .fixedSize()
+                        .offset(y: -26)
+                        .allowsHitTesting(false)
+                        .transition(.opacity.animation(.easeOut(duration: 0.12)))
+                }
+            }
+    }
+}
+
+extension View {
+    func skinTooltip(_ text: String) -> some View {
+        modifier(SkinTooltipModifier(text: text))
     }
 }
 
@@ -988,6 +1022,7 @@ private struct CircuitGlassDialView: View {
                     icon: item.icon,
                     iconColor: item.iconColor,
                     activeTint: item.activeTint,
+                    help: item.help,
                     action: item.action
                 )
                 .offset(x: Darwin.cos(rad) * buttonRadius, y: Darwin.sin(rad) * buttonRadius)
@@ -1006,6 +1041,7 @@ private struct SmokedBezelButton: View {
     let icon: String
     let iconColor: Color?
     let activeTint: Color?
+    var help: String = ""
     let action: () -> Void
 
     @State private var hovering = false
@@ -1048,6 +1084,7 @@ private struct SmokedBezelButton: View {
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.91))
         .onHover { hovering = $0 }
+        .skinTooltip(help)
     }
 }
 
@@ -1219,6 +1256,7 @@ private struct SegmentedLiquidGlassView: View {
                     iconColor: item.iconColor,
                     activeTint: item.activeTint,
                     hovering: hoveredSegment == index,
+                    help: item.help,
                     action: item.action
                 )
                 .help(item.help)
@@ -1295,6 +1333,7 @@ private struct LiquidGlassSegmentButton: View {
     let iconColor: Color?
     let activeTint: Color?
     let hovering: Bool
+    var help: String = ""
     let action: () -> Void
 
     var body: some View {
@@ -1348,6 +1387,7 @@ private struct LiquidGlassSegmentButton: View {
             .animation(.spring(response: 0.24, dampingFraction: 0.76), value: hovering)
         }
         .buttonStyle(TactileButtonStyle(pressedScale: 0.96))
+        .skinTooltip(help)
     }
 }
 
@@ -1423,6 +1463,7 @@ private struct StopwatchCharmView: View {
                     iconColor: item.iconColor,
                     activeTint: item.activeTint,
                     rotation: deg + 90.0,
+                    help: item.help,
                     action: item.action
                 )
                 .offset(x: Darwin.cos(rad) * pusherRadius, y: Darwin.sin(rad) * pusherRadius)
@@ -1555,6 +1596,7 @@ private struct WatchSideButton: View {
     let iconColor: Color?
     let activeTint: Color?
     let rotation: Double
+    var help: String = ""
     let action: () -> Void
 
     @State private var hovering = false
@@ -1592,6 +1634,7 @@ private struct WatchSideButton: View {
         .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
         .rotationEffect(.degrees(rotation))
         .onHover { hovering = $0 }
+        .skinTooltip(help)
     }
 }
 

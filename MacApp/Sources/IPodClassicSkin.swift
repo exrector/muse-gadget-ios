@@ -27,10 +27,23 @@ struct IPodClassicCharmView: View {
             VStack(spacing: 22) {
                 screen
                 clickWheel
+                auxButtons
             }
             .padding(.top, 26)
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
+    }
+
+    /// The two functions the wheel has no room for: captions and chat, as small engraved keys.
+    private var auxButtons: some View {
+        HStack(spacing: 64) {
+            if let a = action("captions") {
+                IPodAuxButton(action: a)
+            }
+            if let a = action("chat") {
+                IPodAuxButton(action: a)
+            }
+        }
     }
 
     private var shell: some View {
@@ -191,6 +204,7 @@ struct IPodClassicCharmView: View {
                 .buttonStyle(TactileButtonStyle(pressedScale: 0.92))
                 .disabled(!state.isPaired)
                 .help(a.help)
+                .skinTooltip(a.help)
                 .accessibilityLabel(Text(a.help))
             }
         }
@@ -199,6 +213,35 @@ struct IPodClassicCharmView: View {
 }
 
 // MARK: - Click Wheel sector control
+
+private struct IPodAuxButton: View {
+    let action: PalMacDialAction
+
+    var body: some View {
+        Button(action: action.action) {
+            Circle()
+                .fill(Color(white: 0.94))
+                .frame(width: 24, height: 24)
+                .overlay(
+                    Circle().stroke(
+                        action.activeTint ?? Color.black.opacity(0.22),
+                        lineWidth: action.activeTint != nil ? 1.2 : 0.7
+                    )
+                )
+                .overlay(
+                    Image(systemName: action.icon)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundColor(action.activeTint ?? engravingGray)
+                )
+        }
+        .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
+        .help(action.help)
+        .skinTooltip(action.help)
+        .accessibilityLabel(Text(action.help))
+    }
+
+    private var engravingGray: Color { Color(red: 0.62, green: 0.63, blue: 0.65) }
+}
 
 private struct ClickWheelSector<Legend: View>: View {
     let start: Angle
@@ -211,12 +254,6 @@ private struct ClickWheelSector<Legend: View>: View {
     var body: some View {
         Button(action: action.action) {
             ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(
-                        action.activeTint.map { $0.opacity(hovering ? 0.30 : 0.18) }
-                            ?? Color.black.opacity(hovering ? 0.08 : 0.0)
-                    )
-                    .frame(width: 40, height: 26)
                 legend()
                     .allowsHitTesting(false)
             }
@@ -226,6 +263,7 @@ private struct ClickWheelSector<Legend: View>: View {
         .buttonStyle(TactileButtonStyle(pressedScale: 0.94))
         .onHover { hovering = $0 }
         .help(action.help)
+        .skinTooltip(action.help)
         .accessibilityLabel(Text(action.help))
     }
 }

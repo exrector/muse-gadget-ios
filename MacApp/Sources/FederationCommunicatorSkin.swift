@@ -159,6 +159,7 @@ struct FederationCommunicatorCharmView: View {
                                 tint: state.isInCall ? Color.red : Color(red: 0.22, green: 0.86, blue: 0.48),
                                 isActive: state.isInCall,
                                 isDisabled: !state.isPaired,
+                                help: state.isInCall ? PalL10n.text("mac.action.end_call") : PalL10n.text("mac.action.start_call"),
                                 action: {
                                     if !isLidOpen { openLid(playChirp: true) }
                                     state.toggleCall()
@@ -171,6 +172,7 @@ struct FederationCommunicatorCharmView: View {
                                 tint: state.isMuted ? Color.red : Color(red: 0.96, green: 0.78, blue: 0.26),
                                 isActive: state.isInCall && !state.isMuted,
                                 isDisabled: !state.isInCall,
+                                help: state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"),
                                 action: { state.toggleMute() }
                             )
                             .help(state.isMuted ? PalL10n.text("mac.action.unmute") : PalL10n.text("mac.action.mute"))
@@ -192,6 +194,7 @@ struct FederationCommunicatorCharmView: View {
                                 tint: Color(red: 0.96, green: 0.78, blue: 0.26),
                                 isActive: state.isChatOpen,
                                 isDisabled: !state.isPaired,
+                                help: state.isChatOpen ? PalL10n.text("mac.action.close_chat") : PalL10n.text("mac.action.open_chat"),
                                 action: {
                                     state.toggleChatWindow()
                                 }
@@ -203,6 +206,7 @@ struct FederationCommunicatorCharmView: View {
                                 tint: Color(white: 0.85),
                                 isActive: false,
                                 isDisabled: false,
+                                help: PalL10n.text("mac.action.settings"),
                                 action: { actions.first(where: { $0.id == "settings" })?.action() }
                             )
                             .help(PalL10n.text("mac.action.settings"))
@@ -521,6 +525,7 @@ private struct CommunicatorStudButton: View {
     let tint: Color
     let isActive: Bool
     let isDisabled: Bool
+    var help: String = ""
     let action: () -> Void
 
     @State private var hovering = false
@@ -553,5 +558,6 @@ private struct CommunicatorStudButton: View {
         .buttonStyle(TactileButtonStyle(pressedScale: 0.90))
         .disabled(isDisabled)
         .onHover { hovering = $0 }
+        .skinTooltip(help)
     }
 }
