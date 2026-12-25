@@ -450,6 +450,13 @@ final class MuseWakeWordService: ObservableObject {
         return lastAudioBufferUptime
     }
 
+    var isActivelyReceivingAudio: Bool {
+        guard isListening, engine.isRunning else { return false }
+        let last = getLastAudioBufferUptime()
+        guard last > 0 else { return false }
+        return (ProcessInfo.processInfo.systemUptime - last) <= 2.5
+    }
+
     private var audioLeaseLabel: String {
         switch MuseAudioSessionCoordinator.shared.activeHighestLease {
         case .call: return "call"

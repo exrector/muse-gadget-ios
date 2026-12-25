@@ -263,6 +263,13 @@ final class MacWakeWordService: ObservableObject {
         return lastAudioBufferUptime
     }
 
+    var isActivelyReceivingAudio: Bool {
+        guard isListening, engine.isRunning else { return false }
+        let last = getLastAudioBufferUptime()
+        guard last > 0 else { return false }
+        return (ProcessInfo.processInfo.systemUptime - last) <= 2.5
+    }
+
     private func startWatchdog() {
         watchdogTimer?.invalidate()
         watchdogTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in

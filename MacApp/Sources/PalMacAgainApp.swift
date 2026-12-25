@@ -2138,7 +2138,7 @@ final class PalMacState: ObservableObject {
             "speaker_muted": voiceCall.isSpeakerMuted,
             "video_hidden": voiceCall.isVideoHidden,
             "wake_word_enabled": wakeWordEnabled,
-            "wake_word_listening": isWakeWordListening,
+            "wake_word_listening": wakeWord.isActivelyReceivingAudio,
             "minimized": isMinimizedToEdge,
         ]
         if let frontApp = NSWorkspace.shared.frontmostApplication?.localizedName {

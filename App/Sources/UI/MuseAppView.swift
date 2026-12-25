@@ -1220,7 +1220,7 @@ final class MuseAppModel: ObservableObject {
                 "dock": self.currentDockStatus,
                 "avatar_is_camera_input": false,
                 "wake_word_enabled": self.heyMuseEnabled,
-                "wake_word_listening": self.heyMuseListening,
+                "wake_word_listening": self.heyMuseService.isActivelyReceivingAudio,
             ]
         }
         environment.nativeServices.onCameraPhotoCaptured = nil
