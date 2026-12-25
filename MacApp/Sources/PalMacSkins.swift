@@ -758,6 +758,7 @@ extension View {
 
     @ViewBuilder
     func nativeLiquidGlass<S: Shape>(in shape: S, tint: Color? = nil) -> some View {
+        #if compiler(>=6.2)
         if #available(macOS 26.0, *) {
             if let tint {
                 self.glassEffect(.regular.tint(tint), in: shape)
@@ -769,6 +770,11 @@ extension View {
                 .background(shape.fill(.ultraThinMaterial))
                 .overlay(shape.fill(tint ?? Color.clear))
         }
+        #else
+        self
+            .background(shape.fill(.ultraThinMaterial))
+            .overlay(shape.fill(tint ?? Color.clear))
+        #endif
     }
 }
 
