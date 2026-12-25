@@ -3626,6 +3626,7 @@ final class FloatingCharmPanel: NSPanel {
         hasShadow = false
         isMovableByWindowBackground = false
         hidesOnDeactivate = false
+        acceptsMouseMovedEvents = true
     }
 
     var allowsKeyInput = false
@@ -3701,6 +3702,7 @@ final class MedicalScannerPanel: NSPanel {
         hasShadow = false
         isMovableByWindowBackground = false
         hidesOnDeactivate = false
+        acceptsMouseMovedEvents = true
     }
 
     override var canBecomeKey: Bool { false }
@@ -3812,6 +3814,8 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Shorten native AppKit tooltip delay for this app (default macOS delay is ~1000-1500ms).
+        UserDefaults.standard.set(180, forKey: "NSInitialToolTipDelay")
         MacTelemetryService.shared.record("app_launch", detail: MacNativeCapabilities.isSandboxed ? "sandbox" : "direct")
         MacTelemetryService.shared.record("skin_change", detail: state.selectedSkin.rawValue)
         setupEditMenuForShortcuts()
