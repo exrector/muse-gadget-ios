@@ -4054,14 +4054,104 @@ private struct MuseFlushKeyboardInset: ViewModifier {
     }
 }
 
+/// Keep a single bottom request per layout pass. SwiftUI on iOS 16 can crash
+/// resolving a ScrollViewProxy ID while the chat's ForEach is being replaced.
+struct MuseChatScrollView<Content: View>: View {
+    let items: [MuseChatItem]
+    var showsThinking = false
+    var animateInsertions = false
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView {
+            content.background(ChatBottomTracker(
+                target: .init(count: items.count, lastID: items.last?.id,
+                              text: items.last?.text, thinking: showsThinking),
+                animateInsertions: animateInsertions
+            ))
+        }
+    }
+}
+
+private struct ChatBottomTracker: UIViewRepresentable {
+    struct Target: Equatable {
+        let count: Int
+        let lastID: UUID?
+        let text: String?
+        let thinking: Bool
+    }
+
+    let target: Target
+    let animateInsertions: Bool
+
+    func makeUIView(context: Context) -> Marker {
+        let marker = Marker()
+        marker.isUserInteractionEnabled = false
+        return marker
+    }
+
+    func updateUIView(_ view: Marker, context: Context) {
+        view.update(target, animateInsertions: animateInsertions)
+    }
+
+    final class Marker: UIView {
+        private var target: Target?
+        private var pending = false
+        private var scheduled = false
+        private var animated = false
+
+        func update(_ next: Target, animateInsertions: Bool) {
+            guard target != next else { return }
+            if let old = target {
+                animated = animateInsertions && (next.count > old.count || (next.thinking && !old.thinking))
+            }
+            target = next
+            pending = true
+            scheduleIfNeeded()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            animated = false
+            pending = window != nil
+            scheduleIfNeeded()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            scheduleIfNeeded()
+        }
+
+        private func scheduleIfNeeded() {
+            guard pending, !scheduled, window != nil, bounds.height > 0 else { return }
+            scheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                defer { self.scheduled = false }
+                guard self.pending, self.window != nil else { return }
+                // Resolve the current container after layout. Never retain a scroll
+                // view across a keyboard, orientation or interface-mode rebuild.
+                var ancestor = self.superview
+                while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
+                guard let scroll = ancestor as? UIScrollView else { return }
+                scroll.layoutIfNeeded()
+                guard self.window != nil, self.isDescendant(of: scroll), scroll.bounds.height > 0 else { return }
+                self.pending = false
+                let inset = scroll.adjustedContentInset
+                let y = max(-inset.top, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
+                scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: y),
+                                        animated: self.animated && !UIAccessibility.isReduceMotionEnabled)
+            }
+        }
+    }
+}
+
 private struct MuseChatView: View {
     @ObservedObject var model: MuseAppModel
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var draft = ""
     @State private var flushKeyboardInset = false
     @FocusState private var isComposerFocused: Bool
-
-    private static let bottomAnchor = "chat-bottom"
 
     private enum ScreenLayout {
         case phone, iPadUpright, iPadSideways
@@ -4153,6 +4243,7 @@ private struct MuseChatView: View {
 
     private func chat(onPhone: Bool, phoneLandscape: Bool = false) -> some View {
         let screenInChat = onPhone
+        let items = model.visibleChatItems
         return VStack(spacing: 0) {
             if onPhone {
                 MuseChatHeader(model: model, card: phoneLandscape ? model.card : nil)
@@ -4205,14 +4296,13 @@ private struct MuseChatView: View {
                     .overlay(alignment: .bottom) { Divider() }
             }
 
-            ScrollViewReader { proxy in
-            ScrollView {
+            MuseChatScrollView(items: items, showsThinking: model.showsThinkingBubble, animateInsertions: true) {
                 VStack(spacing: 18) {
                     if screenInChat, !model.caption.isEmpty {
                         ChatBubble(text: model.caption, isMuse: true, model: model)
                     }
 
-                    ForEach(model.visibleChatItems) { item in
+                    ForEach(items) { item in
                         ChatBubble(
                             text: item.hasRemoteImage && item.image == nil
                                 ? [PalL10n.text("📷 Фото с другого устройства"), item.text].filter { !$0.isEmpty }.joined(separator: "\n")
@@ -4249,7 +4339,6 @@ private struct MuseChatView: View {
                     }
 
                     Spacer(minLength: 70)
-                        .id(Self.bottomAnchor)
                 }
                 .padding(20)
             }
@@ -4272,20 +4361,6 @@ private struct MuseChatView: View {
                 set: { model.chatAttachments.activePreview = $0 }
             )) { item in
                 MuseQuickLook(url: item.url)
-            }
-            .onAppear {
-                proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
-            }
-            .onChange(of: model.visibleChatItems.count) { _ in
-                withAnimation { proxy.scrollTo(Self.bottomAnchor, anchor: .bottom) }
-            }
-            .onChange(of: model.visibleChatItems.last?.text) { _ in
-                proxy.scrollTo(Self.bottomAnchor, anchor: .bottom)
-            }
-            .onChange(of: model.showsThinkingBubble) { shown in
-                guard shown else { return }
-                withAnimation { proxy.scrollTo(Self.bottomAnchor, anchor: .bottom) }
-            }
             }
 
             MuseAttachmentComposer(model: model, draft: $draft, overlay: false,
@@ -7853,56 +7928,45 @@ private extension MuseRuntimeState {
 /// bubble taller than the viewport always has a real bottom to scroll to.
 struct MuseOverlayTranscript: View {
     let items: [MuseChatItem]
-    private static let bottom = "overlay-transcript-bottom"
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    if items.isEmpty {
-                        Text("Напишите сообщение Muse…")
-                            .font(.caption)
-                            .foregroundColor(.white.opacity(0.65))
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.vertical, 24)
-                    } else {
-                        ForEach(items) { item in
-                            let isUser = (item.author == .user)
-                            let clean = MuseSandboxMarkup.parse(MuseWidgetMarkup.parse(item.text).text).text
-                            HStack {
-                                if isUser { Spacer(minLength: 28) }
-                                VStack(alignment: .leading, spacing: 4) {
-                                    if let photo = item.image {
-                                        Image(uiImage: photo).resizable().scaledToFit()
-                                            .frame(maxWidth: 160, maxHeight: 120)
-                                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                                    }
-                                    if !clean.isEmpty { Text(clean) }
+        MuseChatScrollView(items: items) {
+            VStack(alignment: .leading, spacing: 8) {
+                if items.isEmpty {
+                    Text("Напишите сообщение Muse…")
+                        .font(.caption)
+                        .foregroundColor(.white.opacity(0.65))
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 24)
+                } else {
+                    ForEach(items) { item in
+                        let isUser = (item.author == .user)
+                        let clean = MuseSandboxMarkup.parse(MuseWidgetMarkup.parse(item.text).text).text
+                        HStack {
+                            if isUser { Spacer(minLength: 28) }
+                            VStack(alignment: .leading, spacing: 4) {
+                                if let photo = item.image {
+                                    Image(uiImage: photo).resizable().scaledToFit()
+                                        .frame(maxWidth: 160, maxHeight: 120)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
                                 }
-                                    .font(.subheadline)
-                                    .foregroundColor(.white)
-                                    .textSelection(.enabled)
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 7)
-                                    .background(isUser ? MuseTheme.accent.opacity(0.85) : Color.black.opacity(0.42))
-                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                if !isUser { Spacer(minLength: 28) }
+                                if !clean.isEmpty { Text(clean) }
                             }
+                                .font(.subheadline)
+                                .foregroundColor(.white)
+                                .textSelection(.enabled)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 7)
+                                .background(isUser ? MuseTheme.accent.opacity(0.85) : Color.black.opacity(0.42))
+                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            if !isUser { Spacer(minLength: 28) }
                         }
                     }
-                    Color.clear.frame(height: 1).id(Self.bottom)
                 }
-                .padding(.horizontal, 12)
-                .padding(.top, 12)
+                Color.clear.frame(height: 1)
             }
-            .onAppear { proxy.scrollTo(Self.bottom, anchor: .bottom) }
-            .onChange(of: items.last?.id) { _ in
-                proxy.scrollTo(Self.bottom, anchor: .bottom)
-            }
-            // Call transcripts grow in place without changing the message ID.
-            .onChange(of: items.last?.text) { _ in
-                proxy.scrollTo(Self.bottom, anchor: .bottom)
-            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
         }
     }
 }

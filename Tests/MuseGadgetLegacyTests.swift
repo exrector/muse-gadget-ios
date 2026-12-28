@@ -77,6 +77,77 @@ final class MuseGadgetLegacyTests: XCTestCase {
     }
 
     @MainActor
+    func testClassicChatScrollFollowsHistoryAndStreamingAcrossRebuilds() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let history = (0..<50).map { MuseChatItem(author: .muse, text: "Row \($0)") }
+
+        // Keep synthetic messages out of MuseAppModel, which persists and syncs every edit.
+        func transcript(_ items: [MuseChatItem], thinking: Bool = false, generation: Int = 0) -> some View {
+            MuseChatScrollView(items: items, showsThinking: thinking, animateInsertions: true) {
+                VStack(spacing: 18) {
+                    ForEach(items) { item in Text(item.text) }
+                    if thinking { Text("Thinking").transition(.opacity) }
+                    Spacer(minLength: 70)
+                }
+                .padding(20)
+            }
+            .frame(width: 350, height: 310)
+            .id(generation)
+        }
+        let host = UIHostingController(rootView: transcript([]))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+
+        func findScroll(_ view: UIView) -> UIScrollView? {
+            if let scroll = view as? UIScrollView { return scroll }
+            return view.subviews.lazy.compactMap(findScroll).first
+        }
+        func checkBottom(file: StaticString = #filePath, line: UInt = #line) async throws -> UIScrollView {
+            try await Task.sleep(nanoseconds: 500_000_000)
+            let scroll = try XCTUnwrap(findScroll(host.view), file: file, line: line)
+            let bottom = max(-scroll.adjustedContentInset.top,
+                             scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+            XCTAssertEqual(scroll.contentOffset.y, bottom, accuracy: 2, file: file, line: line)
+            return scroll
+        }
+
+        _ = try await checkBottom()
+        host.rootView = transcript(history)
+        let scroll = try await checkBottom()
+        XCTAssertGreaterThan(scroll.contentSize.height, scroll.bounds.height)
+
+        // An unrelated redraw must not move someone reading an earlier message.
+        scroll.setContentOffset(CGPoint(x: 0, y: 100), animated: false)
+        host.rootView = transcript(history)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(scroll.contentOffset.y, 100, accuracy: 2)
+        host.rootView = transcript(history, thinking: true)
+        _ = try await checkBottom()
+
+        var items = history
+        for index in 0..<24 {
+            if index.isMultiple(of: 4) { items.append(MuseChatItem(author: .muse, text: "Reply")) }
+            items[items.count - 1].text += "\nMore text"
+            host.rootView = transcript(items, thinking: index.isMultiple(of: 3))
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        _ = try await checkBottom()
+        items[items.count - 1].text += String(repeating: "\nStreaming", count: 25)
+        host.rootView = transcript(items)
+        _ = try await checkBottom()
+
+        // Rebuild the container with a queued scroll, as when returning from the background.
+        host.rootView = transcript(items + [MuseChatItem(author: .user, text: "Next")])
+        host.view.layoutIfNeeded()
+        host.rootView = transcript(history, generation: 1)
+        _ = try await checkBottom()
+        host.rootView = transcript([], generation: 1)
+        _ = try await checkBottom()
+    }
+
+    @MainActor
     func testOverlayFollowsStreamingCall() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
