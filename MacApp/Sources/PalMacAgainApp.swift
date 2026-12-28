@@ -1695,6 +1695,7 @@ final class PalMacState: ObservableObject {
             self?.forgetPairing()
         }
 
+        runtime.onVMSelected = { [weak vmImages] node, vm in vmImages?.selectVM(nodeID: node, vmID: vm) }
         vmImages.readVMFile = { [weak runtime] path, maxBytes, completion in
             guard let runtime else {
                 completion(.failure(MuseRuntimeError.notConnected))
@@ -2266,9 +2267,7 @@ final class PalMacState: ObservableObject {
             guard let self else { return }
             self.avatarFiles = self.vmImages.avatarVideoFiles()
             self.avatarVersion = UUID()
-            if let data = self.vmImages.currentAvatar(), let image = NSImage(data: data) {
-                self.avatarImage = image
-            }
+            self.avatarImage = self.vmImages.currentAvatar().flatMap { NSImage(data: $0) }
             self.refreshAvatarBackground()
         }
         if Thread.isMainThread {
@@ -2296,11 +2295,11 @@ final class PalMacState: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.isSyncingAvatar = false
+                self.reloadAvatarFromStore()
                 if self.avatarImage == nil, case .success(let data) = result, let image = NSImage(data: data) {
                     self.avatarImage = image
                     self.appendLog("[Avatar] Загружен fallback face.jpg")
                 }
-                self.reloadAvatarFromStore()
             }
         }
     }

@@ -643,6 +643,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     var onAgentIdentity: ((MuseAgentIdentity) -> Void)?
     var onCommandFinished: ((String, Bool) -> Void)?
     var onCommandOutcome: ((String, Bool, String?) -> Void)?
+    var onVMSelected: ((String, String) -> Void)?
     var onRegistered: (() -> Void)?
 
     private let identity: DeviceIdentity
@@ -1444,6 +1445,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             .replacingOccurrences(of: "https://", with: "")
             .split(separator: "/").first.map(String.init) ?? rawHost
         let vmID = vm.identifier.isEmpty ? vm.name : vm.identifier
+        onVMSelected?(identity.nodeID, vmID)
         currentVMID = vm.identifier
         var components = URLComponents()
         components.scheme = "wss"

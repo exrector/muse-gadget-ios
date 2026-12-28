@@ -747,6 +747,145 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertNotNil(prepared.blockBuffer)
     }
 
+    func testVMVideoStatesReachTwoGadgetsAndSurviveReconnect() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("sample.gif")
+        let video = root.appendingPathComponent("sample.mp4")
+        try sampleGIF(frames: 2).write(to: source)
+        try MuseAvatarVideoBuilder.build(source: source, destination: video)
+        let clip = try Data(contentsOf: video)
+        let states = ["idle", "listening", "thinking", "speaking", "call_speaking"]
+        let variants = Dictionary(uniqueKeysWithValues: states.map {
+            ($0, ["light": "/api/gadget/identity/avatar?variant=\($0)&media=video&appearance=light"])
+        })
+        let identity = try JSONSerialization.data(withJSONObject: [
+            "ok": true, "result": ["avatar": ["video_variants": variants]]
+        ])
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: "avatarSyncOff")
+        defer { defaults.set(previous, forKey: "avatarSyncOff") }
+        defaults.removeObject(forKey: "avatarSyncOff")
+        for node in ["phone", "tablet"] {
+            let store = MuseAvatarStore(directory: root.appendingPathComponent(node, isDirectory: true))
+            let service = MuseVMImageService(store: store)
+            service.selectVM(nodeID: node, vmID: "one")
+            XCTAssertTrue(service.avatarVideoFiles().isEmpty)
+            let received = expectation(description: "SDK videos for \(node)")
+            let observer = NotificationCenter.default.addObserver(
+                forName: .museAvatarChanged, object: nil, queue: .main
+            ) { _ in
+                if service.avatarVideoFiles().count == states.count { received.fulfill() }
+            }
+            service.requestGadgetAPI = { request in
+                if request.path == MuseGadgetRoute.identity {
+                    return MuseGadgetResponse(status: 200, headers: [:], body: identity)
+                }
+                XCTAssertTrue(request.path.hasPrefix("/api/gadget/identity/avatar?"))
+                return MuseGadgetResponse(status: 200, headers: ["etag": "\"clip\""], body: clip)
+            }
+            service.syncFromVM(preferDark: false)
+            wait(for: [received], timeout: 8)
+            NotificationCenter.default.removeObserver(observer)
+            let files = service.avatarVideoFiles()
+            XCTAssertEqual(Set(files.keys), Set(states))
+            let reopened = MuseVMImageService(store: store)
+            reopened.setPreferredAppearance(dark: false)
+            XCTAssertEqual(reopened.avatarVideoFiles(), files)
+            reopened.selectVM(nodeID: node, vmID: "two")
+            XCTAssertTrue(reopened.avatarVideoFiles().isEmpty)
+            XCTAssertNil(reopened.currentAvatar())
+            reopened.selectVM(nodeID: node, vmID: "one")
+            XCTAssertEqual(reopened.avatarVideoFiles(), files)
+            var result: CommandResult?
+            reopened.playAvatar(name: "working") { result = $0 }
+            XCTAssertEqual(result?.value["playing"] as? String, "thinking")
+            XCTAssertEqual(result?.value["duration_ms"] as? Int, 1000)
+        }
+    }
+
+    func testReconnectRevalidatesEachStateIndependently() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MuseAvatarStore(directory: root)
+        let theme = MuseAvatarStore(directory: root.appendingPathComponent("light", isDirectory: true))
+        let transfers = MuseAvatarStore(directory: root.appendingPathComponent("transfers", isDirectory: true))
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: "avatarSyncOff")
+        defer { defaults.set(previous, forKey: "avatarSyncOff") }
+        defaults.removeObject(forKey: "avatarSyncOff")
+        // The VM still serves the same idle but has a new version of speaking.
+        for folder in [theme.storageDirectory, transfers.storageDirectory, root.appendingPathComponent("dark")] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data([1]).write(to: folder.appendingPathComponent("idle.mp4"), options: .withoutOverwriting)
+            try Data([2]).write(to: folder.appendingPathComponent("speaking.mp4"), options: .withoutOverwriting)
+        }
+        var variants = [String: [String: String]]()
+        for name in ["idle", "speaking"] {
+            let path = "/api/gadget/identity/avatar?variant=\(name)&media=video"
+            variants[name] = ["light": path]
+            let tag = name == "idle" ? "\"v1\"" : "\"v2\""
+            theme.setGadgetClipReference(try MuseAvatarReference(path: path, revision: "1", etag: tag), for: name)
+            transfers.setFingerprint("\"v1\"", of: "light." + name)
+        }
+        let body = try JSONSerialization.data(withJSONObject: [
+            "ok": true, "result": ["updated_ms": 2, "avatar": ["video_variants": variants]]
+        ])
+        let service = MuseVMImageService(store: store)
+        service.selectVM(nodeID: "phone", vmID: "one")
+        let revalidated = expectation(description: "Both ETags sent")
+        revalidated.expectedFulfillmentCount = 2
+        service.requestGadgetAPI = { request in
+            if request.path == MuseGadgetRoute.identity {
+                return MuseGadgetResponse(status: 200, headers: [:], body: body)
+            }
+            XCTAssertEqual(request.headers["If-None-Match"], request.path.contains("idle") ? "\"v1\"" : "\"v2\"")
+            revalidated.fulfill()
+            return MuseGadgetResponse(status: 304, headers: [:], body: Data())
+        }
+        service.syncFromVM(preferDark: false)
+        wait(for: [revalidated], timeout: 3)
+        let files = service.avatarVideoFiles()
+        XCTAssertEqual(files["idle"], transfers.videoFiles()["idle"])
+        XCTAssertEqual(files["speaking"], theme.videoFiles()["speaking"])
+    }
+
+    func testVMStateSelectionDoesNotSwitchEntireStores() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MuseAvatarStore(directory: root)
+        let states = ["idle", "listening", "thinking", "speaking", "call_speaking"]
+        func fixture(_ folder: URL, _ file: String) throws {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data(file.utf8).write(to: folder.appendingPathComponent(file), options: .withoutOverwriting)
+        }
+        let transfers = root.appendingPathComponent("transfers", isDirectory: true)
+        for state in states { try fixture(transfers, "\(state).mp4") }
+        try fixture(root, "wave.mp4")
+        try fixture(root, "waking.mp4")
+        for theme in ["light", "dark"] {
+            let folder = root.appendingPathComponent(theme, isDirectory: true)
+            try fixture(folder, "avatar.png")
+            try fixture(folder, "idle.mp4")
+            try fixture(folder, "waking.mp4")
+        }
+        let service = MuseVMImageService(store: store)
+        for dark in [false, true, false] {
+            service.setPreferredAppearance(dark: dark)
+            let files = service.avatarVideoFiles()
+            for state in states {
+                XCTAssertEqual(files[state], transfers.appendingPathComponent("\(state).mp4"))
+            }
+            XCTAssertEqual(files["waking"]?.deletingLastPathComponent().lastPathComponent, dark ? "dark" : "light")
+            XCTAssertEqual(files["wave"], root.appendingPathComponent("wave.mp4"))
+            XCTAssertNotNil(service.currentAvatar())
+            var result: CommandResult?
+            service.playAvatar(name: "absent") { result = $0 }
+            XCTAssertEqual(result?.value["available"] as? [String], files.keys.sorted())
+        }
+    }
+
     func testOfficialGadgetAvatarIdentitySkipsLegacyWorkspaceManifest() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer {
@@ -3177,12 +3316,17 @@ final class MuseGadgetLegacyTests: XCTestCase {
     }
 
     func testAvatarCommandRejectsAnUnknownStateBeforeReadingAnything() {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: "avatarSyncOff")
+        defer { defaults.set(previous, forKey: "avatarSyncOff") }
+        defaults.set(true, forKey: "avatarSyncOff")
         let service = MuseVMImageService(store: MuseAvatarStore(
             directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         ))
         service.readVMFile = { _, _, _ in XCTFail("nothing should be read") }
         var result: CommandResult?
         service.installAvatar(path: "workspace/a.gif", state: "not/a/name") { result = $0 }
+        XCTAssertTrue(defaults.bool(forKey: "avatarSyncOff"))
         XCTAssertEqual(result?.value["error"] as? String, "invalid_state")
     }
 

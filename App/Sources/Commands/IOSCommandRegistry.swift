@@ -634,14 +634,14 @@ final class IOSCommandRegistry {
 
         registry.register(CommandDefinition(
             name: "display.set_avatar",
-            summary: "Set this gadget's picture of you from a file on your VM, ideally what you already have in your profile. The device keeps it and shows it beside your name. To make it move, call this once for each of idle, listening, thinking and speaking that you have. A state you don't have plays idle, so nothing has to be drawn. For live voice calls, add call_speaking too: a short loop of you facing forward and talking, mouth opening and closing, with no gestures. The device plays it only while your voice is heard in a call. MP4 with H.264 plays at once; GIF, APNG and WebP also work, but take the device a long time to prepare, so converting to MP4 is welcome. Generate all states against the SAME neutral reference frame, framing, lighting and scale. Begin and end gestures in that exact pose with still endpoints. Check transitions across different states, including interrupted speech. Keep workspace/pal-again/avatars.json up to date, as {\"name\":\"Your name\",\"animations\":{\"idle\":{\"path\":\"workspace/idle.mp4\",\"bytes\":123}}}: the user's other gadgets read it when they connect and fetch what is new, so they need no separate call.",
+            summary: "Send a file from this VM to this gadget. Omit state for a still or send one file per state. H.264 MP4 plays immediately. GIF, APNG and WebP require conversion. Gadgets automatically fetch states published in the Gadget API identity on connection. Sending a file to this gadget does not publish it to other gadgets.",
             parameters: ["path": [
                 "type": "string",
                 "description": "Path of the image file on this VM, relative, as the VM's file API takes it, such as workspace/avatar.mp4. At most 32 MiB."
             ]],
             optional: ["state": [
                 "type": "string",
-                "description": "Which movement this animation is: idle, listening, thinking or speaking, which the device plays by itself, or any other short name you start with display.play_avatar. Leave it out for a still picture."
+                "description": "Use idle, listening, thinking, speaking, call_speaking or a short name for display.play_avatar. Omit for a still picture."
             ]],
             timeoutMS: 180_000
         )) { arguments, completion in

@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Foundation
 import ImageIO
 import os
@@ -277,13 +278,13 @@ final class MuseAvatarStore {
         }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try? FileManager.default.removeItem(at: gadgetStillCacheFile)
             try png.write(to: file, options: .atomic)
+            try? FileManager.default.removeItem(at: gadgetStillCacheFile)
             try? FileManager.default.removeItem(at: original)
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             var stored = file
-            try stored.setResourceValues(values)
+            try? stored.setResourceValues(values)
         } catch {
             throw Failure.saveFailed
         }
@@ -335,7 +336,7 @@ final class MuseAvatarStore {
             try data.write(to: target, options: .atomic)
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
-            try target.setResourceValues(values)
+            try? target.setResourceValues(values)
         } catch {
             throw Failure.saveFailed
         }
@@ -349,22 +350,22 @@ final class MuseAvatarStore {
             defer { try? FileManager.default.removeItem(at: trial) }
             do { try data.write(to: trial) } catch { throw Failure.saveFailed }
             guard let info = MuseAvatarAnimationInfo(videoAt: trial) else { throw Failure.notAnImage }
+            try write(data, to: videoFile(name))
+            try? FileManager.default.removeItem(at: gadgetClipCacheFile(name))
+            try? FileManager.default.removeItem(at: animationFile(name))
             if name == MuseAvatarState.idle.rawValue, !FileManager.default.fileExists(atPath: original.path),
                let poster = Self.firstFrame(ofVideoAt: trial) {
-                _ = try save(imageData: poster)
+                _ = try? save(imageData: poster)
             }
-            try? FileManager.default.removeItem(at: gadgetClipCacheFile(name))
-            try write(data, to: videoFile(name))
-            try? FileManager.default.removeItem(at: animationFile(name))
             return info
         }
         guard let info = MuseAvatarAnimationInfo(data: data) else { throw Failure.notAnImage }
         if (try? Data(contentsOf: animationFile(name))) == data { return info }
-        if name == MuseAvatarState.idle.rawValue, !FileManager.default.fileExists(atPath: original.path) {
-            _ = try save(imageData: data)
-        }
-        try? FileManager.default.removeItem(at: gadgetClipCacheFile(name))
         try write(data, to: animationFile(name))
+        try? FileManager.default.removeItem(at: gadgetClipCacheFile(name))
+        if name == MuseAvatarState.idle.rawValue, !FileManager.default.fileExists(atPath: original.path) {
+            _ = try? save(imageData: data)
+        }
         return info
     }
 
@@ -483,22 +484,105 @@ final class MuseVMImageService {
     /// Asks Muse to set up its avatar, with nothing shown in the chat. Called when the VM has no list.
     var askMuseForAvatar: (() -> Void)?
 
-    private let store: MuseAvatarStore
-    private let lightStore: MuseAvatarStore
-    private let darkStore: MuseAvatarStore
+    // Keep asynchronous work bound to the VM that supplied its paths. A direct VM transfer
+    // publishes its own file atomically, independently of simultaneous identity downloads.
+    private final class Cache {
+        let legacy: MuseAvatarStore
+        let light: MuseAvatarStore
+        let dark: MuseAvatarStore
+        let transfers: MuseAvatarStore
+
+        init(_ base: MuseAvatarStore) {
+            legacy = base
+            func child(_ name: String) -> MuseAvatarStore {
+                MuseAvatarStore(directory: base.storageDirectory.appendingPathComponent(name, isDirectory: true))
+            }
+            light = child("light")
+            dark = child("dark")
+            transfers = child("transfers")
+        }
+
+        func theme(dark: Bool) -> MuseAvatarStore { dark ? self.dark : light }
+
+        // An identity revision also changes for unrelated edits (e.g. a name).
+        // Only a verified new version of this same asset supersedes a VM transfer.
+        func recordVersion(_ name: String, in theme: MuseAvatarStore, forNewTransfer: Bool = false) {
+            let key = theme.storageDirectory.lastPathComponent + "." + name
+            guard forNewTransfer || transfers.fingerprint(of: key) == nil else { return }
+            guard let tag = theme.gadgetClipReference(of: name)?.etag else { return }
+            transfers.setFingerprint(tag, of: key)
+        }
+
+        func prefersServer(_ name: String, in theme: MuseAvatarStore) -> Bool {
+            let key = theme.storageDirectory.lastPathComponent + "." + name
+            guard let previous = transfers.fingerprint(of: key),
+                  let current = theme.gadgetClipReference(of: name)?.etag else { return false }
+            return previous != current
+        }
+
+        func videos(in theme: MuseAvatarStore) -> [String: URL] {
+            var files = legacy.videoFiles()
+            let server = theme.videoFiles()
+            files.merge(server) { _, new in new }
+            for (name, url) in transfers.videoFiles() {
+                if server[name] == nil || !prefersServer(name, in: theme) { files[name] = url }
+            }
+            return files
+        }
+    }
+
+    private struct CacheIndex: Codable {
+        let original: String
+        let current: String
+    }
+
+    private let root: URL
+    private var index: CacheIndex?
+    private var indexURL: URL { root.appendingPathComponent("vm-cache.json") }
+
     private let storeLock = NSLock()
+    private var activeCache: Cache
     private var activeDark: Bool
     private let videoQueue = DispatchQueue(label: "MuseGadgetLegacy.avatarVideos", qos: .userInitiated)
 
     init(store: MuseAvatarStore = MuseAvatarStore()) {
-        self.store = store
-        self.lightStore = MuseAvatarStore(directory: store.storageDirectory.appendingPathComponent("light", isDirectory: true))
-        self.darkStore = MuseAvatarStore(directory: store.storageDirectory.appendingPathComponent("dark", isDirectory: true))
-        self.activeDark = Self.currentAppearanceIsDark
+        root = store.storageDirectory
+        activeCache = Cache(store)
+        activeDark = Self.currentAppearanceIsDark
+        if let data = try? Data(contentsOf: indexURL),
+           let saved = try? JSONDecoder().decode(CacheIndex.self, from: data),
+           saved.current.count == 64, saved.current.allSatisfy(\.isHexDigit) {
+            index = saved
+            activeCache = cacheForVM(saved)
+        }
     }
 
-    private func themeStore(dark: Bool) -> MuseAvatarStore {
-        dark ? darkStore : lightStore
+    private func cacheForVM(_ index: CacheIndex) -> Cache {
+        let folder = index.current == index.original ? root : root.appendingPathComponent(index.current, isDirectory: true)
+        return Cache(MuseAvatarStore(directory: folder))
+    }
+
+    func selectVM(nodeID: String, vmID: String) {
+        let key = SHA256.hash(data: Data("\(nodeID)\u{0}\(vmID)".utf8)).map { String(format: "%02x", $0) }.joined()
+        storeLock.lock()
+        defer { storeLock.unlock() }
+        guard index?.current != key else { return }
+        // Upgrades keep the prior cache in place. Never promote old, unattributed files
+        // to direct VM transfers. Later pairings get their own directories.
+        let next = CacheIndex(original: index?.original ?? key, current: key)
+        if index != nil {
+            activeCache = cacheForVM(next)
+            Self.post(.museAvatarChanged, nil)
+        }
+        index = next
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(next).write(to: indexURL, options: .atomic)
+    }
+
+    private var cache: Cache {
+        storeLock.lock()
+        defer { storeLock.unlock() }
+        return activeCache
     }
 
     private var currentActiveDark: Bool {
@@ -507,9 +591,9 @@ final class MuseVMImageService {
         return activeDark
     }
 
-    private var activeStore: MuseAvatarStore {
-        let themed = themeStore(dark: currentActiveDark)
-        return themed.hasAvatar ? themed : store
+    private var sources: [MuseAvatarStore] {
+        let cache = self.cache
+        return [cache.transfers, cache.theme(dark: currentActiveDark), cache.legacy]
     }
 
     /// Switches the active theme avatar cache immediately (0 ms) when cached on disk.
@@ -518,13 +602,16 @@ final class MuseVMImageService {
         let changed = (activeDark != dark)
         activeDark = dark
         storeLock.unlock()
-        if changed, themeStore(dark: dark).hasAvatar {
+        if changed {
             Self.post(.museAvatarChanged, nil)
         }
     }
 
     func currentAvatar() -> Data? {
-        activeStore.load()
+        let cache = self.cache
+        let theme = cache.theme(dark: currentActiveDark)
+        if cache.prefersServer("idle", in: theme), let still = theme.load() { return still }
+        return cache.transfers.load() ?? theme.load() ?? cache.legacy.load()
     }
 
     /// The relative form the SDK's `display.draw_file` takes, such as `workspace/picture.png`.
@@ -536,17 +623,21 @@ final class MuseVMImageService {
     }
 
     func avatarVideoFiles() -> [String: URL] {
-        activeStore.videoFiles()
+        let cache = self.cache
+        return cache.videos(in: cache.theme(dark: currentActiveDark))
     }
 
     /// Runs in the background, once for each new animation.
     func buildAvatarVideos(in targetStore: MuseAvatarStore? = nil) {
-        let target = targetStore ?? activeStore
+        guard let target = targetStore else {
+            for source in sources { buildAvatarVideos(in: source) }
+            return
+        }
         videoQueue.async { [weak self] in
             var last: Int?
             target.buildMissingVideos { remaining in
                 guard let self else { return }
-                let isCurrent = target.storageDirectory == self.activeStore.storageDirectory
+                let isCurrent = self.sources.contains { $0 === target }
                 if isCurrent {
                     Self.post(.museAvatarPreparing, remaining)
                     if let last, remaining < last { Self.post(.museAvatarChanged, nil) }
@@ -592,8 +683,9 @@ final class MuseVMImageService {
     /// `UIScreen.main.traitCollection.userInterfaceStyle`.
     func syncFromVM(preferDark overridePreferDark: Bool? = nil) {
         guard !UserDefaults.standard.bool(forKey: Self.syncOffKey) else { return }
+        let cache = self.cache
         guard let requestGadgetAPI else {
-            syncLegacyManifest()
+            syncLegacyManifest(in: cache)
             return
         }
         let preferDark = overridePreferDark ?? Self.currentAppearanceIsDark
@@ -601,17 +693,7 @@ final class MuseVMImageService {
         Self.logger.info("avatar sync preferDark=\(preferDark, privacy: .public) override=\(overridePreferDark != nil, privacy: .public) main=\(Thread.isMainThread, privacy: .public)")
         Task { [weak self] in
             guard let self else { return }
-            let hasOfficialAvatar = await self.syncGadgetAvatar(using: requestGadgetAPI, preferDark: preferDark)
-            if hasOfficialAvatar {
-                // Pre-warm the opposite theme cache in the background so future automatic
-                // Light/Dark switches swap animated videos instantly with zero network wait.
-                let otherDark = !preferDark
-                if !self.themeStore(dark: otherDark).hasAvatar {
-                    _ = await self.syncGadgetAvatar(using: requestGadgetAPI, preferDark: otherDark)
-                }
-            } else {
-                self.syncLegacyManifest()
-            }
+            await self.syncGadgetAvatar(using: requestGadgetAPI, preferDark: preferDark, cache: cache)
         }
     }
 
@@ -668,10 +750,10 @@ final class MuseVMImageService {
         return backgroundColor(fromCGImage: frame)
     }
 
-    private func syncLegacyManifest(excluding gadgetAnimations: Set<String> = []) {
+    private func syncLegacyManifest(in cache: Cache) {
         guard !UserDefaults.standard.bool(forKey: Self.syncOffKey), let readVMFile else { return }
         readVMFile(Self.manifestPath, 256 * 1024) { [weak self] result in
-            guard let self else { return }
+            guard let self, self.cache === cache, !UserDefaults.standard.bool(forKey: Self.syncOffKey) else { return }
             if case .failure(MuseVMFileError.status(404)) = result {
                 self.askForAvatarIfDue()
                 return
@@ -685,61 +767,66 @@ final class MuseVMImageService {
                 MuseAgentName.save(name)
             }
             let pending = entries.filter {
-                !gadgetAnimations.contains($0.name) && self.store.fingerprint(of: $0.name) != $0.fingerprint
+                cache.legacy.fingerprint(of: $0.name) != $0.fingerprint
             }
             Self.logger.info("Avatar list: \(entries.count, privacy: .public) entries, \(pending.count, privacy: .public) new")
-            self.download(pending)
+            self.download(pending, in: cache)
         }
     }
 
-    private func syncGadgetAvatar(using request: GadgetRequester, preferDark: Bool) async -> Bool {
-        guard let identityRequest = try? MuseGadgetRequest(method: "GET", path: MuseGadgetRoute.identity) else {
-            return false
-        }
+    private func syncGadgetAvatar(using request: GadgetRequester, preferDark: Bool, cache: Cache) async {
         do {
-            let response = try await request(identityRequest)
-            guard (200..<300).contains(response.status),
-                  response.body.count <= 64 * 1024,
+            let response = try await request(MuseGadgetRequest(method: "GET", path: MuseGadgetRoute.identity))
+            guard self.cache === cache, !UserDefaults.standard.bool(forKey: Self.syncOffKey) else { return }
+            guard response.status == 200, response.body.count <= 64 * 1024,
                   let identity = MuseGadgetAvatarIdentity.parse(response.body, preferDark: preferDark) else {
-                Self.logger.info("Gadget avatar identity unavailable, HTTP \(response.status, privacy: .public)")
-                return false
+                if [403, 404, 405].contains(response.status) { syncLegacyManifest(in: cache) }
+                return
             }
-            let hasOfficialAvatar = identity.stillPath != nil || !identity.animationPaths.isEmpty
-            guard hasOfficialAvatar else { return false }
-            let targetStore = themeStore(dark: preferDark)
-            _ = await syncGadgetAnimations(identity, targetStore: targetStore, isActiveTheme: preferDark == currentActiveDark, request: request)
-            if let path = identity.stillPath {
-                await syncGadgetStill(path, revision: identity.revision, targetStore: targetStore, isActiveTheme: preferDark == currentActiveDark, request: request)
+            guard identity.stillPath != nil || !identity.animationPaths.isEmpty else {
+                syncLegacyManifest(in: cache)
+                return
             }
-            return true
+            await syncAppearance(identity, dark: preferDark, cache: cache, request: request)
+            // Warm the other appearance from the same snapshot, never a second identity request.
+            if self.cache === cache, !cache.theme(dark: !preferDark).hasAvatar,
+               let other = MuseGadgetAvatarIdentity.parse(response.body, preferDark: !preferDark) {
+                await syncAppearance(other, dark: !preferDark, cache: cache, request: request)
+            }
         } catch {
             Self.logger.info("Gadget avatar identity request failed")
-            return false
+        }
+    }
+
+    private func syncAppearance(
+        _ identity: MuseGadgetAvatarIdentity, dark: Bool, cache: Cache, request: GadgetRequester
+    ) async {
+        let targetStore = cache.theme(dark: dark)
+        await syncGadgetAnimations(identity, targetStore: targetStore, cache: cache, request: request)
+        if let path = identity.stillPath {
+            await syncGadgetStill(path, revision: identity.revision, targetStore: targetStore, cache: cache, request: request)
         }
     }
 
     private func syncGadgetAnimations(
         _ identity: MuseGadgetAvatarIdentity,
         targetStore: MuseAvatarStore,
-        isActiveTheme: Bool,
+        cache: Cache,
         request: GadgetRequester
-    ) async -> Set<String> {
-        var synced = Set<String>()
+    ) async {
         var changed = false
         for (name, path) in identity.animationPaths.sorted(by: { $0.key < $1.key }) {
-            guard !UserDefaults.standard.bool(forKey: Self.syncOffKey),
-                  let gadgetRequest = try? MuseGadgetRequest(
-                    method: "GET",
-                    path: path,
-                    headers: targetStore.gadgetClipReference(of: name)?.conditionalHeaders(for: path) ?? [:]
-                  ) else { continue }
+            guard self.cache === cache, !UserDefaults.standard.bool(forKey: Self.syncOffKey) else { return }
+            let cached = targetStore.gadgetClipReference(of: name)
+            let headers = cached?.conditionalHeaders(for: path) ?? [:]
+            guard let gadgetRequest = try? MuseGadgetRequest(method: "GET", path: path, headers: headers) else { continue }
             do {
                 let response = try await request(gadgetRequest)
+                guard self.cache === cache, !UserDefaults.standard.bool(forKey: Self.syncOffKey) else { return }
                 if response.status == 304 {
-                    if let cached = targetStore.gadgetClipReference(of: name), cached.path == path {
+                    if let cached, !headers.isEmpty, cached.revision != identity.revision {
                         let updated = try MuseAvatarReference(path: path, revision: identity.revision, etag: cached.etag)
                         targetStore.setGadgetClipReference(updated, for: name)
-                        synced.insert(name)
                     }
                     continue
                 }
@@ -754,8 +841,10 @@ final class MuseVMImageService {
                         etag: response.headers["etag"]
                     ) {
                         targetStore.setGadgetClipReference(reference, for: name)
+                        if cache.transfers.availableAnimations.contains(name) {
+                            cache.recordVersion(name, in: targetStore)
+                        }
                     }
-                    synced.insert(name)
                     changed = true
                 } catch {
                     Self.logger.info("Gadget avatar animation was invalid")
@@ -765,26 +854,26 @@ final class MuseVMImageService {
             }
         }
         if changed {
-            if isActiveTheme { Self.post(.museAvatarChanged, nil) }
+            if targetStore === cache.theme(dark: currentActiveDark) { Self.post(.museAvatarChanged, nil) }
             buildAvatarVideos(in: targetStore)
         }
-        return synced
     }
 
     private func syncGadgetStill(
         _ path: String,
         revision: String?,
         targetStore: MuseAvatarStore,
-        isActiveTheme: Bool,
+        cache: Cache,
         request: GadgetRequester
     ) async {
         let cached = targetStore.gadgetStillReference()
         let headers = cached?.conditionalHeaders(for: path) ?? [:]
         var pendingRetries = 0
-        while !UserDefaults.standard.bool(forKey: Self.syncOffKey) {
+        while self.cache === cache, !UserDefaults.standard.bool(forKey: Self.syncOffKey) {
             guard let gadgetRequest = try? MuseGadgetRequest(method: "GET", path: path, headers: headers) else { return }
             do {
                 let response = try await request(gadgetRequest)
+                guard self.cache === cache, !UserDefaults.standard.bool(forKey: Self.syncOffKey) else { return }
                 if response.status == 304 {
                     guard let cached, cached.path == path, cached.etag != nil, !headers.isEmpty else {
                         Self.logger.info("Gadget avatar returned an unexpected not-modified response")
@@ -816,7 +905,7 @@ final class MuseVMImageService {
                     ) {
                         targetStore.setGadgetStillReference(updated)
                     }
-                    if isActiveTheme { Self.post(.museAvatarChanged, nil) }
+                    if targetStore === cache.theme(dark: currentActiveDark) { Self.post(.museAvatarChanged, nil) }
                 } catch {
                     Self.logger.info("Gadget avatar image was invalid")
                 }
@@ -839,30 +928,32 @@ final class MuseVMImageService {
         askMuseForAvatar?()
     }
 
-    private func download(_ remaining: [ManifestEntry]) {
+    private func download(_ remaining: [ManifestEntry], in cache: Cache) {
         guard let entry = remaining.first else {
-            buildAvatarVideos()
+            buildAvatarVideos(in: cache.legacy)
             return
         }
         let rest = Array(remaining.dropFirst())
         guard let readVMFile else { return }
         readVMFile(entry.path, Self.maxFileBytes) { [weak self] result in
-            guard let self else { return }
-            if case .success(let data) = result, (try? self.store.saveAnimation(data, name: entry.name)) != nil {
-                self.store.setFingerprint(entry.fingerprint, of: entry.name)
+            guard let self, self.cache === cache, !UserDefaults.standard.bool(forKey: Self.syncOffKey) else { return }
+            if case .success(let data) = result, (try? cache.legacy.saveAnimation(data, name: entry.name)) != nil {
+                cache.legacy.setFingerprint(entry.fingerprint, of: entry.name)
                 Self.post(.museAvatarChanged, nil)
             }
-            self.download(rest)
+            self.download(rest, in: cache)
         }
     }
 
     func playAvatar(name: String, completion: @escaping (CommandResult) -> Void) {
-        let ready = Array(store.videoFiles().keys).sorted()
-        guard let key = MuseAvatarState.animationName(name), store.availableAnimations.contains(key) else {
+        let files = avatarVideoFiles()
+        let ready = files.keys.sorted()
+        guard let key = MuseAvatarState.animationName(name),
+              files[key] != nil || sources.contains(where: { $0.availableAnimations.contains(key) }) else {
             completion(CommandResult(success: false, value: ["error": "unknown_animation", "available": ready]))
             return
         }
-        guard let duration = store.duration(of: key) else {
+        guard let file = files[key], let duration = MuseAvatarAnimationInfo(videoAt: file)?.duration else {
             // Stored, but its video is still being built.
             completion(CommandResult(success: false, value: ["error": "not_ready", "available": ready]))
             return
@@ -872,17 +963,25 @@ final class MuseVMImageService {
     }
 
     func installAvatar(path: String, state: String? = nil, completion: @escaping (CommandResult) -> Void) {
-        UserDefaults.standard.removeObject(forKey: Self.syncOffKey)
+        let cache = self.cache
+        let store = cache.transfers
         if let state {
             guard let name = MuseAvatarState.animationName(state) else {
                 completion(CommandResult(success: false, value: ["error": "invalid_state"]))
                 return
             }
-            read(path: path, completion: completion) { [store, weak self] data in
+            read(path: path, completion: completion) { [weak self] data in
+                guard let self, self.cache === cache else {
+                    completion(CommandResult(success: false, value: ["error": "not_connected"]))
+                    return
+                }
                 do {
                     let info = try store.saveAnimation(data, name: name)
+                    cache.recordVersion(name, in: cache.light, forNewTransfer: true)
+                    cache.recordVersion(name, in: cache.dark, forNewTransfer: true)
+                    UserDefaults.standard.removeObject(forKey: Self.syncOffKey)
                     Self.post(.museAvatarChanged, nil)
-                    self?.buildAvatarVideos()
+                    self.buildAvatarVideos(in: store)
                     completion(CommandResult(success: true, value: [
                         "installed": true,
                         "state": name,
@@ -900,9 +999,14 @@ final class MuseVMImageService {
             }
             return
         }
-        read(path: path, completion: completion) { [store] data in
+        read(path: path, completion: completion) { [weak self] data in
+            guard let self, self.cache === cache else {
+                completion(CommandResult(success: false, value: ["error": "not_connected"]))
+                return
+            }
             do {
                 let png = try store.save(imageData: data)
+                UserDefaults.standard.removeObject(forKey: Self.syncOffKey)
                 Self.post(.museAvatarChanged, png)
                 let size = MusePlatformImage(data: png)?.size ?? .zero
                 completion(CommandResult(success: true, value: [
@@ -922,9 +1026,7 @@ final class MuseVMImageService {
     func clearAvatar() {
         // Otherwise the list on the VM would bring it straight back.
         UserDefaults.standard.set(true, forKey: Self.syncOffKey)
-        store.clear()
-        lightStore.clear()
-        darkStore.clear()
+        cache.legacy.clear()
         Self.post(.museAvatarChanged, nil)
     }
 

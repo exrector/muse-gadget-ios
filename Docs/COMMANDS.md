@@ -102,7 +102,7 @@ Removes the card. Takes no parameters.
 
 ### `display.set_avatar`
 
-Sets the picture shown beside Muse's name in the chat, from an image file on the VM. Muse has no route for reading an agent's avatar, so it draws the picture itself and saves it first. The app keeps it across restarts, a still picture at up to 1024 px. Times out after 180 seconds.
+Sends a file from the connected VM to this gadget. The app caches it across restarts. A still image is scaled to at most 1024 px. The command times out after 180 seconds.
 
 | Parameter | Type | Notes |
 |---|---|---|
@@ -111,9 +111,9 @@ Sets the picture shown beside Muse's name in the chat, from an image file on the
 
 Returns `installed`, plus `width`, `height` and `byte_count` for a still picture, or `state`, `frames`, `width`, `height` and `duration_ms` for an animation. `ready` says whether the movement can already play. The old video keeps playing until a new one is ready, and no later step needs Muse. A state with no animation of its own plays `idle`. Errors: `invalid_state`, `invalid_path`, `not_connected`, `file_too_large`, `file_unavailable` (with `http_status`), `read_failed`, `not_an_image`, `save_failed`. A failure leaves the current picture in place.
 
-Muse can also list its files in `workspace/pal-again/avatars.json` on the VM, as `{"name":"Its name","animations":{"idle":{"path":"workspace/idle.mp4","bytes":123}}}`. Each gadget reads the list when it connects and fetches what is new, so a new movement or a new gadget needs no chat message. After the user removes the avatar in Settings, the list is ignored until Muse sets one again.
+On connection each gadget requests `GET /api/gadget/identity` and reads `result.avatar.image` and `result.avatar.video_variants`. Each state is resolved independently for the current appearance. A direct transfer applies to the receiving gadget and VM. It survives a reconnect, an unchanged asset (HTTP 304), or a change to the profile name. A new strong ETag for a validated rendition of the same state takes precedence for that appearance. Files from earlier builds with unknown provenance remain fallback data.
 
-When a gadget connects and the VM has no such list, it asks Muse to set up its avatar and name, once a day at most, with nothing shown in the gadget's chat. The request is in Muse's main chat.
+For older servers without an avatar in the Gadget API, the app also understands `workspace/pal-again/avatars.json`. This legacy list is not a Gadget API endpoint. A missing legacy list can trigger a request to Muse at most once per day.
 
 ### `display.set_name`
 
@@ -151,9 +151,7 @@ To add a reaction:
 
 Prefer MP4 with H.264, up to 32 MiB: it plays at once. GIF, APNG and WebP also work, but the device first turns them into video, which takes much longer and needs the app on screen.
 
-Add the movement to `workspace/pal-again/avatars.json` and the owner's other gadgets fetch it themselves when they connect.
-
-On Muse versions that serve their own avatar variants through the Gadget API, those server variants take priority and the manifest is only a fallback for older versions. A direct `display.set_avatar` call always installs, whatever the server serves; a server revision change later replaces the states it owns, while custom movement names stay untouched.
+A direct command does not publish the file to other gadgets. Automatic distribution depends on the VM listing the state in its Gadget API identity.
 
 ### `display.draw_file`
 

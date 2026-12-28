@@ -123,6 +123,7 @@ final class AppEnvironment {
         healthKit.register(in: commands)
         let pairing = PairingCoordinator(identity: identity, credentials: credentialStore)
         let runtime = MuseRuntime(identity: identity, commands: commands, credentialStore: credentialStore)
+        runtime.onVMSelected = { [weak vmImages] node, vm in vmImages?.selectVM(nodeID: node, vmID: vm) }
         vmImages.readVMFile = { [weak runtime] path, maxBytes, completion in
             guard let runtime else {
                 completion(.failure(MuseRuntimeError.notConnected))
