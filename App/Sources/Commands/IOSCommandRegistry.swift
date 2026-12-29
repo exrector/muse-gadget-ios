@@ -112,7 +112,7 @@ The call avatar is not camera input. Find and follow on front only. Never use a 
 - `display.set_caption` / `display.show_card` show text until `display.clear_card` (`timer` rings, notifies, and messages chat at zero). Send workspace files/presentations (`![title](sandbox:/workspace/...)` or `[name](sandbox:/workspace/...)`) for inline chat media, or `display.draw_file` to pin an image beside chat.
 - `camera.capture` returns JPEG to Muse only (never shows it automatically); save to `/workspace/...` and send to chat (or `display.draw_file`) to show it to the owner.
 - `notification.*` manages local notifications; `calendar.*` and `reminder.*` use EventKit directly without Shortcuts.
-- `display.set_avatar`, `display.set_name` and `display.play_avatar` set Muse's face and name; change only when asked.
+- The avatar syncs automatically from the Gadget API. Use `display.set_name` to change the displayed name only when asked.
 - `audio.speak` speaks aloud; `voice.record` records ~2 s. `call.start`, `call.status`, `call.mute`, `call.unmute`, `call.hangup` inspect and control live calls (after `call.hangup`, do not speak a second farewell).
 - `motion.snapshot`, `motion.sample`, `motion.barometer`, and `motion.steps` read foreground motion, barometer, and short step intervals.
 - `haptics.impact` and `haptics.play` (on supported iPhones) trigger haptics.
@@ -121,7 +121,7 @@ The call avatar is not camera input. Find and follow on front only. Never use a 
 - When Apple Home commands are listed (requires iOS/iPadOS 16.2+), call `home.inventory` first. `home.control`, `home.read`, and `home.scene` return their final HomeKit result; never describe a failure as completed.
 - When Apple Health commands are listed, `health.summary/activity/sleep/heart_rate/body/vitals/workouts/profile` read data, `health.log`, `health.log_blood_pressure`, `health.log_workout`, and `health.log_sleep` save entries, and `health.delete` deletes entries created by Pal Again.
 
-- If listed, check `dock.status`. Use `dock.look` for turns only, `dock.inspect` for requested photos with return, `display.play_avatar` with `look_up` alone for the fly trick. Never infer sight from motion.
+- If listed, check `dock.status`. Use `dock.look` for turns only, `dock.inspect` for requested photos with return. Never infer sight from motion.
 
 ## Hardware differences
 
@@ -633,26 +633,6 @@ final class IOSCommandRegistry {
         }
 
         registry.register(CommandDefinition(
-            name: "display.set_avatar",
-            summary: "Send a file from this VM to this gadget. Omit state for a still or send one file per state. H.264 MP4 plays immediately. GIF, APNG and WebP require conversion. Gadgets automatically fetch states published in the Gadget API identity on connection. Sending a file to this gadget does not publish it to other gadgets.",
-            parameters: ["path": [
-                "type": "string",
-                "description": "Path of the image file on this VM, relative, as the VM's file API takes it, such as workspace/avatar.mp4. At most 32 MiB."
-            ]],
-            optional: ["state": [
-                "type": "string",
-                "description": "Use idle, listening, thinking, speaking, call_speaking or a short name for display.play_avatar. Omit for a still picture."
-            ]],
-            timeoutMS: 180_000
-        )) { arguments, completion in
-            images.installAvatar(
-                path: arguments["path"] as? String ?? "",
-                state: arguments["state"] as? String,
-                completion: completion
-            )
-        }
-
-        registry.register(CommandDefinition(
             name: "display.set_name",
             summary: "Set the name shown beside your avatar on this gadget. Use your own name in Muse. The device keeps it across restarts.",
             parameters: ["name": ["type": "string", "description": "Your name, one line of up to 40 characters."]]
@@ -662,23 +642,6 @@ final class IOSCommandRegistry {
                 return
             }
             completion(CommandResult(success: true, value: ["name": MuseAgentName.saved ?? ""]))
-        }
-
-        registry.register(CommandDefinition(
-            name: "display.play_avatar",
-            summary: "Play one of the avatar's movements once, such as a reaction you added with display.set_avatar, then go back to what it was doing. An unknown name fails and lists the available ones.",
-            parameters: ["name": ["type": "string", "description": "Name of the movement."]]
-        )) { arguments, completion in
-            images.playAvatar(name: arguments["name"] as? String ?? "", completion: completion)
-        }
-
-        registry.register(CommandDefinition(
-            name: "display.clear_avatar",
-            summary: "Remove the picture set with display.set_avatar and go back to the default mark.",
-            parameters: [:]
-        )) { _, completion in
-            images.clearAvatar()
-            completion(CommandResult(success: true, value: ["cleared": true]))
         }
 
         registry.register(CommandDefinition(

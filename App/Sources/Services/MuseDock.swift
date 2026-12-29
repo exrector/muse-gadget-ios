@@ -15,8 +15,7 @@ import Spatial
 #endif
 
 /// Waiting mode on a motorized stand: presence transitions become one-shot avatar reactions.
-/// Pure policy, no hardware, so the rules are testable on any device. Reactions play through the
-/// same display.play_avatar path Muse itself uses, and only names already stored on the device.
+/// Reactions use only clips already available from the Gadget API.
 struct MuseDockWaitingPolicy {
     /// A face returning after at least this much absence is greeted once.
     static let waveAfterAbsence: TimeInterval = 10

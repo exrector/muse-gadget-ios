@@ -20,7 +20,7 @@ Takes no parameters and returns `{"format": "markdown", "guide": "..."}`: a guid
 
 ## General rules
 
-- **Visible only.** Everything except `device.guide`, `device.health`, `display.set_caption`, `display.set_avatar`, `display.set_name`, `display.play_avatar`, `display.clear_avatar`, `display.draw_file`, `display.clear_image`, `voice.configure`, `shortcuts.list` and an already approved `lan.request` fails with `foreground_required` when the app is not on screen.
+- **Visible only.** Everything except `device.guide`, `device.health`, `display.set_caption`, `display.set_name`, `display.draw_file`, `display.clear_image`, `voice.configure`, `shortcuts.list` and an already approved `lan.request` fails with `foreground_required` when the app is not on screen.
 - **No remote permission prompts.** A command that needs an iOS permission fails with `permission_required` until the user has granted it in the app.
 - **On-screen approval.** Each new shortcut name and each new local host and port needs a tap on the device. Waiting for it can take up to 20 seconds.
 - **Timeouts.** A command answers `command_timeout` after 30 seconds, unless noted below.
@@ -100,20 +100,9 @@ Errors: `invalid_title`, `invalid_body`.
 
 Removes the card. Takes no parameters.
 
-### `display.set_avatar`
+### Avatar sync
 
-Sends a file from the connected VM to this gadget. The app caches it across restarts. A still image is scaled to at most 1024 px. The command times out after 180 seconds.
-
-| Parameter | Type | Notes |
-|---|---|---|
-| `path` | string, required | Relative path on the VM, such as `workspace/avatar.png`, up to 32 MiB |
-| `state` | string | The movement, for a video of it. An MP4 with H.264 plays at once. GIF, APNG and WebP also work, but are first turned into video on the device, which can take many minutes and needs the app on screen. The device plays `idle`, `listening`, `thinking` and `speaking` by itself (`working` and `talking` also work). Any other short name is a movement for `display.play_avatar`. Leave it out for a still picture |
-
-Returns `installed`, plus `width`, `height` and `byte_count` for a still picture, or `state`, `frames`, `width`, `height` and `duration_ms` for an animation. `ready` says whether the movement can already play. The old video keeps playing until a new one is ready, and no later step needs Muse. A state with no animation of its own plays `idle`. Errors: `invalid_state`, `invalid_path`, `not_connected`, `file_too_large`, `file_unavailable` (with `http_status`), `read_failed`, `not_an_image`, `save_failed`. A failure leaves the current picture in place.
-
-On connection each gadget requests `GET /api/gadget/identity` and reads `result.avatar.image` and `result.avatar.video_variants`. Each state is resolved independently for the current appearance. A direct transfer applies to the receiving gadget and VM. It survives a reconnect, an unchanged asset (HTTP 304), or a change to the profile name. A new strong ETag for a validated rendition of the same state takes precedence for that appearance. Files from earlier builds with unknown provenance remain fallback data.
-
-For older servers without an avatar in the Gadget API, the app also understands `workspace/pal-again/avatars.json`. This legacy list is not a Gadget API endpoint. A missing legacy list can trigger a request to Muse at most once per day.
+The app reads `GET /api/gadget/identity` on registration. The paired VM supplies the still in `result.avatar.image` and the clips in `result.avatar.video_variants`. The app requests only the provided Gadget API URLs for the selected appearance. A failed or incomplete response keeps the last valid SDK cache. Refresh in Settings repeats the identity request without sending a chat message.
 
 ### `display.set_name`
 
@@ -124,34 +113,6 @@ Sets the name shown beside the avatar, kept across restarts. Without it the app 
 | `name` | string, required | One line, up to 40 characters |
 
 Returns `name`. Errors: `invalid_name`.
-
-### `display.play_avatar`
-
-Plays one movement once, then the avatar goes back to what it was doing.
-
-| Parameter | Type | Notes |
-|---|---|---|
-| `name` | string, required | A name given to `display.set_avatar` |
-
-Returns `playing` and `duration_ms`. Errors: `unknown_animation`, or `not_ready` for one whose video is still being built, both with `available`, the movements that are ready.
-
-### `display.clear_avatar`
-
-Removes the picture. Takes no parameters.
-
-#### Custom movements, step by step
-
-The standard states are few. `display.set_avatar` without `state` sets a still picture; with `state` `idle`, `listening`, `thinking` or `speaking` it sets the calm loop the device plays by itself. `call_speaking` is the extra loop played only while Muse's voice is heard in a live call. `display.play_avatar` plays any registered movement once; `display.clear_avatar` removes the avatar entirely.
-
-To add a reaction:
-
-1. Pick a short name for the movement, such as `wave`, `wink`, `laugh`, `surprised` or `sleepy` (lowercase letters, digits, `-` and `_`, up to 32 characters).
-2. Register the file with `display.set_avatar`, passing the VM path and that name as `state`.
-3. Play it with `display.play_avatar` and the same name: it plays once and the avatar returns to its normal state.
-
-Prefer MP4 with H.264, up to 32 MiB: it plays at once. GIF, APNG and WebP also work, but the device first turns them into video, which takes much longer and needs the app on screen.
-
-A direct command does not publish the file to other gadgets. Automatic distribution depends on the VM listing the state in its Gadget API identity.
 
 ### `display.draw_file`
 

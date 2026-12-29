@@ -38,7 +38,6 @@
 "Вернуться" = "Volver";
 "Muse и этот iPhone должны видеть одну сеть. Мы подставим её имя автоматически, когда iOS это разрешает." = "Muse y este iPhone tienen que ver la misma red. Rellenamos su nombre automáticamente cuando iOS lo permite.";
 "Камера, микрофон, геопозиция, Bluetooth и локальная сеть используются только для соответствующих функций. Опасные быстрые команды и новые устройства локальной сети требуют вашего подтверждения." = "El acceso a la cámara, el micrófono, la ubicación, Bluetooth y la red local solo se usa para sus funciones correspondientes. Los atajos sensibles y los dispositivos nuevos de la red local requieren tu confirmación.";
-"Нажмите, и Muse поставит имя и аватар" = "Toca, y Muse pondrá su nombre y su avatar";
 "Камера" = "Cámara";
 "Сообщение для Muse" = "Escribe a Muse";
 "Помочь проекту" = "Colaborar";
@@ -71,7 +70,6 @@
 "Разговор завершён" = "Conversación finalizada";
 "Добавьте ключ Muse" = "Añade tu clave de Muse";
 "Шаг 4" = "Paso 4";
-"avatar.call_request_format" = "Añade una animación call_speaking para las llamadas de voz en este gadget («%@»): un bucle corto mirando al frente y hablando, abriendo y cerrando la boca, sin gestos. Hazla igual que tus otras animaciones con display.set_avatar y añádela a workspace/pal-again/avatars.json. Mantén tus otras animaciones tal como están. Responde en una frase corta.";
 "Недоступно" = "No disponible";
 "Очистить историю чата" = "Borrar el historial del chat";
 "Нет доступа к микрофону. Разрешите его в настройках iOS." = "Sin acceso al micrófono. Permítelo en Ajustes de iOS.";
@@ -148,7 +146,6 @@
 "Этот чат уже подключён. Я открыл его." = "Este chat ya está conectado. Lo he abierto.";
 "voice.call_heard_format" = "Tú: %@";
 "Гаджеты в вашей сети не обмениваются историей." = "Los gadgets de tu red no comparten el historial.";
-"avatar.request_format" = "Pon tu nombre y tu avatar animado en este gadget («%@»). Las descripciones de los comandos display.set_name y display.set_avatar explican cómo. Responde en una sola frase corta.";
 "Muse думает…" = "Muse está pensando…";
 "Подключено к Muse VM" = "Conectado a Muse VM";
 "Запись голоса" = "Grabación de voz";
@@ -178,7 +175,6 @@
 "Найти устройство во время создания пары" = "Encontrar este dispositivo durante el emparejamiento";
 "Камера, микрофон и датчики отвечают Muse, только пока приложение на экране." = "La cámara, el micrófono y los sensores responden a Muse solo mientras la app está en pantalla.";
 "Пять простых шагов. Мы спрячем Bluetooth, ключи и протоколы под капот и будем объяснять только то, что нужно нажать." = "Cinco pasos sencillos. Bluetooth, las claves y los protocolos quedan entre bastidores: solo te explicamos lo que tienes que tocar.";
-"Попросить Muse анимацию губ для звонков" = "Pedir a Muse una animación de labios para llamadas";
 "Muse не подтвердил сообщение вовремя. Попробуйте ещё раз." = "Muse no confirmó el mensaje a tiempo. Inténtalo de nuevo.";
 "device.battery_charging_format" = "Batería %d%%, cargando";
 "Ссылка или ID чата" = "Enlace o ID del chat";

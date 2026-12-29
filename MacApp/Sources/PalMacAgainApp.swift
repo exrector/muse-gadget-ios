@@ -15,7 +15,6 @@ extension DeviceIdentity {
 }
 
 final class MacCommandRegistry: MuseCommandDispatching {
-    weak var vmImages: MuseVMImageService?
     weak var voiceCall: MuseVoiceCall?
     var gadgetChatIDProvider: (() -> String)?
     var onSaveFileToDownloads: ((_ path: String, _ completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void) -> Void)?
@@ -146,23 +145,6 @@ final class MacCommandRegistry: MuseCommandDispatching {
                 "params": [
                     "path": ["type": "string", "required": true],
                 ],
-            ],
-            "display.set_avatar": [
-                "description": "Set this gadget's avatar picture or animation (idle, listening, thinking, speaking, call_speaking) from a file on the VM.",
-                "params": [
-                    "path": ["type": "string", "required": true],
-                    "state": ["type": "string", "required": false],
-                ],
-            ],
-            "display.play_avatar": [
-                "description": "Play one of the avatar's named movements once.",
-                "params": [
-                    "name": ["type": "string", "required": true],
-                ],
-            ],
-            "display.clear_avatar": [
-                "description": "Remove the custom avatar and revert to the default logo.",
-                "params": [:],
             ],
             "downloads.list": [
                 "description": "List files in the user's macOS Downloads folder (names, sizes, modified dates, and total count).",
@@ -633,28 +615,6 @@ final class MacCommandRegistry: MuseCommandDispatching {
             onSaveFileToDownloads(path) { success, value in
                 finish(success, value)
             }
-        case "display.set_avatar":
-            guard let vmImages else {
-                finish(false, ["error": "unavailable"])
-                return
-            }
-            vmImages.installAvatar(
-                path: arguments["path"] as? String ?? "",
-                state: arguments["state"] as? String
-            ) { result in
-                finish(result.success, result.value)
-            }
-        case "display.play_avatar":
-            guard let vmImages else {
-                finish(false, ["error": "unavailable"])
-                return
-            }
-            vmImages.playAvatar(name: arguments["name"] as? String ?? "") { result in
-                finish(result.success, result.value)
-            }
-        case "display.clear_avatar":
-            vmImages?.clearAvatar()
-            finish(true, ["cleared": true])
         case "downloads.list":
             let limit = max(1, min(100, arguments["limit"] as? Int ?? 50))
             DispatchQueue.global(qos: .userInitiated).async {
@@ -1428,7 +1388,6 @@ final class PalMacState: ObservableObject {
     @Published var avatarBackgroundColor: Color = .white
     @Published var avatarState: MuseAvatarState = .idle
     @Published var avatarsPreparing = 0
-    @Published var isSyncingAvatar = false
     @Published var lastDroppedFile: String?
     @Published var lastSavedDownloadURL: URL?
     @Published var grantedFolders: [String] = MacScopedFolderManager.shared.grantedFolderPaths()
@@ -1696,18 +1655,10 @@ final class PalMacState: ObservableObject {
         }
 
         runtime.onVMSelected = { [weak vmImages] node, vm in vmImages?.selectVM(nodeID: node, vmID: vm) }
-        vmImages.readVMFile = { [weak runtime] path, maxBytes, completion in
-            guard let runtime else {
-                completion(.failure(MuseRuntimeError.notConnected))
-                return
-            }
-            runtime.readVMFile(path: path, maxBytes: maxBytes, completion: completion)
-        }
         vmImages.requestGadgetAPI = { [weak runtime] request in
             guard let runtime else { throw MuseRuntimeError.notConnected }
             return try await runtime.request(request)
         }
-        commands.vmImages = vmImages
         commands.voiceCall = voiceCall
         commands.gadgetChatIDProvider = { [weak self] in self?.gadgetChatSessionID ?? "" }
         commands.callStatusProvider = { [weak self] in
@@ -1976,7 +1927,7 @@ final class PalMacState: ObservableObject {
     }
 
     var isConnectingOrSyncing: Bool {
-        if isSyncingAvatar || avatarsPreparing > 0 { return true }
+        if avatarsPreparing > 0 { return true }
         switch runtimeState {
         case .fetchingVM, .connecting, .handshaking, .registering:
             return true
@@ -2287,21 +2238,8 @@ final class PalMacState: ObservableObject {
     }
 
     private func syncAvatarFromVM() {
-        guard !isSyncingAvatar else { return }
-        isSyncingAvatar = true
         vmImages.syncFromVM()
         vmImages.buildAvatarVideos()
-        runtime.readVMFile(path: "workspace/face.jpg", maxBytes: 2 * 1024 * 1024) { [weak self] result in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.isSyncingAvatar = false
-                self.reloadAvatarFromStore()
-                if self.avatarImage == nil, case .success(let data) = result, let image = NSImage(data: data) {
-                    self.avatarImage = image
-                    self.appendLog("[Avatar] Загружен fallback face.jpg")
-                }
-            }
-        }
     }
 
     func saveToken() {

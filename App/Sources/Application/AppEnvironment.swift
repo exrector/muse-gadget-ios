@@ -167,13 +167,6 @@ final class AppEnvironment {
         runtime.connectivity.onEvent = { [weak diagnostics] code in
             DispatchQueue.main.async { diagnostics?.record("link", detail: code) }
         }
-        vmImages.askMuseForAvatar = {
-            // Into the gadget's own chat, which this first message creates in Muse.
-            runtime.sendChat(
-                PalL10n.format("avatar.request_format", identity.displayName),
-                sessionID: runtime.openChatSessionID
-            ) { _ in }
-        }
         // A build stopped by the app leaving the screen goes on from where it was.
         activeObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
@@ -182,7 +175,7 @@ final class AppEnvironment {
         ) { [weak self] _ in
             guard self?.isCallActive?() != true else { return }
             vmImages.buildAvatarVideos()
-            vmImages.syncFromVM()
+            if self?.runtime.state == .registered { vmImages.syncFromVM() }
         }
 
         pairing.onCredentialsStored = { credentials in runtime.start(credentials: credentials) }
@@ -211,7 +204,6 @@ final class AppEnvironment {
         pairing.onCredentialsStored = nil
         pairing.onNewPairing = nil
         vmImages.readVMFile = nil
-        vmImages.askMuseForAvatar = nil
         if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
         activeObserver = nil
         homeKit.disconnect()

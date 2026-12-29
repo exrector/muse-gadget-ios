@@ -788,7 +788,6 @@ final class MuseAppModel: ObservableObject {
         didSet { syncHeyMuse() }
     }
     @Published var avatarVersion = UUID()
-    @Published var avatarRequested = false
     @Published var drawnImage: UIImage?
     @Published var deviceAudio: MuseDeviceAudio?
     @Published var commandToast: MuseCommandToast?
@@ -1377,7 +1376,6 @@ final class MuseAppModel: ObservableObject {
         ) { [weak self] _ in
             guard let self else { return }
             self.agentAvatar = self.environment.vmImages.currentAvatar()
-            self.avatarRequested = false
             self.reloadAvatarAnimations()
         }
         NotificationCenter.default.addObserver(
@@ -1564,11 +1562,9 @@ final class MuseAppModel: ObservableObject {
     }
 
     func requestAvatar() {
-        avatarRequested = true
-        sendChat(PalL10n.format("avatar.request_format", environment.identity.displayName))
+        environment.vmImages.refreshAvatar()
     }
 
-    /// What the avatar should be doing now. A movement Muse asked for wins until it has played.
     var avatarAnimationName: String {
         avatarOneShot ?? avatarState.rawValue
     }
@@ -1652,7 +1648,7 @@ final class MuseAppModel: ObservableObject {
         let expectDark = preferDark ?? MuseVMImageService.currentAppearanceIsDark
         environment.vmImages.setPreferredAppearance(dark: expectDark)
         refreshAvatarBackground(preferDark: expectDark)
-        environment.vmImages.syncFromVM(preferDark: expectDark)
+        if runtimeState == .registered { environment.vmImages.syncFromVM(preferDark: expectDark) }
     }
 
     var chatStatus: String {
@@ -2768,7 +2764,6 @@ final class MuseAppModel: ObservableObject {
         let reaction = dockWaiting.observe(count: count, light: light, inCall: voiceCall.phase.isActive || avatarOneShot != nil,
                                           now: Date(), available: Set(avatarFiles.keys))
         guard let reaction else { return }
-        // Same path as display.play_avatar: a stored movement plays once, then the state returns.
         environment.vmImages.playAvatar(name: reaction) { _ in }
     }
 
@@ -2831,14 +2826,6 @@ final class MuseAppModel: ObservableObject {
     }
 
     static let callSpeakingAnimation = "call_speaking"
-    @Published var callAvatarRequested = false
-
-    /// Asks Muse to draw the talking animation a call plays, leaving its other animations alone.
-    func requestCallAvatar() {
-        callAvatarRequested = true
-        sendChat(PalL10n.format("avatar.call_request_format", environment.identity.displayName))
-    }
-
     /// Hides the call UI without touching the underlying MuseVoiceCall media session.
     func dismissCallUI() {
         callAutoDismissWork?.cancel()
@@ -3856,7 +3843,6 @@ struct MuseCommandToast: Equatable {
         "camera.capture": "Снимок камеры",
         "location.current": "Местоположение",
         "lan.request": "Запрос в локальную сеть",
-        "display.set_avatar": "Аватар Muse",
         "call.start": "Начало звонка",
         "call.hangup": "Завершение звонка",
         "call.status": "Статус звонка и микрофона",
@@ -5831,16 +5817,6 @@ private struct MuseVoiceCallView: View {
                     .background(Color.black.opacity(0.65), in: Capsule())
             }
         }
-        if !call.isVideoCall, model.avatarFiles[MuseAppModel.callSpeakingAnimation] == nil, !model.callAvatarRequested {
-            Button(action: model.requestCallAvatar) {
-                Label(PalL10n.text("Попросить Muse анимацию губ для звонков"), systemImage: "mouth")
-                    .font(.footnote)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Color.black.opacity(0.65), in: Capsule())
-            }
-            .disabled(!model.canSendToMuse)
-        }
     }
 
     private var controls: some View {
@@ -6821,7 +6797,7 @@ private struct MuseSettingsView: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .disabled(!model.canSendToMuse)
+                    .disabled(model.runtimeState != .registered)
                     if model.agentAvatar != nil {
                         Button("Убрать аватар", action: model.clearAvatar)
                             .font(.subheadline)
@@ -7289,8 +7265,7 @@ private struct MuseSettingsView: View {
 
     private var avatarDetail: String {
         if model.avatarsPreparing > 0 { return PalL10n.format("avatar.preparing_format", model.avatarsPreparing) }
-        if model.avatarRequested { return PalL10n.text("Запрос отправлен, ответ придёт в чат") }
-        return PalL10n.text(model.agentAvatar == nil ? "Нажмите, и Muse поставит имя и аватар" : "Нажмите, чтобы обновить")
+        return PalL10n.text("Нажмите, чтобы обновить")
     }
 
     private var sensorAccessSummary: String {
