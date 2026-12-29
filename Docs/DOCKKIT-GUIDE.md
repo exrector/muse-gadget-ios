@@ -42,6 +42,10 @@ These are example phrases to use with Muse. Results depend on command availabili
 | `dock.distance` | “Measure the distance straight ahead.” | Measures depth at the center using TrueDepth, or the rear LiDAR if explicitly requested. Interrupts normal capture and does not necessarily measure distance to a person. |
 | `dock.inspect` | “Look left, take a picture, then return.” | On explicit request, sends one front-camera JPEG to Muse and attempts to restore the previous pose and tracking mode. |
 
+For `dock.look` and tuned `dock.gesture` (no = yaw, yes = pitch), use `degrees` from 2 to 180 for yaw or 2 to 90 for pitch. Choose either `duration_s` (0.3–10) or `speed_deg_s` (at least 2). The stand's range and maximum speed apply. Each turn must fit within 10 seconds. For example, `{"direction":"left","degrees":40,"speed_deg_s":45}` requests a single 0.89-second turn. Use right to reverse it. For a precise return, save the starting position first and use `dock.place` with `action=go`. It sends one move and checks arrival. Use hold to interrupt.
+
+Debug recipes use 2–3 signed offsets from the start, ending at zero. Each change spans 3–180° yaw or 3–90° pitch in 0.3–10 seconds. For example, yaw `40,0` turns out and back with one move per target.
+
 **Debug only:** `dock.capabilities` lists registered tools. `dock.recipe` records and replays custom gestures; recording a gesture physically moves the stand. On Flow 2 Pro, `dock.flow_snapshot` pauses tracking temporarily to read Bluetooth state, and `dock.orientation` physically rotates the mount between portrait and landscape. If a rotation was not confirmed, check the mount before trying again.
 
 ## Limits and release checks

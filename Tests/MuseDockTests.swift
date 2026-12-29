@@ -252,10 +252,10 @@ final class MuseDockTests: XCTestCase {
     func testMotionRecipeValidatesBeforeAndAfterMovement() throws {
         let recipe = try XCTUnwrap(PalMotionRecipe(["axis": "yaw", "offsets": "8,-6,0", "seconds": "1.2"]))
         XCTAssertEqual(PalMotionRecipe(recipe.fields)?.degrees, [8, -6, 0])
-        for offsets in ["0", "9,8", "2,0", "8,,0", "nan,0", "21,0", "20,-5,0", "5,0,5,0"] {
+        for offsets in ["0", "9,8", "2,0", "8,,0", "nan,0", "181,0", "180,-5,0", "5,0,5,0"] {
             XCTAssertNil(PalMotionRecipe(["axis": "yaw", "offsets": offsets]))
         }
-        XCTAssertNil(PalMotionRecipe(["axis": "pitch", "offsets": "13,0"]))
+        XCTAssertNil(PalMotionRecipe(["axis": "pitch", "offsets": "91,0"]))
         XCTAssertNil(PalMotionRecipe(["axis": "roll", "offsets": "5,0"]))
         XCTAssertNil(PalMotionRecipe(["axis": "pitch", "offsets": "5,0", "seconds": "inf"]))
         func measured(_ values: [Double], success: Bool = true) -> CommandResult {
@@ -625,9 +625,28 @@ final class MuseDockTests: XCTestCase {
         XCTAssertEqual(degrees[1], 0)
         XCTAssertEqual(degrees[2], -8, accuracy: 0.0001)
         XCTAssertEqual(degrees[3], 0)
-        XCTAssertEqual(try XCTUnwrap(tuning.durationForLeg(radians: 8 * .pi / 180, maximumRadiansPerSecond: 2)), 0.6)
-        XCTAssertGreaterThan(try XCTUnwrap(tuning.durationForLeg(radians: 8 * .pi / 180, maximumRadiansPerSecond: 0.2)), 1)
+        XCTAssertEqual(try XCTUnwrap(tuning.durationForLeg(radians: 8 * .pi / 180, maximumRadiansPerSecond: 2)), 0.3)
+        XCTAssertEqual(try XCTUnwrap(tuning.durationForLeg(radians: 8 * .pi / 180, maximumRadiansPerSecond: 0.2)), 0.698132, accuracy: 0.00001)
         XCTAssertNil(tuning.durationForLeg(radians: 8 * .pi / 180, maximumRadiansPerSecond: 0.01))
+    }
+
+    func testContinuousDockTurns() throws {
+        let tuning = try XCTUnwrap(MuseDockTuning.parse(["degrees": 40, "speed_deg_s": 45], maximumDegrees: 180))
+        for direction in [MuseDockDirection.left, .right] {
+            let turns = tuning.targets(for: direction, gesture: nil)
+            XCTAssertEqual(turns.count, 1)
+            let angle = try XCTUnwrap(turns.first)
+            XCTAssertEqual(angle * 180 / .pi, direction == .left ? -40 : 40, accuracy: 0.001)
+            XCTAssertEqual(try XCTUnwrap(tuning.durationForLeg(radians: angle, maximumRadiansPerSecond: 2)),
+                           40.0 / 45.0, accuracy: 0.001)
+        }
+        XCTAssertNotNil(MuseDockTuning.parse(["degrees": 180, "speed_deg_s": 120], maximumDegrees: 180))
+        XCTAssertNotNil(MuseDockTuning.parse(["degrees": 90, "duration_s": 10], maximumDegrees: 90))
+        XCTAssertNil(MuseDockTuning.parse(["degrees": 91], maximumDegrees: 90))
+        XCTAssertNil(MuseDockTuning.parse(["duration_s": 0.29], maximumDegrees: 180))
+        XCTAssertNil(MuseDockTuning.parse(["duration_s": 10.1], maximumDegrees: 180))
+        XCTAssertNotNil(PalMotionRecipe(["axis": "yaw", "offsets": "40,0", "seconds": "0.3"]))
+        XCTAssertNotNil(PalMotionRecipe(["axis": "pitch", "offsets": "90,0", "seconds": "10"]))
     }
 
     func testDockLookPassesPerRequestOptionsToController() {
@@ -636,11 +655,11 @@ final class MuseDockTests: XCTestCase {
         let completed = expectation(description: "tuned route")
         registry.dockHandler = { dir, tuning, _, done in
             XCTAssertEqual(dir, .right)
-            XCTAssertEqual(tuning.degrees, 11)
-            XCTAssertEqual(tuning.duration, 2)
+            XCTAssertEqual(tuning.degrees, 40)
+            XCTAssertEqual(tuning.speed, 45)
             done(CommandResult(success: true, value: [:]))
         }
-        registry.invoke(name: "dock.look", arguments: ["direction": "right", "degrees": 11, "duration_s": 2]) {
+        registry.invoke(name: "dock.look", arguments: ["direction": "right", "degrees": 40, "speed_deg_s": 45]) {
             XCTAssertTrue($0.success)
             completed.fulfill()
         }

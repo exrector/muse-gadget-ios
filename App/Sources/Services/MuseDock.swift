@@ -125,11 +125,11 @@ struct PalMotionRecipe {
     init?(_ fields: [String: String]) {
         guard let axis = fields["axis"], ["yaw", "pitch"].contains(axis),
               let raw = fields["offsets"], raw.utf8.count <= 96,
-              let duration = Double(fields["seconds"] ?? "0.95"), (0.6...2.0).contains(duration) else { return nil }
+              let duration = Double(fields["seconds"] ?? "0.95"), (0.3...10.0).contains(duration) else { return nil }
         let parts = raw.split(separator: ",", omittingEmptySubsequences: false)
         let points = parts.compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
         guard (2...3).contains(points.count), parts.count == points.count, points.last == 0 else { return nil }
-        let limit = axis == "yaw" ? 20.0 : 12.0
+        let limit = axis == "yaw" ? 180.0 : 90.0
         var previous = 0.0
         for point in points {
             guard point.isFinite, abs(point) <= limit, (3...limit).contains(abs(point - previous)) else { return nil }
@@ -157,9 +157,9 @@ struct MuseDockTuning: Equatable {
     var isDefault: Bool { self == Self.defaultValues }
 
     static let commandSpecs: [String: Any] = [
-        "degrees": ["type": "number", "description": "Positive turn or gesture amplitude; yaw up to 20°, pitch up to 12°."],
-        "duration_s": ["type": "number", "description": "Requested seconds for one movement leg (0.6–3.5). Use this OR speed_deg_s."],
-        "speed_deg_s": ["type": "number", "description": "Target degrees per second for one leg (2–45). Use this OR duration_s."]
+        "degrees": ["type": "number", "description": "Positive turn or gesture amplitude; yaw 2–180°, pitch 2–90°, subject to stand limits."],
+        "duration_s": ["type": "number", "description": "Requested seconds for one continuous turn (0.3–10). Use this OR speed_deg_s."],
+        "speed_deg_s": ["type": "number", "description": "Target degrees per second for one turn (2 or more, capped by stand speed, 0.3–10 s per turn). Use this OR duration_s."]
     ]
 
     static func parse(_ arguments: [String: Any], maximumDegrees: Double) -> Self? {
@@ -170,8 +170,8 @@ struct MuseDockTuning: Equatable {
             return v.isFinite && range.contains(v) ? (v, true) : (nil, false)
         }
         let degrees = number("degrees", in: 2...maximumDegrees)
-        let duration = number("duration_s", in: 0.6...3.5)
-        let speed = number("speed_deg_s", in: 2...45)
+        let duration = number("duration_s", in: 0.3...10)
+        let speed = number("speed_deg_s", in: 2...Double.greatestFiniteMagnitude)
         guard degrees.valid, duration.valid, speed.valid, duration.value == nil || speed.value == nil else { return nil }
         return Self(degrees: degrees.value, duration: duration.value, speed: speed.value)
     }
@@ -179,9 +179,9 @@ struct MuseDockTuning: Equatable {
     func durationForLeg(radians: Double, maximumRadiansPerSecond: Double) -> Double? {
         guard radians.isFinite, maximumRadiansPerSecond.isFinite, maximumRadiansPerSecond > 0 else { return nil }
         let degrees = abs(radians) * 180 / .pi
-        let requested = duration ?? speed.map { degrees / $0 } ?? 0.95
-        let adjusted = max(0.6, requested, 1.5 * abs(radians) / maximumRadiansPerSecond)
-        return adjusted <= 3.5 ? adjusted : nil
+        let requested = duration ?? speed.map { degrees / $0 } ?? degrees / 90
+        let adjusted = max(0.3, requested, abs(radians) / maximumRadiansPerSecond)
+        return adjusted <= 10 ? adjusted : nil
     }
 
     /// Absolute relative-to-origin waypoints; no blind accumulation of incremental steps.
@@ -1797,7 +1797,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             guard let step = direction.displacement(position: direction.horizontal ? point.y : point.x,
                                                      range: axis.positionRange) else { throw Rejection.at_limit }
             guard axis.maximumSpeed > 0 else { throw Rejection.at_limit }
-            let duration = max(0.85, abs(step) / axis.maximumSpeed * 1.5)
+            let duration = max(0.3, abs(step) / axis.maximumSpeed)
             guard duration <= 2 else { throw Rejection.at_limit }
             let delta = Vector3D(x: direction.horizontal ? 0 : step, y: direction.horizontal ? step : 0, z: 0)
             self.reportInfo("request \(direction.rawValue) delta=\(step) start=\(point.x),\(point.y)")
@@ -1863,7 +1863,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         var previous: MuseDockPose?
         var serial = sampleNumber
         while clock < deadline {
-            try await Task.sleep(nanoseconds: 150_000_000)
+            try await Task.sleep(nanoseconds: tunedMotionActive ? 40_000_000 : 150_000_000)
             try checkSession(token)
             guard let point = position, point.x.isFinite, point.y.isFinite,
                   sampleNumber != serial, clock - sampledAt < 0.6 else { continue }
@@ -1887,15 +1887,16 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                         requestedDuration: Double? = nil) async throws -> Double {
         try checkSession(token)
         guard !cancelSearch || !searching else { throw Rejection.interrupted }
-        guard delta.safeReturn else { throw Rejection.unsafe_return }
+        // Inspection and automatic search retain their small recovery steps.
+        guard requestedDuration != nil || delta.safeReturn else { throw Rejection.unsafe_return }
         let limits = try dock.limits
         var duration = requestedDuration ?? 0.95
         for (angle, axis) in [(delta.yaw, limits.yaw), (delta.pitch, limits.pitch)] where angle != 0 {
-            guard let axis, axis.maximumSpeed > 0 else { throw Rejection.unsupported_axis }
-            duration = max(duration, 1.5 * abs(angle) / axis.maximumSpeed)
+            guard angle.isFinite, let axis, axis.maximumSpeed.isFinite, axis.maximumSpeed > 0 else { throw Rejection.unsupported_axis }
+            duration = max(duration, (requestedDuration == nil ? 1.5 : 1.0) * abs(angle) / axis.maximumSpeed)
         }
-        guard duration <= (requestedDuration == nil ? 2 : 3.5) else { throw Rejection.at_limit }
-        if clock - lastMotion < 0.6 { try await Task.sleep(nanoseconds: 600_000_000) }
+        guard duration <= (requestedDuration == nil ? 2 : 10) else { throw Rejection.at_limit }
+        if requestedDuration == nil && clock - lastMotion < 0.6 { try await Task.sleep(nanoseconds: 600_000_000) }
         try checkSession(token)
         guard !searching || !cancelSearch else { throw Rejection.interrupted }
         lastMotion = clock
@@ -1925,7 +1926,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                                     cancellation: MuseDockCommandCancellation?,
                                     completion: @escaping (CommandResult) -> Void) {
         guard ready, let dock = accessory else { completion(failure("not_docked")); return }
-        guard !busy, clock - lastMotion >= 0.6 else { completion(failure("dock_busy")); return }
+        guard !busy else { completion(failure("dock_busy")); return }
         let restoreFollow = gesture != nil && following
         let token = beginCommand(cancellation)
         tunedMotionActive = true
@@ -1950,12 +1951,10 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 guard let axis = horizontal ? limits.yaw : limits.pitch else { throw Rejection.unsupported_axis }
                 let offsets = recipe?.degrees.map { $0 * Double.pi / 180 } ?? tuning.targets(for: direction, gesture: gesture)
                 let start = horizontal ? origin.yaw : origin.pitch
-                let margin = Double.pi / 180
                 let planned: [(pose: MuseDockPose, seconds: Double)] = try offsets.enumerated().map { index, offset in
                     let target = start + offset
                     let previous = index == 0 ? 0 : offsets[index - 1]
-                    guard target >= axis.positionRange.lowerBound + margin,
-                          target <= axis.positionRange.upperBound - margin,
+                    guard axis.positionRange.contains(target),
                           let seconds = tuning.durationForLeg(radians: offset - previous,
                                                                maximumRadiansPerSecond: axis.maximumSpeed) else {
                         throw Rejection.at_limit
@@ -1969,10 +1968,12 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 var measured: [Double] = []
                 for leg in planned {
                     try checkSession(token)
-                    let delta = observed.offset(to: leg.pose)
+                    // Preserve the commanded direction even at the ±180° seam.
+                    let delta = MuseDockPose(pitch: leg.pose.pitch - observed.pitch,
+                                             yaw: leg.pose.yaw - observed.yaw)
                     durations.append(try await rotate(dock, by: delta, token: token, requestedDuration: leg.seconds))
                     let arriving = try await settled(token, near: leg.pose, requireSlowMotion: true)
-                    let total = origin.offset(to: arriving)
+                    let total = MuseDockPose(pitch: arriving.pitch - origin.pitch, yaw: arriving.yaw - origin.yaw)
                     measured.append((horizontal ? total.yaw : total.pitch) * 180 / .pi)
                     observed = arriving
                 }
@@ -2830,7 +2831,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             case "kapow","удивись": gesture = .kapow; key = "kapow"
             default: done(failure("invalid_gesture")); return
             }
-            guard let tuning = MuseDockTuning.parse(args, maximumDegrees: key == "yes" ? 12 : 10),
+            guard let tuning = MuseDockTuning.parse(args, maximumDegrees: key == "yes" ? 90 : 180),
                   tuning.isDefault || key == "yes" || key == "no" else {
                 done(failure("invalid_motion_parameters")); return
             }
@@ -2891,18 +2892,25 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
     private func travel(_ target: MuseDockPose, cancellation: MuseDockCommandCancellation?, _ done: @escaping (CommandResult) -> Void) {
         guard let dock = accessory else { done(failure("not_docked")); return }
         let token = beginCommand(cancellation)
+        tunedMotionActive = true
         gaze = .fixed
         stopCamera()
         operationTask = Task { @MainActor in
+            defer { if generation == token { tunedMotionActive = false } }
             await trackingTask?.value
             do {
-                let deadline = clock + 19
-                var now = try await settled(token)
-                while !now.near(target) {
-                    guard clock < deadline else { throw Rejection.motor_timeout }
-                    let step = now.offset(to: target).bounded
-                    try await rotate(dock, by: step, token: token)
-                    now = try await settled(token)
+                let now = try await settled(token)
+                if !now.near(target) {
+                    let limits = try dock.limits
+                    let shortest = now.offset(to: target)
+                    let canWrap = limits.yaw?.positionRange.contains(now.yaw + shortest.yaw) == true
+                    let delta = MuseDockPose(pitch: shortest.pitch, yaw: canWrap ? shortest.yaw : target.yaw - now.yaw)
+                    for (angle, axis) in [(target.pitch, limits.pitch), (target.yaw, limits.yaw)] {
+                        if let axis, !axis.positionRange.contains(angle) { throw Rejection.at_limit }
+                    }
+                    let seconds = max(0.3, max(abs(delta.pitch), abs(delta.yaw)) / (.pi / 2))
+                    try await rotate(dock, by: delta, token: token, requestedDuration: seconds)
+                    _ = try await settled(token, near: target)
                 }
                 try checkSession(token)
                 busy = false

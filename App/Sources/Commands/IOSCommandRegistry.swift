@@ -225,7 +225,7 @@ final class IOSCommandRegistry {
             ("dock.distance", "camera", "front or back", "Prefer front. Only on explicit request for the rear use back. Measure center depth in meters using front TrueDepth or rear LiDAR. No image."),
             ("dock.gesture", "name", "yes, no, wakeup, kapow", "Perform one physical expression when following. For yes/no, optionally choose amplitude and tempo per request. No photo."),
             ("dock.focus", "target", "speaker, left, right", "Select a subject using Apple tracking data. No identity inference."),
-            ("dock.place", "action", "save, go, list, forget", "Session direction memory. Use name for save/go/forget. Save only on request. Relative to this stand."),
+            ("dock.place", "action", "save, go, list, forget", "Go turns directly to a saved session position. Use name for save/go/forget. Save only on request. Relative to this stand."),
             ("dock.find", "", "", "Search locally with the front camera: level, pan right then left in a sector up to 120 degrees. Stop on a visible person or via hold. No identification or photos. Найди меня, оглянись, потерял меня, ищи."),
             ("dock.telemetry", "", "", "Read stand motion, phone gravity, stream health, subject tracking, Vision people and face angles separately, plus limits, power, hardware and command events. Follow cursor while more=true; evicted history cannot be read. No images, audio or subject IDs."),
             ("dock.watch", "", "", "Wait up to 12s for a change since scene.cursor from dock.status. Read events after your previous index. Renew only while monitoring is requested.")
@@ -243,8 +243,8 @@ final class IOSCommandRegistry {
             if name == "dock.recipe" {
                 optional["name"] = ["type": "string", "description": "Required except list. 1-32 letters, digits, _ or -"]
                 optional["axis"] = ["type": "string", "description": "Learn only. yaw positive right or pitch positive down, viewer perspective"]
-                optional["offsets"] = ["type": "string", "description": "Learn only. 2-3 comma-separated degrees relative to start, end at zero. Each leg 3-20 yaw or 3-12 pitch. Example 8,-6,0"]
-                optional["seconds"] = ["type": "string", "description": "Learn only. Seconds per leg 0.6-2"]
+                optional["offsets"] = ["type": "string", "description": "Learn only. 2-3 comma-separated degrees relative to start, end at zero. Each turn 3-180 yaw or 3-90 pitch. Example 40,0"]
+                optional["seconds"] = ["type": "string", "description": "Learn only. Seconds per continuous turn 0.3-10"]
             }
             if name == "dock.place" { optional["name"] = ["type":"string", "description":"Short local direction label"] }
             if name == "dock.watch" { optional["cursor"] = ["type":"string", "description":"Previous event cursor"] }
@@ -256,7 +256,7 @@ final class IOSCommandRegistry {
             let required: [String: Any] = field.isEmpty ? [:] : [field: ["type":"string", "description":hint]]
             let keys = Set(required.keys).union(optional.keys)
             registerDock(CommandDefinition(name: name, summary: summary, parameters: required, optional: optional,
-                                           timeoutMS: name == "dock.find" ? 60_000 : 30_000)) { [weak self] args, cancellation, done in
+                                           timeoutMS: ["dock.find", "dock.recipe", "dock.gesture"].contains(name) ? 60_000 : 30_000)) { [weak self] args, cancellation, done in
                 let motionKeys = name == "dock.gesture" ? MuseDockTuning.optionKeys : []
                 guard Set(args.keys).isSubset(of: keys), field.isEmpty || args[field] != nil,
                       args.filter({ !motionKeys.contains($0.key) }).values.allSatisfy({
@@ -274,7 +274,7 @@ final class IOSCommandRegistry {
                     let raw = (args["name"] as? String) ?? ""
                     let yes = ["yes", "да", "кивни"].contains(raw)
                     let no = ["no", "нет", "покачай головой"].contains(raw)
-                    guard let tuning = MuseDockTuning.parse(args, maximumDegrees: yes ? 12 : 10),
+                    guard let tuning = MuseDockTuning.parse(args, maximumDegrees: yes ? 90 : 180),
                           tuning.isDefault || yes || no else {
                         done(CommandResult(success: false, value: ["error":"invalid_motion_parameters"])); return
                     }
@@ -359,7 +359,7 @@ final class IOSCommandRegistry {
             }
         }
         registerDock(CommandDefinition(name: "dock.look",
-            summary: "One bounded turn from viewer perspective, with optional angle and tempo chosen for this request. Hold stops a tuned motion or pauses tracking; follow resumes. No photo. Check observed result before claiming motion.",
+            summary: "One continuous turn from viewer perspective, with optional angle and tempo chosen for this request. Hold stops a tuned motion or pauses tracking; follow resumes. No photo. Check observed result before claiming motion.",
             parameters: ["direction": ["type": "string", "description": "right, left, up, down, hold, or follow"]],
             optional: MuseDockTuning.commandSpecs)) { args, cancellation, done in
             guard Set(args.keys).isSubset(of: MuseDockTuning.optionKeys.union(["direction"])),
@@ -367,7 +367,7 @@ final class IOSCommandRegistry {
                 done(CommandResult(success: false, value: ["error": "invalid_direction"]))
                 return
             }
-            guard let tuning = MuseDockTuning.parse(args, maximumDegrees: direction.horizontal ? 20 : 12),
+            guard let tuning = MuseDockTuning.parse(args, maximumDegrees: direction.horizontal ? 180 : 90),
                   direction.degrees != 0 || tuning.isDefault else {
                 done(CommandResult(success: false, value: ["error": "invalid_motion_parameters"]))
                 return
