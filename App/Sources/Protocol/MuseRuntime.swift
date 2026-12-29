@@ -640,6 +640,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     var onLog: ((String) -> Void)?
     var onUnpaired: (() -> Void)?
     var onChatRecord: (([String: Any]) -> Void)?
+    var onNeedsApprovalChanged: ((Bool) -> Void)?
     var onAgentIdentity: ((MuseAgentIdentity) -> Void)?
     var onCommandFinished: ((String, Bool) -> Void)?
     var onCommandOutcome: ((String, Bool, String?) -> Void)?
@@ -1925,6 +1926,11 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                 DispatchQueue.main.async {
                     guard self.chatDeliveryFence.isCurrent(deliveryGeneration) else { return }
                     self.onChatRecord?(record)
+                    if record["event"] as? String == "agent.status",
+                       let payload = record["payload"] as? [String: Any] {
+                        let code = (payload["activity_code"] as? String) ?? ""
+                        self.onNeedsApprovalChanged?(code == "needs_approval")
+                    }
                 }
             }
         } catch {
@@ -1942,6 +1948,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         chatSubscriptionID = nil
         chatDecoder = MuseNDJSONDecoder()
         chatDeliveryFence.advance()
+        DispatchQueue.main.async { [weak self] in self?.onNeedsApprovalChanged?(false) }
         if reconnect { scheduleChatSubscriptionReconnect() }
     }
 

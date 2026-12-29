@@ -848,3 +848,4 @@
 "clock.autoHint" = "White digits on dark backgrounds and black on light ones. Turns off automatically if you pick a color.";
 "Make Old Devices Smart Again" = "Make Old Devices Smart Again";
 "Make Old Devices Smart Again." = "Make Old Devices Smart Again.";
+"call.needs_approval" = "Needs approval — say yes or no";

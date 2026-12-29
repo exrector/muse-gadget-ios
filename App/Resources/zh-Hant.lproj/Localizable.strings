@@ -848,3 +848,4 @@
 "clock.autoHint" = "深色背景顯示白色數字，淺色背景顯示黑色數字。手動選擇顏色時會自動關閉。";
 "Make Old Devices Smart Again" = "讓舊裝置再次變聰明";
 "Make Old Devices Smart Again." = "讓舊裝置再次變聰明。";
+"call.needs_approval" = "需要授權 — 請說「是」或「否」";

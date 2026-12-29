@@ -749,6 +749,7 @@ final class MuseAppModel: ObservableObject {
     private var dockWaiting = MuseDockWaitingPolicy()
     @Published private(set) var dockPreviouslyDetected = DockDetectionHistory.load()
     @Published private(set) var dockConnected = false
+    @Published var needsApproval = false
 
     private func rememberDock() {
         guard !dockPreviouslyDetected else { return }
@@ -1306,6 +1307,10 @@ final class MuseAppModel: ObservableObject {
             self.voiceCall.applyVideoCaption(record, updates: updates, visibleThread: self.activeChatSessionID,
                                              subscribedThread: self.chatTimeline.currentSessionID)
             self.apply(updates)
+        }
+        environment.runtime.onNeedsApprovalChanged = { [weak self] needed in
+            guard let self else { return }
+            self.needsApproval = needed
         }
         environment.runtime.onAgentIdentity = { [weak self] identity in
             self?.agentIdentity = identity
@@ -5580,6 +5585,9 @@ private struct MuseVoiceCallView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var status: String {
+        if model.needsApproval && call.phase.isActive {
+            return PalL10n.text("call.needs_approval")
+        }
         switch call.phase {
         case .idle, .connecting: return PalL10n.text("Соединяю с Muse…")
         case .listening:
@@ -8650,6 +8658,9 @@ private struct MuseMinimalStageView: View {
     }
 
     private var liveStatus: String? {
+        if model.needsApproval && call.phase.isActive {
+            return PalL10n.text("call.needs_approval")
+        }
         switch call.phase {
         case .connecting:
             return PalL10n.text("Соединяю с Muse…")

@@ -848,3 +848,4 @@
 "clock.autoHint" = "어두운 배경에는 흰색, 밝은 배경에는 검은색 숫자입니다. 색상을 선택하면 자동으로 꺼집니다.";
 "Make Old Devices Smart Again" = "오래된 기기를 다시 스마트하게";
 "Make Old Devices Smart Again." = "오래된 기기를 다시 스마트하게.";
+"call.needs_approval" = "승인 필요 — 예 또는 아니요라고 말하세요";

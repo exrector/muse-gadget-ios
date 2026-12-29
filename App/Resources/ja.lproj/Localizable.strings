@@ -848,3 +848,4 @@
 "clock.autoHint" = "暗い背景では白、明るい背景では黒の文字にします。手動で色を選ぶと自動的にオフになります。";
 "Make Old Devices Smart Again" = "古いデバイスを、再びスマートに";
 "Make Old Devices Smart Again." = "古いデバイスを、再びスマートに。";
+"call.needs_approval" = "承認が必要です — はい／いいえと言ってください";

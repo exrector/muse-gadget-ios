@@ -848,3 +848,4 @@
 "clock.autoHint" = "Cifre bianche sugli sfondi scuri e nere su quelli chiari. Si disattiva automaticamente se scegli un colore.";
 "Make Old Devices Smart Again" = "Vecchi dispositivi, di nuovo intelligenti";
 "Make Old Devices Smart Again." = "Vecchi dispositivi, di nuovo intelligenti.";
+"call.needs_approval" = "Serve approvazione — di’ sì o no";

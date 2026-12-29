@@ -10,8 +10,9 @@ private struct SkinStatusPill: View {
 
     var body: some View {
         let errorText = state.transientCallError
-        if errorText != nil || isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
-            Text(errorText ?? (isDropTargeted ? PalL10n.text("mac.drop.send_to_muse") : state.statusBadge))
+        let approvalText = (state.needsApproval && state.isInCall) ? PalL10n.text("call.needs_approval") : nil
+        if errorText != nil || approvalText != nil || isHovered || isDropTargeted || state.isInCall || !state.isPaired || state.isConnectingOrSyncing {
+            Text(errorText ?? approvalText ?? (isDropTargeted ? PalL10n.text("mac.drop.send_to_muse") : state.statusBadge))
                 .font(.caption2.weight(.medium))
                 .foregroundColor(.white)
                 .lineLimit(2)
@@ -21,7 +22,10 @@ private struct SkinStatusPill: View {
                 .background(
                     Capsule()
                         .fill(.ultraThinMaterial)
-                        .overlay(Capsule().fill(errorText != nil ? Color.red.opacity(0.68) : Color.black.opacity(0.46)))
+                        .overlay(Capsule().fill(
+                            errorText != nil ? Color.red.opacity(0.68)
+                                : (approvalText != nil ? Color.orange.opacity(0.76) : Color.black.opacity(0.46))
+                        ))
                 )
                 .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 0.6))
                 .offset(y: offsetY)

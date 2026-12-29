@@ -1372,6 +1372,7 @@ final class PalMacState: ObservableObject {
     @Published var isPaired: Bool
     @Published var pairedUsername: String?
     @Published var statusBadge: String
+    @Published var needsApproval = false
     @Published var transientCallError: String?
     private var transientCallErrorWorkItem: DispatchWorkItem?
     @Published var avatarImage: NSImage? {
@@ -1727,6 +1728,9 @@ final class PalMacState: ObservableObject {
 
         runtime.onChatRecord = { [weak self] record in
             self?.handleIncomingChatRecord(record)
+        }
+        runtime.onNeedsApprovalChanged = { [weak self] needed in
+            self?.needsApproval = needed
         }
         MacTimerManager.shared.onTimerFired = { [weak self] label in
             guard let self, self.isOnline else { return }
