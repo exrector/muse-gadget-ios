@@ -1,0 +1,13 @@
+"CFBundleDisplayName" = "Pal Again";
+"NSBluetoothAlwaysUsageDescription" = "Bluetooth는 이 기기를 Muse 커뮤니티 가젯으로 페어링하는 동안에만 사용됩니다.";
+"NSCameraUsageDescription" = "카메라 접근을 허용하면 사진을 보낼 수 있고, 이 앱이 화면에 열려 있는 동안 페어링된 Muse가 사진을 찍을 수 있습니다. 또한 iPhone이 전동 스탠드에 올려져 있을 때 기기 내 얼굴 인식만으로 사용자를 화면 안에 유지합니다.";
+"NSLocalNetworkUsageDescription" = "로컬 네트워크 접근을 허용하면 이 기기가 Muse 가젯과 주변의 컴패니언 서비스를 검색하고 통신할 수 있습니다.";
+"NSLocationWhenInUseUsageDescription" = "위치는 페어링 중 현재 Wi-Fi 네트워크를 식별하는 데 사용되며, 이 앱이 화면에 열려 있는 동안 페어링된 Muse가 이 기기의 위치를 읽을 수 있게 합니다.";
+"NSMicrophoneUsageDescription" = "마이크 접근을 허용하면 음성 메시지와 실시간 통화를 녹음할 수 있습니다. Hey Muse를 켜면 앱이 포그라운드에 있는 동안 웨이크 문구를 찾기 위해 오디오를 기기에서 로컬로 분석하며, 감지 전에는 오디오가 Muse로 전송되지 않습니다.";
+"NSMotionUsageDescription" = "동작 접근을 허용하면 이 앱이 화면에 열려 있는 동안 페어링된 Muse가 이 기기의 모션 센서 샘플을 짧게 읽을 수 있습니다.";
+"NSHealthShareUsageDescription" = "설정에서 건강 접근을 켜면 페어링된 Muse가 Apple Health의 건강, 활동, 수면, 신체 측정, 활력 징후, 영양 데이터를 읽을 수 있습니다.";
+"NSHealthUpdateUsageDescription" = "Apple Health 쓰기 접근을 허용하면 페어링된 Muse가 체중, 수분, 혈압, 영양, 증상, 수면, 운동 등 기록을 요청한 건강 항목을 저장할 수 있습니다.";
+"NSCalendarsUsageDescription" = "캘린더 접근을 허용하면 요청 시 Muse가 캘린더 이벤트를 읽고 생성할 수 있습니다.";
+"NSCalendarsFullAccessUsageDescription" = "캘린더 접근을 허용하면 요청 시 Muse가 캘린더 이벤트를 읽고 생성할 수 있습니다.";
+"NSRemindersUsageDescription" = "미리 알림 접근을 허용하면 요청 시 Muse가 미리 알림을 읽고 생성할 수 있습니다.";
+"NSRemindersFullAccessUsageDescription" = "미리 알림 접근을 허용하면 요청 시 Muse가 미리 알림을 읽고 생성할 수 있습니다.";

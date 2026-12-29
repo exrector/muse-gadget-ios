@@ -82,7 +82,7 @@ Turn your device into a screen, microphone, speaker, camera, health, smart-home 
 - **Native device commands:** screen captions and cards, speech, vibration/haptics, flashlight, brightness, camera with EXIF/GPS removed, location, motion and barometer sensors, clipboard and device health.
 - **Apple Shortcuts & local network:** queued Shortcut runs, network discovery and local HTTP requests, with on-device approval for Shortcut runs and local requests.
 - **Chat history sync:** iCloud across devices on the same Apple ID; optional encrypted peer-to-peer Wi-Fi chat sync across different Apple IDs (off by default).
-- **Guided five-step setup, Reset App, Light/Dark Mode** (the first few Light/Dark switches download and cache separate avatar animation packs locally, so they may take a moment; once cached, theme switching is instant) and five languages: English, Russian, Spanish, Japanese and Simplified Chinese, including localized permission prompts.
+- **Guided five-step setup, Reset App, Light/Dark Mode** (the first few Light/Dark switches download and cache separate avatar animation packs locally, so they may take a moment; once cached, theme switching is instant) and eleven languages: English, Russian, Spanish, Japanese, Simplified Chinese, Traditional Chinese, Korean, German, French, Brazilian Portuguese and Italian, including localized permission prompts.
 
 > **Calls depend on your Muse account.** Meta controls availability. If the official Muse phone app has no call button (circled below), gadget calls will fail (HTTP 404) until Meta enables calls on your account. Chat, photos, voice notes and commands continue to work. See [muse-gadget-sdk#310](https://github.com/facebookincubator/muse-gadget-sdk/issues/310).
 >

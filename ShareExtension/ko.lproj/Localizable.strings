@@ -1,0 +1,12 @@
+"Preparing shared item…" = "공유 항목 준비 중…";
+"Save to Pal Again" = "Pal Again에 저장";
+"Cancel" = "취소";
+"Choose one link, text, image or file (up to 2 MB)." = "링크, 텍스트, 이미지, 파일 중 하나를 선택하세요 (최대 2MB).";
+"Nothing is sent yet. Save locally, then open Pal Again to review and send to Muse." = "아직 아무것도 전송되지 않았습니다. 로컬에 저장한 후 Pal Again을 열어 검토하고 Muse로 보내세요.";
+"This item could not be read or is too large." = "이 항목을 읽을 수 없거나 너무 큽니다.";
+"Unsupported share item." = "지원되지 않는 공유 항목입니다.";
+"Shared storage unavailable. Open Pal Again and try again." = "공유 저장소를 사용할 수 없습니다. Pal Again을 열고 다시 시도하세요.";
+"Saved on this device. Open Pal Again to choose the chat and send." = "이 기기에 저장되었습니다. Pal Again을 열어 채팅을 선택하고 보내세요.";
+"Done" = "완료";
+"A shared item is already waiting. Open Pal Again to send or discard it first." = "대기 중인 공유 항목이 이미 있습니다. Pal Again을 열어 먼저 보내거나 삭제하세요.";
+"Could not save the shared item." = "공유 항목을 저장할 수 없습니다.";

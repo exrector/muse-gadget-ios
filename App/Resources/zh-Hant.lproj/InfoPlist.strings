@@ -1,0 +1,13 @@
+"CFBundleDisplayName" = "Pal Again";
+"NSBluetoothAlwaysUsageDescription" = "Bluetooth 僅用於將此裝置配對為 Muse 社群裝置。";
+"NSCameraUsageDescription" = "相機存取讓您可以傳送照片、讓已配對的 Muse 在 App 顯示於螢幕時拍照；iPhone 放在電動支架上時，僅透過裝置端臉部偵測讓您保持在畫面中。";
+"NSLocalNetworkUsageDescription" = "區域網路存取讓此裝置探索並與 Muse 裝置和附近的配套服務通訊。";
+"NSLocationWhenInUseUsageDescription" = "位置用於配對時識別目前的 Wi-Fi 網路，並讓已配對的 Muse 在 App 顯示於螢幕時讀取此裝置的位置。";
+"NSMicrophoneUsageDescription" = "麥克風存取讓您錄製語音訊息和即時通話。若啟用 Hey Muse，App 在前景時會於本機分析音訊以偵測喚醒詞；偵測到之前不會將音訊傳送給 Muse。";
+"NSMotionUsageDescription" = "動態存取讓已配對的 Muse 在 App 顯示於螢幕時，讀取此裝置動態感測器的簡短取樣。";
+"NSHealthShareUsageDescription" = "在「設定」中啟用「健康」存取後，Apple Health 存取讓已配對的 Muse 讀取您的健康、活動、睡眠、身體、生命徵象和營養資料。";
+"NSHealthUpdateUsageDescription" = "Apple Health 寫入存取讓已配對的 Muse 儲存您要求記錄的健康資料，例如體重、飲水、血壓、營養、症狀、睡眠和體能訓練。";
+"NSCalendarsUsageDescription" = "行事曆存取讓 Muse 依您的要求讀取和建立事件。";
+"NSCalendarsFullAccessUsageDescription" = "行事曆存取讓 Muse 依您的要求讀取和建立事件。";
+"NSRemindersUsageDescription" = "提醒事項存取讓 Muse 依您的要求讀取和建立提醒事項。";
+"NSRemindersFullAccessUsageDescription" = "提醒事項存取讓 Muse 依您的要求讀取和建立提醒事項。";

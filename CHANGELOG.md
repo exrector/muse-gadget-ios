@@ -2,6 +2,12 @@
 
 What changed in each version of Pal Again.
 
+## Unreleased
+
+### Added
+
+- **Six new UI languages.** Traditional Chinese (zh-Hant), Korean, German, French, Brazilian Portuguese, and Italian — all 814 UI keys, the Share Extension, and system permission prompts. The Mac language picker and the widget gallery inherit the same string tables. A new unit test enforces full key coverage, format-specifier parity, and no Cyrillic leakage across all 11 languages.
+
 ## 2.2 / macOS 1.0 (Current)
 
 ### Added

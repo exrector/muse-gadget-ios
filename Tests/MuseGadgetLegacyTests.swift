@@ -2892,7 +2892,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
             "Выбрать из галереи", "Сделать фото", "Muse не расслышал, скажите ещё раз",
             "Muse готовится, сейчас поздоровается…"
         ]
-        for language in ["ru", "en", "es", "ja", "zh-Hans"] {
+        for language in ["ru", "en", "es", "ja", "zh-Hans", "de", "fr", "it", "ko", "pt-BR", "zh-Hant"] {
             let url = try XCTUnwrap(Bundle.main.url(forResource: language, withExtension: "lproj"))
             let bundle = try XCTUnwrap(Bundle(url: url))
             for key in keys {
@@ -2907,7 +2907,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
     }
 
     func testAllSupportedLocalizationsAreBundled() throws {
-        let bundles = try Dictionary(uniqueKeysWithValues: ["en", "ru", "es", "ja", "zh-Hans"].map { language in
+        let bundles = try Dictionary(uniqueKeysWithValues: ["en", "ru", "es", "ja", "zh-Hans", "de", "fr", "it", "ko", "pt-BR", "zh-Hant"].map { language in
             let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
             return (language, try XCTUnwrap(Bundle(path: path)))
         })
@@ -2930,7 +2930,7 @@ final class MuseGadgetLegacyTests: XCTestCase {
             russian.localizedString(forKey: "pairing.choose_device_format", value: nil, table: "Localizable"),
             "Нажмите + и выберите %@."
         )
-        for language in ["en", "ru", "es", "ja", "zh-Hans"] {
+        for language in ["en", "ru", "es", "ja", "zh-Hans", "de", "fr", "it", "ko", "pt-BR", "zh-Hant"] {
             let bundle = try XCTUnwrap(bundles[language])
             XCTAssertFalse(bundle.localizedString(forKey: "Не проверено", value: "", table: "Localizable").isEmpty)
             XCTAssertFalse(bundle.localizedString(forKey: "Подключить Apple Home", value: "", table: "Localizable").isEmpty)
@@ -2939,6 +2939,36 @@ final class MuseGadgetLegacyTests: XCTestCase {
             russian.localizedString(forKey: "Не проверено", value: nil, table: "Localizable"),
             "Не проверено"
         )
+    }
+
+    func testEveryLanguageCoversAllKeysWithMatchingFormatSpecifiers() throws {
+        let languages = ["en", "ru", "es", "ja", "zh-Hans", "de", "fr", "it", "ko", "pt-BR", "zh-Hant"]
+        let specifierRegex = try NSRegularExpression(pattern: "%(?:\\d+\\$)?[@d%]")
+        func specifiers(_ value: String) -> [String] {
+            let range = NSRange(value.startIndex..., in: value)
+            return specifierRegex.matches(in: value, range: range).compactMap { match in
+                Range(match.range, in: value).map { String(value[$0]) }
+            }
+        }
+        func table(_ language: String) throws -> [String: String] {
+            let path = try XCTUnwrap(Bundle.main.path(forResource: language, ofType: "lproj"))
+            let file = (path as NSString).appendingPathComponent("Localizable.strings")
+            return try XCTUnwrap(NSDictionary(contentsOfFile: file) as? [String: String])
+        }
+        let english = try table("en")
+        XCTAssertGreaterThan(english.count, 800)
+        for language in languages {
+            let localized = try table(language)
+            XCTAssertEqual(Set(localized.keys), Set(english.keys), "\(language): key set differs from en")
+            for (key, englishValue) in english {
+                let value = try XCTUnwrap(localized[key], "\(language): missing key \(key)")
+                XCTAssertFalse(value.isEmpty, "\(language): empty value for \(key)")
+                XCTAssertEqual(specifiers(value), specifiers(englishValue), "\(language): format specifiers differ for \(key)")
+                if language != "ru" {
+                    XCTAssertNil(value.range(of: "[А-Яа-яЁё]", options: .regularExpression), "\(language): Cyrillic leaked into \(key)")
+                }
+            }
+        }
     }
 
     func testMuseWidgetMarkupExtractsIDsAndHidesWireMarkers() {

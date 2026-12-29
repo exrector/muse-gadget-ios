@@ -846,3 +846,5 @@
 "clock.resizeHint" = "メイン画面で時計を長押しし、− と + で大きさを調整します。";
 "clock.enabled" = "時計を表示";
 "clock.autoHint" = "暗い背景では白、明るい背景では黒の文字にします。手動で色を選ぶと自動的にオフになります。";
+"Make Old Devices Smart Again" = "古いデバイスを、再びスマートに";
+"Make Old Devices Smart Again." = "古いデバイスを、再びスマートに。";

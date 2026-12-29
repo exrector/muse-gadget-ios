@@ -846,3 +846,5 @@
 "clock.resizeHint" = "Touch and hold the clock on the main screen, then tap − or + to resize it.";
 "clock.enabled" = "Show clock";
 "clock.autoHint" = "White digits on dark backgrounds and black on light ones. Turns off automatically if you pick a color.";
+"Make Old Devices Smart Again" = "Make Old Devices Smart Again";
+"Make Old Devices Smart Again." = "Make Old Devices Smart Again.";

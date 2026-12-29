@@ -1033,6 +1033,12 @@ enum PalMacLanguage: String, CaseIterable, Identifiable {
     case es = "es"
     case zhHans = "zh-Hans"
     case ja = "ja"
+    case de = "de"
+    case fr = "fr"
+    case it = "it"
+    case ko = "ko"
+    case ptBR = "pt-BR"
+    case zhHant = "zh-Hant"
 
     var id: String { rawValue }
 
@@ -1048,6 +1054,12 @@ enum PalMacLanguage: String, CaseIterable, Identifiable {
         case .es: return "Español"
         case .zhHans: return "简体中文"
         case .ja: return "日本語"
+        case .de: return "Deutsch"
+        case .fr: return "Français"
+        case .it: return "Italiano"
+        case .ko: return "한국어"
+        case .ptBR: return "Português (Brasil)"
+        case .zhHant: return "繁體中文"
         }
     }
 }

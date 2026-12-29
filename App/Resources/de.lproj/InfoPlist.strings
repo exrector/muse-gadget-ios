@@ -1,0 +1,13 @@
+"CFBundleDisplayName" = "Pal Again";
+"NSBluetoothAlwaysUsageDescription" = "Bluetooth wird nur verwendet, um dieses Gerät als Muse-Community-Gadget zu koppeln.";
+"NSCameraUsageDescription" = "Kamerazugriff ermöglicht es dir, ein Foto zu senden, und deinem gekoppelten Muse, ein Foto aufzunehmen, solange diese App auf dem Bildschirm geöffnet ist. Steht das iPhone auf einem motorisierten Stativ, hält es dich im Bild – nur mit Gesichtserkennung auf dem Gerät.";
+"NSLocalNetworkUsageDescription" = "Der Zugriff auf das lokale Netzwerk ermöglicht es diesem Gerät, Muse-Gadgets und Companion-Dienste in der Nähe zu finden und mit ihnen zu kommunizieren.";
+"NSLocationWhenInUseUsageDescription" = "Der Standort ermittelt beim Koppeln das aktuelle Wi-Fi-Netzwerk und ermöglicht es deinem gekoppelten Muse, den Standort dieses Geräts zu lesen, solange diese App auf dem Bildschirm geöffnet ist.";
+"NSMicrophoneUsageDescription" = "Mikrofonzugriff ermöglicht es dir, Sprachnachrichten und Live-Anrufe aufzunehmen. Wenn aktiviert, analysiert Hey Muse Audio lokal auf das Aktivierungswort, während die App im Vordergrund ist; vor der Erkennung wird kein Audio an Muse gesendet.";
+"NSMotionUsageDescription" = "Der Zugriff auf Bewegungsdaten ermöglicht es deinem gekoppelten Muse, eine kurze Probe der Bewegungssensoren dieses Geräts zu lesen, solange diese App auf dem Bildschirm geöffnet ist.";
+"NSHealthShareUsageDescription" = "Der Apple-Health-Zugriff ermöglicht es deinem gekoppelten Muse, deine Gesundheits-, Aktivitäts-, Schlaf-, Körper-, Vital- und Ernährungsdaten zu lesen, wenn du den Health-Zugriff in den Einstellungen aktivierst.";
+"NSHealthUpdateUsageDescription" = "Der Schreibzugriff auf Apple Health ermöglicht es deinem gekoppelten Muse, Gesundheitseinträge zu speichern, die du aufzeichnen lässt, z. B. Gewicht, Wasser, Blutdruck, Ernährung, Symptome, Schlaf und Workouts.";
+"NSCalendarsUsageDescription" = "Der Kalenderzugriff ermöglicht es Muse, auf deine Bitte hin Ereignisse zu lesen und zu erstellen.";
+"NSCalendarsFullAccessUsageDescription" = "Der Kalenderzugriff ermöglicht es Muse, auf deine Bitte hin Ereignisse zu lesen und zu erstellen.";
+"NSRemindersUsageDescription" = "Der Zugriff auf Erinnerungen ermöglicht es Muse, auf deine Bitte hin Erinnerungen zu lesen und zu erstellen.";
+"NSRemindersFullAccessUsageDescription" = "Der Zugriff auf Erinnerungen ermöglicht es Muse, auf deine Bitte hin Erinnerungen zu lesen und zu erstellen.";

@@ -1,0 +1,13 @@
+"CFBundleDisplayName" = "Pal Again";
+"NSBluetoothAlwaysUsageDescription" = "Le Bluetooth est utilisé uniquement lors du jumelage de cet appareil comme gadget de la communauté Muse.";
+"NSCameraUsageDescription" = "L’accès à la caméra vous permet d’envoyer une photo, permet à votre Muse jumelé de prendre une photo tant que cette app est ouverte à l’écran et, quand l’iPhone est posé sur un support motorisé, vous garde dans le cadre avec une détection de visage uniquement sur l’appareil.";
+"NSLocalNetworkUsageDescription" = "L’accès au réseau local permet à cet appareil de découvrir et de communiquer avec les gadgets Muse et les services compagnons à proximité.";
+"NSLocationWhenInUseUsageDescription" = "La localisation identifie le réseau Wi-Fi actuel pendant le jumelage et permet à votre Muse jumelé de lire la position de cet appareil tant que cette app est ouverte à l’écran.";
+"NSMicrophoneUsageDescription" = "L’accès au micro vous permet d’enregistrer des messages vocaux et des appels en direct. S’il est activé, Hey Muse analyse l’audio localement pour sa phrase de réveil tant que l’app est au premier plan ; l’audio n’est pas envoyé à Muse avant la détection.";
+"NSMotionUsageDescription" = "L’accès aux mouvements permet à votre Muse jumelé de lire un court échantillon des capteurs de mouvement de cet appareil tant que cette app est ouverte à l’écran.";
+"NSHealthShareUsageDescription" = "L’accès à Apple Health permet à votre Muse jumelé de lire vos données de santé, d’activité, de sommeil, corporelles, de constantes vitales et de nutrition quand vous activez l’accès Santé dans les Réglages.";
+"NSHealthUpdateUsageDescription" = "L’accès en écriture à Apple Health permet à votre Muse jumelé d’enregistrer les entrées de santé que vous lui demandez, comme le poids, l’eau, la tension artérielle, la nutrition, les symptômes, le sommeil et les entraînements.";
+"NSCalendarsUsageDescription" = "L’accès au calendrier permet à Muse de lire et de créer des événements à votre demande.";
+"NSCalendarsFullAccessUsageDescription" = "L’accès au calendrier permet à Muse de lire et de créer des événements à votre demande.";
+"NSRemindersUsageDescription" = "L’accès aux rappels permet à Muse de lire et de créer des rappels à votre demande.";
+"NSRemindersFullAccessUsageDescription" = "L’accès aux rappels permet à Muse de lire et de créer des rappels à votre demande.";
