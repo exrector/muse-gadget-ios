@@ -772,12 +772,11 @@ final class MuseGadgetLegacyTests: XCTestCase {
             let service = MuseVMImageService(store: store)
             service.selectVM(nodeID: node, vmID: "one")
             XCTAssertTrue(service.avatarVideoFiles().isEmpty)
-            let received = expectation(description: "SDK videos for \(node)")
-            let observer = NotificationCenter.default.addObserver(
-                forName: .museAvatarChanged, object: nil, queue: .main
-            ) { _ in
-                if service.avatarVideoFiles().count == states.count { received.fulfill() }
-            }
+            // A physical host can publish unrelated avatar updates while its real VM
+            // connects. Wait only for the files in this test's isolated cache.
+            let received = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                Set(service.avatarVideoFiles().keys) == Set(states)
+            }, object: nil)
             service.requestGadgetAPI = { request in
                 if request.path == MuseGadgetRoute.identity {
                     return MuseGadgetResponse(status: 200, headers: [:], body: identity)
@@ -787,7 +786,6 @@ final class MuseGadgetLegacyTests: XCTestCase {
             }
             service.syncFromVM(preferDark: false)
             wait(for: [received], timeout: 8)
-            NotificationCenter.default.removeObserver(observer)
             let files = service.avatarVideoFiles()
             XCTAssertEqual(Set(files.keys), Set(states))
             let reopened = MuseVMImageService(store: store)
@@ -834,14 +832,14 @@ final class MuseGadgetLegacyTests: XCTestCase {
         ])
         let service = MuseVMImageService(store: store)
         service.selectVM(nodeID: "phone", vmID: "one")
-        let revalidated = expectation(description: "Both ETags sent")
-        revalidated.expectedFulfillmentCount = 2
+        let revalidated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            ["idle", "speaking"].allSatisfy { theme.gadgetClipReference(of: $0)?.revision == "2" }
+        }, object: nil)
         service.requestGadgetAPI = { request in
             if request.path == MuseGadgetRoute.identity {
                 return MuseGadgetResponse(status: 200, headers: [:], body: body)
             }
             XCTAssertEqual(request.headers["If-None-Match"], request.path.contains("idle") ? "\"v1\"" : "\"v2\"")
-            revalidated.fulfill()
             return MuseGadgetResponse(status: 304, headers: [:], body: Data())
         }
         service.syncFromVM(preferDark: false)

@@ -802,6 +802,13 @@ final class MuseVMImageService {
         _ identity: MuseGadgetAvatarIdentity, dark: Bool, cache: Cache, request: GadgetRequester
     ) async {
         let targetStore = cache.theme(dark: dark)
+        #if DEBUG
+        // Restrict diagnostics to standard state names. Paths and identifiers stay private.
+        let known = ["idle", "listening", "thinking", "speaking", "call_speaking", "waking",
+                     "making_something", "milestone_level_up", "waiting_for_subagents", "connecting"]
+        let listed = known.filter { identity.animationPaths[$0] != nil }.joined(separator: ",")
+        Self.logger.info("VMstateCheck dark=\(dark, privacy: .public) listed=\(identity.animationPaths.count, privacy: .public) states=\(listed, privacy: .public)")
+        #endif
         await syncGadgetAnimations(identity, targetStore: targetStore, cache: cache, request: request)
         if let path = identity.stillPath {
             await syncGadgetStill(path, revision: identity.revision, targetStore: targetStore, cache: cache, request: request)
@@ -815,6 +822,10 @@ final class MuseVMImageService {
         request: GadgetRequester
     ) async {
         var changed = false
+        #if DEBUG
+        var fetched = 0
+        var confirmed = 0
+        #endif
         for (name, path) in identity.animationPaths.sorted(by: { $0.key < $1.key }) {
             guard self.cache === cache, !UserDefaults.standard.bool(forKey: Self.syncOffKey) else { return }
             let cached = targetStore.gadgetClipReference(of: name)
@@ -824,6 +835,9 @@ final class MuseVMImageService {
                 let response = try await request(gadgetRequest)
                 guard self.cache === cache, !UserDefaults.standard.bool(forKey: Self.syncOffKey) else { return }
                 if response.status == 304 {
+                    #if DEBUG
+                    if !headers.isEmpty { confirmed += 1 }
+                    #endif
                     if let cached, !headers.isEmpty, cached.revision != identity.revision {
                         let updated = try MuseAvatarReference(path: path, revision: identity.revision, etag: cached.etag)
                         targetStore.setGadgetClipReference(updated, for: name)
@@ -835,6 +849,9 @@ final class MuseVMImageService {
                       response.body.count <= Self.maxGadgetAvatarBytes else { continue }
                 do {
                     _ = try targetStore.saveAnimation(response.body, name: name)
+                    #if DEBUG
+                    fetched += 1
+                    #endif
                     if let reference = try? MuseAvatarReference(
                         path: path,
                         revision: identity.revision,
@@ -853,6 +870,11 @@ final class MuseVMImageService {
                 Self.logger.info("Gadget avatar animation request failed")
             }
         }
+        #if DEBUG
+        let ready = cache.videos(in: targetStore)
+        let resolved = identity.animationPaths.keys.filter { ready[$0] != nil }.count
+        Self.logger.info("VMstateCheck fetched=\(fetched, privacy: .public) confirmed=\(confirmed, privacy: .public) ready=\(resolved, privacy: .public)")
+        #endif
         if changed {
             if targetStore === cache.theme(dark: currentActiveDark) { Self.post(.museAvatarChanged, nil) }
             buildAvatarVideos(in: targetStore)
