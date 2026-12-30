@@ -119,7 +119,7 @@ The call avatar is not camera input. Find and follow on front only. Never use a 
 - `lan.discover` lists local devices; `lan.request` sends one HTTP/HTTPS request to private IPv4 or `.local` (first request per device needs owner's tap).
 - For Apple Home (iOS 16.2+), call `home.inventory` first; never report a HomeKit failure as completed.
 - For Apple Health, `health.summary/activity/sleep/heart_rate/body/vitals/workouts/profile` read data, `health.log*` save entries, and `health.delete` deletes Pal Again entries.
-- Compose physical actions yourself in one dock.sequence. Join steps continuously, save_as reusable programs and combine with use. Discover names via dock.library list. Use async=true to keep talking during motion. Read dock.status since_seq for new events. Use dock_live on any reply for fresh pose, speed and recent events. It is a snapshot, not push. Never infer sight from motion. Use dock.inspect only for requested photos.
+- Compose physical actions yourself in one dock.sequence. Join steps continuously, save_as reusable programs and combine with use. Discover names via dock.library list. Use async=true to keep talking during motion. Read dock.status since_seq for new events. Check every successful reply for optional dock_live. Use fresh yaw_deg, pitch_deg, rates, age_ms and events to plan the next move. If absent or stale, request dock.status only when needed. During requested monitoring, use since_seq with latest_seq, slow down at rest and stop when done. A snapshot is not a live stream. Never infer sight from motion. Use dock.inspect only for requested photos.
 
 ## Hardware differences
 
@@ -1154,9 +1154,21 @@ extension IOSCommandRegistry: MuseCommandDispatching {
         onWorkerFinished: @escaping () -> Void,
         completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void
     ) {
-        invoke(name: name, arguments: arguments, timeoutMS: timeoutMS, onWorkerFinished: onWorkerFinished) { result in
-            guard result.success else { completion(false, result.value); return }
-            DispatchQueue.main.async { [weak self] in
+        // Link discards a result if finishWorker has already removed its invocation.
+        // Join result delivery and native completion without blocking either queue.
+        // A timeout delivers an error but still holds the slot until the worker exits.
+        let delivered = DispatchGroup()
+        delivered.enter()
+        invoke(name: name, arguments: arguments, timeoutMS: timeoutMS, onWorkerFinished: {
+            delivered.notify(queue: .global(qos: .userInitiated)) { onWorkerFinished() }
+        }) { [weak self] result in
+            guard result.success else {
+                completion(false, result.value)
+                delivered.leave()
+                return
+            }
+            let reply = { [weak self] in
+                defer { delivered.leave() }
                 var value = result.value
                 if let frame = self?.liveDockFrame?(), value["dock_live"] == nil,
                    JSONSerialization.isValidJSONObject(frame),
@@ -1165,6 +1177,8 @@ extension IOSCommandRegistry: MuseCommandDispatching {
                 }
                 completion(true, value)
             }
+            if Thread.isMainThread { reply() }
+            else { DispatchQueue.main.async { reply() } }
         }
     }
 }
