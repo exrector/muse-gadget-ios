@@ -1294,12 +1294,25 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
                 let ms = UInt64(Date().timeIntervalSince1970 * 1000)
                 peripheral.writeValue(PalFlowStatusProbeFrame.heartbeat(nowMS: ms), for: ch, type: .withoutResponse)
             }
-            if count % 3 == 0 {
+            if count % 3 == 0 || ProcessInfo.processInfo.systemUptime - self.lastStatus > 1.1 {
                 peripheral.writeValue(PalFlowStatusProbeFrame.request, for: ch, type: .withoutResponse)
             }
             peripheral.writeValue(PalFlowStatusProbeFrame.anglesRequest, for: ch, type: .withoutResponse)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+        // A dropped notification must not halt all subsequent sensor reads.
+        // Retry only read frames. Never repeat a motor command on a timeout.
+        for delay in [0.22, 0.40, 0.62] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, !self.finished, self.driving, self.feedbackCount == count,
+                      self.snapshotAllowed, self.cancellation?.isCancelled != true,
+                      UIApplication.shared.applicationState == .active,
+                      peripheral.state == .connected, peripheral.canSendWriteWithoutResponse else { return }
+                PalDockUSBTrace.record("roll_read_retry", ["delay":delay])
+                peripheral.writeValue(PalFlowStatusProbeFrame.request, for: ch, type: .withoutResponse)
+                peripheral.writeValue(PalFlowStatusProbeFrame.anglesRequest, for: ch, type: .withoutResponse)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in
             guard let self, !self.finished, self.feedbackCount == count else { return }
             self.finish(reason: "roll_feedback_timeout")
         }
@@ -2316,7 +2329,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             let holdRequested = restoreHoldAfterOrientation
             restoreHoldAfterOrientation = false
             #else
-            let restoreHold = false
+            let holdRequested = false
             #endif
             // A dock can remain connected with its physical tracking button off.
             // Subscribe again in the new active tracking session instead of using
@@ -2331,17 +2344,15 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 latchFault("roll_unconfirmed")
                 return
             }
-            let wantsFollow = !holdRequested
+            let needsVerification = rollNeedsRest || !holdRequested
             #else
-            let wantsFollow = !restoreHold
+            let needsVerification = !holdRequested
             #endif
-            if wantsFollow {
-                motionEvent("checking_rest_on_start")
-                recoverAtRest(.follow, cancellation: nil) { [weak self] result in
-                    self?.reportInfo(result.success ? "rest verified follow" : "recovery held")
+            if needsVerification {
+                recoverAtRest(holdRequested ? .hold : .follow, cancellation: nil) { [weak self] result in
+                    self?.reportInfo(result.success ? "rest verified" : "recovery held")
                 }
             }
-            reportInfo(wantsFollow ? "checking rest before follow" : "manual ready")
         } catch { reportInfo("tracking setup: \(error.localizedDescription)") }
     }
 
@@ -2824,10 +2835,10 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 motionEvent("roll_settled")
             }
             #endif
+            let hadFault = motionFault
             faultReason = nil
             priorVelocity = nil
-            motionEvent("fault_cleared")
-            reportInfo("fault cleared after verified rest")
+            motionEvent(hadFault ? "fault_cleared" : "rest_verified")
             if direction == .follow {
                 guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
                     completion(failure("camera_unavailable")); return
