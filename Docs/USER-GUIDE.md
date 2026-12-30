@@ -16,6 +16,8 @@ Install from the [App Store](https://apps.apple.com/us/app/pal-again/id683035477
 
 One token works for several gadgets. Muse shows each as a separate device.
 
+> **Sound on old iPhones:** iPhone 6s / 6s Plus and older have no stereo speakers. On speakerphone, all sound comes from the single bottom speaker on the bottom-right edge of the case; the earpiece works only in regular ear-to-phone mode. Stereo speakers — the earpiece paired with the bottom speaker, including on speakerphone — arrived with iPhone 7. So on the oldest devices, expect mono sound from one speaker; for louder or fuller audio, use external speakers or Bluetooth audio devices.
+
 ## Set up the gadget
 
 Setup is five steps, and the app walks you through them.
