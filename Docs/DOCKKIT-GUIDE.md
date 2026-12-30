@@ -35,6 +35,8 @@ These are example phrases to use with Muse. Results depend on command availabili
 | `dock.watch` | “Tell me if someone appears.” | Waits for one change for up to 12 seconds. Continued monitoring requires another request. |
 | `dock.telemetry` | “Show me the latest readings.” | Returns a limited history with separate permission. No images or audio. |
 | `dock.look` | “Look to the right,” “Hold still,” “Follow me.” | Pans the stand, holds its position, or resumes tracking. No photo. |
+| `dock.sequence` | “Look both ways, return, nod and follow me.” | Executes up to 128 steps on iPhone in one call. No photos or system speech. |
+| `dock.library` | “Remember that move.” | Store and inspect custom motion programs on iPhone without moving. |
 | `dock.find` | “Find me,” “Look around.” | Searches locally for a face or upper body with the front camera across a sector of up to 120°. Does not identify people. Detecting and centering a person are separate outcomes. |
 | `dock.focus` | “Follow the person speaking.” | Selects a target by position or by Apple's speaking signal when available. |
 | `dock.gesture` | “Nod,” “Shake your head.” | Moves the stand. Avatar animations are triggered separately. |
@@ -42,7 +44,38 @@ These are example phrases to use with Muse. Results depend on command availabili
 | `dock.distance` | “Measure the distance straight ahead.” | Measures depth at the center using TrueDepth, or the rear LiDAR if explicitly requested. Interrupts normal capture and does not necessarily measure distance to a person. |
 | `dock.inspect` | “Look left, take a picture, then return.” | On explicit request, sends one front-camera JPEG to Muse and attempts to restore the previous pose and tracking mode. |
 
-For `dock.look` and tuned `dock.gesture` (no = yaw, yes = pitch), use `degrees` from 2 to 180 for yaw or 2 to 90 for pitch. Choose either `duration_s` (0.3–10) or `speed_deg_s` (at least 2). The stand's range and maximum speed apply. Each turn must fit within 10 seconds. For example, `{"direction":"left","degrees":40,"speed_deg_s":45}` requests a single 0.89-second turn. Use right to reverse it. For a precise return, save the starting position first and use `dock.place` with `action=go`. It sends one move and checks arrival. Use hold to interrupt.
+For a single turn or a tuned yes/no gesture, use `degrees` (yaw 1–360°, pitch 1–90° within stand limits). Choose either `duration_s` (0.18–15 s) or `speed_deg_s` (at least 2). Actual speed depends on the stand. Save a direction with `dock.place` and use `go` with the same name to return. Interrupt with `dock.look` and `direction=hold`.
+
+Send one `dock.sequence` to visit two offsets from the start, return, nod and resume tracking.
+
+```json
+{"steps":[{"yaw":40},{"from_start_yaw":-40},{"home":"start"},{"gesture":"yes"}],"finish":"follow","async":true}
+```
+
+Use a saved place such as `{"go":"door"}` in place of a turn. Tracking pauses during manual movement. Choose `follow` (default), `hold` or `restore` at the end. Follow mode alone does not confirm a face was detected.
+
+By default the response includes a `log`. With `async=true`, `accepted` acknowledges receipt. Read `dock.status` with `since_seq` set to `started_seq`, then use the last response's `latest_seq`. If `log_gap=true`, check the snapshot for current state because history is incomplete. The client reads `motion_log` on request. Events are not pushed into calls.
+
+## Composing and reusing motion
+
+Use `dock.library` to save a fragment, then `dock.sequence` to compose, save and replay a new program.
+
+```json
+{"action":"save","name":"arc","steps":[{"yaw":6},{"yaw":4}]}
+```
+
+```json
+{"steps":[{"use":"arc"},{"yaw":-10},{"yaw":-10},{"use":"arc"}],"save_as":"sweep","finish":"follow"}
+```
+
+```json
+{"steps":[{"use":"sweep"}],"async":true}
+```
+
+- Library actions are `list`, `get`, `save`, `replace` and `forget`. Stored programs contain flattened copies of steps. Places remain session-local. A lone `use` inherits stored finish and continuous settings unless overridden. A composite uses the outer settings. `save_as` stores on success, or acceptance for async routes.
+- `continuous` defaults to true. Compatible collinear legs merge, with rest verification and trim at the end of a motion block. Reversals still decelerate. Saves, waits, tracking switches, roll and other non-blendable operations split blocks. Set false for verified stops. Up to 128 expanded steps and a 110 s planning budget, subject to command timeout and stand limits.
+- Immediately after `{"track":"follow"}`, insert `{"wait_for":"face","timeout_s":5}` for local feedback. Also supports `empty` and `speaker`. Timeout stops the route in hold.
+- With both telemetry permission and automatic replies enabled, successful tool responses include a compact `dock_live` snapshot with recent measurements, sample ages and events. These are stand coordinates. Use `dock.telemetry` for paginated history. There are no unsolicited updates between calls.
 
 Debug recipes use 2–3 signed offsets from the start, ending at zero. Each change spans 3–180° yaw or 3–90° pitch in 0.3–10 seconds. For example, yaw `40,0` turns out and back with one move per target.
 
