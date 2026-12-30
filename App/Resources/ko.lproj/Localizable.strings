@@ -816,6 +816,7 @@
 "Не удалось открыть изображение." = "이미지를 열 수 없습니다.";
 
 "settings.dock_telemetry.title" = "Muse가 스탠드 텔레메트리를 읽도록 허용";
+"settings.dock_telemetry.auto" = "Muse에 보내는 모든 성공 응답에 원격 측정 데이터 포함";
 "settings.dock_telemetry.hint" = "Pal Again이 열려 있는 동안 Muse가 스탠드 동작, 휴대폰 기울기, 스트림 상태, 사람 박스, 얼굴 각도를 요청할 수 있습니다. 이미지나 소리는 없습니다. 진단 로그는 기기에 남습니다.";
 
 "mac.captions.title" = "통화 자막";

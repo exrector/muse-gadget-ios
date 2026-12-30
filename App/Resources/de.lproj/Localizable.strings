@@ -816,6 +816,7 @@
 "Не удалось открыть изображение." = "Das Bild konnte nicht geöffnet werden.";
 
 "settings.dock_telemetry.title" = "Muse das Lesen der Stativ-Telemetrie erlauben";
+"settings.dock_telemetry.auto" = "Telemetrie jeder erfolgreichen Antwort an Muse hinzufügen";
 "settings.dock_telemetry.hint" = "Solange Pal Again geöffnet ist, kann Muse Stativbewegung, Telefonneigung, Stream-Zustand, Personenrahmen und Gesichtswinkel anfordern. Keine Bilder oder Ton. Diagnoseprotokolle bleiben auf dem Gerät.";
 
 "mac.captions.title" = "Anruf-Untertitel";

@@ -625,9 +625,74 @@ final class MuseDockTests: XCTestCase {
         XCTAssertEqual(degrees[1], 0)
         XCTAssertEqual(degrees[2], -8, accuracy: 0.0001)
         XCTAssertEqual(degrees[3], 0)
-        XCTAssertEqual(try XCTUnwrap(tuning.durationForLeg(radians: 8 * .pi / 180, maximumRadiansPerSecond: 2)), 0.3)
+        XCTAssertEqual(try XCTUnwrap(tuning.durationForLeg(radians: 8 * .pi / 180, maximumRadiansPerSecond: 2)), 0.25)
         XCTAssertEqual(try XCTUnwrap(tuning.durationForLeg(radians: 8 * .pi / 180, maximumRadiansPerSecond: 0.2)), 0.698132, accuracy: 0.00001)
-        XCTAssertNil(tuning.durationForLeg(radians: 8 * .pi / 180, maximumRadiansPerSecond: 0.01))
+        XCTAssertEqual(try XCTUnwrap(tuning.durationForLeg(radians: 8 * .pi / 180, maximumRadiansPerSecond: 0.01)), 13.962634, accuracy: 0.00001)
+        XCTAssertNil(tuning.durationForLeg(radians: 8 * .pi / 180, maximumRadiansPerSecond: 0.009))
+    }
+
+    func testLibraryExpandsImmutableFragmentsAcrossReloads() throws {
+        let suite = UUID().uuidString
+        let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let lib = PalMotionLibrary(defaults: prefs)
+        try lib.save("Взмах", program: ["steps":[["yaw":7]], "async":true])
+        XCTAssertThrowsError(try lib.save("взмах", program: ["steps":[["yaw":3]]]))
+        try lib.save("a", program: ["steps":[["use":"взмах"],["use":"взмах"]], "finish":"hold"])
+        try lib.forget("взмах")
+        let loaded = PalMotionLibrary(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        let resolved = try loaded.resolve(["steps":[["use":"a"]]])
+        XCTAssertEqual(resolved["steps"] as? [[String:Int]], [["yaw":7],["yaw":7]])
+        XCTAssertNil(resolved["async"])
+        XCTAssertEqual(resolved["finish"] as? String, "hold")
+        XCTAssertThrowsError(try lib.resolve(["steps":[["use":"взмах"]]]))
+        XCTAssertThrowsError(try lib.resolve(["steps":Array(repeating:["use":"a"],count:65)]))
+        XCTAssertThrowsError(try lib.save("bad", program:["steps":[["yaw":true]]]))
+    }
+
+    func testContinuousMergesOnlyCompatibleStrokes() throws {
+        let limits = PalDockTelemetry.Limits(
+            yaw: .init(radians: -6.0..<6.0, maximumRadiansPerSecond: 2),
+            pitch: .init(radians: -0.67..<0.48, maximumRadiansPerSecond: 2), roll:nil)
+        var block = PalMotionBlock(origin:.init(pitch:0,yaw:0))
+        for (i,y) in [0.1,0.2,0,-0.2,0].enumerated() {
+            block.append(.init(pitch:0,yaw:y), step:i, seconds:0.22, tuning:.defaultValues,
+                         horizontal:true, limits:limits)
+        }
+        XCTAssertEqual(block.strokes.map { $0.target.yaw },[0.2,-0.2,0])
+        block.append(.init(pitch:0,yaw:0.1), step:5, seconds:0.5,
+                     tuning:.init(degrees:nil,duration:nil,speed:10), horizontal:true, limits:limits)
+        XCTAssertEqual(block.strokes.count,4)
+        XCTAssertFalse(try XCTUnwrap(PalDockSequence(["steps":[["yaw":5]],"continuous":false])).continuous)
+        XCTAssertNil(PalDockSequence(["steps":[["yaw":5]],"continuous":1]))
+        XCTAssertNil(PalDockSequence(["steps":[["wait_for":"face","timeout_s":2]]]))
+        XCTAssertNotNil(PalDockSequence(["steps":[["track":"follow"],["wait_for":"face","timeout_s":2]]]))
+    }
+
+    func testAutomaticFrameHonorsConsentAndFreshness() throws {
+        var stream = PalDockLiveTelemetry()
+        XCTAssertNil(stream.liveFrame(now:1))
+        stream.setEnabled(true)
+        stream.record("vision", payload:["face_count":1],now:1)
+        stream.record("vision_face", payload:["frame_seq":1,"yaw_rad":0.2,"id":"private"],now:1)
+        let row = try XCTUnwrap(stream.liveFrame(now:1.2)?["vision_face"] as? [String:Any])
+        XCTAssertNil(row["id"])
+        XCTAssertNotNil(row["yaw_rad"])
+        stream.record("vision", payload:["face_count":0],now:1.3)
+        XCTAssertNil(stream.liveFrame(now:1.4)?["vision_face"])
+        XCTAssertNil(stream.liveFrame(now:4)?["vision"])
+        stream.setEnabled(false)
+        XCTAssertNil(stream.liveFrame(now:4))
+    }
+
+    func testYawGuardRejectsRunawayReverseAndStaleMotion() {
+        var guardYaw = PalTurnGuard(target: 40 * .pi / 180)
+        for i in 0...50 { XCTAssertTrue(guardYaw.accept(time: Double(i) * 0.01, rate: 80 * .pi / 180)) }
+        XCTAssertFalse(guardYaw.accept(time: 0.6, rate: 80 * .pi / 180))
+        var reverse = PalTurnGuard(target: -.pi)
+        XCTAssertTrue(reverse.accept(time: 0, rate: 2))
+        XCTAssertFalse(reverse.accept(time: 0.1, rate: 2))
+        XCTAssertFalse(reverse.accept(time: 1, rate: 0))
     }
 
     func testContinuousDockTurns() throws {
@@ -643,8 +708,8 @@ final class MuseDockTests: XCTestCase {
         XCTAssertNotNil(MuseDockTuning.parse(["degrees": 180, "speed_deg_s": 120], maximumDegrees: 180))
         XCTAssertNotNil(MuseDockTuning.parse(["degrees": 90, "duration_s": 10], maximumDegrees: 90))
         XCTAssertNil(MuseDockTuning.parse(["degrees": 91], maximumDegrees: 90))
-        XCTAssertNil(MuseDockTuning.parse(["duration_s": 0.29], maximumDegrees: 180))
-        XCTAssertNil(MuseDockTuning.parse(["duration_s": 10.1], maximumDegrees: 180))
+        XCTAssertNil(MuseDockTuning.parse(["duration_s": 0.17], maximumDegrees: 180))
+        XCTAssertNil(MuseDockTuning.parse(["duration_s": 15.1], maximumDegrees: 180))
         XCTAssertNotNil(PalMotionRecipe(["axis": "yaw", "offsets": "40,0", "seconds": "0.3"]))
         XCTAssertNotNil(PalMotionRecipe(["axis": "pitch", "offsets": "90,0", "seconds": "10"]))
     }

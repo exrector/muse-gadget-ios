@@ -816,6 +816,7 @@
 "Не удалось открыть изображение." = "No se pudo abrir la imagen.";
 
 "settings.dock_telemetry.title" = "Permitir que Muse lea datos del soporte";
+"settings.dock_telemetry.auto" = "Incluir telemetría en cada respuesta correcta a Muse";
 "settings.dock_telemetry.hint" = "Con Pal Again abierto, Muse puede consultar el movimiento del soporte, la inclinación del teléfono, el estado de los flujos, los recuadros de personas y ángulos faciales. Sin imágenes ni audio. Los registros quedan en el dispositivo.";
 
 "mac.captions.title" = "Subtítulos de llamadas";

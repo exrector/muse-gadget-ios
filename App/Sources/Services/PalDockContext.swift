@@ -168,6 +168,25 @@ struct PalDockLiveTelemetry {
     private var sequence = 0
     var nextSequence: Int { sequence + 1 }
     private var events: [Event] = []
+    private var latest: [String: Event] = [:]
+
+    // Only the already filtered telemetry rows may cross the command boundary.
+    // Frame children belong to the latest matching frame, never to a stale face.
+    func liveFrame(now: Double) -> [String: Any]? {
+        guard enabled else { return nil }
+        var out: [String: Any] = ["cursor": "\(session):\(sequence)", "uptime_s": now]
+        for (kind, event) in latest {
+            let age = now - event.uptime
+            guard age >= 0, age <= (kind == "accessory_event" ? 10 : 2) else { continue }
+            var data = event.data
+            data["age_ms"] = Int(age * 1000)
+            out[kind] = data
+        }
+        return out
+    }
+
+    mutating func clearFrame() { latest.removeAll() }
+
     private static let retention: TimeInterval = 60
     private static let capacity = 4_096
     private static let pageSize = 48
@@ -177,7 +196,7 @@ struct PalDockLiveTelemetry {
     private static let maxRowBytes = 2_000
     private static let allowed: Set<String> = [
         "connection", "limits", "motion", "battery", "accessory_event",
-        "stream_error", "motion_intent", "motion_result", "tracking", "tracking_subject", "vision", "vision_face", "vision_people", "vision_person", "stand_health"
+        "stream_error", "motion_intent", "motion_result", "motion_step", "tracking", "tracking_subject", "vision", "vision_face", "vision_people", "vision_person", "stand_health"
     ]
 
     mutating func setEnabled(_ enabled: Bool) {
@@ -185,6 +204,7 @@ struct PalDockLiveTelemetry {
         self.enabled = enabled
         session = UUID().uuidString
         sequence = 0
+        clearFrame()
         events.removeAll()
     }
 
@@ -221,7 +241,21 @@ struct PalDockLiveTelemetry {
         prune(now)
         if events.count == Self.capacity { events.removeFirst() }
         sequence += 1
-        events.append(Event(sequence: sequence, uptime: now, kind: kind, data: data))
+        let event = Event(sequence: sequence, uptime: now, kind: kind, data: data)
+        events.append(event)
+        switch kind {
+        case "tracking": latest.removeValue(forKey: "tracking_subject")
+        case "vision": latest.removeValue(forKey: "vision_face")
+        case "vision_people": latest.removeValue(forKey: "vision_person")
+        case "tracking_subject", "vision_face", "vision_person":
+            let parent = kind == "tracking_subject" ? "tracking" : (kind == "vision_face" ? "vision" : "vision_people")
+            guard let tick = latest[parent]?.sequence,
+                  data[kind == "tracking_subject" ? "tracking_seq" : "frame_seq"] as? Int == tick,
+                  latest[kind] == nil else { return }
+        case "stand_health", "accessory_event": break
+        default: return
+        }
+        latest[kind] = event
     }
 
     mutating func page(after supplied: String?, now: TimeInterval) -> CommandResult {
@@ -502,6 +536,8 @@ dock.recipe|Придумай и запомни новый кивок|Повто�
 dock.telemetry|Прочитай сырые показания подставки|Какие углы и скорость были только что?|Читает ограниченную историю датчиков подставки, только если разрешено в настройках.
 dock.watch|Сообщи, если кто-то появится|Подожди, изменилось ли что-нибудь|Ждёт изменения до 12 секунд. Для непрерывного наблюдения нужен новый запрос после ответа.
 dock.look|Посмотри вправо|Поверни голову налево|Поворачивает без фотографии и удерживает положение. Вверх, вниз, замри и следи за мной управляют этой же командой.
+dock.library|Покажи мои движения|Сохрани новый маршрут|Хранит составленные Muse движения на iPhone. Для запуска вставь шаг use в dock.sequence.
+dock.sequence|Оглянись по точкам и вернись|Повернись вправо, кивни и снова следи|Выполняет цепочку поворотов, меток, пауз и жестов одним быстрым запросом без лишних задержек.
 dock.inspect|Что справа от меня?|Посмотри влево, сфотографируй и вернись|Делает один кадр при явной просьбе, возвращает его Muse и восстанавливает прежний режим.
 dock.gesture|Кивни мне|Покачай головой|Выполняет один жест подставки. Доступны да, нет, проснись и удивись.
 dock.place|Запомни, где дверь|Посмотри на дверь|Запоминает текущее направление под именем, показывает список, возвращается или забывает. Метки действуют до отключения.

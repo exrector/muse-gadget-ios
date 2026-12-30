@@ -816,6 +816,7 @@
 "Не удалось открыть изображение." = "无法打开图片。";
 
 "settings.dock_telemetry.title" = "允许 Muse 读取支架数据";
+"settings.dock_telemetry.auto" = "每次成功回复 Muse 时附加遥测数据";
 "settings.dock_telemetry.hint" = "Pal Again 打开时，Muse 可按需读取支架运动、手机倾斜、数据流状态、人体边框和面部角度。不传输图像或音频。诊断日志保留在设备上。";
 
 "mac.captions.title" = "通话字幕";

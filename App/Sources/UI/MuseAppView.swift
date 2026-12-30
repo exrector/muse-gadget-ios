@@ -722,11 +722,16 @@ final class MuseAppModel: ObservableObject {
     private var avatarPlayGeneration = 0
     /// DockKit stand controller, alive only while the app is active on iOS 17+; nil elsewhere.
     private var dockController: AnyObject?
+    private static let dockAutoKey = "palDockAutomaticReplies.v1"
+    @Published var dockAutoReplies = UserDefaults.standard.bool(forKey: MuseAppModel.dockAutoKey) {
+        didSet { UserDefaults.standard.set(dockAutoReplies, forKey: Self.dockAutoKey) }
+    }
     private static let dockTelemetryPermissionKey = "dockTelemetryShareEnabledLocal"
     // Save permission on this device, but the live grant only exists while active.
     @Published var dockTelemetryShareEnabled = UserDefaults.standard.bool(forKey: MuseAppModel.dockTelemetryPermissionKey) {
         didSet {
             guard oldValue != dockTelemetryShareEnabled else { return }
+            if !dockTelemetryShareEnabled { dockAutoReplies = false }
             UserDefaults.standard.set(dockTelemetryShareEnabled, forKey: Self.dockTelemetryPermissionKey)
             #if canImport(DockKit)
             if #available(iOS 17.0, *), let dock = dockController as? MuseDockController {
@@ -2600,6 +2605,9 @@ final class MuseAppModel: ObservableObject {
             if direction == nil { done(CommandResult(success: true, value: ["enabled":false,"mode":"off"])) }
             else { done(CommandResult(success: false, value: ["error":"dock_tracking_off"])) }
         }
+        environment.commands.dockStatusHandler = { _, done in
+            done(CommandResult(success: true, value: ["enabled": false, "mode": "off"]))
+        }
         environment.commands.dockInspectHandler = { _, _, done in done(CommandResult(success: false, value: ["error":"dock_tracking_off"])) }
         environment.commands.dockExtra = { _, _, _, done in done(CommandResult(success: false, value: ["error":"dock_tracking_off"])) }
     }
@@ -2634,6 +2642,11 @@ final class MuseAppModel: ObservableObject {
         guard dockTrackingEnabled else { setDockOff(); return }
         let dock = MuseDockController()
         dock.setLiveTelemetryEnabled(dockTelemetryShareEnabled)
+        environment.commands.liveDockFrame = { [weak self, weak dock] in
+            guard let self, self.dockAutoReplies, self.dockTelemetryShareEnabled,
+                  self.dockTrackingEnabled, self.isPaired, UIApplication.shared.applicationState == .active else { return nil }
+            return dock?.liveReply()
+        }
         // Stand movement remains autonomous. Keep the existing avatar reaction
         // path scoped to the same mode as before.
         dock.onPresence = { [weak self] count, light in
@@ -2680,6 +2693,15 @@ final class MuseAppModel: ObservableObject {
             }
         }
         dock.onDisconnect = { [weak self] in self?.dockWaiting.reset() }
+        environment.commands.dockStatusHandler = { [weak self, weak dock] sinceSeq, done in
+            guard let self, let dock, UIApplication.shared.applicationState == .active else {
+                done(CommandResult(success: false, value: ["error": "foreground_required"]))
+                return
+            }
+            var status = dock.status(sinceSeq: sinceSeq)
+            status["look_up_available"] = self.avatarFiles["look_up"] != nil
+            done(CommandResult(success: true, value: status))
+        }
         environment.commands.dockHandler = { [weak self, weak dock] direction, tuning, cancellation, done in
             guard let self, let dock, UIApplication.shared.applicationState == .active else {
                 done(CommandResult(success: false, value: ["error": "foreground_required"]))
@@ -2709,7 +2731,7 @@ final class MuseAppModel: ObservableObject {
                 guard let dock, UIApplication.shared.applicationState == .active else {
                     done(CommandResult(success: false, value: ["error":"foreground_required"])); return
                 }
-                let motion = (name == "dock.recipe" && ["learn", "run"].contains(args["action"] as? String ?? "")) || name == "dock.gesture" || name == "dock.find" || name == "dock.place" || name == "dock.orientation"
+                let motion = (name == "dock.recipe" && ["learn", "run"].contains(args["action"] as? String ?? "")) || name == "dock.gesture" || name == "dock.find" || name == "dock.place" || name == "dock.orientation" || name == "dock.sequence"
                 if motion { dock.noteMuseDockCommand(name, request: args) }
                 dock.extra(name, args, cancellation: cancellation) { [weak dock] result in
                     if motion { dock?.noteMuseDockResult(name, result: result) }
@@ -2754,6 +2776,8 @@ final class MuseAppModel: ObservableObject {
         }
         environment.commands.dockExtra = nil
         environment.commands.dockHandler = nil
+        environment.commands.liveDockFrame = nil
+        environment.commands.dockStatusHandler = nil
         environment.commands.dockInspectHandler = nil
         dock.setLiveTelemetryEnabled(false)
         dock.stop()
@@ -6663,6 +6687,9 @@ private struct DockSettingsSection: View {
                     Text(PalL10n.text("settings.dock_telemetry.hint"))
                         .font(.caption)
                         .foregroundColor(MuseTheme.secondary)
+                    if model.dockTelemetryShareEnabled {
+                        Toggle(PalL10n.text("settings.dock_telemetry.auto"), isOn: $model.dockAutoReplies)
+                    }
                 }
                 if model.dockReady { MuseDockFollowButton(model: model) }
                 Button { showMonitor = true } label: {

@@ -816,6 +816,7 @@
 "Не удалось открыть изображение." = "Could not open the image.";
 
 "settings.dock_telemetry.title" = "Let Muse read stand telemetry";
+"settings.dock_telemetry.auto" = "Include telemetry in every successful reply to Muse";
 "settings.dock_telemetry.hint" = "While Pal Again is open, Muse can request stand motion, phone tilt, stream health, person boxes and face angles. No images or sound. Diagnostic logs stay on device.";
 
 "mac.captions.title" = "Call captions";
