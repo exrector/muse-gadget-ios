@@ -105,7 +105,8 @@ enum MuseDockDirection: String, CaseIterable {
 
     func displacement(position: Double, range: Range<Double>) -> Double? {
         let margin = Double.pi / 180
-        let target = min(range.upperBound - margin, max(range.lowerBound + margin, position + degrees * margin))
+        let clearance = horizontal ? margin : min(7 * margin, (range.upperBound - range.lowerBound) / 4)
+        let target = min(range.upperBound - clearance, max(range.lowerBound + clearance, position + degrees * margin))
         let step = target - position
         guard position.isFinite, step.isFinite, abs(step) >= margin,
               step * degrees > 0, abs(step) <= abs(degrees) * margin + 1e-8 else { return nil }
@@ -222,6 +223,13 @@ struct PalTurnGuard {
 }
 
 struct MuseDockPose {
+    // Allow for dynamic overshoot (4° observed) plus encoder lag.
+    func buffered(_ range: Range<Double>?) -> Self {
+        guard let range, pitch.isFinite else { return self }
+        let reserve = min(7 * Double.pi / 180, (range.upperBound - range.lowerBound) / 4)
+        return Self(pitch: min(range.upperBound - reserve, max(range.lowerBound + reserve, pitch)), yaw: yaw)
+    }
+
     let pitch: Double
     let yaw: Double
 
@@ -474,6 +482,7 @@ struct PalDockSequence {
     struct FlowPoint {
         var roll = 0.0, pitch = 0.0, yaw = 0.0
         var blend = false
+        var dwell = 0.0
         var zero: Bool { roll == 0 && pitch == 0 && yaw == 0 }
     }
 
@@ -491,6 +500,10 @@ struct PalDockSequence {
                 p.pitch += pitch
                 p.yaw += yaw
                 p.blend = continuous && precision != .precise
+            case let .wait(seconds) where !points.isEmpty:
+                points[points.count - 1].blend = false
+                points[points.count - 1].dwell += seconds
+                continue
             case let .home(false, tuning) where tuning.isDefault && !points.isEmpty:
                 p = FlowPoint()
             default: return nil
@@ -553,6 +566,14 @@ struct PalDockSequence {
 
             if let gesture = row["gesture"] as? String {
                 let key = gesture.lowercased()
+                if key == "full_yes" || key == "полное согласие" {
+                    guard keys == ["gesture"] else { return nil }
+                    // Expand into absolute, hardware-buffered pitch targets.
+                    for p in [1.0,-1,1,-1,0] {
+                        parsed.append(.targetPose(yaw: nil, pitch: p * .pi / 2, fromStart: false, tuning: .defaultValues))
+                    }
+                    continue
+                }
                 guard ["yes", "no", "wakeup", "kapow"].contains(key),
                       keys.isSubset(of: timeKeys.union(["gesture", "degrees"])),
                       let tuning = MuseDockTuning.parse(row, maximumDegrees: key == "yes" ? 90 : 180) else { return nil }
@@ -639,7 +660,7 @@ struct PalDockSequence {
                 return nil
             }
         }
-        guard !parsed.isEmpty else { return nil }
+        guard !parsed.isEmpty, parsed.count <= Self.maxSteps else { return nil }
         steps = parsed
     }
 
@@ -707,7 +728,7 @@ extension PalDockSequence {
             } else {
                 clampedYaw = pose.yaw
             }
-            return MuseDockPose(pitch: clampedPitch, yaw: clampedYaw)
+            return MuseDockPose(pitch: clampedPitch, yaw: clampedYaw).buffered(limits.pitch?.radians)
         }
         var simPose: MuseDockPose? = start
         var simPlaces = places
@@ -750,7 +771,7 @@ extension PalDockSequence {
                 if pitch != 0 && limits.pitch == nil { throw Invalid.unsupported_axis }
                 let axes: Leg.Axes = yaw == 0 ? .pitch : (pitch == 0 ? .yaw : .both)
                 if let p = simPose {
-                    let next = MuseDockPose(pitch: p.pitch + pitch, yaw: p.yaw + yaw)
+                    let next = MuseDockPose(pitch: p.pitch + pitch, yaw: p.yaw + yaw).buffered(pitch == 0 ? nil : limits.pitch?.radians)
                     try checkMove(from: p, to: next, action: "move", axes: axes, tuning: tuning, directYaw: true)
                     simPose = next
                 } else {
@@ -766,7 +787,7 @@ extension PalDockSequence {
                 let next = MuseDockPose(
                     pitch: pitch.map { base.pitch + $0 } ?? ref.pitch,
                     yaw: yaw.map { base.yaw + $0 } ?? ref.yaw
-                )
+                ).buffered(pitch == nil ? nil : limits.pitch?.radians)
                 try checkMove(from: simPose, to: next, action: fromStart ? "from_start" : "to",
                               axes: axes, tuning: tuning, directYaw: fromStart)
                 simPose = next
@@ -802,7 +823,7 @@ extension PalDockSequence {
                     if let origin = simPose {
                         for offset in tuning.targets(for: nod ? .up : .right, gesture: name) {
                             let next = MuseDockPose(pitch: origin.pitch + (nod ? offset : 0),
-                                                    yaw: origin.yaw + (nod ? 0 : offset))
+                                                    yaw: origin.yaw + (nod ? 0 : offset)).buffered(nod ? limits.pitch?.radians : nil)
                             try checkMove(from: simPose, to: next, action: name,
                                           axes: nod ? .pitch : .yaw, tuning: tuning, directYaw: true, isGesture: true)
                             simPose = next
@@ -1252,6 +1273,8 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
     private var offsets: [PalDockSequence.FlowPoint]?
     private var origin: [Double]?
     private var gravityStart = 0.0
+    private var dwellStart: Double?
+    var onSample: (([String:Any]) -> Void)?
     private var peakRate = 0.0
     private var motionStarted = 0.0
     private var leg = 0
@@ -1273,6 +1296,7 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
         let row: [String: Any] = ["state": "center_sample", "roll_deg": roll, "pitch_deg": pitch,
             "yaw_deg": yaw, "horizon_error_deg": tilt, "ms": Int(now * 1000)]
         PalDockUSBTrace.record("flow_center", row)
+        onSample?(row)
         if !driving {
             guard quiet, abs(roll) < 42, abs(pitch) < 55, abs(yaw) <= 360 else {
                 finish(reason: "center_origin_unsafe"); return
@@ -1334,6 +1358,7 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
                                      "flow_setpoint_deg": roll, "phone_deg": phone,
                                      "pitch_delta_deg": pitch, "yaw_delta_deg": yaw, "ms": Int(now * 1000)]
         PalDockUSBTrace.record("flow_roll", sample)
+        onSample?(sample)
         if driving {
             let point = offsets[leg - 1]
             let previous = leg == 1 ? PalDockSequence.FlowPoint() : offsets[leg - 2]
@@ -1351,6 +1376,13 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
             let otherAxes = abs(pitch - point.pitch * deg) < 0.65 && abs(yaw - point.yaw * deg) < 0.65
             if elapsed >= (blend ? 0.12 : 0.35), blend || quiet, otherAxes,
                abs(roll - target) < 0.35, abs(phone + target) < epsilon {
+                if point.dwell > 0 {
+                    if dwellStart == nil { dwellStart = now }
+                    if now - (dwellStart ?? now) < point.dwell {
+                        requestFeedback(peripheral, ch)
+                        return
+                    }
+                }
                 rollLog.append(sample)
                 if leg == offsets.count { finish(reason: "roll_returned"); return }
             } else if !missedTarget, target != 0, now - legStart >= 1.15, quiet,
@@ -1360,7 +1392,7 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
                 rollLog.append(sample)
                 PalDockUSBTrace.record("roll_short_return", sample)
                 leg = offsets.count - 1
-            } else if now - legStart > 3.0 {
+            } else if now - legStart > 3.0 + point.dwell {
                 finish(reason: "roll_unconfirmed"); return
             } else {
                 requestFeedback(peripheral, ch)
@@ -1368,6 +1400,7 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
             }
         }
         var target = origin
+        dwellStart = nil
         target[0] += offsets[leg].roll
         target[1] += offsets[leg].pitch
         target[2] += offsets[leg].yaw
@@ -1469,6 +1502,8 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
     }
     private static let service = CBUUID(string: "00003366-0000-1000-8000-00805f9b34fb")
     private static let characteristic = CBUUID(string: "00002726-0000-1000-8000-00805f9b34fb")
+    var activeDockID: UUID?
+    var activeDockName: String?
     private static let batteryService = CBUUID(string: "180F")
     private static let hidService = CBUUID(string: "1812")
     private var manager: CBCentralManager?
@@ -1543,7 +1578,7 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
         guard central.state == .poweredOn, !scanning else { return }
         scanning = true
         sampleConnected(central, phase: "before_scan")
-        central.scanForPeripherals(withServices: [Self.service], options: [
+        central.scanForPeripherals(withServices: isCommand ? nil : [Self.service], options: [
             CBCentralManagerScanOptionAllowDuplicatesKey: false
         ])
         PalDockUSBTrace.record("flow_ble_probe_start", ["scan_s": 12, "service": "3366"])
@@ -1554,7 +1589,7 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
         DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self, weak central] in
             guard let self, let central else { return }
             self.sampleConnected(central, phase: "end_scan")
-            if !self.driving { self.finish(reason: "scan_complete") }
+            if !self.driving && !self.gattAttempted { self.finish(reason: "flow_not_discovered") }
         }
     }
 
@@ -1574,11 +1609,20 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
             "battery_named_flow": flowCount(Self.batteryService),
             "hid_named_flow": flowCount(Self.hidService)
         ])
-        if wantsGATT, !gattAttempted, ptz.count == 1, let candidate = ptz.first,
-           candidate.name?.localizedCaseInsensitiveContains("Flow 2 Pro") == true,
-           Self.exactAdvertisedName == nil || candidate.name == Self.exactAdvertisedName {
-            connectForProbe(candidate, using: central, phase: phase)
+        guard wantsGATT, !gattAttempted else { return }
+        // iOS may retain the active dock under its battery or HID service
+        // without caching 3366. Require one connected Flow and rediscover
+        // both vendor UUIDs before any write. Never pick a nearby advertiser.
+        let connected = central.retrieveConnectedPeripherals(withServices: [Self.service, Self.batteryService, Self.hidService])
+        if let id = activeDockID, let known = central.retrievePeripherals(withIdentifiers:[id]).first,
+           known.name?.localizedCaseInsensitiveContains("Flow 2 Pro") == true {
+            connectForProbe(known, using: central, phase: "active_dock_uuid")
+            return
         }
+        let matches = connected.filter { $0.name?.localizedCaseInsensitiveContains("Flow 2 Pro") == true }
+        guard matches.count == 1, let candidate = matches.first,
+              Self.exactAdvertisedName == nil || candidate.name == Self.exactAdvertisedName else { return }
+        connectForProbe(candidate, using: central, phase: phase)
     }
 
     private func connectForProbe(_ candidate: CBPeripheral, using central: CBCentralManager, phase: String) {
@@ -1609,6 +1653,7 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
         let service = peripheral.services?.first { $0.uuid == Self.service }
         PalDockUSBTrace.record("flow_gatt_probe_services", ["ptz_found": service != nil, "error": error != nil])
         if let service, error == nil { peripheral.discoverCharacteristics([Self.characteristic], for: service) }
+        else { finish(reason: "flow_service_unavailable") }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
@@ -1704,7 +1749,9 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
                 if rolling {
                     guard let status = PalFlowStatusProbeFrame.parse(value), status.mounted, status.landscape,
                           !status.unsafe, status.battery > 10, fields["yaw_at_limit"] as? Bool == false,
-                          fields["pitch_at_limit"] as? Bool == false else { finish(reason: "roll_unsafe"); return }
+                          (recentering || fields["pitch_at_limit"] as? Bool == false) else {
+                        finish(reason: recentering ? "center_unsafe" : "roll_unsafe"); return
+                    }
                     lastStatus = ProcessInfo.processInfo.systemUptime
                     PalDockUSBTrace.record("roll_status", ["time":lastStatus])
                 }
@@ -1832,6 +1879,12 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
             "connectable": advertisementData[CBAdvertisementDataIsConnectable] as? Bool as Any? ?? NSNull(),
             "rssi_dbm": RSSI.intValue
         ])
+        if isCommand, !gattAttempted, name.hasPrefix("Flow 2 Pro "),
+           (peripheral.identifier == activeDockID || (name == activeDockName && name.count >= 14)),
+           (advertisementData[CBAdvertisementDataIsConnectable] as? Bool) == true {
+            connectForProbe(peripheral, using: central, phase: "active_dock_match")
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--pal-flow-gatt-status-session"),
            ProcessInfo.processInfo.arguments.contains("--pal-flow-pause-dock-tracking"),
            !Self.requestsOrientationChange, let expectedName = Self.exactAdvertisedName,
@@ -2094,6 +2147,39 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var allowLevelRecovery = false
     private var restoreHoldAfterOrientation = true
     private var initialReferencePending = true
+    private var reconnectUntil = 0.0
+    private var pendingCenter = false
+    private var delayedCenterPossible = false
+    private var queueIDs: [UUID] = []
+    private var drainingQueue = false
+    private var flowOwner: UUID?
+    private var verifyingFlow: Bool { orientationProbe != nil || clock < reconnectUntil && (!ready || busy || rollNeedsRest) }
+
+    private func deferDuringFlow(_ cancel: MuseDockCommandCancellation?, _ done: @escaping (CommandResult) -> Void,
+                                 action: @escaping () -> Void) -> Bool {
+        guard !drainingQueue && (verifyingFlow || !queueIDs.isEmpty) else { return false }
+        let id = UUID(), until = clock + 23
+        queueIDs.append(id)
+        Task { @MainActor in
+            defer { queueIDs.removeAll { $0 == id } }
+            while running && clock < until && queueIDs.contains(id) && cancel?.isCancelled != true {
+                if let dock = accessory, let owner = flowOwner, dock.identifier.uuid != owner { break }
+                if let reason = faultReason, ready, !busy, orientationProbe == nil {
+                    done(failure(reason)); return
+                }
+                if queueIDs.first == id, ready, !busy, !verifyingFlow {
+                    queueIDs.removeFirst()
+                    drainingQueue = true
+                    action()
+                    drainingQueue = false
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 40_000_000)
+            }
+            done(failure(clock >= until ? "dock_reconnect_timeout" : "interrupted"))
+        }
+        return true
+    }
     #endif
 
     private var telemetry = PalDockTelemetry()
@@ -2447,8 +2533,15 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             scene.note("ready", at: clock)
             subscribeToSubjects(dock)
             #if DEBUG
-            if rollFailed {
-                latchFault("roll_unconfirmed")
+            if rollNeedsRest, let flowOwner, flowOwner != dock.identifier.uuid {
+                queueIDs.removeAll()
+                pendingCenter = false
+                latchFault("dock_changed")
+                return
+            }
+            if rollFailed && !delayedCenterPossible {
+                latchFault(pendingCenter ? "center_unconfirmed" : "roll_unconfirmed")
+                pendingCenter = false
                 if allowLevelRecovery {
                     allowLevelRecovery = false
                     recoverAtRest(.hold, cancellation: nil, checkLevel: true) { _ in }
@@ -2484,7 +2577,14 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             done(failure("interrupted")); return
         }
         let probe = PalFlowAdvertisementProbe()
+        probe.activeDockID = accessory.identifier.uuid
+        probe.activeDockName = accessory.identifier.name
+        probe.onSample = { [weak self] row in
+            guard let self, self.liveTelemetry.enabled else { return }
+            self.liveTelemetry.record("flow_sample", payload:row, now:self.clock)
+        }
         orientationProbe = probe
+        flowOwner = accessory.identifier.uuid
         restoreHoldAfterOrientation = !(resume ?? (gaze != .fixed))
         pause()
         Task { @MainActor [weak self, weak probe] in
@@ -2495,13 +2595,22 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             func finish(_ result: CommandResult) {
                 guard self.orientationProbe === probe else { done(result); return }
                 if offsets != nil || recenter {
-                    self.rollNeedsRest = true
-                    self.rollFailed = !result.success
+                    // Discovery/permission failures never moved a motor. Do not
+                    // invent a new roll fault or clear a previous real one.
+                    let sent = result.value["command_sent"] as? Bool ?? true
+                    if sent {
+                        self.rollNeedsRest = true
+                        self.rollFailed = !result.success
+                    }
                     let failure = result.value["error"] as? String ?? ""
                     self.allowLevelRecovery = !recenter && ["roll_unconfirmed", "roll_feedback_timeout", "roll_feedback_unavailable"].contains(failure)
                         && result.value["command_sent"] as? Bool == true
                     if !result.success { self.restoreHoldAfterOrientation = true }
                 }
+                self.reconnectUntil = self.clock + 22
+                self.pendingCenter = recenter && result.value["command_sent"] as? Bool == true
+                self.delayedCenterPossible = recenter && result.value["command_sent"] as? Bool == true &&
+                    ["center_unconfirmed", "roll_feedback_timeout", "roll_feedback_unavailable"].contains(result.value["error"] as? String ?? "")
                 self.orientationProbe = nil
                 Task { @MainActor in
                     if self.running, let dock = self.accessory, self.buttonEnabled, !self.ready {
@@ -2511,8 +2620,29 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                         done(.init(success: false, value: ["error": "dock_telemetry_not_allowed"]))
                         return
                     }
+                    if recenter && (result.success || self.delayedCenterPossible) {
+                        let until = self.clock + 20
+                        while self.running, self.pendingCenter, self.clock < until, cancellation?.isCancelled != true {
+                            try? await Task.sleep(nanoseconds: 50_000_000)
+                        }
+                        guard self.liveTelemetry.enabled, cancellation?.isCancelled != true else {
+                            done(self.failure("interrupted")); return
+                        }
+                        var verified = result.value
+                        let ok = self.ready && !self.pendingCenter && !self.rollNeedsRest && !self.motionFault
+                        verified["centered"] = ok
+                        verified["tracking_ready"] = ok
+                        verified["mode"] = self.following ? "follow" : "hold"
+                        verified["error"] = ok ? nil : (self.faultReason ?? "center_unconfirmed")
+                        if let pose = self.freshPose {
+                            verified["yaw_deg"] = pose.yaw * 180 / .pi
+                            verified["pitch_deg"] = pose.pitch * 180 / .pi
+                        }
+                        done(.init(success: ok, value: verified))
+                        return
+                    }
                     var value = result.value
-                    value["tracking_ready"] = self.ready && !self.rollNeedsRest
+                    value["tracking_ready"] = self.ready && !self.rollNeedsRest && !self.motionFault && !self.busy
                     if offsets != nil || recenter { value["recovery"] = result.success ? "verify_rest" : "hold" }
                     if offsets != nil || recenter {
                         value["dockkit_reconnecting"] = !self.ready
@@ -2620,6 +2750,8 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     func stop() {
         running = false
         #if DEBUG
+        queueIDs.removeAll()
+        pendingCenter = false
         sampleHealth("controller_stop")
         updateMonitor()
         orientationProbe?.abortCommand()
@@ -2769,7 +2901,16 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
 
     func liveReply() -> [String: Any]? {
         let now = clock
-        guard running, accessory != nil, var frame = liveTelemetry.liveFrame(now: now) else { return nil }
+        guard running, var frame = liveTelemetry.liveFrame(now: now) else { return nil }
+        #if DEBUG
+        if verifyingFlow {
+            frame["mode"] = orientationProbe != nil ? "ble" : "reconnecting"
+            frame["ready"] = false
+            frame["queue_depth"] = queueIDs.count
+            return frame
+        }
+        #endif
+        guard accessory != nil else { return nil }
         frame["mode"] = !ready ? "inactive" : busy ? "moving" : following ? "follow" : "hold"
         frame["following"] = trackingFrames
         frame["tracking_button"] = buttonEnabled
@@ -2801,6 +2942,18 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                                   "tracking_button": buttonEnabled, "last_action": lastAction,
                                   "mode": !ready ? "inactive" : busy ? "moving" : following ? "follow" : gaze == .fixed ? "hold" : "gesture"]
         data["enabled"] = running
+        #if DEBUG
+        data["queue_depth"] = queueIDs.count
+        data["flow_reconnecting"] = verifyingFlow
+        if verifyingFlow || rollNeedsRest { data["ready"] = false }
+        if let axis = telemetry.limits?.pitch {
+            let lower = MuseDockPose(pitch:axis.radians.lowerBound, yaw:0).buffered(axis.radians)
+            let upper = MuseDockPose(pitch:axis.radians.upperBound, yaw:0).buffered(axis.radians)
+            if lower.pitch.isFinite && upper.pitch.isFinite {
+                data["safe_pitch_deg"] = [lower.pitch * 180 / .pi, upper.pitch * 180 / .pi]
+            }
+        }
+        #endif
         if let faultReason {
             data["ready"] = false
             data["motion_error"] = faultReason
@@ -2912,8 +3065,10 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             var verified = false
             #if DEBUG
             let postRoll = rollNeedsRest
+            let mustCenter = pendingCenter
             #else
             let postRoll = false
+            let mustCenter = false
             #endif
             while clock - start < 8 {
                 do { try await Task.sleep(nanoseconds: 20_000_000) } catch { break }
@@ -2924,9 +3079,15 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 let r = sample.rotationRate
                 if postRoll || direction == .follow {
                     guard let pose = rest.pose(at: clock, after: start),
-                          let range = telemetry.limits?.pitch?.radians, range.contains(pose.pitch),
+                          let range = telemetry.limits?.pitch?.radians, range.contains(pose.pitch) || checkLevel,
                           !postRoll || checkLevel || (abs(sample.gravity.x) > 0.8 && abs(sample.gravity.y) < 0.12),
                           clock - sampledAt < 0.4 else { window = PalRecoveryWindow(); continue }
+                }
+                if mustCenter {
+                    guard let actual = rest.pose(at: clock, after: start),
+                          actual.near(MuseDockPose(pitch: 0, yaw: 0), tolerance: 3 * .pi / 180),
+                          abs(sample.gravity.y) < 0.035, abs(sample.gravity.z) < 0.10,
+                          clock - start > 1.2 else { window = PalRecoveryWindow(); continue }
                 }
                 if window.observe(time: sample.timestamp, now: clock, speed: sqrt(r.x*r.x + r.y*r.y + r.z*r.z)),
                    rest.pose(at: clock, after: start) != nil, telemetry.motion?.error == nil,
@@ -2940,7 +3101,10 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             tunedMotionActive = false
             activeCommand = nil
             guard verified, !Task.isCancelled, cancellation?.isCancelled != true else {
-                if !motionFault { latchFault("recovery_unconfirmed") }
+                #if DEBUG
+                pendingCenter = false
+                #endif
+                if !motionFault { latchFault(mustCenter ? "center_unconfirmed" : "recovery_unconfirmed") }
                 motionEvent("recovery_unconfirmed")
                 completion(failure("recovery_unconfirmed"))
                 return
@@ -2949,11 +3113,47 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             if (checkLevel || (!postRoll && (direction == .follow || activation) && !motionFault)),
                let g = imu.deviceMotion?.gravity,
                PalStandReference.needsLevel(x: g.x, y: g.y) ||
-                (activation && liveTelemetry.enabled && PalStandReference.offCenter(x: g.x, y: g.y, pose: freshPose)),
+                ((activation || checkLevel) && liveTelemetry.enabled && PalStandReference.offCenter(x: g.x, y: g.y, pose: rest.pose(at: clock, after: start))),
                accessory?.hardwareModel?.localizedCaseInsensitiveContains("Flow 2 Pro") == true {
                 guard liveTelemetry.enabled else {
                     latchFault("level_required")
                     completion(failure("dock_telemetry_not_allowed"))
+                    return
+                }
+                if #available(iOS 18, *), !postRoll, abs(g.y) < 0.035, abs(g.x) > 0.8, let dock = accessory,
+                   let pose = rest.pose(at: clock, after: start),
+                   let range = telemetry.limits?.pitch?.radians, range.contains(pose.pitch),
+                   let yawRange = telemetry.limits?.yaw?.radians,
+                   let yawSpeed = telemetry.limits?.yaw?.maximumRadiansPerSecond, yawSpeed > 0,
+                   let pitchSpeed = telemetry.limits?.pitch?.maximumRadiansPerSecond, pitchSpeed > 0 {
+                    // With level roll, a finite two-axis return avoids a radio handoff.
+                    let zero = MuseDockPose(pitch: 0, yaw: 0)
+                    let delta = pose.returning(to: zero, yawRange: yawRange)
+                    let duration = max(0.3, abs(delta.pitch)/pitchSpeed, abs(delta.yaw)/yawSpeed)
+                    guard duration.isFinite, duration <= 5 else { completion(failure("unsafe_return")); return }
+                    faultReason = nil
+                    busy = true
+                    tunedMotionActive = true
+                    activeCommand = cancellation
+                    motionEvent("returning_home")
+                    do {
+                        try await rotate(dock, by: delta, token: token, requestedDuration: duration)
+                        _ = try await confirmPlace(dock, token: token, target: zero)
+                        try checkSession(token)
+                        busy = false
+                        tunedMotionActive = false
+                        activeCommand = nil
+                        motionEvent("home_verified")
+                        completion(.init(success:true, value:status()))
+                    } catch {
+                        if generation == token {
+                            busy = false
+                            tunedMotionActive = false
+                            activeCommand = nil
+                            latchFault("center_unconfirmed")
+                        }
+                        completion(failure("center_unconfirmed"))
+                    }
                     return
                 }
                 motionEvent("level_recovery")
@@ -2961,12 +3161,15 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                                 cancellation: cancellation, completion)
                 return
             }
-            if checkLevel {
+            if checkLevel, !(rest.pose(at: clock, after: start)?.near(MuseDockPose(pitch: 0, yaw: 0), tolerance: 3 * .pi / 180) == true &&
+                    abs(imu.deviceMotion?.gravity.y ?? 1) < 0.035 && abs(imu.deviceMotion?.gravity.x ?? 0) > 0.8) {
                 completion(failure("roll_unconfirmed"))
                 return
             }
             if postRoll {
                 rollNeedsRest = false
+                pendingCenter = false
+                delayedCenterPossible = false
                 rollFailed = false
                 motionEvent("roll_settled")
             }
@@ -2983,7 +3186,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 gaze = .follow
                 startCamera()
                 completion(.init(success: true, value: status()))
-            } else { look(direction, cancellation: cancellation, completion: completion) }
+            } else { completion(.init(success: true, value: status())) }
         }
     }
 
@@ -2991,6 +3194,14 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
               cancellation: MuseDockCommandCancellation? = nil, completion: @escaping (CommandResult) -> Void) {
         guard cancellation?.isCancelled != true else { completion(failure("interrupted")); return }
         #if DEBUG
+        if direction == .hold {
+            queueIDs.removeAll()
+            restoreHoldAfterOrientation = true
+            allowLevelRecovery = false
+        }
+        if direction != .hold, deferDuringFlow(cancellation, completion, action: {
+            self.look(direction, gesture: gesture, tuning: tuning, cancellation: cancellation, completion: completion)
+        }) { return }
         if direction == .hold, let probe = orientationProbe, probe.rolling {
             restoreHoldAfterOrientation = true
             probe.abortCommand()
@@ -3328,7 +3539,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 let offsets = recipe?.degrees.map { $0 * Double.pi / 180 } ?? tuning.targets(for: direction, gesture: gesture)
                 let start = horizontal ? origin.yaw : origin.pitch
                 let planned: [(pose: MuseDockPose, seconds: Double)] = try offsets.enumerated().map { index, offset in
-                    let target = start + offset
+                    let target = horizontal ? start + offset : MuseDockPose(pitch: start + offset, yaw: 0).buffered(axis.positionRange).pitch
                     let previous = index == 0 ? 0 : offsets[index - 1]
                     guard axis.positionRange.contains(target),
                           let seconds = tuning.durationForLeg(radians: offset - previous,
@@ -4114,11 +4325,28 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                _ done: @escaping (CommandResult) -> Void) {
         guard cancellation?.isCancelled != true else { done(failure("interrupted")); return }
         if name == "dock.telemetry" {
-            done(liveTelemetry.page(after: args["cursor"] as? String, now: clock))
+            let cursor = args["cursor"] as? String
+            let page = liveTelemetry.page(after: cursor, now: clock)
+            guard let wait = args["wait_ms"] as? String else { done(page); return }
+            guard let ms = Int(wait), (0...12000).contains(ms), cursor != nil else {
+                done(failure("invalid_arguments")); return
+            }
+            guard page.success, ms > 0, (page.value["events"] as? [[String: Any]])?.isEmpty == true else {
+                done(page); return
+            }
+            let next = liveTelemetry.nextSequence, until = clock + Double(ms) / 1000
+            Task { @MainActor in
+                while running, liveTelemetry.enabled, next == liveTelemetry.nextSequence, clock < until,
+                      cancellation?.isCancelled != true { try? await Task.sleep(nanoseconds: 25_000_000) }
+                guard running, cancellation?.isCancelled != true else { done(failure("interrupted")); return }
+                done(liveTelemetry.page(after: cursor, now: clock))
+            }
             return
         }
         if name == "dock.watch" { watch(args["cursor"] as? String, cancellation: cancellation, done); return }
         #if DEBUG
+        if ["dock.sequence", "dock.gesture", "dock.place", "dock.find", "dock.orientation", "dock.recipe"].contains(name),
+           deferDuringFlow(cancellation, done, action: { self.extra(name, args, cancellation: cancellation, done) }) { return }
         if name == "dock.recipe" {
             let key = "PalVerifiedStandRecipes.v1"
             var saved = UserDefaults.standard.dictionary(forKey: key) as? [String: [String: String]] ?? [:]
@@ -4200,7 +4428,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                 "roll_channel": axes["roll"] == true ? "dockkit" : (flow ? "insta360_ptz_ble" : "unavailable"),
                 "flow_roll": ["max_offset_deg": 40, "mixed_pitch_deg": 10, "mixed_yaw_deg": 30, "landscape_only": true, "sync_only": true,
                     "max_legs_including_return": 30, "auto_return": true, "temporarily_disconnects_dockkit": true,
-                    "requires_telemetry_permission": true, "steps": ["roll", "pitch", "yaw", "home:start"]] as [String: Any],
+                    "requires_telemetry_permission": true, "steps": ["roll", "pitch", "yaw", "wait_s", "home:start"]] as [String: Any],
                 "orientation_channel": flow ? "insta360_ptz_ble" : "unavailable",
                 "capabilities": capabilities]))
             return
@@ -4258,6 +4486,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             let key: String
             switch args["name"] as? String {
             case "yes","да","кивни": key = "yes"
+            case "full_yes","полное согласие": key = "full_yes"
             case "no","нет","покачай головой": key = "no"
             case "wakeup","проснись": key = "wakeup"
             case "kapow","удивись": key = "kapow"
@@ -4362,7 +4591,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             guard !route.isAsync else { done(failure("flow_roll_requires_sync_route")); return }
             // Each leg has a 3 s feedback deadline. Leave room for discovery and return
             // inside the registry's 120 s command timeout.
-            guard Double(offsets.count) * 3.3 + 18 < 119 else { done(failure("flow_roll_exceeds_deadline")); return }
+            guard Double(offsets.count) * 3.3 + offsets.reduce(0.0, { $0 + $1.dwell }) + 18 < 119 else { done(failure("flow_roll_exceeds_deadline")); return }
             flowTransaction(target: nil, offsets: offsets, resume: resumeFollow, cancellation: cancellation, done)
             return
         }
@@ -4439,7 +4668,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                 let eps = 0.005
                 let p = limits.pitch.map { min($0.radians.upperBound - eps, max($0.radians.lowerBound + eps, pose.pitch)) } ?? pose.pitch
                 let y = limits.yaw.map { min($0.radians.upperBound - eps, max($0.radians.lowerBound + eps, pose.yaw)) } ?? pose.yaw
-                return MuseDockPose(pitch: p, yaw: y)
+                return MuseDockPose(pitch: p, yaw: y).buffered(limits.pitch?.radians)
             }
 
             var block: PalMotionBlock?
@@ -4520,7 +4749,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                     case let .move(yaw, pitch, roll, tuning):
                         if gaze != .fixed { gaze = .fixed }
                         motionEvent(block == nil ? "begin" : "planning", step: n, action: "move", since: began)
-                        let target = MuseDockPose(pitch: plannedRef.pitch + pitch, yaw: plannedRef.yaw + yaw)
+                        let target = MuseDockPose(pitch: plannedRef.pitch + pitch, yaw: plannedRef.yaw + yaw).buffered(pitch == 0 ? nil : limits.pitch?.radians)
                         let axes: PalDockSequence.Leg.Axes = yaw == 0 ? .pitch : (pitch == 0 ? .yaw : .both)
                         current = try await driveToTarget(target, from: current, roll: roll, axes: axes,
                                                           tuning: tuning, directYaw: true, precise: isLastStep)
@@ -4534,7 +4763,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                         motionEvent(block == nil ? "begin" : "planning", step: n, action: act, since: began)
                         let base = fromStart ? originPose : MuseDockPose(pitch: 0, yaw: 0)
                         let target = MuseDockPose(pitch: pitch.map { base.pitch + $0 } ?? plannedRef.pitch,
-                                                  yaw: yaw.map { base.yaw + $0 } ?? plannedRef.yaw)
+                                                  yaw: yaw.map { base.yaw + $0 } ?? plannedRef.yaw).buffered(pitch == nil ? nil : limits.pitch?.radians)
                         let axes: PalDockSequence.Leg.Axes = yaw == nil ? .pitch : (pitch == nil ? .yaw : .both)
                         current = try await driveToTarget(target, from: current, axes: axes,
                                                           tuning: tuning, directYaw: fromStart, precise: true)
@@ -4549,7 +4778,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                         let clampedP = limits.pitch.map { max(-$0.maximumRadiansPerSecond, min($0.maximumRadiansPerSecond, vp)) } ?? 0
                         let clampedR = limits.roll.map { max(-$0.maximumRadiansPerSecond, min($0.maximumRadiansPerSecond, vr)) } ?? 0
                         // A finite orientation command cannot keep spinning if the app is suspended.
-                        let dest = MuseDockPose(pitch: current.pitch + clampedP * seconds, yaw: current.yaw + clampedY * seconds)
+                        let dest = MuseDockPose(pitch: current.pitch + clampedP * seconds, yaw: current.yaw + clampedY * seconds).buffered(clampedP == 0 ? nil : limits.pitch?.radians)
                         let axes: PalDockSequence.Leg.Axes = clampedY == 0 ? .pitch : (clampedP == 0 ? .yaw : .both)
                         current = try await driveToTarget(dest, from: current, roll: clampedR * seconds,
                                                           axes: axes, tuning: .init(degrees: nil, duration: seconds, speed: nil),
@@ -4602,7 +4831,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                                 try checkSession(token)
                                 motionEvent(block == nil ? "begin" : "planning", step: n, action: name, since: began)
                                 let target = MuseDockPose(pitch: gestureOrigin.pitch + (nod ? offset : 0),
-                                                          yaw: gestureOrigin.yaw + (nod ? 0 : offset))
+                                                          yaw: gestureOrigin.yaw + (nod ? 0 : offset)).buffered(nod ? limits.pitch?.radians : nil)
                                 current = try await driveToTarget(target, from: current, axes: nod ? .pitch : .yaw,
                                                                   tuning: tuning, directYaw: true, isGesture: true, precise: false)
                                 completed += 1
@@ -4752,6 +4981,14 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                 gaze = .fixed
                 stopCamera()
                 motionEvent(problem, step: stepIndex, since: began)
+                #if DEBUG
+                // A user stop, cancellation or lost session must never cause new motion.
+                if ["motor_timeout", "not_settled", "motor_error", "condition_timeout", "inconsistent_motion"].contains(problem),
+                   liveTelemetry.enabled, cancellation?.isCancelled != true, ready, buttonEnabled,
+                   accessory?.hardwareModel?.localizedCaseInsensitiveContains("Flow 2 Pro") == true {
+                    recoverAtRest(.hold, cancellation: nil, checkLevel: true) { _ in }
+                }
+                #endif
             } else if resumeFollow {
                 lastTrackingUpdate = -.infinity
                 gaze = .follow
@@ -4810,21 +5047,50 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
         let warm = clock + 0.35
         while imu.deviceMotion == nil && clock < warm { try await Task.sleep(nanoseconds: 5_000_000) }
         let limits = try dock.limits
+        // Calibrate gravity against the dock once, then measure each reversal
+        // at phone rate. Positive DockKit pitch increases gravity.z on Flow.
+        let pitchBias = block.origin.pitch - asin(max(-1, min(1, imu.deviceMotion?.gravity.z ?? 0)))
+        func physicalPitch() -> Double? {
+            guard let sample = imu.deviceMotion, clock - sample.timestamp < 0.15 else { return nil }
+            return asin(max(-1, min(1, sample.gravity.z))) + pitchBias
+        }
         var pose = block.origin
         var previous = block.origin
-        for (index, stroke) in block.strokes.enumerated() {
+        // A relative pitch displacement above ~35° saturated on Flow.
+        // Divide long arcs into finite commands without an intermediate
+        // stationary check. Never send an absolute rotation across the yaw seam.
+        var strokes: [PalMotionBlock.Stroke] = []
+        var base = block.origin
+        for leg in block.strokes {
+            let span = leg.target.pitch - base.pitch
+            let split = abs(span) > 32 * .pi / 180 && abs(leg.target.yaw - base.yaw) < 1e-6
+                && dock.hardwareModel?.localizedCaseInsensitiveContains("Flow 2 Pro") == true
+            if split {
+                let count = Int(ceil(abs(span)/(28 * .pi / 180)))
+                for n in 1...count {
+                    let fraction = count == 2 && n == 1 && span > 0 ? 0.56 : Double(n) / Double(count)
+                    let p = base.pitch + span * fraction
+                    strokes.append(.init(step:leg.step, target:.init(pitch:p, yaw:leg.target.yaw),
+                                         seconds:leg.seconds / Double(count), tuning:leg.tuning))
+                }
+            } else { strokes.append(leg) }
+            base = leg.target
+        }
+        for (index, stroke) in strokes.enumerated() {
             try checkSession(token)
-            let final = index == block.strokes.count - 1
+            let final = index == strokes.count - 1
             // Flow can drop motionStates when a pitch command supersedes
             // an unfinished pan. Blend yaw into yaw, drain before switching axes.
             let switchingToPitch = !final && abs(stroke.target.yaw - previous.yaw) > 1e-6
-                && abs(block.strokes[index + 1].target.pitch - stroke.target.pitch) > 1e-6
+                && abs(strokes[index + 1].target.pitch - stroke.target.pitch) > 1e-6
+            // Flow rejected a reversal after 470 ms with frameRateTooHigh.
+            // Count from dispatch, never add a dwell after arrival.
             let delay = lastMotion + 0.51 - clock
             if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay * 1e9)) }
             try checkSession(token)
             activeSequenceStep = stroke.step
             let yaw = stroke.target.yaw == previous.yaw ? 0 : stroke.target.yaw - pose.yaw
-            let pitch = stroke.target.pitch - previous.pitch
+            let pitch = stroke.target.pitch == previous.pitch ? 0 : stroke.target.pitch - (physicalPitch() ?? pose.pitch)
             var seconds = stroke.seconds
             for (angle, axis) in [(yaw, limits.yaw), (pitch, limits.pitch)] where abs(angle) > 1e-8 {
                 guard let axis, axis.maximumSpeed > 0 else { throw Rejection.unsupported_axis }
@@ -4847,7 +5113,9 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             lastMotion = clock
             motionEvent("stroke", step: stroke.step, action: "continuous", since: began)
             PalDockUSBTrace.record("motor", ["yaw": yaw, "pitch": pitch, "roll": 0, "duration": seconds])
-            let progress = try beginTurn(dock, rotation: Vector3D(x: pitch, y: yaw, z: 0), duration: seconds)
+            let fastest = stroke.tuning.duration == nil && stroke.tuning.speed == nil && dock.hardwareModel?.localizedCaseInsensitiveContains("Flow 2 Pro") == true
+            var progress = try beginTurn(dock, rotation: Vector3D(x: pitch, y: yaw, z: 0), duration: fastest ? 0 : seconds)
+            var trimmedPitch = false
             moveProgress = progress
             let deadline = clock + PalStrokeFeedback.deadline(duration: seconds, yaw: yaw, pitch: pitch)
             repeat {
@@ -4855,11 +5123,51 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                 try checkSession(token)
                 try sample()
                 guard !progress.isCancelled else { throw Rejection.interrupted }
-                if progress.isFinished && !switchingToPitch { break }
+                // Flow can complete Progress before the phone reaches the apex.
+                let yawError = abs(yaw - sensor.yaw)
+                let yawReached = abs(yaw) < 1e-6 || yawError <= min(0.035, abs(yaw) * 0.10)
+                let continuingPitch = !final && pitch * (strokes[index+1].target.pitch - stroke.target.pitch) > 0
+                let pitchReached = abs(pitch) < 1e-6 || physicalPitch().map {
+                    abs($0 - stroke.target.pitch) < min((continuingPitch ? 5.5 : 2.5) * .pi / 180, abs(pitch) * 0.24)
+                } == true
+                // A completed long swing can settle 3–5° short. Allow the next
+                // reversal only with agreement from the encoders and the IMU.
+                if !final, !precise, !switchingToPitch, abs(pitch) < 1e-6, abs(yaw) > 0.45,
+                   yawError < 5 * .pi / 180, sampledAt > lastMotion, let measured = freshPose,
+                   abs(measured.offset(to: stroke.target).yaw) < 5 * .pi / 180 { break }
+                // A verified stationary miss is different from missing feedback.
+                // One bounded residual command is permitted only when both
+                // sensors agree, well inside the mechanical range.
+                if !final, !continuingPitch, !trimmedPitch, !pitchReached, abs(pitch) > 0.1,
+                   abs(yaw) < 1e-6, clock - lastMotion > max(seconds, 0.7),
+                   let measured = rest.pose(at: clock, after: lastMotion + 0.25),
+                   let gravityPitch = physicalPitch(), abs(gravityPitch - measured.pitch) < 2 * .pi / 180,
+                   let rate = imu.deviceMotion?.rotationRate,
+                   max(abs(rate.x),abs(rate.y),abs(rate.z)) < 0.035 {
+                    let remaining = stroke.target.pitch - measured.pitch
+                    if (3.5...10).contains(abs(remaining) * 180 / .pi) && remaining * pitch > 0 {
+                        trimmedPitch = true
+                        motionEvent("pitch_trim", step: stroke.step, since: began)
+                        lastMotion = clock
+                        progress = try beginTurn(dock, rotation: Vector3D(x:remaining,y:0,z:0), duration:0.18)
+                        moveProgress = progress
+                        continue
+                    }
+                }
+                if !final, !precise, abs(pitch) > 0.22, abs(yaw) < 1e-6,
+                   let measuredPitch = physicalPitch(), let measured = freshPose,
+                   sampledAt > lastMotion, abs(measuredPitch - stroke.target.pitch) < 4 * .pi / 180,
+                   abs(measured.pitch - stroke.target.pitch) < 4 * .pi / 180 { break }
+                if progress.isFinished && !switchingToPitch && pitchReached &&
+                    (yawReached || (final && yawError < 5 * .pi / 180)) { break }
+                if !final, !precise, abs(pitch) > 0.07, abs(yaw) < 1e-6, pitchReached,
+                   clock - lastMotion >= 0.22 { break }
+                if !final, !switchingToPitch, !precise, abs(pitch) < 1e-6,
+                   abs(yaw) > 0.07, yawReached { break }
                 // A finished encoder stroke can precede SDK completion on either axis.
                 let stable = rest.pose(at: clock, after: lastMotion + 0.35)
                 if switchingToPitch, progress.isFinished, stable != nil { break }
-                if PalStrokeFeedback.confirmed(stable, target: stroke.target, pitch: pitch,
+                if pitchReached, PalStrokeFeedback.confirmed(stable, target: stroke.target, pitch: pitch,
                                                yaw: yaw, imuYaw: sensor.yaw,
                                                elapsed: clock - lastMotion, duration: seconds) { break }
                 // Final trim may correct a small miss. Intermediate pitch handoffs
@@ -4880,7 +5188,9 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                 }
             } while true
             PalDockUSBTrace.record("progress_end", ["imu_yaw": sensor.yaw, "finished": progress.isFinished])
-            pose = MuseDockPose(pitch: stroke.target.pitch, yaw: pose.yaw + sensor.yaw)
+            let measuredPitch = physicalPitch()
+            pose = MuseDockPose(pitch: pitch == 0 ? pose.pitch : measuredPitch ?? stroke.target.pitch,
+                                yaw: pose.yaw + sensor.yaw)
             previous = stroke.target
             guard abs(previous.yaw - pose.yaw) < 14 * .pi / 180 else { throw Rejection.not_settled }
         }

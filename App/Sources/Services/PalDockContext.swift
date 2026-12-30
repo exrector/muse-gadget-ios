@@ -195,7 +195,7 @@ struct PalDockLiveTelemetry {
     private static let rowBudget = 5_000
     private static let maxRowBytes = 2_000
     private static let allowed: Set<String> = [
-        "connection", "limits", "motion", "battery", "accessory_event",
+        "connection", "limits", "motion", "battery", "accessory_event", "flow_sample",
         "stream_error", "motion_intent", "motion_result", "motion_step", "tracking", "tracking_subject", "vision", "vision_face", "vision_people", "vision_person", "stand_health"
     ]
 
@@ -252,7 +252,7 @@ struct PalDockLiveTelemetry {
             guard let tick = latest[parent]?.sequence,
                   data[kind == "tracking_subject" ? "tracking_seq" : "frame_seq"] as? Int == tick,
                   latest[kind] == nil else { return }
-        case "stand_health", "accessory_event": break
+        case "stand_health", "accessory_event", "flow_sample": break
         default: return
         }
         latest[kind] = event

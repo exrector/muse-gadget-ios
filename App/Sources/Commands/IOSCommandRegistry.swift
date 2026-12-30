@@ -225,7 +225,7 @@ final class IOSCommandRegistry {
     private func registerDockExtras() {
         var extras: [(String, String, String, String)] = [
             ("dock.distance", "camera", "front or back", "Prefer front. Only on explicit request for the rear use back. Measure center depth in meters using front TrueDepth or rear LiDAR. No image."),
-            ("dock.gesture", "name", "yes, no, wakeup, kapow", "Perform one physical expression and hold. No prior tracking needed. For yes/no, optionally choose amplitude and tempo per request. No photo."),
+            ("dock.gesture", "name", "yes, no, full_yes, wakeup, kapow", "Perform one physical expression and hold. No prior tracking needed. full_yes (полное согласие) cycles twice through both safe pitch extremes then levels. For yes/no, optionally choose amplitude and tempo per request. No photo."),
             ("dock.focus", "target", "speaker, left, right", "Select a subject using Apple tracking data. No identity inference."),
             ("dock.place", "action", "save, go, list, forget", "Go turns directly to a saved session position. Use name for save/go/forget. Save only on request. Relative to this stand."),
             ("dock.find", "", "", "Search locally with the front camera: level, pan right then left in a sector up to 120 degrees. Stop on a visible person or via hold. A fully searched empty sector returns to forward zero. No identification or photos. Найди меня, оглянись, потерял меня, ищи."),
@@ -254,13 +254,14 @@ final class IOSCommandRegistry {
             if name == "dock.recenter" { optional["finish"] = ["type":"string", "description":"hold (default) or follow after verified rest"] }
             if name == "dock.flow_snapshot" { optional["raw"] = ["type":"string", "description":"yes or no; include known status/angle response frames"] }
             if name == "dock.telemetry" {
+                optional["wait_ms"] = ["type":"string", "description":"With cursor, wait 0–12000 ms for the next telemetry batch. Returns immediately on fresh data. Renew with the returned cursor while monitoring."]
                 optional["cursor"] = ["type":"string", "description":"Previous cursor, or oldest to start at earliest retained event. Omit for a short recent view."]
             }
             if name == "dock.gesture" { optional = MuseDockTuning.commandSpecs }
             let required: [String: Any] = field.isEmpty ? [:] : [field: ["type":"string", "description":hint]]
             let keys = Set(required.keys).union(optional.keys)
             registerDock(CommandDefinition(name: name, summary: summary, parameters: required, optional: optional,
-                                           timeoutMS: ["dock.find", "dock.recipe", "dock.gesture"].contains(name) ? 60_000 : 30_000)) { [weak self] args, cancellation, done in
+                                           timeoutMS: ["dock.find", "dock.recipe", "dock.gesture", "dock.recenter"].contains(name) ? 60_000 : 30_000)) { [weak self] args, cancellation, done in
                 let motionKeys = name == "dock.gesture" ? MuseDockTuning.optionKeys : []
                 guard Set(args.keys).isSubset(of: keys), field.isEmpty || args[field] != nil,
                       args.filter({ !motionKeys.contains($0.key) }).values.allSatisfy({
@@ -449,13 +450,13 @@ final class IOSCommandRegistry {
             }
         }
         #if DEBUG
-        let rollGuide = " Flow 2 Pro BLE roll pauses DockKit for several seconds. Use only on request, landscape, telemetry enabled, synchronous relative steps, no timing overrides. Cumulative offsets roll ±40°, pitch ±10°, yaw ±30°. For потряси ушами use roll +20 then roll -40 then home:start. Continuous crosses level without pausing. Automatic return to start. Wait for tracking_ready or dock.status before another move."
+        let rollGuide = " Flow 2 Pro BLE roll pauses DockKit for several seconds. Use only on request, landscape, telemetry enabled, synchronous relative steps, no timing overrides. Cumulative offsets roll ±40°, pitch ±10°, yaw ±30°. For потряси ушами use roll +20 then roll -40 then home:start. Continuous crosses level without pausing. Insert wait_s after an angle to dwell there. Automatic return to start. Wait for tracking_ready or dock.status before another move."
         #else
         let rollGuide = ""
         #endif
         registerDock(CommandDefinition(
             name: "dock.sequence",
-            summary: "Compose freely in one continuous call. For disagreement use one gesture no, never split at center. Example [{\"yaw\":180},{\"home\":\"start\"}]. Tracking pauses during turns. Stop with dock.look hold. Use normal Muse voice only. No audio or photos." + rollGuide,
+            summary: "Compose freely in one continuous call. For emphatic agreement use gesture full_yes. For disagreement use one gesture no, never split at center. Example [{\"yaw\":180},{\"home\":\"start\"}]. Tracking pauses during turns. Stop with dock.look hold. Use normal Muse voice only. No audio or photos." + rollGuide,
             parameters: [
                 "steps": [
                     "type": "array",

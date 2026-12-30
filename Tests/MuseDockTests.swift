@@ -237,8 +237,9 @@ final class MuseDockTests: XCTestCase {
         XCTAssertNil(MuseDockDirection.down.displacement(position: 0.515, range: range))
         XCTAssertNil(MuseDockDirection.right.displacement(position: .nan, range: range))
         XCTAssertNil(MuseDockDirection.follow.displacement(position: 0, range: range))
-        let clipped = try XCTUnwrap(MuseDockDirection.down.displacement(position: 0.45, range: range))
-        XCTAssertEqual(0.45 + clipped, 0.52 - .pi / 180, accuracy: 0.0001)
+        XCTAssertNil(MuseDockDirection.down.displacement(position: 0.45, range: range))
+        let clipped = try XCTUnwrap(MuseDockDirection.down.displacement(position: 0.32, range: range))
+        XCTAssertEqual(0.32 + clipped, 0.52 - 7 * .pi / 180, accuracy: 0.0001)
     }
 
     func testRealStandSamplesAndWraparound() throws {
@@ -367,6 +368,17 @@ final class MuseDockTests: XCTestCase {
         let data = try JSONSerialization.data(withJSONObject: rows)
         let json = String(decoding: data, as: UTF8.self)
         for field in ["jpeg", "uuid", "text"] { XCTAssertFalse(json.contains(field)) }
+    }
+
+    func testFlowSamplesUseConsentAndExpireFromLiveReplies() throws {
+        var stream = PalDockLiveTelemetry()
+        stream.setEnabled(true)
+        stream.record("flow_sample", payload:["roll_deg":-19.4,"roll_deg_s":72.0], now:1)
+        let sample = try XCTUnwrap(stream.liveFrame(now:1.1)?["flow_sample"] as? [String:Any])
+        XCTAssertEqual(sample["roll_deg"] as? Double, -19.4)
+        XCTAssertNil(stream.liveFrame(now:4)?["flow_sample"])
+        stream.setEnabled(false)
+        XCTAssertFalse(stream.page(after:nil, now:4).success)
     }
 
     func testLiveDockTelemetryOptInPaginationAndRevocation() throws {
@@ -727,6 +739,29 @@ final class MuseDockTests: XCTestCase {
         XCTAssertThrowsError(try lib.resolve(["steps":Array(repeating:["use":"a"],count:65)]))
         XCTAssertThrowsError(try lib.save("bad", program:["steps":[["yaw":true]]]))
     }
+
+    func testFullNodUsesBothBufferedStopsAndReturnsLevel() throws {
+        let limits = PalDockTelemetry.Limits(yaw:nil,
+            pitch:.init(radians: -0.67..<0.48, maximumRadiansPerSecond: 2), roll:nil)
+        let start = MuseDockPose(pitch: 0.1, yaw: 0.5)
+        let nod = try XCTUnwrap(PalDockSequence(["steps":[["gesture":"full_yes"]]]))
+        let targets = try nod.plan(from:start, places:[:], limits:limits).compactMap { $0.target }
+        let margin = 7 * Double.pi / 180
+        XCTAssertEqual(targets.map { $0.pitch }, [0.48-margin,-0.67+margin,0.48-margin,-0.67+margin,0])
+        XCTAssertTrue(targets.allSatisfy { $0.yaw == 0.5 })
+        let move = try XCTUnwrap(PalDockSequence(["steps":[["pitch": -35]]]))
+        let home = MuseDockPose(pitch: 0, yaw: 0)
+        XCTAssertEqual(try move.plan(from:home, places:[:], limits:limits).first?.target?.pitch, -0.67+margin)
+    }
+
+    #if DEBUG
+    func testRollDwellRequiresConfirmedPose() throws {
+        let steps: [[String:Any]] = [["roll":20],["wait_s":0.4],["roll":-40]]
+        let points = try XCTUnwrap(PalDockSequence(["steps":steps])?.flowPoints)
+        XCTAssertEqual(points.map { $0.dwell }, [0.4, 0, 0])
+        XCTAssertEqual(points.map { $0.blend }, [false, true, false])
+    }
+    #endif
 
     func testContinuousMergesOnlyCompatibleStrokes() throws {
         let limits = PalDockTelemetry.Limits(
