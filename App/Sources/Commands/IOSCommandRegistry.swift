@@ -443,7 +443,7 @@ final class IOSCommandRegistry {
             }
         }
         #if DEBUG
-        let rollGuide = " Flow 2 Pro BLE roll pauses DockKit for several seconds. Use only on request, landscape, telemetry enabled, synchronous roll-only relative steps with optional home:start, no timing overrides, max cumulative offset ±5°, automatic return within command timeout. Wait for tracking_ready or dock.status before another move."
+        let rollGuide = " Flow 2 Pro BLE roll pauses DockKit for several seconds. Use only on request, landscape, telemetry enabled, synchronous roll-only relative steps with optional home:start, no timing overrides, max cumulative offset ±25°, automatic return within command timeout. Wait for tracking_ready or dock.status before another move."
         #else
         let rollGuide = ""
         #endif

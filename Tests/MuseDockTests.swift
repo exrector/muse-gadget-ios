@@ -59,14 +59,35 @@ final class MuseDockTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
     #if DEBUG
+    func testFollowOrientationUsesGravityWhenInterfaceIsLocked() {
+        XCTAssertEqual(PalPhysicalOrientation.resolve(x: -0.996, y: -0.016), .left)
+        XCTAssertEqual(PalPhysicalOrientation.resolve(x: 0.88, y: -0.01), .right)
+        XCTAssertEqual(PalPhysicalOrientation.resolve(x: 0.02, y: -0.98), .portrait)
+        XCTAssertEqual(PalPhysicalOrientation.resolve(x: 0.02, y: 0.98), .upsideDown)
+        XCTAssertNil(PalPhysicalOrientation.resolve(x: 0.68, y: 0.71))
+        XCTAssertNil(PalPhysicalOrientation.resolve(x: 0, y: 0))
+    }
+
+    func testFollowNeedsConsistentRecentSubject() {
+        var lock = PalFollowLock()
+        XCTAssertFalse(lock.accept(face: 42, time: 1))
+        XCTAssertFalse(lock.accept(face: 42, time: 1.1))
+        XCTAssertTrue(lock.accept(face: 42, time: 1.2))
+        XCTAssertFalse(lock.accept(face: 1, time: 1.3))
+        XCTAssertFalse(lock.accept(face: 1, time: 1.25))
+        XCTAssertFalse(lock.accept(face: 1, time: 2))
+        XCTAssertTrue(lock.accept(face: 1, time: 2.2))
+    }
+
     func testFlowRollEnvelopeAndReturn() throws {
         func plan(_ steps: [[String: Any]]) -> [Double]? {
             PalDockSequence(["steps": steps])?.flowOffsets?.map { ($0 * 180 / .pi).rounded() }
         }
         XCTAssertEqual(plan([["roll": 3], ["roll": -6]]), [3, -3, 0])
         XCTAssertEqual(plan([["roll": 5], ["home": "start"]]), [5, 0])
-        XCTAssertNil(plan([["roll": 4], ["roll": 2]]))
-        XCTAssertNil(plan([["roll": -6]]))
+        XCTAssertNil(plan([["roll": 24], ["roll": 2]]))
+        XCTAssertNil(plan([["roll": -26]]))
+        XCTAssertEqual(plan([["roll": 20]]), [20, 0])
         XCTAssertNil(plan([["roll": 2, "pitch": 1]]))
         XCTAssertNil(plan([["roll": 2, "speed_deg_s": 5]]))
         XCTAssertNil(plan([["roll": 1], ["home": "zero"]]))

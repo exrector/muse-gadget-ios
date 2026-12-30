@@ -295,6 +295,31 @@ enum PalStrokeFeedback {
     }
 }
 
+enum PalPhysicalOrientation {
+    case portrait, upsideDown, left, right
+    static func resolve(x: Double, y: Double) -> Self? {
+        guard x.isFinite, y.isFinite, max(abs(x),abs(y)) >= 0.65,
+              abs(abs(x) - abs(y)) >= 0.12 else { return nil }
+        if abs(x) > abs(y) { return x < 0 ? .left : .right }
+        return y < 0 ? .portrait : .upsideDown
+    }
+}
+
+struct PalFollowLock {
+    private var subject: Int?
+    private var first = 0.0
+    private var last = -Double.infinity
+    mutating func accept(face: Int, time: Double) -> Bool {
+        guard time.isFinite, time > last else { return false }
+        if subject != face || time - last > 0.3 {
+            first = time
+            subject = face
+        }
+        last = time
+        return time - first >= 0.16
+    }
+}
+
 struct PalRecoveryWindow {
     private var since: Double?
     private var last: Double?
@@ -439,7 +464,7 @@ struct PalDockSequence {
                 angle = 0
             default: return nil
             }
-            guard abs(angle) <= 5 * .pi / 180 else { return nil }
+            guard abs(angle) <= 25 * .pi / 180 else { return nil }
             offsets.append(angle)
         }
         if angle != 0 { offsets.append(0) }
@@ -1191,6 +1216,7 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
     private var legStart = 0.0
     private var lastStatus = 0.0
     private var rollLog: [[String: Any]] = []
+    private var missedTarget = false
     private var driving = false
     var rolling: Bool { offsets != nil }
 
@@ -1199,9 +1225,12 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
         let now = ProcessInfo.processInfo.systemUptime
         let deg = 180 / Double.pi
         guard now - lastStatus < 1.6, let imu = motion?.deviceMotion,
-              abs(now - imu.timestamp) < 0.18, abs(imu.gravity.x) > 0.85,
+              abs(now - imu.timestamp) < 0.18, abs(imu.gravity.x) > 0.65,
               peripheral.canSendWriteWithoutResponse, handshakeAcked, handshakeStepsSent,
               UIApplication.shared.applicationState == .active, cancellation?.isCancelled != true else {
+            PalDockUSBTrace.record("roll_feedback_lost", ["status_age": now - lastStatus,
+                "imu_age": now - (motion?.deviceMotion?.timestamp ?? 0),
+                "gravity_x": motion?.deviceMotion?.gravity.x ?? 0, "can_write": peripheral.canSendWriteWithoutResponse])
             finish(reason: "roll_feedback_unavailable"); return
         }
         let gravity = atan2(imu.gravity.y, imu.gravity.x)
@@ -1209,7 +1238,7 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
         let quiet = max(abs(rate.x), abs(rate.y), abs(rate.z)) < 0.035
         if origin == nil {
             PalDockUSBTrace.record("roll_origin", ["angle": angles[0]*deg, "gravity": gravity*deg])
-            guard abs(angles[0]) * deg < 1, abs(angles[1]) * deg < 25, abs(angles[2]) * deg < 150,
+            guard abs(angles[0]) * deg < 3, abs(angles[1]) * deg < 25, abs(angles[2]) * deg < 150,
                   quiet else { finish(reason: "roll_origin_unsafe"); return }
             origin = angles
             gravityStart = gravity
@@ -1223,7 +1252,7 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
                                      "flow_setpoint_deg": roll, "phone_deg": phone,
                                      "pitch_delta_deg": pitch, "yaw_delta_deg": yaw, "ms": Int(now * 1000)]
         PalDockUSBTrace.record("flow_roll", sample)
-        guard max(abs(roll), abs(phone)) <= 5.1, max(abs(pitch), abs(yaw)) < 2 else {
+        guard max(abs(roll), abs(phone)) <= 25.5, max(abs(pitch), abs(yaw)) < 5 else {
             finish(reason: "roll_deviation"); return
         }
         if driving {
@@ -1232,7 +1261,14 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
                abs(phone + target) < min(0.35, target == 0 ? 0.35 : abs(target) / 2) {
                 rollLog.append(sample)
                 if leg == offsets.count { finish(reason: "roll_returned"); return }
-            } else if now - legStart > 1.6 {
+            } else if !missedTarget, target != 0, now - legStart >= 1.15, quiet,
+                      abs(phone + roll) < 0.5, abs(roll - target) > 1 {
+                // A finite setpoint can saturate before the requested angle. Never push farther.
+                missedTarget = true
+                rollLog.append(sample)
+                PalDockUSBTrace.record("roll_short_return", sample)
+                leg = offsets.count - 1
+            } else if now - legStart > 2.1 {
                 finish(reason: "roll_unconfirmed"); return
             } else {
                 requestFeedback(peripheral, ch)
@@ -1730,10 +1766,11 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
             return
         }
         if rolling {
-            let ok = reason == "roll_returned"
-            var result: [String: Any] = ["source": "insta360_ptz_ble", "returned": ok,
+            let returned = reason == "roll_returned"
+            let ok = returned && !missedTarget
+            var result: [String: Any] = ["source": "insta360_ptz_ble", "returned": returned,
                                          "command_sent": driving, "log": rollLog]
-            if !ok { result["error"] = reason }
+            if !ok { result["error"] = returned ? "roll_target_unreachable" : reason }
             reply?(.init(success: ok, value: result))
             return
         }
@@ -1781,9 +1818,48 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private let sessionQueue = DispatchQueue(label: "MuseGadgetLegacy.dock.camera")
     private let metadataOutput = AVCaptureMetadataOutput()
     private var cameraConfigured = false
-    private var cameraOrientation: DockAccessory.CameraOrientation = .portrait
-    private var lastPresence: Bool?
-    private var lastPresenceReport = Date.distantPast
+    private var followLock = PalFollowLock()
+    private let followIMU = CMMotionManager()
+    private var followWatch: Task<Void, Never>?
+    private var lastFaceCommand = -Double.infinity
+    private var faceDriveActive = false
+    private var faceTaskID = 0
+
+    private func startFollowWatch() {
+        if !followIMU.isDeviceMotionActive, followIMU.isDeviceMotionAvailable {
+            followIMU.deviceMotionUpdateInterval = 0.04
+            followIMU.startDeviceMotionUpdates()
+        }
+        guard followWatch == nil else { return }
+        followWatch = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return }
+                guard let self else { return }
+                if self.trackingFrames, self.clock - self.lastFaceCommand > 0.25 {
+                    self.brakeFollow("face_timeout")
+                }
+            }
+        }
+    }
+
+    private func brakeFollow(_ reason: String) {
+        guard faceDriveActive, let dock = accessory else { return }
+        faceDriveActive = false
+        lastFaceCommand = -.infinity
+        followLock = PalFollowLock()
+        let previous = trackingTask
+        faceTaskID &+= 1
+        let token = generation
+        trackingTask = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, self.generation == token, self.accessory == dock else { return }
+            defer { if self.generation == token { self.trackingTask = nil } }
+            do {
+                try await dock.setAngularVelocity(Vector3D(x: 0, y: 0, z: 0))
+                self.motionEvent("follow_braked", action: reason)
+            } catch { self.reportInfo("follow brake failed") }
+        }
+    }
     private var lastTrackSent = Date.distantPast
     private var lastMotion = -Double.infinity
     private var lastButton = Date.distantPast
@@ -1895,6 +1971,8 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     var onDisconnect: (() -> Void)?
     #if DEBUG
     private var orientationProbe: PalFlowAdvertisementProbe?
+    private var rollNeedsRest = false
+    private var rollFailed = false
     private var restoreHoldAfterOrientation = false
     #endif
 
@@ -2150,7 +2228,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                         let wasControlling = self.accessory != nil
                         self.disconnect()
                         #if DEBUG
-                        if wasControlling && self.orientationProbe == nil && !PalFlowAdvertisementProbe.requestsTrackingPause {
+                        if wasControlling && !self.rollNeedsRest && self.orientationProbe == nil && !PalFlowAdvertisementProbe.requestsTrackingPause {
                             try? await DockAccessoryManager.shared.setSystemTrackingEnabled(true)
                         }
                         #else
@@ -2235,7 +2313,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             guard running, !Task.isCancelled, accessory == dock, buttonEnabled else { return }
             #if DEBUG
             guard orientationProbe == nil else { return }
-            let restoreHold = restoreHoldAfterOrientation
+            let holdRequested = restoreHoldAfterOrientation
             restoreHoldAfterOrientation = false
             #else
             let restoreHold = false
@@ -2245,11 +2323,25 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             // the stream that went silent while the stand was paused.
             observeMotion(dock)
             ready = true
-            gaze = restoreHold ? .fixed : .follow
+            gaze = .fixed
             scene.note("ready", at: clock)
             subscribeToSubjects(dock)
-            if !restoreHold { startCamera() }
-            reportInfo("manual ready")
+            #if DEBUG
+            if rollFailed {
+                latchFault("roll_unconfirmed")
+                return
+            }
+            let wantsFollow = !holdRequested
+            #else
+            let wantsFollow = !restoreHold
+            #endif
+            if wantsFollow {
+                motionEvent("checking_rest_on_start")
+                recoverAtRest(.follow, cancellation: nil) { [weak self] result in
+                    self?.reportInfo(result.success ? "rest verified follow" : "recovery held")
+                }
+            }
+            reportInfo(wantsFollow ? "checking rest before follow" : "manual ready")
         } catch { reportInfo("tracking setup: \(error.localizedDescription)") }
     }
 
@@ -2277,6 +2369,11 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             }
             func finish(_ result: CommandResult) {
                 guard self.orientationProbe === probe else { done(result); return }
+                if offsets != nil {
+                    self.rollNeedsRest = true
+                    self.rollFailed = !result.success
+                    if !result.success { self.restoreHoldAfterOrientation = true }
+                }
                 self.orientationProbe = nil
                 Task { @MainActor in
                     if self.running, let dock = self.accessory, self.buttonEnabled, !self.ready {
@@ -2287,7 +2384,8 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                         return
                     }
                     var value = result.value
-                    value["tracking_ready"] = self.ready
+                    value["tracking_ready"] = self.ready && !self.rollNeedsRest
+                    if offsets != nil { value["recovery"] = result.success ? "verify_rest" : "hold" }
                     if offsets != nil {
                         value["dockkit_reconnecting"] = !self.ready
                         value["requested_finish"] = resume == true ? "follow" : "hold"
@@ -2472,6 +2570,13 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                     )
                     self.telemetry.streams[.motion] = .receiving
                     guard state.error == nil else { self.position = nil; self.rest = PalDockRest(); continue }
+                    if self.following, let limits = self.telemetry.limits?.pitch,
+                       !limits.radians.contains(p.x) || !p.y.isFinite {
+                        self.gaze = .fixed
+                        self.stopCamera()
+                        self.latchFault("tracking_pose_invalid")
+                        self.motionEvent("tracking_pose_invalid")
+                    }
                     // Unwrap yaw continuously across ±180° / 360° firmware seams so return-to-home
                     // and saved places always unwind a corded stand in the exact reverse direction.
                     let unwrappedYaw: Double
@@ -2677,13 +2782,24 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             defer { imu.stopDeviceMotionUpdates() }
             var window = PalRecoveryWindow()
             var verified = false
-            while clock - start < 3 {
+            #if DEBUG
+            let postRoll = rollNeedsRest
+            #else
+            let postRoll = false
+            #endif
+            while clock - start < 8 {
                 do { try await Task.sleep(nanoseconds: 20_000_000) } catch { break }
                 guard generation == token, ready, !Task.isCancelled, cancellation?.isCancelled != true,
                       UIApplication.shared.applicationState == .active,
                       !DockAccessoryManager.shared.isSystemTrackingEnabled else { break }
                 guard let sample = imu.deviceMotion, sample.timestamp >= start else { continue }
                 let r = sample.rotationRate
+                if postRoll || direction == .follow {
+                    guard let pose = rest.pose(at: clock, after: start),
+                          let range = telemetry.limits?.pitch?.radians, range.contains(pose.pitch),
+                          !postRoll || (abs(sample.gravity.x) > 0.8 && abs(sample.gravity.y) < 0.12),
+                          clock - sampledAt < 0.4 else { window = PalRecoveryWindow(); continue }
+                }
                 if window.observe(time: sample.timestamp, now: clock, speed: sqrt(r.x*r.x + r.y*r.y + r.z*r.z)),
                    rest.pose(at: clock, after: start) != nil, telemetry.motion?.error == nil,
                    telemetry.streams[.motion] == .receiving, moveProgress == nil, frozenRateSince == nil {
@@ -2696,15 +2812,31 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             tunedMotionActive = false
             activeCommand = nil
             guard verified, !Task.isCancelled, cancellation?.isCancelled != true else {
+                if !motionFault { latchFault("recovery_unconfirmed") }
                 motionEvent("recovery_unconfirmed")
                 completion(failure("recovery_unconfirmed"))
                 return
             }
+            #if DEBUG
+            if postRoll {
+                rollNeedsRest = false
+                rollFailed = false
+                motionEvent("roll_settled")
+            }
+            #endif
             faultReason = nil
             priorVelocity = nil
             motionEvent("fault_cleared")
             reportInfo("fault cleared after verified rest")
-            look(direction, cancellation: cancellation, completion: completion)
+            if direction == .follow {
+                guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
+                    completion(failure("camera_unavailable")); return
+                }
+                lastTrackingUpdate = -.infinity
+                gaze = .follow
+                startCamera()
+                completion(.init(success: true, value: status()))
+            } else { look(direction, cancellation: cancellation, completion: completion) }
         }
     }
 
@@ -2745,17 +2877,12 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                     completion(failure("camera_unavailable")); return
                 }
                 lastTrackingUpdate = -.infinity
-                let returning = gaze == .fixed
+                if gaze == .fixed {
+                    recoverAtRest(.follow, cancellation: cancellation, completion: completion)
+                    return
+                }
                 gaze = .follow
                 startCamera()
-                if returning, #available(iOS 18, *) {
-                    let token = generation
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { [weak self] in
-                        guard let self, token == self.generation, self.following,
-                              self.scene.faces == 0 else { return }
-                        self.recoverIfNeeded()
-                    }
-                }
             } else {
                 gaze = .fixed
                 stopCamera()
@@ -3336,6 +3463,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     }
 
     private func configureAndRunCamera() {
+        startFollowWatch()
         sessionQueue.async { [weak self] in
             guard let self else { return }
             if !self.cameraConfigured {
@@ -3378,9 +3506,15 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     }
 
     private func stopCamera() {
+        if ready && !busy { brakeFollow("hold") }
+        faceDriveActive = false
+        followWatch?.cancel()
+        followWatch = nil
+        followIMU.stopDeviceMotionUpdates()
         setSweepVision(nil)
         frameAt = -.infinity
         handoffFaceAt = -.infinity
+        followLock = PalFollowLock()
         scene.suspend()
         telemetry.tracking = nil
         telemetry.visionFaces = nil
@@ -3389,7 +3523,6 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         sessionQueue.async { [self] in
             self.frameFaces = 0
             self.lastFaceMetadata = -.infinity
-            self.lastPresence = nil
             if self.session.isRunning { self.session.stopRunning() }
         }
     }
@@ -3418,26 +3551,39 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             self.handoffFaceAt = single ? stamp : -.infinity
         }
         let now = Date()
-        if present != lastPresence || now.timeIntervalSince(lastPresenceReport) >= 0.5 {
-            lastPresence = present
-            lastPresenceReport = now
-            DispatchQueue.main.async { [weak self] in
-                guard self?.ready == true, self?.gaze != .fixed else { return }
-                self?.cameraOrientation = Self.currentCameraOrientation()
-
-            }
-        }
         guard present, now.timeIntervalSince(lastTrackSent) >= 0.08 else { return }
         lastTrackSent = now
         let dimensions = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
             .map { CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription) }
         DispatchQueue.main.async { [weak self] in
-            self?.track(faces, dimensions: dimensions)
+            guard let self, self.trackingFrames, self.clock - stamp < 0.15,
+                  let face = faces.first as? AVMetadataFaceObject,
+                  self.followLock.accept(face: face.faceID, time: stamp) else { return }
+            self.track(faces.filter { ($0 as? AVMetadataFaceObject)?.faceID == face.faceID }, dimensions: dimensions)
         }
     }
 
     private func track(_ faces: [AVMetadataObject], dimensions: CMVideoDimensions?) {
-        guard trackingFrames, !awaitingReturn, let accessory, trackingTask == nil else { return }
+        guard trackingFrames, !awaitingReturn, let accessory, trackingTask == nil,
+              let pose = freshPose, telemetry.motion?.error == nil,
+              let range = telemetry.limits?.pitch?.radians, range.contains(pose.pitch),
+              !DockAccessoryManager.shared.isSystemTrackingEnabled else { return }
+        guard let sample = followIMU.deviceMotion, (0...0.2).contains(clock - sample.timestamp),
+              let physical = PalPhysicalOrientation.resolve(x: sample.gravity.x, y: sample.gravity.y)
+        else { brakeFollow("orientation_unknown"); return }
+        let cameraOrientation: DockAccessory.CameraOrientation
+        switch physical {
+        case .left: cameraOrientation = .landscapeLeft
+        case .right: cameraOrientation = .landscapeRight
+        case .portrait: cameraOrientation = .portrait
+        case .upsideDown: cameraOrientation = .portraitUpsideDown
+        }
+        lastFaceCommand = clock
+        faceDriveActive = true
+        faceTaskID &+= 1
+        let taskID = faceTaskID
+        PalDockUSBTrace.record("follow_frame", ["orientation":String(describing: cameraOrientation), "device": String(describing: Self.currentCameraOrientation()),
+            "x":faces[0].bounds.midX, "y":faces[0].bounds.midY])
         let token = generation
         let info = DockAccessory.CameraInformation(
             captureDevice: .builtInWideAngleCamera,
@@ -3447,8 +3593,8 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             referenceDimensions: dimensions.map { CGSize(width: Int($0.width), height: Int($0.height)) }
         )
         trackingTask = Task { @MainActor [weak self] in
-            defer { if self?.generation == token { self?.trackingTask = nil } }
-            guard self?.trackingFrames == true, !Task.isCancelled else { return }
+            defer { if self?.generation == token && self?.faceTaskID == taskID { self?.trackingTask = nil } }
+            guard self?.trackingFrames == true, self?.faceTaskID == taskID, self?.faceDriveActive == true, !Task.isCancelled else { return }
             do {
                 try await accessory.track(faces, cameraInformation: info)
                 if let self, self.generation == token {
@@ -3720,9 +3866,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                     self.reportInfo("view count=\(stable)")
                     let faceEdge = stable == 0 ? "face_lost" : ((oldCount ?? 0) == 0 ? "face_entered" : "faces_changed")
                     self.motionEvent(faceEdge, faces: stable)
-                    if stable == 0 && (oldCount ?? 0) > 0 {
-                        if #available(iOS 18, *) { self.recoverIfNeeded() }
-                    }
+                    // Wait for a fresh face in view. Only an explicit dock.find may sweep.
                 }
                 if self.following { self.onPresence?(stable, self.scene.light) }
             }
@@ -3732,12 +3876,6 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
     private var freshPose: MuseDockPose? {
         guard let position, position.x.isFinite, position.y.isFinite, clock - sampledAt < 2 else { return nil }
         return MuseDockPose(pitch: position.x, yaw: position.y)
-    }
-
-    @available(iOS 18, *)
-    private func recoverIfNeeded() {
-        guard following, clock - lastSearch > 60, clock - lastSeenAt < 180, lastSeen != nil else { return }
-        find { _ in }
     }
 
     private func subscribeToSubjects(_ dock: DockAccessory) {
@@ -3906,8 +4044,8 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             done(.init(success: true, value: ["flow_2_pro": flow, "dock_ready": ready, "telemetry_allowed": liveTelemetry.enabled,
                 "dockkit_reported_axes": axes, "model": accessory?.hardwareModel as Any? ?? NSNull(),
                 "roll_channel": axes["roll"] == true ? "dockkit" : (flow ? "insta360_ptz_ble" : "unavailable"),
-                "flow_roll": ["max_offset_deg": 5, "landscape_only": true, "sync_only": true,
-                    "max_legs_including_return": 56, "auto_return": true, "temporarily_disconnects_dockkit": true,
+                "flow_roll": ["max_offset_deg": 25, "landscape_only": true, "sync_only": true,
+                    "max_legs_including_return": 43, "auto_return": true, "temporarily_disconnects_dockkit": true,
                     "requires_telemetry_permission": true, "steps": ["roll", "home:start"]] as [String: Any],
                 "orientation_channel": flow ? "insta360_ptz_ble" : "unavailable",
                 "capabilities": capabilities]))
@@ -4081,7 +4219,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             guard !route.isAsync else { done(failure("flow_roll_requires_sync_route")); return }
             // Each leg has a 1.6 s feedback deadline. Leave room for discovery and return
             // inside the registry's 120 s command timeout.
-            guard Double(offsets.count) * 1.8 + 18 < 119 else { done(failure("flow_roll_exceeds_deadline")); return }
+            guard Double(offsets.count) * 2.3 + 18 < 119 else { done(failure("flow_roll_exceeds_deadline")); return }
             flowTransaction(target: nil, offsets: offsets, resume: resumeFollow, cancellation: cancellation, done)
             return
         }
