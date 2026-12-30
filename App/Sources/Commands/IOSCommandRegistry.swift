@@ -442,9 +442,14 @@ final class IOSCommandRegistry {
                 }
             }
         }
+        #if DEBUG
+        let rollGuide = " Flow 2 Pro BLE roll pauses DockKit for several seconds. Use only on request, landscape, telemetry enabled, synchronous roll-only relative steps with optional home:start, no timing overrides, max cumulative offset ±5°, automatic return within command timeout. Wait for tracking_ready or dock.status before another move."
+        #else
+        let rollGuide = ""
+        #endif
         registerDock(CommandDefinition(
             name: "dock.sequence",
-            summary: "Compose freely in one continuous call. For disagreement use one gesture no, never split at center. Example [{\"yaw\":180},{\"home\":\"start\"}]. Tracking pauses during turns. Stop with dock.look hold. Use normal Muse voice only. No audio or photos.",
+            summary: "Compose freely in one continuous call. For disagreement use one gesture no, never split at center. Example [{\"yaw\":180},{\"home\":\"start\"}]. Tracking pauses during turns. Stop with dock.look hold. Use normal Muse voice only. No audio or photos." + rollGuide,
             parameters: [
                 "steps": [
                     "type": "array",

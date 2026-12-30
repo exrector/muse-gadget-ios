@@ -59,6 +59,23 @@ final class MuseDockTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
     #if DEBUG
+    func testFlowRollEnvelopeAndReturn() throws {
+        func plan(_ steps: [[String: Any]]) -> [Double]? {
+            PalDockSequence(["steps": steps])?.flowOffsets?.map { ($0 * 180 / .pi).rounded() }
+        }
+        XCTAssertEqual(plan([["roll": 3], ["roll": -6]]), [3, -3, 0])
+        XCTAssertEqual(plan([["roll": 5], ["home": "start"]]), [5, 0])
+        XCTAssertNil(plan([["roll": 4], ["roll": 2]]))
+        XCTAssertNil(plan([["roll": -6]]))
+        XCTAssertNil(plan([["roll": 2, "pitch": 1]]))
+        XCTAssertNil(plan([["roll": 2, "speed_deg_s": 5]]))
+        XCTAssertNil(plan([["roll": 1], ["home": "zero"]]))
+        XCTAssertNil(plan([["yaw": 3]]))
+        let frame = PalFlowStatusProbeFrame.rollFrame([0, 1, -1])
+        XCTAssertEqual(Array(frame.prefix(16)), [165,96,1,12,0,0,0,0,0,0,128,63,0,0,128,191])
+        XCTAssertEqual(Array(PalFlowStatusProbeFrame.rollFrame(nil).prefix(4)), [165,96,0,12])
+    }
+
     func testFlowBLEStatusFixturesAndMalformedFrames() throws {
         let portrait = Data([0xa5, 0x34, 0, 4, 0x61, 1, 0x0c, 0, 0x24, 0x8f])
         let landscape = Data([0xa5, 0x34, 0, 4, 0x62, 1, 0x0c, 4, 0x88, 0xf5])
