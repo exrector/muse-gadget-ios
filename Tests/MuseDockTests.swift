@@ -111,14 +111,24 @@ final class MuseDockTests: XCTestCase {
 
     func testFlowRollEnvelopeAndReturn() throws {
         func plan(_ steps: [[String: Any]]) -> [Double]? {
-            PalDockSequence(["steps": steps])?.flowOffsets?.map { ($0 * 180 / .pi).rounded() }
+            PalDockSequence(["steps": steps])?.flowPoints?.map { ($0.roll * 180 / .pi).rounded() }
         }
-        XCTAssertEqual(plan([["roll": 3], ["roll": -6]]), [3, 0, -3, 0])
+        XCTAssertEqual(plan([["roll": 3], ["roll": -6]]), [3, -3, 0])
         XCTAssertEqual(plan([["roll": 5], ["home": "start"]]), [5, 0])
-        XCTAssertNil(plan([["roll": 24], ["roll": 2]]))
-        XCTAssertNil(plan([["roll": -26]]))
+        XCTAssertNil(plan([["roll": 39], ["roll": 2]]))
+        XCTAssertNil(plan([["roll": -41]]))
         XCTAssertEqual(plan([["roll": 20]]), [20, 0])
-        XCTAssertNil(plan([["roll": 2, "pitch": 1]]))
+        XCTAssertEqual(plan([["roll": 20], ["roll": -40], ["home":"start"]]), [20,-20,0])
+        XCTAssertEqual(plan([["roll": 40], ["roll": -80]]), [40,-40,0])
+        XCTAssertNil(plan([["roll": 3, "yaw": 31]]))
+        XCTAssertNil(plan([["roll": 3, "pitch": 11]]))
+        let strict = try XCTUnwrap(PalDockSequence(["steps":[["roll":3],["roll":-6]], "continuous":false]))
+        XCTAssertEqual(strict.flowPoints?.map { ($0.roll * 180 / .pi).rounded() }, [3,0,-3,0])
+        XCTAssertFalse(strict.resolvesToFollow(wasFollowing: true))
+        XCTAssertTrue(PalStandReference.offCenter(x: 1, y: 0, pose: .init(pitch: 0, yaw: 0.2)))
+        XCTAssertFalse(PalStandReference.offCenter(x: 1, y: 0, pose: .init(pitch: 0, yaw: 2 * .pi)))
+        XCTAssertFalse(PalStandReference.offCenter(x: 0, y: 1, pose: .init(pitch: 0, yaw: 1)))
+        XCTAssertEqual(plan([["roll": 2, "pitch": 1]]), [2, 0])
         XCTAssertNil(plan([["roll": 2, "speed_deg_s": 5]]))
         XCTAssertNil(plan([["roll": 1], ["home": "zero"]]))
         XCTAssertNil(plan([["yaw": 3]]))

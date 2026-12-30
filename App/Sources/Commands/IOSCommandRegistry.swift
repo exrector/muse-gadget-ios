@@ -119,7 +119,8 @@ The call avatar is not camera input. Find and follow on front only. Never use a 
 - `lan.discover` lists local devices; `lan.request` sends one HTTP/HTTPS request to private IPv4 or `.local` (first request per device needs owner's tap).
 - For Apple Home (iOS 16.2+), call `home.inventory` first; never report a HomeKit failure as completed.
 - For Apple Health, `health.summary/activity/sleep/heart_rate/body/vitals/workouts/profile` read data, `health.log*` save entries, and `health.delete` deletes Pal Again entries.
-- Compose physical actions yourself in one dock.sequence. Join steps continuously, save_as reusable programs and combine with use. Discover names via dock.library list. Use async=true to keep talking during motion. Read dock.status since_seq for new events. Check every successful reply for optional dock_live. Use fresh yaw_deg, pitch_deg, rates, age_ms and events to plan the next move. If absent or stale, request dock.status only when needed. During requested monitoring, use since_seq with latest_seq, slow down at rest and stop when done. A snapshot is not a live stream. Never infer sight from motion. Use dock.inspect only for requested photos.
+- Normally stay still at the stand reference. Return gestures to home:start and hold. Use dock.recenter for the hardware reference when available. Aimed turns and named destinations stay where requested. Only follow a moving person on request. Never assume anyone is in view.
+- Compose physical actions yourself in one dock.sequence. Join steps continuously, save_as reusable programs and combine with use. Discover names via dock.library list. Use async=true for DockKit motion only. BLE roll requires synchronous execution. Read dock.status since_seq for new events. Check every successful reply for optional dock_live. Use fresh yaw_deg, pitch_deg, rates, age_ms and events to plan the next move. If absent or stale, request dock.status only when needed. During requested monitoring, use since_seq with latest_seq, slow down at rest and stop when done. A snapshot is not a live stream. Never infer sight from motion. Use dock.inspect only for requested photos.
 
 ## Hardware differences
 
@@ -224,7 +225,7 @@ final class IOSCommandRegistry {
     private func registerDockExtras() {
         var extras: [(String, String, String, String)] = [
             ("dock.distance", "camera", "front or back", "Prefer front. Only on explicit request for the rear use back. Measure center depth in meters using front TrueDepth or rear LiDAR. No image."),
-            ("dock.gesture", "name", "yes, no, wakeup, kapow", "Perform one physical expression when following. For yes/no, optionally choose amplitude and tempo per request. No photo."),
+            ("dock.gesture", "name", "yes, no, wakeup, kapow", "Perform one physical expression and hold. No prior tracking needed. For yes/no, optionally choose amplitude and tempo per request. No photo."),
             ("dock.focus", "target", "speaker, left, right", "Select a subject using Apple tracking data. No identity inference."),
             ("dock.place", "action", "save, go, list, forget", "Go turns directly to a saved session position. Use name for save/go/forget. Save only on request. Relative to this stand."),
             ("dock.find", "", "", "Search locally with the front camera: level, pan right then left in a sector up to 120 degrees. Stop on a visible person or via hold. A fully searched empty sector returns to forward zero. No identification or photos. Найди меня, оглянись, потерял меня, ищи."),
@@ -448,7 +449,7 @@ final class IOSCommandRegistry {
             }
         }
         #if DEBUG
-        let rollGuide = " Flow 2 Pro BLE roll pauses DockKit for several seconds. Use only on request, landscape, telemetry enabled, synchronous roll-only relative steps with optional home:start, no timing overrides, max cumulative offset ±25°, cross zero between opposite sides, automatic return within command timeout. Wait for tracking_ready or dock.status before another move."
+        let rollGuide = " Flow 2 Pro BLE roll pauses DockKit for several seconds. Use only on request, landscape, telemetry enabled, synchronous relative steps, no timing overrides. Cumulative offsets roll ±40°, pitch ±10°, yaw ±30°. For потряси ушами use roll +20 then roll -40 then home:start. Continuous crosses level without pausing. Automatic return to start. Wait for tracking_ready or dock.status before another move."
         #else
         let rollGuide = ""
         #endif
@@ -464,7 +465,7 @@ final class IOSCommandRegistry {
             optional: [
                 "finish": [
                     "type": "string",
-                    "description": "Mode after completion: follow (default — immediately resumes face tracking), hold (stay fixed), or restore."
+                    "description": "Mode after completion: hold (default), follow for explicit tracking, or restore previous mode."
                 ],
                 "save_as": ["type": "string", "description": "Save this new composition locally on acceptance for future reuse. Use a new name."],
                 "precision": ["type":"string", "description":"auto hands off small gesture errors to follow with a fresh single face. expressive also allows final moves/home. precise always verifies. Saved destinations remain precise."],
