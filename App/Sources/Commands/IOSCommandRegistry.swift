@@ -407,6 +407,7 @@ final class IOSCommandRegistry {
                 "name": ["type":"string", "description":"Program name except for list."],
                 "steps": ["type":"array", "description":"For save/replace, same as dock.sequence, including use."],
                 "finish": ["type":"string", "description":"follow, hold, restore"],
+                "precision": ["type":"string", "description":"auto, precise, expressive"],
                 "continuous": ["type":"boolean", "description":"Blend by default."]
             ], timeoutMS: 5000
         )) { [weak self] args, cancellation, done in
@@ -426,7 +427,7 @@ final class IOSCommandRegistry {
                         try lib.forget(args["name"])
                         reply["forgotten"] = true
                     case "save", "replace":
-                        guard Set(args.keys).isSubset(of: ["action","name","steps","finish","continuous"]) else {
+                        guard Set(args.keys).isSubset(of: ["action","name","steps","finish","continuous","precision"]) else {
                             throw PalMotionLibrary.Failure.invalid_sequence
                         }
                         let program = args.filter { $0.key != "action" && $0.key != "name" }
@@ -456,6 +457,7 @@ final class IOSCommandRegistry {
                     "description": "Mode after completion: follow (default — immediately resumes face tracking), hold (stay fixed), or restore."
                 ],
                 "save_as": ["type": "string", "description": "Save this new composition locally on acceptance for future reuse. Use a new name."],
+                "precision": ["type":"string", "description":"auto hands off small gesture errors to follow with a fresh single face. expressive also allows final moves/home. precise always verifies. Saved destinations remain precise."],
                 "continuous": [
                     "type": "boolean",
                     "description": "Default true: blend compatible legs and verify only at the end of a motion block. False for precise stops at each waypoint. To shake head once use a single gesture no step."

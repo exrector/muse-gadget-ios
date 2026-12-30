@@ -663,6 +663,17 @@ final class MuseDockTests: XCTestCase {
         block.append(.init(pitch:0,yaw:0.1), step:5, seconds:0.5,
                      tuning:.init(degrees:nil,duration:nil,speed:10), horizontal:true, limits:limits)
         XCTAssertEqual(block.strokes.count,4)
+        let gesture = try XCTUnwrap(PalDockSequence(["steps": [["gesture": "no"]], "finish": "restore"]))
+        XCTAssertTrue(gesture.mayHandOff(wasFollowing: true))
+        XCTAssertFalse(gesture.mayHandOff(wasFollowing: false))
+        for (precision, expected) in [("auto", false), ("precise", false), ("expressive", true)] {
+            let route = try XCTUnwrap(PalDockSequence(["steps": [["yaw": 5]], "finish": "follow", "precision": precision]))
+            XCTAssertEqual(route.mayHandOff(wasFollowing: false), expected)
+        }
+        let error = MuseDockPose(pitch: 0, yaw: 0.08)
+        XCTAssertTrue(PalDockSequence.liveTarget(faceTime: 2, finalStart: 1, now: 2.1, error: error))
+        XCTAssertFalse(PalDockSequence.liveTarget(faceTime: 2, finalStart: 1, now: 2.5, error: error))
+        XCTAssertFalse(PalDockSequence.liveTarget(faceTime: 2, finalStart: 1, now: 2.1, error: .init(pitch: 0, yaw: 0.2)))
         XCTAssertFalse(try XCTUnwrap(PalDockSequence(["steps":[["yaw":5]],"continuous":false])).continuous)
         XCTAssertNil(PalDockSequence(["steps":[["yaw":5]],"continuous":1]))
         XCTAssertNil(PalDockSequence(["steps":[["wait_for":"face","timeout_s":2]]]))

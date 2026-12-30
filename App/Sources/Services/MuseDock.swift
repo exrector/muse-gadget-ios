@@ -347,7 +347,7 @@ struct PalMotionLibrary {
                 guard let body = program["steps"] as? [[String: Any]] else { throw Failure.invalid_sequence }
                 expanded += body
                 if steps.count == 1 {
-                    for k in ["finish", "continuous"] where result[k] == nil { result[k] = program[k] }
+                    for k in ["finish", "continuous", "precision"] where result[k] == nil { result[k] = program[k] }
                 }
             } else { expanded.append(step) }
             guard expanded.count <= PalDockSequence.maxSteps else { throw Failure.invalid_sequence }
@@ -408,7 +408,23 @@ struct PalDockSequence {
     let steps: [Step]
     let finish: Finish
     let isAsync: Bool
+    enum Precision: String { case auto, precise, expressive }
+    let precision: Precision
     let continuous: Bool
+
+    func mayHandOff(wasFollowing: Bool) -> Bool {
+        guard continuous, resolvesToFollow(wasFollowing: wasFollowing), let last = steps.last else { return false }
+        switch last {
+        case .gesture("yes", _), .gesture("no", _): return precision != .precise
+        case .move, .targetPose, .velocity, .home: return precision == .expressive
+        default: return false
+        }
+    }
+
+    static func liveTarget(faceTime: Double, finalStart: Double, now: Double, error: MuseDockPose) -> Bool {
+        faceTime >= finalStart && (0...0.25).contains(now - faceTime)
+            && abs(error.yaw) <= 8 * .pi / 180 && abs(error.pitch) <= 8 * .pi / 180
+    }
 
     static func joinsMotion(_ step: Step) -> Bool {
         switch step {
@@ -420,7 +436,7 @@ struct PalDockSequence {
     }
 
     init?(_ args: [String: Any]) {
-        guard Set(args.keys).isSubset(of: ["steps", "finish", "async", "continuous"]),
+        guard Set(args.keys).isSubset(of: ["steps", "finish", "async", "continuous", "precision"]),
               let rows = args["steps"] as? [[String: Any]], (1...Self.maxSteps).contains(rows.count),
               let rawFinish = (args["finish"] ?? "follow") as? String,
               let finishMode = Finish(rawValue: rawFinish) else { return nil }
@@ -434,6 +450,9 @@ struct PalDockSequence {
             guard let n = raw as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() else { return nil }
             continuous = n.boolValue
         } else { continuous = true }
+        guard let mode = (args["precision"] ?? "auto") as? String,
+              let p = Precision(rawValue: mode) else { return nil }
+        precision = p
         finish = finishMode
         var parsed: [Step] = []
         let timeKeys: Set<String> = ["speed_deg_s", "duration_s"]
@@ -1671,6 +1690,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var lastVisionFrame = -Double.infinity
     // Used on the main queue to reject a result queued before consent was revoked.
     private var visionConsentToken: UUID?
+    private var handoffFaceAt = -Double.infinity // main queue only
     private var lastFaceMetadata = -Double.infinity
     private var frameFaces = 0
     private var motionTask: Task<Void, Never>?
@@ -3205,6 +3225,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private func stopCamera() {
         setSweepVision(nil)
         frameAt = -.infinity
+        handoffFaceAt = -.infinity
         scene.suspend()
         telemetry.tracking = nil
         telemetry.visionFaces = nil
@@ -3235,6 +3256,12 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         frameFaces = faces.count
         lastFaceMetadata = ProcessInfo.processInfo.systemUptime
         let present = !faces.isEmpty
+        let stamp = lastFaceMetadata
+        let single = faces.count == 1
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.ready else { return }
+            self.handoffFaceAt = single ? stamp : -.infinity
+        }
         let now = Date()
         if present != lastPresence || now.timeIntervalSince(lastPresenceReport) >= 0.5 {
             lastPresence = present
@@ -3711,7 +3738,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                 ["command": "dock.orientation", "kind": "movement", "targets": ["portrait", "landscape"],
                  "requires_flow_2_pro": true, "temporarily_pauses_tracking": true],
                 ["command": "dock.look", "kind": "movement", "parameters": ["direction", "degrees", "duration_s", "speed_deg_s"]],
-                ["command": "dock.sequence", "kind": "composite_movement", "parameters": ["steps", "finish", "async", "continuous", "save_as"]],
+                ["command": "dock.sequence", "kind": "composite_movement", "parameters": ["steps", "finish", "async", "continuous", "precision", "save_as"]],
                 ["command": "dock.library", "kind": "local_programs", "actions": ["list", "get", "save", "replace", "forget"]],
                 ["command": "dock.gesture", "kind": "movement", "parameters": ["name", "degrees", "duration_s", "speed_deg_s"]],
                 ["command": "dock.find", "kind": "movement"], ["command": "dock.watch", "kind": "read"],
@@ -3907,6 +3934,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
         // Leave an already-running front camera warm when tracking will resume.
         gaze = .fixed
         if !resumeFollow && !usesFollowMidRoute { stopCamera() }
+        else if route.mayHandOff(wasFollowing: wasFollowing), !wasFollowing { startCamera() }
         motionEvent("hold", since: began)
         var repliedAsync = false
         if route.isAsync {
@@ -4241,7 +4269,9 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                         if !batch.strokes.isEmpty {
                             let afterBlock = completed
                             completed = completedBeforeBlock
-                            current = try await playBlock(batch, dock: dock, token: token, began: began)
+                            current = try await playBlock(batch, dock: dock, token: token, began: began,
+                                allowHandoff: isLastStep && route.mayHandOff(wasFollowing: wasFollowing),
+                                precise: route.precision == .precise)
                             completed = afterBlock
                             motionEvent("arrived", step: n, action: "continuous", since: began)
                         }
@@ -4312,7 +4342,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
     // uses elapsed time and integrated motion, never an encoder rest check.
     @available(iOS 18, *)
     private func playBlock(_ block: PalMotionBlock, dock: DockAccessory,
-                           token: Int, began: Double) async throws -> MuseDockPose {
+                           token: Int, began: Double, allowHandoff: Bool, precise: Bool) async throws -> MuseDockPose {
         guard let end = block.strokes.last else { return block.origin }
         let imu = CMMotionManager()
         guard imu.isDeviceMotionAvailable else { throw Rejection.inconsistent_motion }
@@ -4404,17 +4434,23 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
         }
         moveProgress = nil
         return try await confirmPlace(dock, token: token, moveEnd: clock, target: end.target,
-                                      horizontal: block.horizontal, precise: block.strokes.count == 1 || block.horizontal == nil)
+                                      horizontal: block.horizontal, precise: precise || block.strokes.count == 1 || block.horizontal == nil,
+                                      allowHandoff: allowHandoff)
     }
 
     /// Permit one measured correction, then check the original tolerance again.
     @available(iOS 18, *)
     private func confirmPlace(_ dock: DockAccessory, token: Int, moveEnd: Double? = nil, target: MuseDockPose,
-                              horizontal: Bool? = nil, precise: Bool = true) async throws -> MuseDockPose {
+                              horizontal: Bool? = nil, precise: Bool = true, allowHandoff: Bool = false) async throws -> MuseDockPose {
         let arrived = try await sampleAfterMove(token, since: moveEnd ?? clock)
         let tolerance = (precise ? 2.0 : 3.0) * Double.pi / 180
         if arrived.matches(target, horizontal: horizontal, tolerance: tolerance) { return arrived }
         let error = arrived.offset(to: target)
+        if allowHandoff, PalDockSequence.liveTarget(faceTime: handoffFaceAt, finalStart: lastMotion,
+                                                   now: clock, error: error) {
+            motionEvent("handoff_to_follow", step: activeSequenceStep, since: activeSequenceBegan)
+            return arrived
+        }
         let limit = 14 * Double.pi / 180
         let checkPitch = horizontal != true
         let checkYaw = horizontal != false
