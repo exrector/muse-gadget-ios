@@ -128,6 +128,8 @@ Organize conversations by person, topic or device. Tap the chat-bubble button be
 - A separate phone with the Muse app for Bluetooth pairing (a phone cannot discover itself).
 - An [SDK token](https://gadgets.muse.ai/settings/sdk-tokens) from Muse Gadgets. One token can serve multiple gadgets.
 
+> **Sound on old iPhones:** iPhone 6s / 6s Plus and older have no stereo speakers. On speakerphone, all sound comes from the single bottom speaker on the bottom-right edge of the case; the earpiece works only in regular ear-to-phone mode. Stereo speakers — the earpiece paired with the bottom speaker, including on speakerphone — arrived with iPhone 7. So on the oldest devices, expect mono sound from one speaker; for louder or fuller audio, use external speakers or Bluetooth audio devices.
+
 1. Install Pal Again using one of the options above.
 2. Follow the in-app setup: enter your token, grant permissions, confirm Wi-Fi and start pairing.
 3. On your main phone, open Muse → Settings → Devices, enable Developer Mode, tap **+** and select the `MuseGadgetXXXXXX` name shown on your gadget.
