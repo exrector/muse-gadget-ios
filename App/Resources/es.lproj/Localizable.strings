@@ -850,3 +850,10 @@
 "Make Old Devices Smart Again" = "Dispositivos antiguos, inteligentes de nuevo";
 "Make Old Devices Smart Again." = "Dispositivos antiguos, inteligentes de nuevo.";
 "call.needs_approval" = "Requiere aprobación — di sí o no";
+
+"settings.screen.mode" = "Orientación de Pal Again";
+"settings.screen.system" = "Según iOS";
+"settings.screen.dock" = "Según el soporte";
+"settings.screen.landscape" = "Horizontal";
+"settings.screen.portrait" = "Vertical";
+"settings.dock.center" = "Nivelar y centrar Flow";

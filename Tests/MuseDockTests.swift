@@ -59,6 +59,36 @@ final class MuseDockTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
     #if DEBUG
+    func testLevelRecoveryOnlyForResidualLandscapeTilt() {
+        XCTAssertTrue(PalStandReference.needsLevel(x: -0.998, y: -0.053))
+        XCTAssertTrue(PalStandReference.needsLevel(x: 0.94, y: 0.342))
+        XCTAssertFalse(PalStandReference.needsLevel(x: -0.999, y: 0.008))
+        XCTAssertFalse(PalStandReference.needsLevel(x: 0.01, y: -0.999))
+        XCTAssertFalse(PalStandReference.needsLevel(x: .nan, y: 0))
+    }
+
+    func testStandScreenPolicyDoesNotUsePortraitLockAsDevicePosition() {
+        XCTAssertEqual(PalScreenMode.dock.mask(docked: true, physical: .left, previous: .portrait), .landscapeRight)
+        XCTAssertEqual(PalScreenMode.dock.mask(docked: false, physical: .left, previous: .portrait), .allButUpsideDown)
+        XCTAssertEqual(PalScreenMode.landscape.mask(docked: false, physical: .portrait, previous: .landscapeRight), .landscapeRight)
+        XCTAssertEqual(PalScreenMode.portrait.mask(docked: true, physical: .right, previous: .landscapeRight), .portrait)
+    }
+
+    func testRecenterAcceptsOnlySupportedFinish() {
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        let valid = expectation(description: "recenter without motion overrides")
+        let invalid = expectation(description: "invalid finish")
+        registry.dockExtra = { name, args, _, done in
+            XCTAssertEqual(name, "dock.recenter")
+            XCTAssertTrue(args.isEmpty)
+            done(.init(success: true, value: [:]))
+        }
+        registry.invoke(name: "dock.recenter", arguments: [:]) { XCTAssertTrue($0.success); valid.fulfill() }
+        registry.invoke(name: "dock.recenter", arguments: ["finish":"go"]) { XCTAssertFalse($0.success); invalid.fulfill() }
+        wait(for: [valid, invalid], timeout: 2)
+    }
+
     func testFollowOrientationUsesGravityWhenInterfaceIsLocked() {
         XCTAssertEqual(PalPhysicalOrientation.resolve(x: -0.996, y: -0.016), .left)
         XCTAssertEqual(PalPhysicalOrientation.resolve(x: 0.88, y: -0.01), .right)
@@ -83,7 +113,7 @@ final class MuseDockTests: XCTestCase {
         func plan(_ steps: [[String: Any]]) -> [Double]? {
             PalDockSequence(["steps": steps])?.flowOffsets?.map { ($0 * 180 / .pi).rounded() }
         }
-        XCTAssertEqual(plan([["roll": 3], ["roll": -6]]), [3, -3, 0])
+        XCTAssertEqual(plan([["roll": 3], ["roll": -6]]), [3, 0, -3, 0])
         XCTAssertEqual(plan([["roll": 5], ["home": "start"]]), [5, 0])
         XCTAssertNil(plan([["roll": 24], ["roll": 2]]))
         XCTAssertNil(plan([["roll": -26]]))

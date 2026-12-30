@@ -850,3 +850,10 @@
 "Make Old Devices Smart Again" = "古いデバイスを、再びスマートに";
 "Make Old Devices Smart Again." = "古いデバイスを、再びスマートに。";
 "call.needs_approval" = "承認が必要です — はい／いいえと言ってください";
+
+"settings.screen.mode" = "Pal Again の画面の向き";
+"settings.screen.system" = "iOS に従う";
+"settings.screen.dock" = "スタンドの向きに合わせる";
+"settings.screen.landscape" = "横向き";
+"settings.screen.portrait" = "縦向き";
+"settings.dock.center" = "Flow を水平にして中央に戻す";

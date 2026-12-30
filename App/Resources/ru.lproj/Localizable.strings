@@ -850,3 +850,10 @@
 "Make Old Devices Smart Again" = "Старые устройства снова умные";
 "Make Old Devices Smart Again." = "Старые устройства снова умные.";
 "call.needs_approval" = "Нужно разрешение — скажи «да» или «нет»";
+
+"settings.screen.mode" = "Ориентация Pal Again";
+"settings.screen.system" = "Как в iOS";
+"settings.screen.dock" = "По положению на подставке";
+"settings.screen.landscape" = "Горизонтально";
+"settings.screen.portrait" = "Вертикально";
+"settings.dock.center" = "Выровнять Flow и вернуть в центр";

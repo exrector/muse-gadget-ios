@@ -753,7 +753,11 @@ final class MuseAppModel: ObservableObject {
 
     private var dockWaiting = MuseDockWaitingPolicy()
     @Published private(set) var dockPreviouslyDetected = DockDetectionHistory.load()
-    @Published private(set) var dockConnected = false
+    @Published private(set) var dockConnected = false {
+        didSet {
+            NotificationCenter.default.post(name: PalScreenMode.connection, object: dockConnected)
+        }
+    }
     @Published var needsApproval = false
 
     private func rememberDock() {
@@ -782,6 +786,13 @@ final class MuseAppModel: ObservableObject {
 
     @Published private(set) var dockReady = false
     @Published private(set) var dockFixed = false
+    func recenterFlow() {
+        environment.commands.invoke(name: "dock.recenter", arguments: ["finish":"hold"]) { [weak self] result in
+            if !result.success {
+                self?.alertMessage = "Flow · " + (result.value["error"] as? String ?? "unavailable")
+            }
+        }
+    }
     func toggleDockFollow() {
         environment.commands.invoke(name: "dock.look", arguments: ["direction": dockFixed ? "follow" : "hold"]) { [weak self] result in
             if !result.success {
@@ -2731,7 +2742,7 @@ final class MuseAppModel: ObservableObject {
                 guard let dock, UIApplication.shared.applicationState == .active else {
                     done(CommandResult(success: false, value: ["error":"foreground_required"])); return
                 }
-                let motion = (name == "dock.recipe" && ["learn", "run"].contains(args["action"] as? String ?? "")) || name == "dock.gesture" || name == "dock.find" || name == "dock.place" || name == "dock.orientation" || name == "dock.sequence"
+                let motion = (name == "dock.recipe" && ["learn", "run"].contains(args["action"] as? String ?? "")) || name == "dock.gesture" || name == "dock.find" || name == "dock.place" || name == "dock.recenter" || name == "dock.orientation" || name == "dock.sequence"
                 if motion { dock.noteMuseDockCommand(name, request: args) }
                 dock.extra(name, args, cancellation: cancellation) { [weak dock] result in
                     if motion { dock?.noteMuseDockResult(name, result: result) }
@@ -6660,6 +6671,7 @@ struct DockSettingsAvailability {
 private struct DockSettingsSection: View {
     @ObservedObject var model: MuseAppModel
     @State private var showMonitor = false
+    @AppStorage(PalScreenMode.key) private var screenMode = PalScreenMode.dock.rawValue
 
     private var access: DockSettingsAvailability {
         .init(previouslyDetected: model.dockPreviouslyDetected,
@@ -6668,6 +6680,18 @@ private struct DockSettingsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                Picker(PalL10n.text("settings.screen.mode"), selection: $screenMode) {
+                    ForEach(PalScreenMode.allCases, id: \.rawValue) { mode in
+                        Text(PalL10n.text("settings.screen." + mode.rawValue)).tag(mode.rawValue)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("settings.screen.mode")
+                .onChange(of: screenMode) { _ in
+                    NotificationCenter.default.post(name: PalScreenMode.update, object: nil)
+                }
+            }
             Toggle(PalL10n.text("settings.dock_tracking.title"), isOn: Binding(
                 get: { access.canToggle && model.dockTrackingEnabled },
                 set: { requested in
@@ -6692,6 +6716,15 @@ private struct DockSettingsSection: View {
                     }
                 }
                 if model.dockReady { MuseDockFollowButton(model: model) }
+                #if DEBUG
+                if model.dockReady && model.dockTelemetryShareEnabled {
+                    Button(action: model.recenterFlow) {
+                        Label(PalL10n.text("settings.dock.center"), systemImage: "scope")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("settings.dock.center")
+                }
+                #endif
                 Button { showMonitor = true } label: {
                     Label("Монитор DockKit", systemImage: "waveform.path")
                 }

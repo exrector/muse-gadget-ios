@@ -850,3 +850,10 @@
 "Make Old Devices Smart Again" = "讓舊裝置再次變聰明";
 "Make Old Devices Smart Again." = "讓舊裝置再次變聰明。";
 "call.needs_approval" = "需要授權 — 請說「是」或「否」";
+
+"settings.screen.mode" = "Pal Again 螢幕方向";
+"settings.screen.system" = "跟隨 iOS";
+"settings.screen.dock" = "跟隨支架方向";
+"settings.screen.landscape" = "橫向";
+"settings.screen.portrait" = "直向";
+"settings.dock.center" = "將 Flow 調平並回中";

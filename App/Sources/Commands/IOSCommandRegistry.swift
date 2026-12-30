@@ -227,7 +227,7 @@ final class IOSCommandRegistry {
             ("dock.gesture", "name", "yes, no, wakeup, kapow", "Perform one physical expression when following. For yes/no, optionally choose amplitude and tempo per request. No photo."),
             ("dock.focus", "target", "speaker, left, right", "Select a subject using Apple tracking data. No identity inference."),
             ("dock.place", "action", "save, go, list, forget", "Go turns directly to a saved session position. Use name for save/go/forget. Save only on request. Relative to this stand."),
-            ("dock.find", "", "", "Search locally with the front camera: level, pan right then left in a sector up to 120 degrees. Stop on a visible person or via hold. No identification or photos. Найди меня, оглянись, потерял меня, ищи."),
+            ("dock.find", "", "", "Search locally with the front camera: level, pan right then left in a sector up to 120 degrees. Stop on a visible person or via hold. A fully searched empty sector returns to forward zero. No identification or photos. Найди меня, оглянись, потерял меня, ищи."),
             ("dock.telemetry", "", "", "Read stand motion, phone gravity, stream health, subject tracking, Vision people and face angles separately, plus limits, power, hardware and command events. Follow cursor while more=true; evicted history cannot be read. No images, audio or subject IDs."),
             ("dock.watch", "", "", "Wait up to 12s for a change since scene.cursor from dock.status. Read events after your previous index. Renew only while monitoring is requested.")
         ]
@@ -236,6 +236,7 @@ final class IOSCommandRegistry {
             "Compose a relative gesture. On user request learn physically executes once and saves only after each waypoint is measured. Run moves again. Use list first. No automatic retries."))
         extras.append(("dock.capabilities", "", "", "Discover available stand tools and current requirements. Does not move or open a Bluetooth session."))
         extras.append(("dock.flow_snapshot", "", "", "Read Flow 2 Pro vendor status and all three angles using a brief dedicated BLE session that pauses tracking. Requires telemetry permission. raw=yes returns only validated status and angle replies, not arbitrary Bluetooth traffic. No motor movement."))
+        extras.append(("dock.recenter", "", "", "Flow 2 Pro hardware center. Level roll, pitch and yaw using the stand reference even after a failed roll. Requires landscape and telemetry. Pauses tracking. Default hold. Wait for reconnection and rest before moving. Never repeat on error."))
         extras.append(("dock.orientation", "target", "portrait or landscape",
             "Only on explicit user request, physically rotate the mounted iPhone on an Insta360 Flow 2 Pro to portrait or landscape. Do not retry automatically. Do not call for screen layout, or if the holder/cable is obstructed. Поверни телефон вертикально или горизонтально."))
         #endif
@@ -249,6 +250,7 @@ final class IOSCommandRegistry {
             }
             if name == "dock.place" { optional["name"] = ["type":"string", "description":"Short local direction label"] }
             if name == "dock.watch" { optional["cursor"] = ["type":"string", "description":"Previous event cursor"] }
+            if name == "dock.recenter" { optional["finish"] = ["type":"string", "description":"hold (default) or follow after verified rest"] }
             if name == "dock.flow_snapshot" { optional["raw"] = ["type":"string", "description":"yes or no; include known status/angle response frames"] }
             if name == "dock.telemetry" {
                 optional["cursor"] = ["type":"string", "description":"Previous cursor, or oldest to start at earliest retained event. Omit for a short recent view."]
@@ -267,6 +269,9 @@ final class IOSCommandRegistry {
                 }
                 if name == "dock.flow_snapshot", let raw = args["raw"] as? String, !["yes", "no"].contains(raw) {
                     done(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
+                }
+                if name == "dock.recenter", let finish = args["finish"] as? String, !["hold","follow"].contains(finish) {
+                    done(CommandResult(success: false, value: ["error":"invalid_finish"])); return
                 }
                 if name == "dock.orientation", !["portrait", "landscape"].contains(args["target"] as? String ?? "") {
                     done(CommandResult(success: false, value: ["error": "invalid_orientation"])); return
@@ -443,7 +448,7 @@ final class IOSCommandRegistry {
             }
         }
         #if DEBUG
-        let rollGuide = " Flow 2 Pro BLE roll pauses DockKit for several seconds. Use only on request, landscape, telemetry enabled, synchronous roll-only relative steps with optional home:start, no timing overrides, max cumulative offset ±25°, automatic return within command timeout. Wait for tracking_ready or dock.status before another move."
+        let rollGuide = " Flow 2 Pro BLE roll pauses DockKit for several seconds. Use only on request, landscape, telemetry enabled, synchronous roll-only relative steps with optional home:start, no timing overrides, max cumulative offset ±25°, cross zero between opposite sides, automatic return within command timeout. Wait for tracking_ready or dock.status before another move."
         #else
         let rollGuide = ""
         #endif

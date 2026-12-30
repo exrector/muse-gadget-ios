@@ -850,3 +850,10 @@
 "Make Old Devices Smart Again" = "오래된 기기를 다시 스마트하게";
 "Make Old Devices Smart Again." = "오래된 기기를 다시 스마트하게.";
 "call.needs_approval" = "승인 필요 — 예 또는 아니요라고 말하세요";
+
+"settings.screen.mode" = "Pal Again 화면 방향";
+"settings.screen.system" = "iOS 설정 사용";
+"settings.screen.dock" = "스탠드 방향에 맞춤";
+"settings.screen.landscape" = "가로";
+"settings.screen.portrait" = "세로";
+"settings.dock.center" = "Flow 수평 및 중앙 정렬";
