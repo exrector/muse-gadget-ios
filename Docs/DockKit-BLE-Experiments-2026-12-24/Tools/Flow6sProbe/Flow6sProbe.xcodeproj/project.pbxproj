@@ -1,0 +1,24 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		A0 = {isa = PBXBuildFile; fileRef = R0; };
+		R0 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App.swift; sourceTree = "<group>"; };
+		B2 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B3 = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Flow6sProbe.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		C1 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		C2 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A0); runOnlyForDeploymentPostprocessing = 0; };
+		D1 = {isa = PBXGroup; children = (D2, D3); sourceTree = "<group>"; };
+		D2 = {isa = PBXGroup; children = (R0, B2); path = Flow6sProbe; sourceTree = "<group>"; };
+		D3 = {isa = PBXGroup; children = (B3); name = Products; sourceTree = "<group>"; };
+		E1 = {isa = PBXNativeTarget; buildConfigurationList = F2; buildPhases = (C2, C1); buildRules = (); dependencies = (); name = Flow6sProbe; productName = Flow6sProbe; productReference = B3; productType = "com.apple.product-type.application"; };
+		E2 = {isa = PBXProject; attributes = {LastUpgradeCheck = 1600; }; buildConfigurationList = F1; compatibilityVersion = "Xcode 14.0"; developmentRegion = ru; knownRegions = (ru, en, Base); mainGroup = D1; productRefGroup = D3; projectDirPath = ""; projectRoot = ""; targets = (E1); };
+		G1 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 15.0; SWIFT_VERSION = 5.0; ONLY_ACTIVE_ARCH = YES; ENABLE_TESTABILITY = YES; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; }; name = Debug; };
+		G2 = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = K3Q8WG53V3; GENERATE_INFOPLIST_FILE = NO; INFOPLIST_FILE = Flow6sProbe/Info.plist; PRODUCT_BUNDLE_IDENTIFIER = com.exrector.MuseGadgetLegacy.DeviceTest; PRODUCT_NAME = "$(TARGET_NAME)"; TARGETED_DEVICE_FAMILY = "1,2"; LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks"; }; name = Debug; };
+		F1 = {isa = XCConfigurationList; buildConfigurations = (G1); defaultConfigurationName = Debug; };
+		F2 = {isa = XCConfigurationList; buildConfigurations = (G2); defaultConfigurationName = Debug; };
+	};
+	rootObject = E2;
+}
