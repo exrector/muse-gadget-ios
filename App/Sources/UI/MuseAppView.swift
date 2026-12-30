@@ -2681,6 +2681,16 @@ final class MuseAppModel: ObservableObject {
         dock.onMode = { [weak self] ready, fixed in
             #if DEBUG
             let launch = ProcessInfo.processInfo.arguments
+            if ready, fixed, !ranOrientationRouteCheck, launch.contains("--pal-dock-usb-trace"),
+               let flag = launch.first(where: { $0.hasPrefix("--turn-lab=") }), #available(iOS 18, *) {
+                ranOrientationRouteCheck = true
+                Task { @MainActor [weak self] in
+                    guard let self, let dock = self.dockController as? MuseDockController else { return }
+                    guard !MuseAppModel.benchOnce else { return }
+                    MuseAppModel.benchOnce = true
+                    await self.runTurnLab(dock,String(flag.dropFirst(11)))
+                }
+            }
             if ready, !ranOrientationRouteCheck, launch.contains("--pal-flow-check-command-route"),
                launch.contains("--pal-flow-orientation-check-only") {
                 ranOrientationRouteCheck = true
@@ -2742,7 +2752,7 @@ final class MuseAppModel: ObservableObject {
                 guard let dock, UIApplication.shared.applicationState == .active else {
                     done(CommandResult(success: false, value: ["error":"foreground_required"])); return
                 }
-                let motion = (name == "dock.recipe" && ["learn", "run"].contains(args["action"] as? String ?? "")) || name == "dock.gesture" || name == "dock.find" || name == "dock.place" || name == "dock.recenter" || name == "dock.orientation" || name == "dock.sequence"
+                let motion = (name == "dock.recipe" && ["learn", "run"].contains(args["action"] as? String ?? "")) || name == "dock.gesture" || name == "dock.find" || name == "dock.place" || name == "dock.recenter" || name == "dock.orientation" || name == "dock.sequence" || name == "dock.velocity_lab"
                 if motion { dock.noteMuseDockCommand(name, request: args) }
                 dock.extra(name, args, cancellation: cancellation) { [weak dock] result in
                     if motion { dock?.noteMuseDockResult(name, result: result) }
@@ -6494,6 +6504,26 @@ private struct MuseStageCapsule: ViewModifier {
     }
 }
 
+private struct PalOrientationButton: View {
+    @AppStorage(PalScreenMode.lockKey) private var orientation = 0
+    private var locked: Bool { PalScreenMode.lockedMask(orientation) != nil }
+    var body: some View {
+        Button {
+            NotificationCenter.default.post(name: PalScreenMode.toggleLock, object: nil)
+        } label: {
+            Image(systemName: locked ? "lock.rotation" : "lock.open")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundColor(locked ? MuseTheme.mint : .white)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(MuseStageCapsule())
+        .accessibilityLabel(PalL10n.text(locked ? "settings.screen.unlock" : "settings.screen.lock"))
+        .accessibilityIdentifier("pal.orientation.lock")
+    }
+}
+
 private struct MuseConnectionDockHUD: View {
     @ObservedObject var model: MuseAppModel
     let dockButtonID: String
@@ -6506,6 +6536,7 @@ private struct MuseConnectionDockHUD: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            if UIDevice.current.userInterfaceIdiom == .phone { PalOrientationButton() }
             if model.dockReady {
                 Button(action: model.toggleDockFollow) {
                     Image(systemName: model.dockFixed ? "viewfinder" : "pause.circle")
@@ -6671,6 +6702,7 @@ struct DockSettingsAvailability {
 private struct DockSettingsSection: View {
     @ObservedObject var model: MuseAppModel
     @State private var showMonitor = false
+    @AppStorage(PalScreenMode.lockKey) private var lockedScreen = 0
     @AppStorage(PalScreenMode.key) private var screenMode = PalScreenMode.dock.rawValue
 
     private var access: DockSettingsAvailability {
@@ -6681,12 +6713,20 @@ private struct DockSettingsSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if UIDevice.current.userInterfaceIdiom == .phone {
+                Toggle(PalL10n.text("settings.screen.lock"), isOn: Binding(
+                    get: { PalScreenMode.lockedMask(lockedScreen) != nil },
+                    set: { enabled in
+                        if enabled != (PalScreenMode.pinned != nil) {
+                            NotificationCenter.default.post(name: PalScreenMode.toggleLock, object: nil)
+                        }
+                    }))
                 Picker(PalL10n.text("settings.screen.mode"), selection: $screenMode) {
                     ForEach(PalScreenMode.allCases, id: \.rawValue) { mode in
                         Text(PalL10n.text("settings.screen." + mode.rawValue)).tag(mode.rawValue)
                     }
                 }
                 .pickerStyle(.menu)
+                .disabled(PalScreenMode.lockedMask(lockedScreen) != nil)
                 .accessibilityIdentifier("settings.screen.mode")
                 .onChange(of: screenMode) { _ in
                     NotificationCenter.default.post(name: PalScreenMode.update, object: nil)
@@ -9251,3 +9291,117 @@ private struct MuseMinimalStageView: View {
         }
     }
 }
+
+#if DEBUG && canImport(DockKit)
+import CoreMotion
+@available(iOS 18, *)
+extension MuseAppModel {
+    @MainActor private static var benchOnce = false
+    @MainActor private func runTurnLab(_ dock: MuseDockController, _ group: String) async {
+        let imu = CMMotionManager()
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        imu.deviceMotionUpdateInterval = 0.01
+        imu.startDeviceMotionUpdates(to: queue) { s,_ in
+            guard let s else { return }
+            let r = s.rotationRate, g = s.gravity
+            PalDockUSBTrace.record("gyro", ["t": s.timestamp, "vert": r.x*g.x + r.y*g.y + r.z*g.z,
+                                             "x":r.x,"y":r.y,"z":r.z])
+        }
+        let start = ProcessInfo.processInfo.systemUptime
+        let label = UILabel()
+        label.numberOfLines = 2
+        label.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
+        label.textAlignment = .center
+        label.textColor = .white
+        label.backgroundColor = UIColor.black.withAlphaComponent(0.84)
+        label.layer.cornerRadius = 10
+        label.clipsToBounds = true
+        if let window = UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene}).first(where:{$0.activationState == .foregroundActive})?.windows.first(where:{$0.isKeyWindow}) {
+            label.frame = CGRect(x: (window.bounds.width - 390)/2, y: window.bounds.height - 82, width:390, height:56)
+            window.addSubview(label)
+        }
+        var action = group
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats:true) { _ in
+            MainActor.assumeIsolated {
+                let m = dock.telemetrySnapshot().motion
+                let d = 180 / Double.pi
+                label.text = String(format:"%5.2f   ",ProcessInfo.processInfo.systemUptime-start) + action + String(format:"\nyaw %6.1f°  pitch %5.1f°   v %6.1f°/s", (m?.radians.yaw ?? .nan)*d,(m?.radians.pitch ?? .nan)*d,(m?.radiansPerSecond.yaw ?? .nan)*d)
+            }
+        }
+        let place = "lab-" + UUID().uuidString.prefix(8)
+        let idle = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer {
+            timer.invalidate()
+            label.removeFromSuperview()
+            imu.stopDeviceMotionUpdates()
+            UIApplication.shared.isIdleTimerDisabled = idle
+            PalDockUSBTrace.record("lab_end", ["group":group])
+        }
+        func pause(_ sec: Double) async { try? await Task.sleep(nanoseconds:UInt64(sec*1e9)) }
+        func send(_ command: String, _ args:[String:Any], _ title: String) async -> Bool {
+            guard !voiceCall.phase.isActive, UIApplication.shared.applicationState == .active,
+                  dockController === dock, (dockReady || group == "flowasync") else { return false }
+            action = title
+            PalDockUSBTrace.record("request", ["tag":title, "name":command, "args":args])
+            let reply: CommandResult = await withCheckedContinuation { c in
+                environment.commands.invoke(name:command, arguments:args) { c.resume(returning:$0) }
+            }
+            var row: [String:Any] = ["tag":title, "ok":reply.success]
+            for key in ["accepted","job_id","phase","flow_jobs","flow_reconnecting","peak_deg_s","travel_deg","sign_changed","centered","command_sent","motor_ms","peak_roll_deg_s","returned","recovery","motion_error","angles","status","source","tracking_ready","log","saved_as","names","mode","elapsed_ms","completed_legs","error","measured_offsets_deg","applied_leg_seconds","yaw_deg","pitch_deg"] { row[key] = reply.value[key] }
+            PalDockUSBTrace.record("reply",row)
+            action += reply.success ? "  OK" : "  " + (reply.value["error"] as? String ?? "FAIL")
+            return reply.success
+        }
+        PalDockUSBTrace.record("lab_start", ["group":group])
+        await pause(3)
+        for _ in 0..<80 {
+            if dock.status()["ready"] as? Bool == true, dock.status()["mode"] as? String == "hold" { break }
+            await pause(0.25)
+        }
+        let angle = Int(group)
+        let velocityLab = ["dk90","dk360","dk-360","dkpitch","dk-pitch","dkshake","dkpitchshake"].contains(group)
+        let flowAsyncLab = group == "flowasync"
+        let flowDwellLab = group == "flowdwell"
+        let earlyReleaseLab = group == "flowearly"
+        guard velocityLab || flowAsyncLab || flowDwellLab || earlyReleaseLab || (angle.map { [7,20,30,40].contains($0) } == true),
+              let m = imu.deviceMotion,
+              PalMotorFrame(gx:m.gravity.x,gy:m.gravity.y,gz:m.gravity.z)?.level(tolerance:0.06) == true,
+              dock.status()["mode"] as? String == "hold",
+              await send("dock.look",["direction":"hold"],"hold") else { return }
+        await pause(1.1)
+        guard let q = imu.deviceMotion,
+              PalMotorFrame(gx:q.gravity.x,gy:q.gravity.y,gz:q.gravity.z)?.level(tolerance:0.06) == true,
+              max(abs(q.rotationRate.x),abs(q.rotationRate.y),abs(q.rotationRate.z)) < 0.03 else { return }
+        if velocityLab {
+            let pitch = group == "dkpitch" || group == "dk-pitch" || group == "dkpitchshake"
+            let shake = group == "dkshake" || group == "dkpitchshake"
+            let degrees: Double = pitch ? (group == "dk-pitch" ? -12 : 12) : shake ? 40 : group == "dk90" ? 90 : group == "dk-360" ? -360 : 360
+            action = "DockKit velocity"
+            let result = await dock.debugDockVelocityTurn(degrees: degrees, speedFraction: pitch ? 0.4 : 1, stopLead: pitch ? 4 : shake ? 13 : 16, pitch: pitch, gesture: shake)
+            PalDockUSBTrace.record("dock_velocity_lab_reply", result.value)
+        } else if earlyReleaseLab {
+            action = "Flow early release"
+            PalDockUSBTrace.record("flow_early_request", ["yaw_deg":5])
+            let result = await dock.debugFlowEarlyRelease()
+            PalDockUSBTrace.record("flow_early_result", result.value)
+        } else if flowDwellLab {
+            _ = await send("dock.sequence",["steps":[["roll":8],["wait_s":0.8],["home":"start"]],"finish":"hold"],"roll_dwell")
+        } else if flowAsyncLab {
+            let accepted = await send("dock.sequence",["steps":[["roll":3],["home":"start"]],"finish":"hold","async":true],"flow_async")
+            if accepted {
+                _ = await send("dock.status",[:],"flow_pending")
+                _ = await send("dock.sequence",["steps":[["yaw":5],["home":"start"]],"finish":"hold"],"queued_move")
+            }
+        } else if angle == 7 {
+            _ = await send("dock.flow_snapshot",[:],"snapshot")
+        } else if let angle {
+            _ = await send("dock.flow_lab",["action":"pulse","rate":String(angle)],"pulse")
+        }
+        await pause(13)
+        _ = await send("dock.status",[:],"after")
+        await pause(1)
+    }
+}
+#endif

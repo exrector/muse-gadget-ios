@@ -6,6 +6,20 @@ import CoreMotion
 enum PalScreenMode: String, CaseIterable {
     case system, dock, landscape, portrait
     static let key = "PalScreenMode"
+    static let lockKey = "PalLockedInterfaceOrientation"
+    static let toggleLock = Notification.Name("PalToggleOrientationLock")
+
+    static func lockedMask(_ raw: Int) -> UIInterfaceOrientationMask? {
+        switch UIInterfaceOrientation(rawValue: raw) {
+        case .portrait: return .portrait
+        case .landscapeLeft: return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        default: return nil
+        }
+    }
+    static var pinned: UIInterfaceOrientationMask? {
+        lockedMask(UserDefaults.standard.integer(forKey: lockKey))
+    }
     static let update = Notification.Name("PalScreenModeChanged")
     static let connection = Notification.Name("PalStandConnected")
     static var current: Self { Self(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .dock }
@@ -38,10 +52,35 @@ private final class MuseHostingController<Content: View>: UIHostingController<Co
         UIDevice.current.userInterfaceIdiom == .phone ? mask : .all
     }
 
+    @available(iOS 26.0, *)
+    override var prefersInterfaceOrientationLocked: Bool {
+        guard let scene = viewIfLoaded?.window?.windowScene,
+              let pinned = PalScreenMode.pinned else { return false }
+        return pinned == PalScreenMode.lockedMask(scene.interfaceOrientation.rawValue)
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if UIDevice.current.userInterfaceIdiom == .phone { refresh() }
+    }
+
+    @objc private func toggleOrientationLock() {
+        guard let scene = viewIfLoaded?.window?.windowScene, scene.activationState == .foregroundActive else { return }
+        let raw = scene.interfaceOrientation.rawValue
+        if PalScreenMode.pinned != nil {
+            UserDefaults.standard.removeObject(forKey: PalScreenMode.lockKey)
+            mask = .allButUpsideDown
+        } else if PalScreenMode.lockedMask(raw) != nil {
+            UserDefaults.standard.set(raw, forKey: PalScreenMode.lockKey)
+        }
+        refresh()
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(toggleOrientationLock), name: PalScreenMode.toggleLock, object: nil)
         center.addObserver(self, selector: #selector(stand(_:)), name: PalScreenMode.connection, object: nil)
         center.addObserver(self, selector: #selector(refresh), name: PalScreenMode.update, object: nil)
         center.addObserver(self, selector: #selector(refresh), name: UIApplication.didBecomeActiveNotification, object: nil)
@@ -71,7 +110,7 @@ private final class MuseHostingController<Content: View>: UIHostingController<Co
 
     @objc private func refresh() {
         let mode = PalScreenMode.current
-        if mode == .landscape || (mode == .dock && docked) {
+        if PalScreenMode.pinned == nil && (mode == .landscape || (mode == .dock && docked)) {
             if !sensor.isDeviceMotionActive, sensor.isDeviceMotionAvailable {
                 sensor.deviceMotionUpdateInterval = 0.15
                 sensor.startDeviceMotionUpdates(to: .main) { [weak self] sample, _ in
@@ -89,9 +128,10 @@ private final class MuseHostingController<Content: View>: UIHostingController<Co
     }
 
     private func applyMask() {
-        let next = PalScreenMode.current.mask(docked: docked, physical: physical, previous: mask)
+        let next = PalScreenMode.pinned ?? PalScreenMode.current.mask(docked: docked, physical: physical, previous: mask)
         mask = next
         if #available(iOS 16, *) {
+            if #available(iOS 26.0, *) { setNeedsUpdateOfPrefersInterfaceOrientationLocked() }
             setNeedsUpdateOfSupportedInterfaceOrientations()
             guard let scene = viewIfLoaded?.window?.windowScene else { return }
             if next != .allButUpsideDown {

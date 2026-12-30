@@ -857,3 +857,5 @@
 "settings.screen.landscape" = "横屏";
 "settings.screen.portrait" = "竖屏";
 "settings.dock.center" = "调平 Flow 并回中";
+"settings.screen.lock" = "锁定当前方向";
+"settings.screen.unlock" = "解除旋转锁定";

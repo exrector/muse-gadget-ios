@@ -857,3 +857,5 @@
 "settings.screen.landscape" = "Orizzontale";
 "settings.screen.portrait" = "Verticale";
 "settings.dock.center" = "Livella e centra Flow";
+"settings.screen.lock" = "Blocca orientamento attuale";
+"settings.screen.unlock" = "Sblocca rotazione";

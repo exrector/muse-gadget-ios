@@ -857,3 +857,5 @@
 "settings.screen.landscape" = "Paisagem";
 "settings.screen.portrait" = "Retrato";
 "settings.dock.center" = "Nivelar e centralizar o Flow";
+"settings.screen.lock" = "Bloquear orientação atual";
+"settings.screen.unlock" = "Desbloquear rotação";

@@ -857,3 +857,5 @@
 "settings.screen.landscape" = "Paysage";
 "settings.screen.portrait" = "Portrait";
 "settings.dock.center" = "Mettre Flow à niveau et le recentrer";
+"settings.screen.lock" = "Verrouiller l’orientation actuelle";
+"settings.screen.unlock" = "Déverrouiller la rotation";

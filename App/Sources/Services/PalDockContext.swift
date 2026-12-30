@@ -322,12 +322,116 @@ struct PalDockLiveTelemetry {
 enum PalDockUSBTrace {
     static func record(_ kind: String, _ payload: @autoclosure () -> [String: Any]) {
         #if DEBUG
-        guard let recorder, ProcessInfo.processInfo.systemUptime < recorder.deadline else { return }
-        recorder.append(kind, payload())
+        let full = recorder
+        let captureFull = full.map { ProcessInfo.processInfo.systemUptime < $0.deadline } ?? false
+        let captureMotor = motorKinds.contains(kind)
+        guard captureFull || captureMotor else { return }
+        let value = payload()
+        if captureMotor, let projected = motorProjection(kind, value) {
+            motorRecorder?.append(kind, projected)
+        }
+        if captureFull { full?.append(kind, value) }
         #endif
     }
 
     #if DEBUG
+    // Debug motor-only trace for independent inspection while a normal Muse
+    // session stays running. No request/reply bodies, vision or BLE identities.
+    private static let motorKinds: Set<String> = [
+        "motion", "motion_step", "motor", "progress_end", "route_error", "guard_stop",
+        "dock_velocity_start", "dock_velocity_sample", "dock_velocity_reverse",
+        "dock_velocity_refresh", "dock_velocity_stop", "dock_velocity_neutral_repeat",
+        "dock_velocity_sensor_error", "dock_velocity_result", "dock_pitch_envelope_stop",
+        "pitch_velocity_trim_failed", "yaw_velocity_trim_failed",
+        "flow_roll", "flow_command", "flow_dwell", "flow_result", "flow_speed_sample", "flow_early_write", "roll_status", "roll_origin", "flow_center"
+    ]
+    private static let numericMotorFields: Set<String> = [
+        "seq", "ms", "t_ms", "step", "age_ms", "yaw_deg", "pitch_deg", "yaw_deg_s", "pitch_deg_s",
+        "target_yaw_deg", "target_pitch_deg", "imu_pitch_deg", "imu_yaw_deg", "command_pitch_deg",
+        "command_yaw_deg", "pitch_observed", "yaw_observed", "progress_finished",
+        "yaw", "pitch", "roll", "duration", "imu_yaw", "finished", "measured", "target",
+        "sdk_utc_epoch_s", "interface_orientation", "target_deg", "request_deg_s", "stop_lead_deg",
+        "gesture", "independent_worker", "angle_deg", "speed_deg_s", "waypoint", "requested_deg_s",
+        "age_s", "invalid", "absolute_pitch_deg", "command_sent", "stop_sent", "rest_verified",
+        "peak_deg_s", "measured_deg", "absolute_error_deg", "requested_angle_deg", "effective_angle_deg",
+        "original_requested_deg_s", "pitch_rate_qualified_deg_s", "stroke_measured_deg",
+        "pitch_trim_verified", "pitch_trim_ms", "yaw_trim_verified", "yaw_trim_ms", "pitch_recovery_verified",
+        "amplitude_deg", "minimum_deg", "maximum_deg", "reversals_sent", "motion_ms", "braking_ms",
+        "roll_deg", "roll_deg_s", "flow_setpoint_deg", "phone_deg", "pitch_delta_deg", "yaw_delta_deg",
+        "target_roll_deg", "requested_dwell_s", "verified_dwell_s", "returned", "peak_roll_deg_s",
+        "motor_ms", "sign_changed", "observed_motion", "travel_deg", "landscape", "time", "angle", "gravity", "horizon_error_deg"
+    ]
+    static func motorProjection(_ kind: String, _ fields: [String: Any]) -> [String: Any]? {
+        guard motorKinds.contains(kind) else { return nil }
+        var result = fields.filter { numericMotorFields.contains($0.key) && $0.value is NSNumber }
+        // A narrow status vocabulary preserves diagnostics without storing
+        // any arbitrary request text, localized error text, or identity.
+        let states: Set<String> = ["stroke_feedback","stroke_unconfirmed","stroke","arrived","planned","planning",
+            "begin","correcting","pitch_trim","yaw_velocity_trim","yaw_velocity_trimmed",
+            "pitch_velocity_trim","pitch_velocity_trimmed","finished","hold","rest_verified",
+            "not_settled","inconsistent_motion","motor_timeout","interrupted","at_limit","motor_error",
+            "roll_sample","speed_sample"]
+        if let state = fields["state"] as? String, states.contains(state) { result["state"] = state }
+        if let axis = fields["axis"] as? String, ["yaw","pitch"].contains(axis) { result["axis"] = axis }
+        for key in ["positions_rad","velocities_rad_s"] {
+            if let raw = fields[key] as? [String:Any] {
+                result[key] = raw.filter { ["x","y","z"].contains($0.key) && $0.value is NSNumber }
+            }
+        }
+        if let error = fields["error"] { result["has_error"] = !(error is NSNull) }
+        if kind == "route_error" || kind.hasSuffix("_failed") { result["has_error"] = true }
+        return result
+    }
+
+    private static let motorRecorder = MotorRecorder()
+    private final class MotorRecorder: @unchecked Sendable {
+        private let queue = DispatchQueue(label:"PalAgain.DockKit.MotorTrace",qos:.utility)
+        private let url: URL
+        private let previous: URL
+        private var handle: FileHandle?
+        private var count = 0
+        private let maxBytes = 2 * 1024 * 1024
+        init?() {
+            guard let dir = try? FileManager.default.url(for:.cachesDirectory,in:.userDomainMask,
+                    appropriateFor:nil,create:true) else { return nil }
+            url = dir.appendingPathComponent("PalDockMotorTrace.jsonl")
+            previous = dir.appendingPathComponent("PalDockMotorTrace.previous.jsonl")
+        }
+        func append(_ kind: String, _ data: [String:Any]) {
+            let row: [String:Any] = ["kind":kind,"utc_epoch_s":Date().timeIntervalSince1970,
+                                     "uptime_s":ProcessInfo.processInfo.systemUptime,"data":data]
+            guard var bytes = try? JSONSerialization.data(withJSONObject:row) else { return }
+            bytes.append(0x0a)
+            queue.async { [self, bytes] in
+                do {
+                    if handle == nil {
+                        if !FileManager.default.fileExists(atPath:url.path) {
+                            guard FileManager.default.createFile(atPath:url.path,contents:nil) else { return }
+                        }
+                        handle = try FileHandle(forWritingTo:url)
+                        count = Int(try handle?.seekToEnd() ?? 0)
+                    }
+                    if count + bytes.count > maxBytes {
+                        try handle?.close()
+                        handle = nil
+                        if FileManager.default.fileExists(atPath:previous.path) {
+                            try FileManager.default.removeItem(at:previous)
+                        }
+                        try FileManager.default.moveItem(at:url,to:previous)
+                        guard FileManager.default.createFile(atPath:url.path,contents:nil) else { return }
+                        handle = try FileHandle(forWritingTo:url)
+                        count = 0
+                    }
+                    try handle?.write(contentsOf:bytes)
+                    count += bytes.count
+                } catch {
+                    try? handle?.close()
+                    handle = nil
+                }
+            }
+        }
+    }
+
     private static let recorder: Recorder? = {
         guard ProcessInfo.processInfo.arguments.contains("--pal-dock-usb-trace") else { return nil }
         return Recorder()
@@ -380,6 +484,8 @@ enum PalDockUSBTrace {
                                       "uptime_s": uptime, "data": payload]
             guard var bytes = try? JSONSerialization.data(withJSONObject: row) else { return }
             bytes.append(0x0A)
+            if ["flow_candidate","reply","request","motor","motion_step","progress_end","flow_roll","flow_center","lab_start","lab_end","flow_vendor_identity_verified","flow_job","flow_early_request","flow_early_write","flow_early_result","flow_speed_sample","dock_velocity_start","dock_velocity_sample","dock_velocity_sensor_error","dock_velocity_refresh","dock_velocity_reverse","dock_velocity_neutral_repeat","dock_velocity_stop","dock_velocity_result","dock_velocity_lab_reply","guard_stop","flow_ble_probe_end","flow_ble_probe_connected","flow_gatt_probe_services","flow_gatt_probe_start","flow_gatt_probe_characteristic","gyro","motion","route_error"].contains(kind),
+               let text = String(data:bytes,encoding:.utf8) { print("LAB64"+text, terminator:""); fflush(stdout) }
             try? file?.write(contentsOf: bytes)
         }
     }
@@ -531,6 +637,8 @@ device.commands|Как попросить тебя повернуться?|На�
 dock.status|Куда ты смотришь?|Сколько лиц видно и светло ли там?|Считывает режим, реальные углы, события и доступные наблюдения. Людей по имени не узнаёт.
 dock.capabilities|Какие команды есть у подставки?|Что умеет эта подставка?|Доступные операции и условия, без движения.
 dock.flow_snapshot|Прочитай сырые данные Insta360|Какие три угла и режим у Flow?|Снимок прямого BLE, raw=yes для проверенных сырых ответов; временно приостанавливает слежение, не двигает мотор.
+dock.velocity_lab|Повернись резко через DockKit|Резко мотни головой|Debug: прямые скорости yaw/pitch в hold, измеренный угол и остановка; не повторять ошибку.
+dock.flow_lab|Покажи результаты испытаний Flow|Проверь отклик двигателя Flow|Debug: reports читает замеры; pulse только по явному запросу в hold, с ограничениями и возвратом.
 dock.recenter|Выровняй горизонт|Верни подставку в центр|Штатное центрирование Flow по трём осям. По умолчанию hold. Для слежения после проверки покоя укажи finish=follow.
 dock.orientation|Поверни телефон в портрет|Переключи держатель в альбом|Физический поворот Flow 2 Pro, target=portrait или landscape. Только по явной просьбе.
 dock.recipe|Придумай и запомни новый кивок|Повтори сохранённый жест|Научиться означает реально выполнить движение и проверить углы. Можно повторить, перечислить или забыть жесты.

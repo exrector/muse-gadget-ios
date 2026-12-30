@@ -222,6 +222,83 @@ struct PalTurnGuard {
     }
 }
 
+#if DEBUG
+/// The pitch axis has physical end stops, unlike continuous yaw. Qualify its
+/// direct-speed envelope separately, using the successful 0.8 rad/s trials
+/// and the observed overrun at 2 rad/s. Never infer a higher safe pitch rate
+/// from its reported maximum or from the yaw experiments.
+enum PalYawVelocityTrim {
+    static func delta(origin: Double, position: Double, measured: Double, range: Range<Double>) -> Double? {
+        let rad = Double.pi / 180
+        guard range.contains(origin), range.contains(position), measured.isFinite,
+              abs(position - origin - measured) < 3 * rad,
+              abs(position - origin) <= 14 * rad else { return nil }
+        return origin - position
+    }
+}
+
+struct PalPitchVelocityEnvelope: Sendable {
+    let origin: Double
+    let hardware: Range<Double>
+    let safe: ClosedRange<Double>
+    let degrees: Double
+    let rate: Double
+    let stopLead: Double
+
+    init?(origin: Double, hardware: Range<Double>, degrees: Double,
+          requested: Double, gesture: Bool) {
+        let rad = Double.pi / 180
+        guard origin.isFinite, hardware.lowerBound.isFinite, hardware.upperBound.isFinite,
+              hardware.lowerBound < hardware.upperBound, degrees.isFinite, degrees != 0,
+              requested.isFinite, requested > 0 else { return nil }
+        // Match the existing 7° safe-pitch margin, then reserve another 2°
+        // between the planned extreme and that boundary for sign reversal.
+        let reserve = min(7 * rad, (hardware.upperBound - hardware.lowerBound) / 4)
+        let lower = hardware.lowerBound + reserve
+        let upper = hardware.upperBound - reserve
+        guard lower <= origin, origin <= upper else { return nil }
+        let planningLower = lower + 2 * rad
+        let planningUpper = upper - 2 * rad
+        let maxDistance = gesture
+            ? min(planningUpper - origin, origin - planningLower)
+            : (degrees < 0 ? origin - planningLower : planningUpper - origin)
+        let amplitude = min(abs(degrees) * rad, maxDistance)
+        guard amplitude >= 5 * rad else { return nil }
+        self.origin = origin
+        self.hardware = hardware
+        self.safe = lower...upper
+        self.degrees = (degrees < 0 ? -1 : 1) * amplitude / rad
+        // 0.8 rad/s is a physically validated pitch speed, not a yaw or global
+        // limit. Raise it only after separate bounded pitch qualification.
+        self.rate = min(requested, 0.8)
+        self.stopLead = min(amplitude / rad * 0.45, max(4, self.rate / rad * 0.13))
+    }
+
+    // A finished sharp gesture may have a small residual. Correct only from
+    // agreed, in-range stationary feedback; the target is the starting pitch,
+    // not an absolute level that would surprise the caller.
+    func returnDelta(position: Double, measured: Double) -> Double? {
+        let rad = Double.pi / 180
+        guard safe.contains(position), safe.contains(origin),
+              measured.isFinite, abs(position - origin - measured) < 3 * rad,
+              abs(position - origin) <= 14 * rad else { return nil }
+        return origin - position
+    }
+
+    func permits(offset: Double, rate: Double) -> Bool {
+        guard offset.isFinite, rate.isFinite else { return false }
+        let position = origin + offset
+        guard safe.contains(position) else { return false }
+        // If an outgoing velocity could hit a hard stop before a neutral
+        // command takes effect, stop now, even inside the planned envelope.
+        let predicted = position + rate * 0.18
+        let clearance = 2 * Double.pi / 180
+        return predicted >= hardware.lowerBound + clearance &&
+               predicted <= hardware.upperBound - clearance
+    }
+}
+#endif
+
 struct MuseDockPose {
     // Allow for dynamic overshoot (4° observed) plus encoder lag.
     func buffered(_ range: Range<Double>?) -> Self {
@@ -298,6 +375,20 @@ enum PalStrokeFeedback {
             && (abs(yaw) < 1e-6 || abs(actual.yaw - target.yaw) <= tolerance)
     }
 
+    /// Independent gravity sample must show the requested endpoint or real
+    /// travel before a bounded final correction. A finished SDK Progress alone
+    /// cannot turn a skipped stroke into a successful leg.
+    static func pitchObserved(start: Double, target: Double, measured: Double,
+                              continuing: Bool, final: Bool) -> Bool {
+        let rad = Double.pi / 180
+        guard start.isFinite, target.isFinite, measured.isFinite else { return false }
+        let distance = target - start
+        let tolerance = min((continuing ? 5.5 : 4) * rad, max(0.5 * rad, abs(distance) * 0.28))
+        if abs(target - measured) <= tolerance { return true }
+        guard final, abs(target - measured) < 14 * rad, abs(distance) > tolerance else { return false }
+        return (measured - start) / distance >= 0.65
+    }
+
     static func deadline(duration: Double, yaw: Double, pitch: Double) -> Double {
         max(duration * 1.5 + 1.5, abs(yaw) / 0.75 + 1.5, abs(pitch) / 0.30 + 2.2)
     }
@@ -319,6 +410,34 @@ enum PalStandReference {
         guard x.isFinite, y.isFinite, abs(x) > 0.72 else { return false }
         let angle = atan2(abs(y), abs(x)) * 180 / Double.pi
         return (2.5...41).contains(angle)
+    }
+}
+
+// Device axes rotate with the screen; the stand's pan/tilt/roll axes do not.
+// Project angular velocity onto the gravity-defined orthonormal basis.
+struct PalMotorFrame {
+    let horizontalProjection: Double
+    let levelDeviation: Double
+    let yawRate: Double
+    let pitchRate: Double
+    let rollRate: Double
+    init?(gx: Double, gy: Double, gz: Double, rx: Double = 0, ry: Double = 0, rz: Double = 0) {
+        guard [gx,gy,gz,rx,ry,rz].allSatisfy({$0.isFinite}) else { return nil }
+        let gravityNorm = sqrt(gx*gx + gy*gy + gz*gz)
+        guard gravityNorm > 0.5 else { return nil }
+        let x = gx/gravityNorm, y = gy/gravityNorm, z = gz/gravityNorm
+        let h = hypot(x,y)
+        guard h > 0.01 else { return nil }
+        let vertical = x*rx + y*ry + z*rz
+        horizontalProjection = h
+        levelDeviation = atan2(min(abs(x),abs(y)),max(abs(x),abs(y)))
+        yawRate = -vertical
+        pitchRate = (ry*x - rx*y)/h
+        rollRate = (rz - vertical*z)/h
+    }
+    var supportsMotion: Bool { horizontalProjection > 0.74 }
+    func level(tolerance: Double = 0.035) -> Bool {
+        horizontalProjection > 0.8 && levelDeviation <= tolerance
     }
 }
 
@@ -989,8 +1108,8 @@ enum PalFlowStatusProbeFrame {
         return Data(frame + [UInt8(truncatingIfNeeded: crc), UInt8(crc >> 8)])
     }
 
-    static func rollFrame(_ angles: [Double]?) -> Data {
-        var frame: [UInt8] = [0xa5, 96, angles == nil ? 0 : 1, 12]
+    static func rollFrame(_ angles: [Double]?, speed: Bool = false) -> Data {
+        var frame: [UInt8] = [0xa5, 96, angles == nil ? 0 : (speed ? 2 : 1), 12]
         for angle in angles ?? [0, 0, 0] {
             let bits = Float(angle).bitPattern
             for shift in stride(from: 0, to: 32, by: 8) {
@@ -1266,14 +1385,88 @@ private final class PalBelkinBLEInventory: NSObject, CBCentralManagerDelegate, C
     }
 }
 
+struct FlowPulse {
+    let rates: [Double]
+    let seconds: Double
+
+    init?(_ input: String, milliseconds: Int) {
+        let parts = input.split(separator: ",", omittingEmptySubsequences: false)
+        guard (1...8).contains(parts.count), (100...500).contains(milliseconds) else { return nil }
+        let time = Double(milliseconds) / 1000
+        var values: [Double] = [], yaw = 0.0
+        for part in parts {
+            guard let rate = Double(part), rate.isFinite, (1...40).contains(abs(rate)) else { return nil }
+            yaw += rate * time
+            guard abs(yaw) <= 15 else { return nil }
+            values.append(rate)
+        }
+        rates = values
+        seconds = time
+    }
+
+    /// A return to the start does not establish that the requested velocity ran.
+    func verifiedMotion(minimum: Double, maximum: Double) -> Bool {
+        guard minimum.isFinite, maximum.isFinite, minimum <= maximum,
+              max(abs(minimum), abs(maximum)) > 1 else { return false }
+        let expectsReversal = rates.contains { $0 > 0 } && rates.contains { $0 < 0 }
+        return !expectsReversal || (minimum < -1 && maximum > 1)
+    }
+}
+
+/// DockKit and the vendor link have different advertised names and can have
+/// different CoreBluetooth identifiers. Compare the manufacturer's serial suffix.
+enum FlowBLEIdentity {
+    static func normalized(_ name: String?) -> String {
+        (name ?? "").lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    static func serial(_ name: String?) -> String? {
+        let value = normalized(name)
+        let prefixes = ["insta360flow2pro", "flow2pro"]
+        guard let prefix = prefixes.first(where: { value.hasPrefix($0) }) else { return nil }
+        var suffix = String(value.dropFirst(prefix.count))
+        if suffix.hasPrefix("dock") { suffix.removeFirst(4) }
+        return suffix.count == 6 ? suffix : nil
+    }
+
+    static func isVendorName(_ name: String?) -> Bool {
+        let value = normalized(name)
+        return (value.hasPrefix("flow2pro") || value.hasPrefix("insta360flow2pro"))
+            && !value.hasPrefix("flow2prodock") && !value.hasPrefix("insta360flow2prodock")
+    }
+
+    static func matches(_ vendor: String?, dock: String?) -> Bool {
+        guard isVendorName(vendor), let a = serial(vendor), let b = serial(dock) else { return false }
+        return a == b
+    }
+}
+
 /// Explicit Flow transactions share one foreground BLE session and its safety checks.
+struct PalFlowDwellWindow {
+    private(set) var began: Double?
+    mutating func reset() { began = nil }
+    mutating func observe(atTarget: Bool, now: Double, duration: Double) -> Bool {
+        guard atTarget, now.isFinite, duration.isFinite, duration >= 0 else { reset(); return false }
+        if let began, now < began { reset() }
+        if began == nil { began = now }
+        return now - (began ?? now) >= duration
+    }
+}
+
 private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     static let shared = PalFlowAdvertisementProbe()
     private var commandTarget: Bool?
     private var offsets: [PalDockSequence.FlowPoint]?
     private var origin: [Double]?
+    var pulse: FlowPulse?
+    var earlyReleaseLab = false
+    private var earlyReleaseSubmitted = false
+    private var pulsing = false
+    private var speedSamples: [[String:Any]] = []
+    private var speedTravel = 0.0, speedPeak = 0.0, speedMin = 0.0, speedMax = 0.0
     private var gravityStart = 0.0
-    private var dwellStart: Double?
+    private var dwellWindow = PalFlowDwellWindow()
+    private var rollingLandscape: Bool?
     var onSample: (([String:Any]) -> Void)?
     private var peakRate = 0.0
     private var motionStarted = 0.0
@@ -1292,7 +1485,9 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
         let scale = 180 / Double.pi
         let roll = angles[0] * scale, pitch = angles[1] * scale, yaw = angles[2] * scale
         let g = imu.gravity
-        let tilt = atan2(abs(g.y), abs(g.x)) * scale
+        guard let frame = PalMotorFrame(gx:g.x,gy:g.y,gz:g.z),
+              frame.horizontalProjection > 0.65 else { finish(reason:"center_feedback_unavailable"); return }
+        let tilt = frame.levelDeviation * scale
         let row: [String: Any] = ["state": "center_sample", "roll_deg": roll, "pitch_deg": pitch,
             "yaw_deg": yaw, "horizon_error_deg": tilt, "ms": Int(now * 1000)]
         PalDockUSBTrace.record("flow_center", row)
@@ -1301,10 +1496,16 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
             guard quiet, abs(roll) < 42, abs(pitch) < 55, abs(yaw) <= 360 else {
                 finish(reason: "center_origin_unsafe"); return
             }
+            guard peripheral.canSendWriteWithoutResponse else { requestFeedback(peripheral,ch); return }
             rollLog.append(row)
             driving = true
             legStart = now
-            peripheral.writeValue(PalFlowStatusProbeFrame.recenter, for: ch, type: .withoutResponse)
+            // Portrait status/angle snapshot confirmed roll zero is relative
+            // to the current mounting mode. Use the same finite zero vector to
+            // preserve that mode, not a native command that may reorient it.
+            let command = rollingLandscape == false
+                ? PalFlowStatusProbeFrame.rollFrame([0,0,0]) : PalFlowStatusProbeFrame.recenter
+            peripheral.writeValue(command, for: ch, type: .withoutResponse)
         } else if now - legStart > 6 {
             rollLog.append(row)
             finish(reason: "center_unconfirmed"); return
@@ -1318,12 +1519,71 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
         requestFeedback(peripheral, ch)
     }
 
+    // Direct velocity steps. Only one finite experiment owns the peripheral.
+    // No interpolation, no sleep between speeds, no retransmission on loss.
+    private func startPulse(_ program: FlowPulse, _ p: CBPeripheral, _ ch: CBCharacteristic, _ base: [Double]) {
+        driving = true
+        pulsing = true
+        let start = motionStarted
+        var last = start, index = -1
+        func tick() {
+            guard !finished, pulsing else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            let elapsed = now - start
+            guard UIApplication.shared.applicationState == .active, snapshotAllowed,
+                  cancellation?.isCancelled != true, now - last < 0.085, now - lastStatus < 1.1,
+                  p.state == .connected, p.canSendWriteWithoutResponse,
+                  let imu = motion?.deviceMotion, abs(now-imu.timestamp) < 0.08 else { finish(reason:"speed_feedback_lost"); return }
+            let g = imu.gravity, r = imu.rotationRate
+            guard let frame = PalMotorFrame(gx:g.x,gy:g.y,gz:g.z,rx:r.x,ry:r.y,rz:r.z),
+                  frame.horizontalProjection > 0.82 else { finish(reason:"speed_feedback_lost"); return }
+            let speed = frame.yawRate * 180 / Double.pi
+            speedTravel += speed * (now-last)
+            last = now
+            speedPeak = max(speedPeak, abs(speed))
+            speedMin = min(speedMin, speed)
+            speedMax = max(speedMax, speed)
+            guard abs(speedTravel) < 19, max(abs(frame.pitchRate),abs(frame.rollRate)) < 0.45, abs(speed) < 95 else {
+                finish(reason:"speed_deviation"); return
+            }
+            let slot = Int(elapsed/program.seconds)
+            if slot != index {
+                guard slot == index+1 else { finish(reason:"speed_timing_lost"); return }
+                index = slot
+                if slot == program.rates.count {
+                    p.writeValue(PalFlowStatusProbeFrame.rollFrame(nil), for:ch, type:.withoutResponse)
+                    pulsing = false
+                    leg = 1
+                    legStart = now
+                    p.writeValue(PalFlowStatusProbeFrame.rollFrame(base), for:ch, type:.withoutResponse)
+                    requestFeedback(p,ch)
+                    return
+                }
+                let rate = program.rates[slot] * .pi / 180
+                p.writeValue(PalFlowStatusProbeFrame.rollFrame([0,0,rate],speed:true), for:ch, type:.withoutResponse)
+            }
+            let row: [String:Any] = ["state":"speed_sample", "step":slot, "t_ms":Int(elapsed*1000),
+                "requested_deg_s":program.rates[slot], "yaw_deg_s":speed, "yaw_delta_deg":speedTravel]
+            if speedSamples.count % 20 == 10 {
+                p.writeValue(PalFlowStatusProbeFrame.request, for:ch, type:.withoutResponse)
+            }
+            speedSamples.append(row)
+            PalDockUSBTrace.record("flow_speed_sample", row)
+            if speedSamples.count % 4 == 1 { onSample?(row) }
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.01) { tick() }
+        }
+        tick()
+    }
+
     private func rollSample(_ angles: [Double], _ peripheral: CBPeripheral, _ ch: CBCharacteristic) {
+        if pulsing || earlyReleaseSubmitted { return }
         let now = ProcessInfo.processInfo.systemUptime
         let deg = 180 / Double.pi
         guard now - lastStatus < 1.6, let imu = motion?.deviceMotion,
-              abs(now - imu.timestamp) < 0.18, abs(imu.gravity.x) > 0.65,
-              peripheral.canSendWriteWithoutResponse, handshakeAcked, handshakeStepsSent,
+              abs(now - imu.timestamp) < 0.18,
+              let frame = PalMotorFrame(gx:imu.gravity.x,gy:imu.gravity.y,gz:imu.gravity.z),
+              frame.horizontalProjection > 0.65,
+              peripheral.state == .connected, handshakeAcked, handshakeStepsSent,
               UIApplication.shared.applicationState == .active, cancellation?.isCancelled != true else {
             PalDockUSBTrace.record("roll_feedback_lost", ["status_age": now - lastStatus,
                 "imu_age": now - (motion?.deviceMotion?.timestamp ?? 0),
@@ -1331,6 +1591,12 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
             finish(reason: "roll_feedback_unavailable"); return
         }
         let gravity = atan2(imu.gravity.y, imu.gravity.x)
+        // The vendor's landscape bit and gravity must agree on the current
+        // mounting mode; rotation is not part of any ordinary motor script.
+        guard let landscape = rollingLandscape,
+              (landscape ? abs(imu.gravity.x) > 0.65 : abs(imu.gravity.y) > 0.65) else {
+            finish(reason:"roll_orientation_unconfirmed"); return
+        }
         let rate = imu.rotationRate
         let quiet = max(abs(rate.x), abs(rate.y), abs(rate.z)) < 0.035
         if recentering {
@@ -1342,10 +1608,46 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
             PalDockUSBTrace.record("roll_origin", ["angle": angles[0]*deg, "gravity": gravity*deg])
             guard offsets.allSatisfy({ abs(angles[1] + $0.pitch) * deg < 25 && abs(angles[2] + $0.yaw) * deg < 150 }),
                   abs(angles[0]) * deg < 3, abs(angles[1]) * deg < 25, abs(angles[2]) * deg < 150,
-                  quiet else { finish(reason: "roll_origin_unsafe"); return }
+                  frame.level(tolerance:0.07), quiet else { finish(reason: "roll_origin_unsafe"); return }
+            // A packet-credit pause is not a loss of the encoder or IMU.
+            // Do not advance a motor program until the next write is possible.
+            guard peripheral.canSendWriteWithoutResponse else { requestFeedback(peripheral,ch); return }
             origin = angles
             gravityStart = gravity
             motionStarted = now
+            if earlyReleaseLab {
+                // Only a tiny finite position target may leave the vendor
+                // session before its physical completion. Never do this for
+                // streaming velocity, an unknown command, or a large move.
+                guard offsets.count == 1, let point = offsets.first,
+                      point.roll == 0, point.pitch == 0, abs(point.yaw) <= 5 * .pi / 180,
+                      point.yaw != 0, !pulsing, snapshotAllowed,
+                      peripheral.canSendWriteWithoutResponse else {
+                    finish(reason:"early_release_invalid"); return
+                }
+                var target = angles
+                target[2] += point.yaw
+                driving = true
+                earlyReleaseSubmitted = true
+                peripheral.writeValue(PalFlowStatusProbeFrame.rollFrame(target), for:ch, type:.withoutResponse)
+                PalDockUSBTrace.record("flow_early_write", ["target_yaw_deg":point.yaw * deg])
+                DispatchQueue.main.asyncAfter(deadline:.now()+0.06) { [weak self] in
+                    guard let self, !self.finished else { return }
+                    guard self.snapshotAllowed, self.cancellation?.isCancelled != true,
+                          UIApplication.shared.applicationState == .active else {
+                        self.finish(reason:"interrupted"); return
+                    }
+                    self.finish(reason:"early_release_submitted")
+                }
+                return
+            }
+            if let pulse {
+                guard abs(angles[2])*deg < 120, abs(angles[1])*deg < 10, frame.level(tolerance:0.07) else {
+                    finish(reason:"speed_origin_unsafe"); return
+                }
+                startPulse(pulse, peripheral, ch, angles)
+                return
+            }
         }
         guard let origin else { return }
         let roll = (angles[0] - origin[0]) * deg
@@ -1368,26 +1670,40 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
                 ((min(from,to) * deg - 4)...(max(from,to) * deg + 4)).contains(actual)
             }
             guard max(abs(roll), abs(phone)) <= 41.5,
-                  onPath(pitch, previous.pitch, point.pitch), onPath(yaw, previous.yaw, point.yaw) else {
+                  onPath(pitch, previous.pitch, point.pitch), (pulse != nil ? abs(yaw) <= 19 : onPath(yaw, previous.yaw, point.yaw)) else {
                 finish(reason: "roll_deviation"); return
             }
             let blend = point.blend && leg < offsets.count && abs(target) >= 2
             let epsilon = blend ? min(1.2, abs(target) * 0.06) : (target == 0 ? 0.35 : min(0.35, abs(target)/2))
             let otherAxes = abs(pitch - point.pitch * deg) < 0.65 && abs(yaw - point.yaw * deg) < 0.65
-            if elapsed >= (blend ? 0.12 : 0.35), blend || quiet, otherAxes,
-               abs(roll - target) < 0.35, abs(phone + target) < epsilon {
+            let atTarget = elapsed >= (blend ? 0.12 : 0.35) && (blend || quiet) && otherAxes
+                && abs(roll - target) < 0.35 && abs(phone + target) < epsilon
+            let dwellReady = dwellWindow.observe(atTarget:atTarget,now:now,duration:point.dwell)
+            if atTarget {
                 if point.dwell > 0 {
-                    if dwellStart == nil { dwellStart = now }
-                    if now - (dwellStart ?? now) < point.dwell {
+                    if !dwellReady {
+                        guard elapsed <= 3.0 + point.dwell else { finish(reason:"roll_unconfirmed"); return }
                         requestFeedback(peripheral, ch)
                         return
                     }
+                    if leg < offsets.count && !peripheral.canSendWriteWithoutResponse {
+                        requestFeedback(peripheral,ch); return
+                    }
+                    PalDockUSBTrace.record("flow_dwell", [
+                        "step":leg, "target_roll_deg":target, "requested_dwell_s":point.dwell,
+                        "verified_dwell_s":now - (dwellWindow.began ?? now), "roll_deg":-phone,
+                        "roll_deg_s":-rate.z * deg
+                    ])
+                }
+                if leg < offsets.count && !peripheral.canSendWriteWithoutResponse {
+                    requestFeedback(peripheral,ch); return
                 }
                 rollLog.append(sample)
                 if leg == offsets.count { finish(reason: "roll_returned"); return }
             } else if !missedTarget, target != 0, now - legStart >= 1.15, quiet,
                       abs(phone + roll) < 0.5, abs(roll - target) > 1 {
                 // A finite setpoint can saturate before the requested angle. Never push farther.
+                guard peripheral.canSendWriteWithoutResponse else { requestFeedback(peripheral,ch); return }
                 missedTarget = true
                 rollLog.append(sample)
                 PalDockUSBTrace.record("roll_short_return", sample)
@@ -1399,49 +1715,78 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
                 return
             }
         }
+        guard peripheral.canSendWriteWithoutResponse else { requestFeedback(peripheral,ch); return }
         var target = origin
-        dwellStart = nil
+        dwellWindow.reset()
         target[0] += offsets[leg].roll
         target[1] += offsets[leg].pitch
         target[2] += offsets[leg].yaw
         driving = true
         legStart = now
         leg += 1
+        PalDockUSBTrace.record("flow_command", [
+            "step":leg, "target_roll_deg":offsets[leg-1].roll * deg,
+            "target_pitch_deg":offsets[leg-1].pitch * deg, "target_yaw_deg":offsets[leg-1].yaw * deg,
+            "requested_dwell_s":offsets[leg-1].dwell
+        ])
         peripheral.writeValue(PalFlowStatusProbeFrame.rollFrame(target), for: ch, type: .withoutResponse)
         requestFeedback(peripheral, ch)
     }
 
+    // Only one pending angle read per encoder sample. Status/heartbeat may
+    // share the link, but cannot consume every available credit before the
+    // angle request. A motor write is never queued or repeated here.
+    private var pendingFeedbackCount: Int?
+    private var lastStatusQuery = -Double.infinity
+    private var lastFeedbackHeartbeat = -Double.infinity
+    private func flushFeedback(_ peripheral: CBPeripheral, _ ch: CBCharacteristic) {
+        guard !finished, rolling, pendingFeedbackCount == feedbackCount,
+              snapshotAllowed, cancellation?.isCancelled != true,
+              UIApplication.shared.applicationState == .active,
+              peripheral.state == .connected, peripheral.canSendWriteWithoutResponse else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - lastStatus > 0.85, now - lastStatusQuery > 0.5 {
+            lastStatusQuery = now
+            peripheral.writeValue(PalFlowStatusProbeFrame.request, for:ch,type:.withoutResponse)
+            PalDockUSBTrace.record("flow_read_status", ["step":leg])
+        }
+        // If the status frame used the last credit, keep the angle pending;
+        // peripheralIsReady or the bounded read retry will send it next.
+        guard peripheral.canSendWriteWithoutResponse else { return }
+        pendingFeedbackCount = nil
+        peripheral.writeValue(PalFlowStatusProbeFrame.anglesRequest, for:ch,type:.withoutResponse)
+        PalDockUSBTrace.record("flow_read_angles", ["step":leg])
+        if peripheral.canSendWriteWithoutResponse, now - lastFeedbackHeartbeat > 0.9 {
+            lastFeedbackHeartbeat = now
+            let ms = UInt64(Date().timeIntervalSince1970 * 1000)
+            peripheral.writeValue(PalFlowStatusProbeFrame.heartbeat(nowMS:ms),for:ch,type:.withoutResponse)
+        }
+    }
+
     private func requestFeedback(_ peripheral: CBPeripheral, _ ch: CBCharacteristic) {
         let count = feedbackCount
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.065) { [weak self] in
-            guard let self, !self.finished, self.driving else { return }
-            guard self.snapshotAllowed, peripheral.canSendWriteWithoutResponse,
-                  UIApplication.shared.applicationState == .active else { self.finish(reason: "interrupted"); return }
-            if count % 9 == 0 {
-                let ms = UInt64(Date().timeIntervalSince1970 * 1000)
-                peripheral.writeValue(PalFlowStatusProbeFrame.heartbeat(nowMS: ms), for: ch, type: .withoutResponse)
-            }
-            if count % 3 == 0 || ProcessInfo.processInfo.systemUptime - self.lastStatus > 1.1 {
-                peripheral.writeValue(PalFlowStatusProbeFrame.request, for: ch, type: .withoutResponse)
-            }
-            peripheral.writeValue(PalFlowStatusProbeFrame.anglesRequest, for: ch, type: .withoutResponse)
+        func attempt(_ probe: PalFlowAdvertisementProbe) {
+            guard !probe.finished, probe.rolling, probe.feedbackCount == count else { return }
+            guard probe.snapshotAllowed, probe.cancellation?.isCancelled != true,
+                  peripheral.state == .connected,
+                  UIApplication.shared.applicationState == .active else { probe.finish(reason:"interrupted"); return }
+            probe.pendingFeedbackCount = count
+            probe.flushFeedback(peripheral,ch)
         }
-        // A dropped notification must not halt all subsequent sensor reads.
-        // Retry only read frames. Never repeat a motor command on a timeout.
-        for delay in [0.22, 0.40, 0.62] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self, !self.finished, self.driving, self.feedbackCount == count,
-                      self.snapshotAllowed, self.cancellation?.isCancelled != true,
-                      UIApplication.shared.applicationState == .active,
-                      peripheral.state == .connected, peripheral.canSendWriteWithoutResponse else { return }
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.065) { [weak self] in
+            if let self { attempt(self) }
+        }
+        // Dropped notification or temporary credits: retry read frames only.
+        for delay in [0.22,0.40,0.62] {
+            DispatchQueue.main.asyncAfter(deadline:.now()+delay) { [weak self] in
+                guard let self, !self.finished, self.feedbackCount == count else { return }
                 PalDockUSBTrace.record("roll_read_retry", ["delay":delay])
-                peripheral.writeValue(PalFlowStatusProbeFrame.request, for: ch, type: .withoutResponse)
-                peripheral.writeValue(PalFlowStatusProbeFrame.anglesRequest, for: ch, type: .withoutResponse)
+                attempt(self)
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.85) { [weak self] in
             guard let self, !self.finished, self.feedbackCount == count else { return }
-            self.finish(reason: "roll_feedback_timeout")
+            self.finish(reason:"roll_feedback_timeout")
         }
     }
     private var feedbackCount = 0
@@ -1500,9 +1845,23 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
         if completionResult == nil { completionResult = .init(success: false, value: ["error": "interrupted"]) }
         finish(reason: "interrupted")
     }
-    private static let service = CBUUID(string: "00003366-0000-1000-8000-00805f9b34fb")
-    private static let characteristic = CBUUID(string: "00002726-0000-1000-8000-00805f9b34fb")
+    private static let service = CBUUID(string: "3366")
+    private static let characteristic = CBUUID(string: "2726")
+    private var seenFlows: [UUID:CBPeripheral] = [:]
     var activeDockID: UUID?
+    private var rememberedVendorKey: String? {
+        activeDockID.map { "PalFlowVerifiedVendor." + $0.uuidString }
+    }
+    private var rememberedVendorID: UUID? {
+        guard let key = rememberedVendorKey, let value = UserDefaults.standard.string(forKey: key) else { return nil }
+        return UUID(uuidString: value)
+    }
+    private var mayRememberVendor = false
+    private func rememberVerifiedVendor(_ peripheral: CBPeripheral) {
+        guard mayRememberVendor, let key = rememberedVendorKey else { return }
+        UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: key)
+        PalDockUSBTrace.record("flow_vendor_identity_verified", ["remembered": true])
+    }
     var activeDockName: String?
     private static let batteryService = CBUUID(string: "180F")
     private static let hidService = CBUUID(string: "1812")
@@ -1614,14 +1973,32 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
         // without caching 3366. Require one connected Flow and rediscover
         // both vendor UUIDs before any write. Never pick a nearby advertiser.
         let connected = central.retrieveConnectedPeripherals(withServices: [Self.service, Self.batteryService, Self.hidService])
+        let vendors = connected.filter { FlowBLEIdentity.isVendorName($0.name) }
+        let matching = vendors.filter { FlowBLEIdentity.matches($0.name, dock: activeDockName) }
+        if matching.count == 1, let candidate = matching.first {
+            mayRememberVendor = true
+            connectForProbe(candidate, using: central, phase: "paired_serial")
+            return
+        }
+        if let id = rememberedVendorID,
+           let candidate = central.retrievePeripherals(withIdentifiers: [id]).first,
+           candidate.name == nil || FlowBLEIdentity.isVendorName(candidate.name) {
+            mayRememberVendor = true
+            connectForProbe(candidate, using: central, phase: "verified_vendor_uuid")
+            return
+        }
         if let id = activeDockID, let known = central.retrievePeripherals(withIdentifiers:[id]).first,
-           known.name?.localizedCaseInsensitiveContains("Flow 2 Pro") == true {
+           FlowBLEIdentity.isVendorName(known.name) {
+            mayRememberVendor = true
             connectForProbe(known, using: central, phase: "active_dock_uuid")
             return
         }
-        let matches = connected.filter { $0.name?.localizedCaseInsensitiveContains("Flow 2 Pro") == true }
-        guard matches.count == 1, let candidate = matches.first,
-              Self.exactAdvertisedName == nil || candidate.name == Self.exactAdvertisedName else { return }
+        // Preserve the proven single-connected-vendor path. Do not remember a
+        // candidate whose serial contradicts the currently paired dock.
+        guard vendors.count == 1, let candidate = vendors.first,
+              Self.exactAdvertisedName == nil || candidate.name == Self.exactAdvertisedName,
+              FlowBLEIdentity.serial(activeDockName) == nil || FlowBLEIdentity.matches(candidate.name, dock: activeDockName) else { return }
+        mayRememberVendor = activeDockID != nil
         connectForProbe(candidate, using: central, phase: phase)
     }
 
@@ -1725,6 +2102,7 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
     func peripheralIsReady(toSendWriteWithoutResponse peripheral: CBPeripheral) {
         guard peripheral === gattTarget, !finished else { return }
         requestStatusIfSessionReady(peripheral)
+        if let ch = statusCharacteristic { flushFeedback(peripheral,ch) }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
@@ -1747,13 +2125,17 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
             guard statusRequested else { return }
             if let fields = PalFlowStatusProbeFrame.statusFields(value) {
                 if rolling {
-                    guard let status = PalFlowStatusProbeFrame.parse(value), status.mounted, status.landscape,
+                    guard let status = PalFlowStatusProbeFrame.parse(value), status.mounted,
                           !status.unsafe, status.battery > 10, fields["yaw_at_limit"] as? Bool == false,
                           (recentering || fields["pitch_at_limit"] as? Bool == false) else {
                         finish(reason: recentering ? "center_unsafe" : "roll_unsafe"); return
                     }
+                    guard rollingLandscape == nil || rollingLandscape == status.landscape else {
+                        finish(reason:"roll_orientation_changed"); return
+                    }
+                    rollingLandscape = status.landscape
                     lastStatus = ProcessInfo.processInfo.systemUptime
-                    PalDockUSBTrace.record("roll_status", ["time":lastStatus])
+                    PalDockUSBTrace.record("roll_status", ["time":lastStatus,"landscape":status.landscape])
                 }
                 if snapshotStatus == nil {
                     snapshotStatus = fields
@@ -1764,6 +2146,9 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
                     peripheral.writeValue(PalFlowStatusProbeFrame.anglesRequest, for: characteristic, type: .withoutResponse)
                 }
             } else if anglesRequested, let angles = PalFlowStatusProbeFrame.parseAngles(value) {
+                if snapshotStatus != nil && handshakeAcked && feedbackCount == 0 && snapshotAngles == nil {
+                    rememberVerifiedVendor(peripheral)
+                }
                 if rolling {
                     feedbackCount += 1
                     rollSample(angles, peripheral, characteristic)
@@ -1879,9 +2264,25 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
             "connectable": advertisementData[CBAdvertisementDataIsConnectable] as? Bool as Any? ?? NSNull(),
             "rssi_dbm": RSSI.intValue
         ])
-        if isCommand, !gattAttempted, name.hasPrefix("Flow 2 Pro "),
-           (peripheral.identifier == activeDockID || (name == activeDockName && name.count >= 14)),
+        let names: [String] = [name,peripheral.name ?? ""].filter { FlowBLEIdentity.isVendorName($0) }
+        let matches = names.contains { FlowBLEIdentity.matches($0, dock: activeDockName) }
+        if isCommand, !names.isEmpty, !gattAttempted,
            (advertisementData[CBAdvertisementDataIsConnectable] as? Bool) == true {
+            seenFlows[peripheral.identifier] = peripheral
+            PalDockUSBTrace.record("flow_candidate", ["count":seenFlows.count,"same_name":matches,
+                "same_id":peripheral.identifier == activeDockID, "active_name_length":activeDockName?.count ?? 0])
+            if isSnapshot && !rolling && seenFlows.count == 1 {
+                DispatchQueue.main.asyncAfter(deadline:.now()+1.2) { [weak self] in
+                    guard let self, !self.finished, !self.gattAttempted, self.seenFlows.count == 1,
+                          self.snapshotAllowed, UIApplication.shared.applicationState == .active else { return }
+                    self.connectForProbe(peripheral, using: central, phase:"single_flow_read_only")
+                }
+            }
+        }
+        if isCommand, !gattAttempted, !names.isEmpty,
+           (peripheral.identifier == activeDockID || peripheral.identifier == rememberedVendorID || matches),
+           (advertisementData[CBAdvertisementDataIsConnectable] as? Bool) == true {
+            mayRememberVendor = true
             connectForProbe(peripheral, using: central, phase: "active_dock_match")
             return
         }
@@ -1896,7 +2297,7 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
 
     private func finish(reason: String) {
         guard !finished else { return }
-        if driving, let p = gattTarget, let ch = statusCharacteristic, p.state == .connected {
+        if driving, reason != "early_release_submitted", let p = gattTarget, let ch = statusCharacteristic, p.state == .connected {
             p.writeValue(PalFlowStatusProbeFrame.rollFrame(nil), for: ch, type: .withoutResponse)
         }
         finished = true
@@ -1926,6 +2327,11 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
             reply?(.init(success: false, value: ["error": cancellation?.isCancelled == true ? "interrupted" : "dock_telemetry_not_allowed"]))
             return
         }
+        if earlyReleaseLab && reason == "early_release_submitted" {
+            reply?(.init(success:true,value:["source":"insta360_ptz_ble","accepted":true,
+                "command_sent":true,"physical_verified":false,"early_release":true]))
+            return
+        }
         if recentering {
             let verified = reason == "center_verified"
             var result: [String: Any] = ["source": "insta360_ptz_ble", "centered": verified,
@@ -1936,12 +2342,25 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
         }
         if rolling {
             let returned = reason == "roll_returned"
-            let ok = returned && !missedTarget
+            let verifiedPulse = pulse?.verifiedMotion(minimum: speedMin, maximum: speedMax) ?? true
+            let ok = returned && !missedTarget && verifiedPulse
             var result: [String: Any] = ["source": "insta360_ptz_ble", "returned": returned,
                                          "command_sent": driving, "log": rollLog]
+            if pulse != nil {
+                result["peak_deg_s"] = speedPeak
+                result["travel_deg"] = speedTravel
+                result["sign_changed"] = speedMin < -1 && speedMax > 1
+                result["speed_samples"] = speedSamples
+                result["observed_motion"] = speedPeak > 1
+            }
             result["peak_roll_deg_s"] = peakRate
             if motionStarted > 0 { result["motor_ms"] = Int((ProcessInfo.processInfo.systemUptime - motionStarted) * 1000) }
-            if !ok { result["error"] = returned ? "roll_target_unreachable" : reason }
+            if !ok {
+                result["error"] = returned
+                    ? (!verifiedPulse ? "speed_motion_unconfirmed" : "roll_target_unreachable")
+                    : reason
+            }
+            PalDockUSBTrace.record("flow_result", result)
             reply?(.init(success: ok, value: result))
             return
         }
@@ -1956,6 +2375,10 @@ private final class PalFlowAdvertisementProbe: NSObject, CBCentralManagerDelegat
                 value["known_response_frames"] = raw
             }
             reply?(.init(success: true, value: value))
+            return
+        }
+        if isSnapshot {
+            reply?(.init(success:false, value:["error":reason, "command_sent":false, "flow_candidates":seenFlows.count]))
             return
         }
         let failure = toggleSent ? "orientation_unconfirmed_do_not_retry" :
@@ -2091,6 +2514,10 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var motionFault: Bool { faultReason != nil }
     private func latchFault(_ reason: String) {
         faultReason = reason
+        followAfterReconnect = false
+        #if DEBUG
+        velocityLease?.cancel()
+        #endif
         rest = PalDockRest()
         reportInfo("hold fault " + reason)
     }
@@ -2113,6 +2540,9 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var activeSequenceStep: Int?
     private var activeSequenceBegan: Double?
     var onMode: ((Bool, Bool) -> Void)?
+    // Reconnection is a transport event, not a user request to turn
+    // tracking off. Preserve an explicitly active follow session while idle.
+    private var followAfterReconnect = false
     private var gaze: MuseDockGaze = .fixed {
         didSet {
             if gaze == .fixed { awaitingReturn = false; scene.suspend() }
@@ -2142,6 +2572,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     var onDisconnect: (() -> Void)?
     #if DEBUG
     private var orientationProbe: PalFlowAdvertisementProbe?
+    private var velocityLease: DockVelocityLease?
     private var rollNeedsRest = false
     private var rollFailed = false
     private var allowLevelRecovery = false
@@ -2152,6 +2583,22 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var delayedCenterPossible = false
     private var queueIDs: [UUID] = []
     private var drainingQueue = false
+    private var flowReports: [[String:Any]] = []
+    // Unlike DockKit's per-connection motion sequence, this ledger survives
+    // the expected disconnect/reconnect during a vendor transaction.
+    private var flowJobs: [[String:Any]] = []
+    private func recordFlowJob(_ id: String, phase: String, result: CommandResult? = nil) {
+        var row: [String:Any] = ["job_id":id, "phase":phase, "time":Date().timeIntervalSince1970]
+        if let result {
+            row["ok"] = result.success
+            for key in ["returned","command_sent","error","tracking_ready","requested_finish","dockkit_reconnecting","recovery"] {
+                row[key] = result.value[key]
+            }
+        }
+        flowJobs.removeAll { $0["job_id"] as? String == id }
+        flowJobs = Array((flowJobs + [row]).suffix(16))
+        recordDockFeedback("flow_job", row)
+    }
     private var flowOwner: UUID?
     private var verifyingFlow: Bool { orientationProbe != nil || clock < reconnectUntil && (!ready || busy || rollNeedsRest) }
 
@@ -2274,7 +2721,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         let wasEnabled = liveTelemetry.enabled
         liveTelemetry.setEnabled(enabled)
         #if DEBUG
-        if !enabled { orientationProbe?.revokeSnapshot() }
+        if !enabled { flowReports.removeAll(); orientationProbe?.revokeSnapshot() }
         if enabled != wasEnabled { updateMonitor() }
         #endif
         guard enabled != wasEnabled else { return }
@@ -2519,11 +2966,12 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             guard running, !Task.isCancelled, accessory == dock, buttonEnabled else { return }
             #if DEBUG
             guard orientationProbe == nil else { return }
-            let holdRequested = restoreHoldAfterOrientation
+            let holdRequested = restoreHoldAfterOrientation && !followAfterReconnect
             restoreHoldAfterOrientation = true
             #else
-            let holdRequested = true
+            let holdRequested = !followAfterReconnect
             #endif
+            followAfterReconnect = false
             // A dock can remain connected with its physical tracking button off.
             // Subscribe again in the new active tracking session instead of using
             // the stream that went silent while the stand was paused.
@@ -2564,7 +3012,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     }
 
     #if DEBUG
-    private func flowTransaction(target: String?, recenter: Bool = false, offsets: [PalDockSequence.FlowPoint]? = nil, resume: Bool? = nil, includeRaw: Bool = false, cancellation: MuseDockCommandCancellation?,
+    private func flowTransaction(target: String?, recenter: Bool = false, offsets: [PalDockSequence.FlowPoint]? = nil, pulse: FlowPulse? = nil, earlyReleaseLab: Bool = false, resume: Bool? = nil, includeRaw: Bool = false, cancellation: MuseDockCommandCancellation?,
                                  _ done: @escaping (CommandResult) -> Void) {
         if let target, target != "portrait" && target != "landscape" { done(failure("invalid_orientation")); return }
         if target == nil, !liveTelemetry.enabled { done(failure("dock_telemetry_not_allowed")); return }
@@ -2577,6 +3025,8 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             done(failure("interrupted")); return
         }
         let probe = PalFlowAdvertisementProbe()
+        probe.pulse = pulse
+        probe.earlyReleaseLab = earlyReleaseLab
         probe.activeDockID = accessory.identifier.uuid
         probe.activeDockName = accessory.identifier.name
         probe.onSample = { [weak self] row in
@@ -2584,6 +3034,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             self.liveTelemetry.record("flow_sample", payload:row, now:self.clock)
         }
         orientationProbe = probe
+        followAfterReconnect = false
         flowOwner = accessory.identifier.uuid
         restoreHoldAfterOrientation = !(resume ?? (gaze != .fixed))
         pause()
@@ -2594,6 +3045,14 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             }
             func finish(_ result: CommandResult) {
                 guard self.orientationProbe === probe else { done(result); return }
+                if self.liveTelemetry.enabled {
+                    var row = result.value.filter { ["command_sent","motor_ms","peak_deg_s","peak_roll_deg_s","sign_changed","travel_deg","returned","error","angles","observed_motion"].contains($0.key) }
+                    row["time"] = Date().timeIntervalSince1970
+                    row["action"] = pulse != nil ? "pulse" : recenter ? "center" : offsets != nil ? "sequence" : "read"
+                    row["ok"] = result.success
+                    row["rates"] = pulse?.rates
+                    self.flowReports = Array((self.flowReports + [row]).suffix(24))
+                }
                 if offsets != nil || recenter {
                     // Discovery/permission failures never moved a motor. Do not
                     // invent a new roll fault or clear a previous real one.
@@ -2677,7 +3136,30 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     }
     #endif
 
+    #if DEBUG
+    @MainActor @available(iOS 18, *)
+    func debugFlowEarlyRelease() async -> CommandResult {
+        guard gaze == .fixed, !motionFault, !busy, velocityLease == nil else {
+            return failure("early_release_not_ready")
+        }
+        return await withCheckedContinuation { continuation in
+            flowTransaction(target:nil, offsets:[.init(roll:0,pitch:0,yaw:5 * .pi / 180)],
+                            earlyReleaseLab:true,resume:false,cancellation:nil) { result in
+                continuation.resume(returning:result)
+            }
+        }
+    }
+    #endif
+
     private func pause() {
+        #if DEBUG
+        velocityLease?.cancel()
+        if orientationProbe == nil, running, gaze == .follow, !busy, !motionFault {
+            followAfterReconnect = true
+        }
+        #else
+        if running, gaze == .follow, !busy, !motionFault { followAfterReconnect = true }
+        #endif
         setSweepVision(nil)
         generation += 1
         activeCommand = nil
@@ -2749,6 +3231,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
 
     func stop() {
         running = false
+        followAfterReconnect = false
         #if DEBUG
         queueIDs.removeAll()
         pendingCenter = false
@@ -2944,6 +3427,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         data["enabled"] = running
         #if DEBUG
         data["queue_depth"] = queueIDs.count
+        if !flowJobs.isEmpty { data["flow_jobs"] = Array(flowJobs.suffix(6)) }
         data["flow_reconnecting"] = verifyingFlow
         if verifyingFlow || rollNeedsRest { data["ready"] = false }
         if let axis = telemetry.limits?.pitch {
@@ -3080,13 +3564,14 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 if postRoll || direction == .follow {
                     guard let pose = rest.pose(at: clock, after: start),
                           let range = telemetry.limits?.pitch?.radians, range.contains(pose.pitch) || checkLevel,
-                          !postRoll || checkLevel || (abs(sample.gravity.x) > 0.8 && abs(sample.gravity.y) < 0.12),
+                          !postRoll || checkLevel || PalMotorFrame(gx:sample.gravity.x,gy:sample.gravity.y,gz:sample.gravity.z)?.level(tolerance:0.12) == true,
                           clock - sampledAt < 0.4 else { window = PalRecoveryWindow(); continue }
                 }
                 if mustCenter {
                     guard let actual = rest.pose(at: clock, after: start),
                           actual.near(MuseDockPose(pitch: 0, yaw: 0), tolerance: 3 * .pi / 180),
-                          abs(sample.gravity.y) < 0.035, abs(sample.gravity.z) < 0.10,
+                          PalMotorFrame(gx:sample.gravity.x,gy:sample.gravity.y,gz:sample.gravity.z)?.level() == true,
+                          abs(sample.gravity.z) < 0.10,
                           clock - start > 1.2 else { window = PalRecoveryWindow(); continue }
                 }
                 if window.observe(time: sample.timestamp, now: clock, speed: sqrt(r.x*r.x + r.y*r.y + r.z*r.z)),
@@ -3113,14 +3598,17 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             if (checkLevel || (!postRoll && (direction == .follow || activation) && !motionFault)),
                let g = imu.deviceMotion?.gravity,
                PalStandReference.needsLevel(x: g.x, y: g.y) ||
-                ((activation || checkLevel) && liveTelemetry.enabled && PalStandReference.offCenter(x: g.x, y: g.y, pose: rest.pose(at: clock, after: start))),
+                (checkLevel && PalMotorFrame(gx:g.x,gy:g.y,gz:g.z).map({$0.horizontalProjection > 0.72 && $0.levelDeviation > 2.5 * .pi / 180 && $0.levelDeviation <= 41 * .pi / 180}) == true) ||
+                ((activation || checkLevel) && liveTelemetry.enabled && PalStandReference.offCenter(x: g.x, y: g.y, pose: rest.pose(at: clock, after: start))) ||
+                (checkLevel && liveTelemetry.enabled && PalMotorFrame(gx:g.x,gy:g.y,gz:g.z)?.level(tolerance:0.06) == true &&
+                 rest.pose(at:clock,after:start).map({!$0.near(.init(pitch:0,yaw:0),tolerance:3 * .pi / 180)}) == true),
                accessory?.hardwareModel?.localizedCaseInsensitiveContains("Flow 2 Pro") == true {
                 guard liveTelemetry.enabled else {
                     latchFault("level_required")
                     completion(failure("dock_telemetry_not_allowed"))
                     return
                 }
-                if #available(iOS 18, *), !postRoll, abs(g.y) < 0.035, abs(g.x) > 0.8, let dock = accessory,
+                if #available(iOS 18, *), !postRoll, PalMotorFrame(gx:g.x,gy:g.y,gz:g.z)?.level() == true, let dock = accessory,
                    let pose = rest.pose(at: clock, after: start),
                    let range = telemetry.limits?.pitch?.radians, range.contains(pose.pitch),
                    let yawRange = telemetry.limits?.yaw?.radians,
@@ -3162,7 +3650,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 return
             }
             if checkLevel, !(rest.pose(at: clock, after: start)?.near(MuseDockPose(pitch: 0, yaw: 0), tolerance: 3 * .pi / 180) == true &&
-                    abs(imu.deviceMotion?.gravity.y ?? 1) < 0.035 && abs(imu.deviceMotion?.gravity.x ?? 0) > 0.8) {
+                    imu.deviceMotion.flatMap({ PalMotorFrame(gx:$0.gravity.x,gy:$0.gravity.y,gz:$0.gravity.z) })?.level() == true) {
                 completion(failure("roll_unconfirmed"))
                 return
             }
@@ -3193,11 +3681,20 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     func look(_ direction: MuseDockDirection, gesture: Bool = false, tuning: MuseDockTuning = .defaultValues,
               cancellation: MuseDockCommandCancellation? = nil, completion: @escaping (CommandResult) -> Void) {
         guard cancellation?.isCancelled != true else { completion(failure("interrupted")); return }
+        if direction == .hold { followAfterReconnect = false }
         #if DEBUG
         if direction == .hold {
             queueIDs.removeAll()
             restoreHoldAfterOrientation = true
             allowLevelRecovery = false
+            if let lease = velocityLease {
+                lease.cancel()
+                completion(.init(success: true, value: ["stop_requested":true, "mode":"hold"]))
+                return
+            }
+        }
+        if velocityLease != nil {
+            completion(failure("dock_busy")); return
         }
         if direction != .hold, deferDuringFlow(cancellation, completion, action: {
             self.look(direction, gesture: gesture, tuning: tuning, cancellation: cancellation, completion: completion)
@@ -3323,6 +3820,9 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     }
 
     private func checkSession(_ token: Int) throws {
+        #if DEBUG
+        guard velocityLease?.isCancelled != true else { throw Rejection.interrupted }
+        #endif
         guard !motionFault else { throw Rejection.inconsistent_motion }
         guard !Task.isCancelled, ready, generation == token, activeCommand?.isCancelled != true,
               UIApplication.shared.applicationState == .active,
@@ -3419,6 +3919,499 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         }
         throw Rejection.not_settled
     }
+
+    #if DEBUG
+    /// Integrate every Core Motion callback on a dedicated queue. Sampling the
+    /// latest value from the main actor loses angular travel under UI load.
+    private final class DockVelocitySensor: @unchecked Sendable {
+        struct Reading {
+            var timestamp = -Double.infinity
+            var rate = 0.0
+            var measured = 0.0
+            var peak = 0.0
+            var minimum = 0.0
+            var maximum = 0.0
+            var invalid = false
+        }
+        private let lock = NSLock()
+        private var reading = Reading()
+        private var pitchOrigin: Double?
+        let pitch: Bool
+        init(pitch: Bool) { self.pitch = pitch }
+        func reset() {
+            lock.lock(); defer { lock.unlock() }
+            reading = Reading()
+            pitchOrigin = nil
+        }
+        func accept(_ state: CMDeviceMotion) {
+            let g = state.gravity, r = state.rotationRate
+            let pitchAngle = asin(max(-1, min(1, g.z)))
+            lock.lock(); defer { lock.unlock() }
+            guard let frame = PalMotorFrame(gx:g.x,gy:g.y,gz:g.z,rx:r.x,ry:r.y,rz:r.z),
+                  frame.supportsMotion, state.timestamp.isFinite,
+                  abs(frame.rollRate) < 0.6,
+                  abs(pitch ? frame.yawRate : frame.pitchRate) < 0.6 else {
+                reading.invalid = true; return
+            }
+            let rate = pitch ? frame.pitchRate : frame.yawRate
+            if pitchOrigin == nil { pitchOrigin = pitchAngle }
+            if reading.timestamp.isFinite, state.timestamp > reading.timestamp {
+                let dt = state.timestamp - reading.timestamp
+                guard dt < 0.15 else { reading.invalid = true; return }
+                reading.measured = pitch ? pitchAngle - (pitchOrigin ?? pitchAngle)
+                    : reading.measured + (rate + reading.rate) * dt / 2
+            }
+            reading.timestamp = state.timestamp
+            reading.rate = rate
+            reading.peak = max(reading.peak, abs(rate))
+            reading.minimum = min(reading.minimum, reading.measured)
+            reading.maximum = max(reading.maximum, reading.measured)
+        }
+        func snapshot() -> Reading {
+            lock.lock(); defer { lock.unlock() }
+            return reading
+        }
+    }
+
+    private final class DockVelocityLease: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+        var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+    }
+
+    private struct VelocityOutcome: Sendable {
+        var commanded = false
+        var stopped = false
+        var stopAt: Double?
+        var stillAt: Double?
+        var motionAt: Double?
+        var measured = 0.0
+        var peak = 0.0
+        var minimum = 0.0
+        var maximum = 0.0
+        var reversals = 0
+        var error: String?
+    }
+
+    /// Sendable DockAccessory has an async control API. Keep the entire critical
+    /// motion loop off the main actor; the UI may stall while rendering a call.
+    private static func driveVelocity(dock: DockAccessory, sensor: DockVelocitySensor,
+                                      lease: DockVelocityLease, degrees: Double, requested: Double,
+                                      stopLead: Double, pitch: Bool, gesture: Bool,
+                                      pitchEnvelope: PalPitchVelocityEnvelope? = nil) async -> VelocityOutcome {
+        func now() -> Double { ProcessInfo.processInfo.systemUptime }
+        var outcome = VelocityOutcome()
+        let target = abs(degrees) * .pi / 180
+        let waypoints = (gesture ? [degrees, -degrees, 0] : [degrees]).map { $0 * .pi / 180 }
+        let path = target * (gesture ? 4 : 1)
+        var direction = degrees < 0 ? -1.0 : 1.0
+        var waypoint = 0
+        var lastLog = -Double.infinity
+        func checkOwnership() throws {
+            guard !lease.isCancelled, !Task.isCancelled, !DockAccessoryManager.shared.isSystemTrackingEnabled else {
+                throw Rejection.interrupted
+            }
+        }
+        func sample() throws -> Double {
+            let value = sensor.snapshot()
+            guard !value.invalid, abs(now() - value.timestamp) < 0.15 else {
+                PalDockUSBTrace.record("dock_velocity_sensor_error", [
+                    "invalid":value.invalid, "age_s":PalDockUSBTrace.finite(now()-value.timestamp)
+                ])
+                throw Rejection.inconsistent_motion
+            }
+            outcome.measured = value.measured
+            outcome.peak = value.peak
+            outcome.minimum = value.minimum
+            outcome.maximum = value.maximum
+            if abs(value.rate) > 0.07 && outcome.motionAt == nil { outcome.motionAt = now() }
+            if now() - lastLog >= 0.035 {
+                lastLog = now()
+                PalDockUSBTrace.record("dock_velocity_sample", [
+                    "axis":pitch ? "pitch" : "yaw", "angle_deg":value.measured * 180 / .pi,
+                    "speed_deg_s":value.rate * 180 / .pi
+                ])
+            }
+            return value.rate
+        }
+        func vector() -> Vector3D {
+            Vector3D(x: pitch ? direction * requested : 0, y: pitch ? 0 : direction * requested, z: 0)
+        }
+        let issued = now()
+        do {
+            try checkOwnership()
+            _ = try sample()
+            outcome.commanded = true
+            PalDockUSBTrace.record("dock_velocity_start", [
+                "axis":pitch ? "pitch" : "yaw", "target_deg":degrees,
+                "request_deg_s":requested * 180 / .pi, "stop_lead_deg":stopLead,
+                "gesture":gesture, "independent_worker":true
+            ])
+            try await dock.setAngularVelocity(vector())
+            var lastRenewal: Double?
+            let onsetDeadline = issued + 5
+            while true {
+                try checkOwnership()
+                let measuredRate = try sample()
+                if let pitchEnvelope, !pitchEnvelope.permits(offset:outcome.measured,rate:measuredRate) {
+                    PalDockUSBTrace.record("dock_pitch_envelope_stop", [
+                        "absolute_pitch_deg":(pitchEnvelope.origin + outcome.measured) * 180 / .pi,
+                        "pitch_deg_s":measuredRate * 180 / .pi
+                    ])
+                    throw Rejection.at_limit
+                }
+                let remaining = (waypoints[waypoint] - outcome.measured) * direction
+                if gesture {
+                    guard abs(outcome.measured) <= target + (pitch ? 4 : 15) * .pi / 180 else {
+                        throw Rejection.inconsistent_motion
+                    }
+                } else {
+                    guard outcome.measured * direction >= -5 * .pi / 180 else {
+                        throw Rejection.inconsistent_motion
+                    }
+                }
+                let final = waypoint == waypoints.count - 1
+                // The physical tests measured about 17–20° reversal travel at
+                // full yaw speed, vs ~15° when commanding neutral. These are
+                // measured stopping leads, not programmed acceleration ramps.
+                let lead = gesture && !pitch
+                    ? min(abs(degrees) * 0.7, final ? 16 : 20) : stopLead
+                if remaining <= lead * .pi / 180 {
+                    if final { break }
+                    waypoint += 1
+                    outcome.reversals = waypoint
+                    direction = waypoints[waypoint] > outcome.measured ? 1 : -1
+                    lastRenewal = now()
+                    PalDockUSBTrace.record("dock_velocity_reverse", [
+                        "waypoint":waypoint, "angle_deg":outcome.measured * 180 / .pi,
+                        "requested_deg_s":direction * requested * 180 / .pi
+                    ])
+                    try checkOwnership()
+                    try await dock.setAngularVelocity(vector())
+                    continue
+                }
+                if let onset = outcome.motionAt {
+                    guard now() < onset + path / requested * 2 + 1.5 else { throw Rejection.motor_timeout }
+                    if lastRenewal == nil { lastRenewal = now() }
+                    if now() - (lastRenewal ?? now()) >= 0.8, remaining > requested * 0.30 {
+                        lastRenewal = now()
+                        PalDockUSBTrace.record("dock_velocity_refresh", ["angle_deg":outcome.measured * 180 / .pi])
+                        try checkOwnership()
+                        try await dock.setAngularVelocity(vector())
+                    }
+                } else if now() >= onsetDeadline {
+                    throw Rejection.motor_timeout
+                }
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+        } catch { outcome.error = String(describing:error) }
+        if outcome.commanded {
+            let stopAt = now()
+            outcome.stopAt = stopAt
+            PalDockUSBTrace.record("dock_velocity_stop", [
+                "axis":pitch ? "pitch" : "yaw", "angle_deg":outcome.measured * 180 / .pi
+            ])
+            do {
+                try await dock.setAngularVelocity(Vector3D(x:0,y:0,z:0))
+                outcome.stopped = true
+            } catch { outcome.error = "velocity_stop_failed" }
+            let hadMotion = outcome.motionAt != nil
+            let deadline = now() + (hadMotion ? 2.5 : 5)
+            var quietSince: Double?
+            var lastStop = stopAt
+            while now() < deadline {
+                do {
+                    let rate = try sample()
+                    if abs(rate) < 0.035 {
+                        if quietSince == nil { quietSince = now() }
+                        if now() - (quietSince ?? now()) > 0.3,
+                           hadMotion || now() >= stopAt + 4.5 {
+                            outcome.stillAt = now(); break
+                        }
+                    } else {
+                        quietSince = nil
+                        if now() - lastStop >= 0.6 {
+                            lastStop = now()
+                            try await dock.setAngularVelocity(Vector3D(x:0,y:0,z:0))
+                            PalDockUSBTrace.record("dock_velocity_neutral_repeat", ["angle_deg":outcome.measured * 180 / .pi])
+                        }
+                    }
+                    try await Task.sleep(nanoseconds: 5_000_000)
+                } catch {
+                    if outcome.error == nil { outcome.error = String(describing:error) }
+                    break
+                }
+            }
+            if outcome.stillAt == nil {
+                try? await dock.setAngularVelocity(Vector3D(x:0,y:0,z:0))
+                if outcome.error == nil { outcome.error = "velocity_rest_unconfirmed" }
+            }
+        }
+        if gesture, outcome.reversals != 2 || outcome.maximum < target * 0.65 || outcome.minimum > -target * 0.65 {
+            if outcome.error == nil { outcome.error = "velocity_reversal_unconfirmed" }
+        }
+        return outcome
+    }
+
+    /// Local, explicitly launched experiment. A finite route and an exclusive
+    /// stop-capable lease are required. The debug lab does not change limits.
+    @MainActor @available(iOS 18, *)
+    func debugDockVelocityTurn(degrees: Double, speedFraction: Double, stopLead: Double, pitch: Bool = false,
+                               gesture: Bool = false, cancellation: MuseDockCommandCancellation? = nil) async -> CommandResult {
+        guard cancellation?.isCancelled != true,
+              UIApplication.shared.applicationState == .active, running, ready, !busy,
+              gaze == .fixed, !motionFault, let dock = accessory,
+              !DockAccessoryManager.shared.isSystemTrackingEnabled,
+              degrees.isFinite, degrees != 0, abs(degrees) <= (pitch ? 20 : (gesture ? 50 : 360)),
+              (0.1...1).contains(speedFraction), (0...20).contains(stopLead),
+              stopLead < abs(degrees) else { return failure("velocity_lab_not_ready") }
+        let imu = CMMotionManager()
+        guard imu.isDeviceMotionAvailable else { return failure("no_motion_sensor") }
+        let token = generation
+        busy = true
+        let sensor = DockVelocitySensor(pitch:pitch)
+        let lease = DockVelocityLease()
+        cancellation?.onCancel { lease.cancel() }
+        velocityLease = lease
+        let observer = NotificationCenter.default.addObserver(
+            forName:UIApplication.willResignActiveNotification, object:nil, queue:nil
+        ) { _ in lease.cancel() }
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        queue.qualityOfService = .userInitiated
+        imu.deviceMotionUpdateInterval = 0.01
+        imu.startDeviceMotionUpdates(to:queue) { state, _ in
+            if let state { sensor.accept(state) }
+        }
+        defer {
+            NotificationCenter.default.removeObserver(observer)
+            imu.stopDeviceMotionUpdates()
+            if velocityLease === lease { velocityLease = nil }
+            if generation == token { busy = false }
+        }
+        var requested = 0.0
+        var suppliedRate = 0.0
+        var effectiveDegrees = degrees
+        var effectiveLead = stopLead
+        var pitchEnvelope: PalPitchVelocityEnvelope?
+        var yawOrigin: Double?
+        var yawRange: Range<Double>?
+        do {
+            await trackingTask?.value
+            let startPose = try await confirmedPose(token)
+            let limits = try dock.limits
+            let axis = pitch ? limits.pitch : limits.yaw
+            let position = pitch ? startPose.pitch : startPose.yaw
+            guard let axis, axis.maximumSpeed.isFinite, axis.maximumSpeed > 0 else {
+                throw Rejection.at_limit
+            }
+            requested = axis.maximumSpeed * speedFraction
+            suppliedRate = requested
+            if pitch {
+                guard let envelope = PalPitchVelocityEnvelope(origin:position,hardware:axis.positionRange,
+                            degrees:degrees,requested:requested,gesture:gesture) else {
+                    throw Rejection.at_limit
+                }
+                pitchEnvelope = envelope
+                effectiveDegrees = envelope.degrees
+                effectiveLead = envelope.stopLead
+                requested = envelope.rate
+            } else {
+                yawOrigin = position
+                yawRange = axis.positionRange
+                let waypoints = (gesture ? [degrees,-degrees,0] : [degrees]).map { $0 * .pi / 180 }
+                guard waypoints.allSatisfy({ axis.positionRange.contains(position + $0) }) else {
+                    throw Rejection.at_limit
+                }
+            }
+            sensor.reset()
+            let warmup = clock + 0.7
+            while !sensor.snapshot().timestamp.isFinite && clock < warmup {
+                try await Task.sleep(nanoseconds:10_000_000)
+            }
+            try checkSession(token)
+        } catch { return failure(String(describing:error)) }
+        let rate = requested, targetDegrees = effectiveDegrees, lead = effectiveLead
+        let envelope = pitchEnvelope
+        lastMotion = clock
+        let worker = Task.detached(priority:.high) {
+            await Self.driveVelocity(dock:dock,sensor:sensor,lease:lease,degrees:targetDegrees,
+                                     requested:rate,stopLead:lead,pitch:pitch,gesture:gesture,
+                                     pitchEnvelope:envelope)
+        }
+        var outcome = await worker.value
+        var verifiedAt: Double?
+        if let stopAt = outcome.stopAt, outcome.stillAt != nil {
+            let deadline = clock + 2.5
+            while generation == token, clock < deadline {
+                if rest.pose(at:clock,after:stopAt) != nil,
+                   abs(sensor.snapshot().rate) < 0.035 {
+                    verifiedAt = clock; break
+                }
+                try? await Task.sleep(nanoseconds:20_000_000)
+            }
+            if verifiedAt == nil && outcome.error == nil { outcome.error = "encoder_rest_unconfirmed" }
+        }
+        // Preserve the measured sharp stroke and its timing independently of
+        // a single, feedback-driven return to the original pitch.
+        let strokeMeasured = outcome.measured
+        let strokeVerifiedAt = verifiedAt
+        var pitchTrimmed = false
+        if gesture, let envelope, let stopAt = outcome.stopAt,
+           verifiedAt != nil, outcome.error == nil, generation == token,
+           !lease.isCancelled, cancellation?.isCancelled != true,
+           abs(strokeMeasured) > 2 * .pi / 180 {
+            do {
+                try checkSession(token)
+                let reading = sensor.snapshot()
+                guard !reading.invalid, clock - reading.timestamp < 0.15,
+                      abs(reading.rate) < 0.035, telemetry.motion?.error == nil,
+                      let pose = rest.pose(at:clock,after:stopAt),
+                      let delta = envelope.returnDelta(position:pose.pitch, measured:reading.measured) else {
+                    throw Rejection.not_settled
+                }
+                if abs(delta) > 2 * .pi / 180 {
+                    motionEvent("pitch_velocity_trim")
+                    verifiedAt = nil
+                    try await rotate(dock,by:MuseDockPose(pitch:delta,yaw:0),token:token,
+                                     requestedDuration:max(0.6,abs(delta)/0.35))
+                    let final = try await confirmedPose(token)
+                    let fresh = sensor.snapshot()
+                    guard !fresh.invalid, clock - fresh.timestamp < 0.15,
+                          abs(fresh.rate) < 0.035, envelope.safe.contains(final.pitch),
+                          abs(final.pitch - envelope.origin - fresh.measured) < 3 * .pi / 180,
+                          abs(final.pitch - envelope.origin) <= 2 * .pi / 180,
+                          abs(fresh.measured) <= 3 * .pi / 180 else { throw Rejection.not_settled }
+                    outcome.measured = fresh.measured
+                    verifiedAt = clock
+                    pitchTrimmed = true
+                    motionEvent("pitch_velocity_trimmed")
+                } else if abs(reading.measured) > 3 * .pi / 180 {
+                    throw Rejection.not_settled
+                }
+            } catch {
+                outcome.error = String(describing:error)
+                PalDockUSBTrace.record("pitch_velocity_trim_failed", ["reason":outcome.error ?? ""])
+            }
+        }
+        var yawTrimmed = false
+        if gesture, !pitch, let origin = yawOrigin, let range = yawRange,
+           let stopAt = outcome.stopAt, verifiedAt != nil, outcome.error == nil,
+           generation == token, !lease.isCancelled, cancellation?.isCancelled != true,
+           abs(strokeMeasured) > 2 * .pi / 180 {
+            do {
+                try checkSession(token)
+                let reading = sensor.snapshot()
+                guard !reading.invalid, clock - reading.timestamp < 0.15,
+                      abs(reading.rate) < 0.035, telemetry.motion?.error == nil,
+                      let pose = rest.pose(at:clock,after:stopAt),
+                      let delta = PalYawVelocityTrim.delta(origin:origin,position:pose.yaw,
+                                                          measured:reading.measured,range:range) else {
+                    throw Rejection.not_settled
+                }
+                if abs(delta) > 2 * .pi / 180 {
+                    motionEvent("yaw_velocity_trim")
+                    verifiedAt = nil
+                    try await rotate(dock,by:MuseDockPose(pitch:0,yaw:delta),token:token,
+                                     requestedDuration:max(0.6,abs(delta)/0.35))
+                    let final = try await confirmedPose(token)
+                    let fresh = sensor.snapshot()
+                    guard !fresh.invalid, clock - fresh.timestamp < 0.15,
+                          abs(fresh.rate) < 0.035, range.contains(final.yaw),
+                          abs(final.yaw - origin - fresh.measured) < 3 * .pi / 180,
+                          abs(final.yaw - origin) <= 2 * .pi / 180,
+                          abs(fresh.measured) <= 3 * .pi / 180 else { throw Rejection.not_settled }
+                    outcome.measured = fresh.measured
+                    verifiedAt = clock
+                    yawTrimmed = true
+                    motionEvent("yaw_velocity_trimmed")
+                } else if abs(reading.measured) > 3 * .pi / 180 {
+                    throw Rejection.not_settled
+                }
+            } catch {
+                outcome.error = String(describing:error)
+                PalDockUSBTrace.record("yaw_velocity_trim_failed", ["reason":outcome.error ?? ""])
+            }
+        }
+        // Recover only after independent, fresh rest confirmation and
+        // agreement on an in-range physical position. Never blindly retry a
+        // saturated move or drive through an indicated mechanical stop.
+        var recoveredPitch = false
+        if let envelope, let stopAt = outcome.stopAt, verifiedAt != nil,
+           outcome.error == "at_limit" || outcome.error == "inconsistent_motion",
+           generation == token, !lease.isCancelled, cancellation?.isCancelled != true,
+           !sensor.snapshot().invalid, !motionFault, telemetry.motion?.error == nil,
+           let pose = rest.pose(at:clock,after:stopAt),
+           envelope.hardware.contains(pose.pitch), envelope.hardware.contains(0),
+           abs(pose.pitch - envelope.origin - outcome.measured) < 3 * .pi / 180 {
+            // Preserve yaw. The existing bounded position path is slower than
+            // velocity mode and waits for physical confirmation.
+            do {
+                motionEvent("pitch_velocity_recovery")
+                let delta = MuseDockPose(pitch:-pose.pitch,yaw:0)
+                if abs(delta.pitch) > 1 * .pi / 180 {
+                    try await rotate(dock,by:delta,token:token,requestedDuration:max(0.6,abs(delta.pitch)/0.35))
+                    _ = try await confirmPlace(dock,token:token,moveEnd:clock,
+                                               target:MuseDockPose(pitch:0,yaw:pose.yaw),horizontal:false,precise:true)
+                }
+                recoveredPitch = true
+                motionEvent("pitch_velocity_recovered")
+            } catch {
+                PalDockUSBTrace.record("pitch_velocity_recovery_failed", ["reason":String(describing:error)])
+            }
+        }
+        if outcome.error != nil && generation == token, !recoveredPitch,
+           outcome.error != "interrupted" || verifiedAt == nil {
+            latchFault(outcome.error ?? "velocity_lab_fault")
+        }
+        let measured = outcome.measured * 180 / .pi
+        var result: [String:Any] = [
+            "axis":pitch ? "pitch" : "yaw", "command_sent":outcome.commanded, "stop_sent":outcome.stopped,
+            "rest_verified":verifiedAt != nil, "target_deg":gesture ? 0 : targetDegrees,
+            "requested_deg_s":rate * 180 / .pi, "peak_deg_s":outcome.peak * 180 / .pi,
+            "measured_deg":measured, "absolute_error_deg":abs(measured - (gesture ? 0 : targetDegrees)),
+            "independent_worker":true
+        ]
+        if pitch {
+            result["requested_angle_deg"] = degrees
+            result["original_requested_deg_s"] = suppliedRate * 180 / .pi
+            result["effective_angle_deg"] = targetDegrees
+            result["pitch_rate_qualified_deg_s"] = 0.8 * 180 / .pi
+            if gesture {
+                result["stroke_measured_deg"] = strokeMeasured * 180 / .pi
+                result["pitch_trim_verified"] = pitchTrimmed
+                if let before = strokeVerifiedAt, let after = verifiedAt, pitchTrimmed {
+                    result["pitch_trim_ms"] = Int((after-before)*1000)
+                }
+            }
+            if outcome.error != nil { result["pitch_recovery_verified"] = recoveredPitch }
+            if let envelope {
+                result["pitch_safe_range_deg"] = [envelope.safe.lowerBound * 180 / .pi,
+                                                   envelope.safe.upperBound * 180 / .pi]
+            }
+        }
+        if gesture {
+            if !pitch {
+                result["stroke_measured_deg"] = strokeMeasured * 180 / .pi
+                result["yaw_trim_verified"] = yawTrimmed
+                if let before = strokeVerifiedAt, let after = verifiedAt, yawTrimmed {
+                    result["yaw_trim_ms"] = Int((after-before)*1000)
+                }
+            }
+            result["amplitude_deg"] = abs(targetDegrees)
+            result["minimum_deg"] = outcome.minimum * 180 / .pi
+            result["maximum_deg"] = outcome.maximum * 180 / .pi
+            result["reversals_sent"] = outcome.reversals
+        }
+        if let start = outcome.motionAt, let end = verifiedAt { result["motion_ms"] = Int((end-start)*1000) }
+        if let start = outcome.stopAt, let end = strokeVerifiedAt { result["braking_ms"] = Int((end-start)*1000) }
+        if let error = outcome.error { result["error"] = error }
+        PalDockUSBTrace.record("dock_velocity_result",result)
+        return .init(success:outcome.commanded && outcome.stopped && verifiedAt != nil && outcome.motionAt != nil && outcome.error == nil,
+                     value:result)
+    }
+    #endif
 
     // The async overload can suspend until the physical move is over on Flow.
     // Obtain the cancellable Progress immediately so the IMU and hold command
@@ -4388,6 +5381,52 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             }
             return
         }
+        if name == "dock.velocity_lab" {
+            guard liveTelemetry.enabled, ready, !busy, !motionFault, gaze == .fixed,
+                  velocityLease == nil, let dock = accessory,
+                  orientationProbe == nil, let action = args["action"] as? String,
+                  ["turn","shake"].contains(action),
+                  let raw = args["degrees"] as? String, let degrees = Double(raw), degrees.isFinite,
+                  let axisName = (args["axis"] ?? "yaw") as? String, ["yaw","pitch"].contains(axisName),
+                  let limits = try? dock.limits, let axis = axisName == "pitch" ? limits.pitch : limits.yaw,
+                  axis.maximumSpeed.isFinite, axis.maximumSpeed > 0 else {
+                done(failure("velocity_lab_not_ready_or_invalid")); return
+            }
+            let pitch = axisName == "pitch"
+            let gesture = action == "shake"
+            guard !gesture || degrees > 0, abs(degrees) >= (pitch ? 5 : 20) else {
+                done(failure("velocity_lab_angle_unverified")); return
+            }
+            let maximum = axis.maximumSpeed * 180 / .pi
+            let requested = (args["speed_deg_s"] as? String).flatMap(Double.init) ?? maximum
+            guard requested.isFinite, requested > 0, requested <= maximum + 0.1 else {
+                done(failure("velocity_lab_speed_outside_stand_limit")); return
+            }
+            let fraction = min(1, requested / maximum)
+            // Diagnostics only: lead for measured braking, not a speed cap.
+            let lead = min(abs(degrees) * 0.45, pitch ? 4 : 16)
+            Task { @MainActor in
+                let result = await debugDockVelocityTurn(degrees:degrees,speedFraction:fraction,
+                    stopLead:lead,pitch:pitch,gesture:gesture,cancellation:cancellation)
+                done(result)
+            }
+            return
+        }
+        if name == "dock.flow_lab" {
+            guard liveTelemetry.enabled else { done(failure("dock_telemetry_not_allowed")); return }
+            let action = args["action"] as? String
+            if action == "reports" {
+                done(.init(success:true, value:["reports":flowReports])); return
+            }
+            guard action == "pulse", !motionFault, gaze == .fixed,
+                  let raw = args["rate"] as? String,
+                  let ms = Int(args["ms"] as? String ?? "250"),
+                  let pulse = FlowPulse(raw.contains(",") ? raw : raw + ",-" + raw, milliseconds:ms) else {
+                done(failure("invalid_pulse_or_not_in_hold")); return
+            }
+            flowTransaction(target:nil, offsets:[.init()], pulse:pulse, resume:false, cancellation:cancellation, done)
+            return
+        }
         if name == "dock.recenter" {
             flowTransaction(target: nil, recenter: true, resume: args["finish"] as? String == "follow",
                             cancellation: cancellation, done)
@@ -4405,6 +5444,8 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             let flow = accessory?.hardwareModel?.localizedCaseInsensitiveContains("Flow 2 Pro") == true
             let capabilities: [[String: Any]] = [
                 ["command": "dock.telemetry", "kind": "read", "requires_telemetry_permission": true, "history": true],
+                ["command":"dock.velocity_lab","kind":"native_velocity_diagnostics","actions":["turn","shake"]],
+                ["command":"dock.flow_lab","kind":"diagnostics","actions":["reports","pulse"]],
                 ["command": "dock.flow_snapshot", "kind": "read", "requires_telemetry_permission": true,
                  "temporarily_pauses_tracking": true, "requires_flow_2_pro": true, "raw_option": "yes"],
                 ["command": "dock.recipe", "kind": "verified_motion", "actions": ["learn", "run", "list", "forget"]],
@@ -4426,13 +5467,16 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             done(.init(success: true, value: ["flow_2_pro": flow, "dock_ready": ready, "telemetry_allowed": liveTelemetry.enabled,
                 "dockkit_reported_axes": axes, "model": accessory?.hardwareModel as Any? ?? NSNull(),
                 "roll_channel": axes["roll"] == true ? "dockkit" : (flow ? "insta360_ptz_ble" : "unavailable"),
-                "flow_roll": ["max_offset_deg": 40, "mixed_pitch_deg": 10, "mixed_yaw_deg": 30, "landscape_only": true, "sync_only": true,
+                "flow_roll": ["max_offset_deg": 40, "mixed_pitch_deg": 10, "mixed_yaw_deg": 30, "landscape_only": false, "preserves_mount_orientation": true, "sync_only": false, "async_status": "dock.status flow_jobs and flow_job telemetry",
                     "max_legs_including_return": 30, "auto_return": true, "temporarily_disconnects_dockkit": true,
                     "requires_telemetry_permission": true, "steps": ["roll", "pitch", "yaw", "wait_s", "home:start"]] as [String: Any],
                 "orientation_channel": flow ? "insta360_ptz_ble" : "unavailable",
                 "capabilities": capabilities]))
             return
         }
+        #endif
+        #if DEBUG
+        guard velocityLease == nil else { done(failure("dock_busy")); return }
         #endif
         guard ready, let dock = accessory else { done(failure("dock_unavailable")); return }
         if let faultReason { done(failure(faultReason)); return }
@@ -4550,7 +5594,8 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
     // Compact motor log for command replies, dock.status, and dock.watch. Raw sensor
     // data stays in the separately permissioned dock.telemetry stream.
     private func motionEvent(_ event: String, step: Int? = nil, action: String? = nil,
-                             faces: Int? = nil, since began: Double? = nil) {
+                             faces: Int? = nil, since began: Double? = nil,
+                             feedback: [String: Any] = [:]) {
         let now = clock
         motionSerial += 1
         var row: [String: Any] = ["seq": motionSerial, "ms": Int(now * 1000), "state": event]
@@ -4567,6 +5612,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             row["yaw_deg"] = (position.y * 1800 / .pi).rounded() / 10
             row["pitch_deg"] = (position.x * 1800 / .pi).rounded() / 10
         }
+        for (key, value) in feedback where row[key] == nil { row[key] = value }
         motionLog.append(row)
         if motionLog.count > 96 { motionLog.removeFirst() }
         scene.note(event, at: now)
@@ -4588,11 +5634,29 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
         guard let limits = telemetry.limits, let start = freshPose else { done(failure("no_position")); return }
         #if DEBUG
         if limits.roll == nil, let offsets = route.flowPoints {
-            guard !route.isAsync else { done(failure("flow_roll_requires_sync_route")); return }
             // Each leg has a 3 s feedback deadline. Leave room for discovery and return
             // inside the registry's 120 s command timeout.
             guard Double(offsets.count) * 3.3 + offsets.reduce(0.0, { $0 + $1.dwell }) + 18 < 119 else { done(failure("flow_roll_exceeds_deadline")); return }
-            flowTransaction(target: nil, offsets: offsets, resume: resumeFollow, cancellation: cancellation, done)
+            if !route.isAsync {
+                flowTransaction(target: nil, offsets: offsets, resume: resumeFollow, cancellation: cancellation, done)
+            } else {
+                let id = UUID().uuidString
+                var acknowledged = false
+                var completed = false
+                flowTransaction(target: nil, offsets: offsets, resume: resumeFollow, cancellation: cancellation) { [weak self] result in
+                    completed = true
+                    self?.recordFlowJob(id, phase: result.success ? "motion_finished" : "motion_failed", result: result)
+                    if !acknowledged { done(result) }
+                }
+                // Admission is not a motor write or completion. The transaction
+                // retains its exclusive motor session and cancellation path.
+                if !completed, orientationProbe != nil {
+                    acknowledged = true
+                    recordFlowJob(id, phase: "accepted")
+                    done(.init(success:true, value:["accepted":true, "async":true,
+                        "job_id":id, "phase":"accepted", "completion_source":"dock.status flow_jobs or dock.telemetry flow_job"]))
+                }
+            }
             return
         }
         #endif
@@ -5049,9 +6113,12 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
         let limits = try dock.limits
         // Calibrate gravity against the dock once, then measure each reversal
         // at phone rate. Positive DockKit pitch increases gravity.z on Flow.
-        let pitchBias = block.origin.pitch - asin(max(-1, min(1, imu.deviceMotion?.gravity.z ?? 0)))
+        guard let initialMotion = imu.deviceMotion, clock - initialMotion.timestamp < 0.15,
+              initialMotion.gravity.z.isFinite else { throw Rejection.inconsistent_motion }
+        let pitchBias = block.origin.pitch - asin(max(-1, min(1, initialMotion.gravity.z)))
         func physicalPitch() -> Double? {
-            guard let sample = imu.deviceMotion, clock - sample.timestamp < 0.15 else { return nil }
+            guard let sample = imu.deviceMotion, clock - sample.timestamp < 0.15,
+                  sample.gravity.z.isFinite else { return nil }
             return asin(max(-1, min(1, sample.gravity.z))) + pitchBias
         }
         var pose = block.origin
@@ -5090,7 +6157,9 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             try checkSession(token)
             activeSequenceStep = stroke.step
             let yaw = stroke.target.yaw == previous.yaw ? 0 : stroke.target.yaw - pose.yaw
-            let pitch = stroke.target.pitch == previous.pitch ? 0 : stroke.target.pitch - (physicalPitch() ?? pose.pitch)
+            let requestedPitch = stroke.target.pitch != previous.pitch
+            guard let startPitch = physicalPitch() else { throw Rejection.inconsistent_motion }
+            let pitch = requestedPitch ? stroke.target.pitch - startPitch : 0
             var seconds = stroke.seconds
             for (angle, axis) in [(yaw, limits.yaw), (pitch, limits.pitch)] where abs(angle) > 1e-8 {
                 guard let axis, axis.maximumSpeed > 0 else { throw Rejection.unsupported_axis }
@@ -5166,7 +6235,9 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                    abs(yaw) > 0.07, yawReached { break }
                 // A finished encoder stroke can precede SDK completion on either axis.
                 let stable = rest.pose(at: clock, after: lastMotion + 0.35)
-                if switchingToPitch, progress.isFinished, stable != nil { break }
+                if switchingToPitch, progress.isFinished, let stable,
+                   abs(yaw - sensor.yaw) < 6 * .pi / 180,
+                   abs(stable.yaw - stroke.target.yaw) < 6 * .pi / 180, pitchReached { break }
                 if pitchReached, PalStrokeFeedback.confirmed(stable, target: stroke.target, pitch: pitch,
                                                yaw: yaw, imuYaw: sensor.yaw,
                                                elapsed: clock - lastMotion, duration: seconds) { break }
@@ -5188,11 +6259,28 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                 }
             } while true
             PalDockUSBTrace.record("progress_end", ["imu_yaw": sensor.yaw, "finished": progress.isFinished])
-            let measuredPitch = physicalPitch()
-            pose = MuseDockPose(pitch: pitch == 0 ? pose.pitch : measuredPitch ?? stroke.target.pitch,
-                                yaw: pose.yaw + sensor.yaw)
+            guard let measuredPitch = physicalPitch() else { throw Rejection.inconsistent_motion }
+            let measuredYaw = pose.yaw + sensor.yaw
+            let nextSamePitch = !final && pitch * (strokes[index+1].target.pitch - stroke.target.pitch) > 0
+            let pitchObserved = !requestedPitch || PalStrokeFeedback.pitchObserved(
+                start:startPitch, target:stroke.target.pitch, measured:measuredPitch,
+                continuing:nextSamePitch, final:final)
+            let yawObserved = abs(stroke.target.yaw - measuredYaw) < (final ? 14 : 6) * .pi / 180
+            let toDegrees = 180 / Double.pi
+            motionEvent(pitchObserved && yawObserved ? "stroke_feedback" : "stroke_unconfirmed",
+                        step:stroke.step, action:"continuous", since:began, feedback:[
+                            "target_pitch_deg":stroke.target.pitch * toDegrees,
+                            "target_yaw_deg":stroke.target.yaw * toDegrees,
+                            "imu_pitch_deg":measuredPitch * toDegrees,
+                            "imu_yaw_deg":measuredYaw * toDegrees,
+                            "command_pitch_deg":pitch * toDegrees,
+                            "command_yaw_deg":yaw * toDegrees,
+                            "pitch_observed":pitchObserved, "yaw_observed":yawObserved,
+                            "progress_finished":progress.isFinished
+                        ])
+            guard pitchObserved, yawObserved else { throw Rejection.not_settled }
+            pose = MuseDockPose(pitch: measuredPitch, yaw: measuredYaw)
             previous = stroke.target
-            guard abs(previous.yaw - pose.yaw) < 14 * .pi / 180 else { throw Rejection.not_settled }
         }
         moveProgress = nil
         return try await confirmPlace(dock, token: token, moveEnd: clock, target: end.target,

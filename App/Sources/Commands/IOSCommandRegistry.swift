@@ -120,7 +120,7 @@ The call avatar is not camera input. Find and follow on front only. Never use a 
 - For Apple Home (iOS 16.2+), call `home.inventory` first; never report a HomeKit failure as completed.
 - For Apple Health, `health.summary/activity/sleep/heart_rate/body/vitals/workouts/profile` read data, `health.log*` save entries, and `health.delete` deletes Pal Again entries.
 - Normally stay still at the stand reference. Return gestures to home:start and hold. Use dock.recenter for the hardware reference when available. Aimed turns and named destinations stay where requested. Only follow a moving person on request. Never assume anyone is in view.
-- Compose physical actions yourself in one dock.sequence. Join steps continuously, save_as reusable programs and combine with use. Discover names via dock.library list. Use async=true for DockKit motion only. BLE roll requires synchronous execution. Read dock.status since_seq for new events. Check every successful reply for optional dock_live. Use fresh yaw_deg, pitch_deg, rates, age_ms and events to plan the next move. If absent or stale, request dock.status only when needed. During requested monitoring, use since_seq with latest_seq, slow down at rest and stop when done. A snapshot is not a live stream. Never infer sight from motion. Use dock.inspect only for requested photos.
+- Compose physical actions yourself in one dock.sequence. Join steps continuously, save_as reusable programs and combine with use. Discover names via dock.library list. Use async=true for nonblocking routes. For Flow job_id read dock.status flow_jobs; otherwise use since_seq for events. Check every successful reply for optional dock_live. Use fresh yaw_deg, pitch_deg, rates, age_ms and events to plan the next move. If absent or stale, request dock.status only when needed. During requested monitoring, use since_seq with latest_seq, slow down at rest and stop when done. A snapshot is not a live stream. Never infer sight from motion. Use dock.inspect only for requested photos.
 
 ## Hardware differences
 
@@ -236,13 +236,25 @@ final class IOSCommandRegistry {
         extras.append(("dock.recipe", "action", "learn, run, list, forget",
             "Compose a relative gesture. On user request learn physically executes once and saves only after each waypoint is measured. Run moves again. Use list first. No automatic retries."))
         extras.append(("dock.capabilities", "", "", "Discover available stand tools and current requirements. Does not move or open a Bluetooth session."))
+        extras.append(("dock.velocity_lab","action","turn or shake",
+            "Experimental native DockKit velocity, no vendor BLE. Only on explicit request, level portrait or landscape in hold, telemetry enabled. axis yaw or pitch, signed degrees for turn, amplitude for shake, optional speed_deg_s as strings; yaw can use reported maximum, pitch uses separately qualified safe rate and clamps amplitude to the live safe range. Measured result includes extrema, residual and verified rest. Stop with dock.look hold. Do not retry uncertain moves."))
+        extras.append(("dock.flow_lab","action","reports, pulse","Flow diagnostics in foreground with telemetry. reports reads recent results. pulse sends 96/2 yaw rate steps only on explicit request in level portrait or landscape hold. rate is a positive 1–40 deg/s for a pair or signed CSV for up to 8 steps, ms 100–500 per step, total excursion within ±15°. Returns to origin. Check observed_motion, sign_changed, speed_samples. Do not retry failures."))
         extras.append(("dock.flow_snapshot", "", "", "Read Flow 2 Pro vendor status and all three angles using a brief dedicated BLE session that pauses tracking. Requires telemetry permission. raw=yes returns only validated status and angle replies, not arbitrary Bluetooth traffic. No motor movement."))
-        extras.append(("dock.recenter", "", "", "Flow 2 Pro hardware center. Level roll, pitch and yaw using the stand reference even after a failed roll. Requires landscape and telemetry. Pauses tracking. Default hold. Wait for reconnection and rest before moving. Never repeat on error."))
+        extras.append(("dock.recenter", "", "", "Flow 2 Pro hardware center. Level roll, pitch and yaw using the stand reference even after a failed roll. Requires telemetry; preserves portrait or landscape. Pauses tracking. Default hold. Wait for reconnection and rest before moving. Never repeat on error."))
         extras.append(("dock.orientation", "target", "portrait or landscape",
             "Only on explicit user request, physically rotate the mounted iPhone on an Insta360 Flow 2 Pro to portrait or landscape. Do not retry automatically. Do not call for screen layout, or if the holder/cable is obstructed. Поверни телефон вертикально или горизонтально."))
         #endif
         for (name, field, hint, summary) in extras {
             var optional: [String: Any] = [:]
+            if name == "dock.velocity_lab" {
+                optional["axis"] = ["type":"string","description":"yaw or pitch; default yaw"]
+                optional["degrees"] = ["type":"string","description":"Signed angle for turn, amplitude for shake. Yaw turn ≤360, shake ≤50; pitch lab ≤20."]
+                optional["speed_deg_s"] = ["type":"string","description":"Requested absolute angular speed; capped to the qualified safe rate on pitch and stand maximum on yaw."]
+            }
+            if name == "dock.flow_lab" {
+                optional["rate"] = ["type":"string","description":"Requested degrees/s, e.g. 20,-20"]
+                optional["ms"] = ["type":"string","description":"Milliseconds per step, default 250"]
+            }
             if name == "dock.recipe" {
                 optional["name"] = ["type": "string", "description": "Required except list. 1-32 letters, digits, _ or -"]
                 optional["axis"] = ["type": "string", "description": "Learn only. yaw positive right or pitch positive down, viewer perspective"]
@@ -450,7 +462,7 @@ final class IOSCommandRegistry {
             }
         }
         #if DEBUG
-        let rollGuide = " Flow 2 Pro BLE roll pauses DockKit for several seconds. Use only on request, landscape, telemetry enabled, synchronous relative steps, no timing overrides. Cumulative offsets roll ±40°, pitch ±10°, yaw ±30°. For потряси ушами use roll +20 then roll -40 then home:start. Continuous crosses level without pausing. Insert wait_s after an angle to dwell there. Automatic return to start. Wait for tracking_ready or dock.status before another move."
+        let rollGuide = " Flow 2 Pro BLE roll pauses DockKit for several seconds. Use only on request, portrait or landscape, telemetry enabled, relative steps, no timing overrides. Cumulative offsets roll ±40°, pitch ±10°, yaw ±30°. For потряси ушами use roll +20 then roll -40 then home:start. Continuous crosses level without pausing. Insert wait_s after an angle to dwell there. Automatic return to start. Async acceptance returns a job_id; use dock.status flow_jobs for completion. The next motor request waits for safe reconnection."
         #else
         let rollGuide = ""
         #endif
@@ -476,7 +488,7 @@ final class IOSCommandRegistry {
                 ],
                 "async": [
                     "type": "boolean",
-                    "description": "Return accepted immediately, not completion. Read dock.status with since_seq=started_seq for events and final result. A follow-up sequence may wait for completion."
+                    "description": "Return accepted immediately, not completion. Read dock.status with since_seq=started_seq (DockKit) or flow_jobs with job_id (Flow BLE). Follow-up movement waits for safe readiness."
                 ]
             ],
             timeoutMS: 120_000

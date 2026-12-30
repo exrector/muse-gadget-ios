@@ -59,6 +59,28 @@ final class MuseDockTests: XCTestCase {
     private let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
     #if DEBUG
+    func testMotorFrameIsInvariantToPhysicalScreenRotation() throws {
+        let orientations: [(Double,Double)] = [(-1,0),(0,-1),(1,0),(0,1)]
+        for (x,y) in orientations {
+            let yaw = try XCTUnwrap(PalMotorFrame(gx:x,gy:y,gz:0,rx:-2*x,ry:-2*y))
+            XCTAssertEqual(yaw.yawRate,2,accuracy:1e-9)
+            XCTAssertEqual(yaw.pitchRate,0,accuracy:1e-9)
+            XCTAssertEqual(yaw.rollRate,0,accuracy:1e-9)
+            XCTAssertTrue(yaw.supportsMotion)
+            XCTAssertTrue(yaw.level())
+            let pitch = try XCTUnwrap(PalMotorFrame(gx:x,gy:y,gz:0,rx:-0.8*y,ry:0.8*x))
+            XCTAssertEqual(pitch.pitchRate,0.8,accuracy:1e-9)
+            XCTAssertEqual(pitch.yawRate,0,accuracy:1e-9)
+            let roll = try XCTUnwrap(PalMotorFrame(gx:x,gy:y,gz:0,rz:0.5))
+            XCTAssertEqual(roll.rollRate,0.5,accuracy:1e-9)
+        }
+        let inclined = try XCTUnwrap(PalMotorFrame(gx:0,gy:-0.9,gz:sqrt(0.19),
+            ry:1.8,rz:-2*sqrt(0.19)))
+        XCTAssertEqual(inclined.yawRate,2,accuracy:1e-9)
+        XCTAssertEqual(inclined.rollRate,0,accuracy:1e-9)
+        XCTAssertFalse(try XCTUnwrap(PalMotorFrame(gx:0.1,gy:0,gz:0.995)).supportsMotion)
+    }
+
     func testLevelRecoveryOnlyForResidualLandscapeTilt() {
         XCTAssertTrue(PalStandReference.needsLevel(x: -0.998, y: -0.053))
         XCTAssertTrue(PalStandReference.needsLevel(x: 0.94, y: 0.342))
@@ -107,6 +129,56 @@ final class MuseDockTests: XCTestCase {
         XCTAssertFalse(lock.accept(face: 1, time: 1.25))
         XCTAssertFalse(lock.accept(face: 1, time: 2))
         XCTAssertTrue(lock.accept(face: 1, time: 2.2))
+    }
+
+    func testScreenPinUsesInterfaceNotGravity() {
+        XCTAssertNil(PalScreenMode.lockedMask(0))
+        for (o, mask) in [(UIInterfaceOrientation.portrait, UIInterfaceOrientationMask.portrait),
+                          (.landscapeRight, .landscapeRight), (.landscapeLeft, .landscapeLeft)] {
+            XCTAssertEqual(PalScreenMode.lockedMask(o.rawValue), mask)
+        }
+    }
+
+    func testFlowVendorIdentityAndPulseVerification() throws {
+        XCTAssertTrue(FlowBLEIdentity.matches("Flow 2 Pro ABC123", dock: "Flow 2 Pro Dock ABC123"))
+        XCTAssertTrue(FlowBLEIdentity.matches("Insta360 Flow 2 Pro ABC123", dock: "Flow 2 Pro Dock ABC123"))
+        XCTAssertFalse(FlowBLEIdentity.matches("Flow 2 Pro DEF456", dock: "Flow 2 Pro Dock ABC123"))
+        XCTAssertFalse(FlowBLEIdentity.isVendorName("Flow 2 Pro Dock ABC123"))
+        XCTAssertFalse(FlowBLEIdentity.matches("Flow 2 Pro", dock: "Flow 2 Pro"))
+        let pair = try XCTUnwrap(FlowPulse("20,-20", milliseconds: 250))
+        XCTAssertFalse(pair.verifiedMotion(minimum: 0, maximum: 0))
+        XCTAssertFalse(pair.verifiedMotion(minimum: 0, maximum: 17))
+        XCTAssertTrue(pair.verifiedMotion(minimum: -3, maximum: 17))
+        XCTAssertTrue(pair.verifiedMotion(minimum: -17, maximum: 3))
+        XCTAssertNil(FlowPulse("40,40", milliseconds: 250))
+        XCTAssertNil(FlowPulse("nan", milliseconds: 250))
+        let single = try XCTUnwrap(FlowPulse("20", milliseconds: 250))
+        XCTAssertTrue(single.verifiedMotion(minimum: -17, maximum: 0))
+    }
+
+    func testNativePitchVelocityEnvelopeQualifiesRateAndClampsBothExtremes() throws {
+        let rad = Double.pi / 180
+        let hardware = (-38.4 * rad)..<(27.5 * rad)
+        let plan = try XCTUnwrap(PalPitchVelocityEnvelope(origin:1.8 * rad,hardware:hardware,
+                         degrees:20,requested:2,gesture:true))
+        XCTAssertEqual(plan.degrees,16.7,accuracy:0.01)
+        XCTAssertEqual(plan.rate,0.8,accuracy:0.0001)
+        XCTAssertGreaterThan(plan.stopLead,4)
+        XCTAssertTrue(plan.permits(offset:8 * rad,rate:0.8))
+        XCTAssertFalse(plan.permits(offset:27.7 * rad,rate:0))
+        XCTAssertFalse(plan.permits(offset:18.5 * rad,rate:2))
+        XCTAssertEqual(try XCTUnwrap(plan.returnDelta(position:-2.8 * rad, measured:-4.6 * rad))/rad,4.6,accuracy:0.01)
+        XCTAssertNil(plan.returnDelta(position:-2.8 * rad, measured:0))
+        XCTAssertNil(plan.returnDelta(position:29.5 * rad, measured:27.7 * rad))
+        XCTAssertNil(plan.returnDelta(position:-20 * rad, measured:-21.8 * rad))
+        let negative = try XCTUnwrap(PalPitchVelocityEnvelope(origin:1.8 * rad,hardware:hardware,
+                         degrees:-12,requested:0.5,gesture:false))
+        XCTAssertEqual(negative.degrees,-12,accuracy:0.01)
+        XCTAssertEqual(negative.rate,0.5,accuracy:0.0001)
+        XCTAssertNil(PalPitchVelocityEnvelope(origin:29.5 * rad,hardware:hardware,
+                         degrees:20,requested:2,gesture:true))
+        XCTAssertNil(PalPitchVelocityEnvelope(origin:18.0 * rad,hardware:hardware,
+                         degrees:20,requested:2,gesture:true))
     }
 
     func testFlowRollEnvelopeAndReturn() throws {
@@ -755,6 +827,18 @@ final class MuseDockTests: XCTestCase {
     }
 
     #if DEBUG
+    func testRollDwellRequiresContinuousVerifiedArrival() {
+        var window = PalFlowDwellWindow()
+        XCTAssertFalse(window.observe(atTarget:true,now:1,duration:0.4))
+        XCTAssertFalse(window.observe(atTarget:true,now:1.3,duration:0.4))
+        XCTAssertFalse(window.observe(atTarget:false,now:1.39,duration:0.4))
+        XCTAssertFalse(window.observe(atTarget:true,now:1.5,duration:0.4))
+        XCTAssertFalse(window.observe(atTarget:true,now:1.8,duration:0.4))
+        XCTAssertTrue(window.observe(atTarget:true,now:2.0,duration:0.4))
+        window.reset()
+        XCTAssertFalse(window.observe(atTarget:true,now:2.1,duration:0.4))
+    }
+
     func testRollDwellRequiresConfirmedPose() throws {
         let steps: [[String:Any]] = [["roll":20],["wait_s":0.4],["roll":-40]]
         let points = try XCTUnwrap(PalDockSequence(["steps":steps])?.flowPoints)
@@ -807,6 +891,41 @@ final class MuseDockTests: XCTestCase {
         XCTAssertNil(stream.liveFrame(now:4)?["vision"])
         stream.setEnabled(false)
         XCTAssertNil(stream.liveFrame(now:4))
+    }
+
+    func testLocalMotorTraceExcludesPrivateAndUnrelatedPayloads() throws {
+        XCTAssertNil(PalDockUSBTrace.motorProjection("vision",["faces":1]))
+        XCTAssertNil(PalDockUSBTrace.motorProjection("reply",["text":"private"]))
+        let row = try XCTUnwrap(PalDockUSBTrace.motorProjection("motion_step",[
+            "state":"stroke_feedback","step":1,"imu_pitch_deg":12.5,"faces":2,
+            "identity":"secret","action":"user text"]))
+        XCTAssertEqual(row["imu_pitch_deg"] as? Double,12.5)
+        XCTAssertEqual(row["state"] as? String,"stroke_feedback")
+        XCTAssertNil(row["faces"])
+        XCTAssertNil(row["identity"])
+        XCTAssertNil(row["action"])
+        let motion = try XCTUnwrap(PalDockUSBTrace.motorProjection("motion",[
+            "positions_rad":["x":0.1,"y":0.2,"z":0,"identity":"private"],"error":NSNull()]))
+        XCTAssertEqual(motion["has_error"] as? Bool,false)
+        XCTAssertNil((motion["positions_rad"] as? [String:Any])?["identity"])
+    }
+
+    func testYawVelocityTrimRequiresAgreementAndInRangeReturn() throws {
+        let rad = Double.pi / 180
+        let range = (-360 * rad)..<(360 * rad)
+        XCTAssertEqual(try XCTUnwrap(PalYawVelocityTrim.delta(origin:10 * rad,position:3.75 * rad,
+            measured:-6.25 * rad,range:range))/rad,6.25,accuracy:0.001)
+        XCTAssertNil(PalYawVelocityTrim.delta(origin:10 * rad,position:3.75 * rad,measured:0,range:range))
+        XCTAssertNil(PalYawVelocityTrim.delta(origin:10 * rad,position:-20 * rad,measured:-30 * rad,range:range))
+    }
+
+    func testContinuousPitchCannotCreditSkippedTravel() {
+        let rad = Double.pi / 180
+        XCTAssertFalse(PalStrokeFeedback.pitchObserved(start:0,target:15*rad,measured:2*rad,continuing:false,final:false))
+        XCTAssertFalse(PalStrokeFeedback.pitchObserved(start:0,target:15*rad,measured:2*rad,continuing:false,final:true))
+        XCTAssertTrue(PalStrokeFeedback.pitchObserved(start:0,target:15*rad,measured:14*rad,continuing:false,final:false))
+        XCTAssertTrue(PalStrokeFeedback.pitchObserved(start:0,target:15*rad,measured:10*rad,continuing:false,final:true))
+        XCTAssertFalse(PalStrokeFeedback.pitchObserved(start:0,target:15*rad,measured:-10*rad,continuing:false,final:true))
     }
 
     func testIntermediatePitchNeedsFreshTargetWhenProgressIsSilent() {

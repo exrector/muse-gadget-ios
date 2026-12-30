@@ -857,3 +857,5 @@
 "settings.screen.landscape" = "横向き";
 "settings.screen.portrait" = "縦向き";
 "settings.dock.center" = "Flow を水平にして中央に戻す";
+"settings.screen.lock" = "現在の向きを固定";
+"settings.screen.unlock" = "回転のロックを解除";

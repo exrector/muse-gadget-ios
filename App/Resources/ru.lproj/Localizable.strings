@@ -857,3 +857,5 @@
 "settings.screen.landscape" = "Горизонтально";
 "settings.screen.portrait" = "Вертикально";
 "settings.dock.center" = "Выровнять Flow и вернуть в центр";
+"settings.screen.lock" = "Зафиксировать текущую ориентацию";
+"settings.screen.unlock" = "Разблокировать поворот";

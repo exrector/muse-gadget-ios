@@ -857,3 +857,5 @@
 "settings.screen.landscape" = "가로";
 "settings.screen.portrait" = "세로";
 "settings.dock.center" = "Flow 수평 및 중앙 정렬";
+"settings.screen.lock" = "현재 방향 잠금";
+"settings.screen.unlock" = "회전 잠금 해제";

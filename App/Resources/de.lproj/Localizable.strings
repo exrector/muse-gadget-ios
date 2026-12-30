@@ -857,3 +857,5 @@
 "settings.screen.landscape" = "Querformat";
 "settings.screen.portrait" = "Hochformat";
 "settings.dock.center" = "Flow ausrichten und zentrieren";
+"settings.screen.lock" = "Aktuelle Ausrichtung sperren";
+"settings.screen.unlock" = "Drehung freigeben";
