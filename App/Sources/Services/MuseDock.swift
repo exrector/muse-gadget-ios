@@ -278,6 +278,38 @@ struct PalDockRest {
     }
 }
 
+// The SDK may leave Progress unfinished after overlapping finite turns.
+// A stale position or a stationary but missed intermediate target is not arrival.
+enum PalStrokeFeedback {
+    static func confirmed(_ actual: MuseDockPose?, target: MuseDockPose, pitch: Double,
+                          yaw: Double, imuYaw: Double, elapsed: Double, duration: Double) -> Bool {
+        guard let actual, elapsed >= max(0.5, duration),
+              abs(yaw - imuYaw) < 6 * .pi / 180 else { return false }
+        let tolerance = 3 * Double.pi / 180
+        return (abs(pitch) < 1e-6 || abs(actual.pitch - target.pitch) <= tolerance)
+            && (abs(yaw) < 1e-6 || abs(actual.yaw - target.yaw) <= tolerance)
+    }
+
+    static func deadline(duration: Double, yaw: Double, pitch: Double) -> Double {
+        max(duration * 1.5 + 1.5, abs(yaw) / 0.75 + 1.5, abs(pitch) / 0.30 + 2.2)
+    }
+}
+
+struct PalRecoveryWindow {
+    private var since: Double?
+    private var last: Double?
+    mutating func observe(time: Double, now: Double, speed: Double) -> Bool {
+        guard speed.isFinite, speed >= 0, speed <= 0.035, (0...0.15).contains(now - time) else {
+            since = nil; last = nil
+            return false
+        }
+        if let last, time <= last { return false }
+        if since == nil || time - (last ?? time) > 0.15 { since = time }
+        last = time
+        return time - (since ?? time) >= 0.45
+    }
+}
+
 // Store plain, flattened instructions only. No camera data, executable code,
 // place coordinates or references to other mutable programs are persisted.
 struct PalMotionLibrary {
@@ -1645,7 +1677,13 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private var trackingTask: Task<Void, Never>?
     private var position: Vector3D?
     private var rest = PalDockRest()
-    private var motionFault = false
+    private var faultReason: String?
+    private var motionFault: Bool { faultReason != nil }
+    private func latchFault(_ reason: String) {
+        faultReason = reason
+        rest = PalDockRest()
+        reportInfo("hold fault " + reason)
+    }
     private var frozenRateSince: Double?
     private var priorVelocity: Vector3D?
     private var motionLog: [[String: Any]] = []
@@ -1680,10 +1718,10 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         }
     }
     private var clock: Double { ProcessInfo.processInfo.systemUptime }
-    private var following: Bool { gaze.allowsFaceUpdate(at: clock, busy: busy, ready: ready) }
+    private var following: Bool { !motionFault && gaze.allowsFaceUpdate(at: clock, busy: busy, ready: ready) }
     // Keep the motor reservation during a tracking interval inside a route.
     private var trackingFrames: Bool {
-        following || (activeSequenceStep != nil && ready && gaze == .follow && tunedMotionActive)
+        !motionFault && (following || (activeSequenceStep != nil && ready && gaze == .follow && tunedMotionActive))
     }
     private var moveProgress: Progress?
     private var lastAction = "none"
@@ -2156,7 +2194,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         pause()
         eventsTask?.cancel()
         eventsTask = nil
-        motionFault = false
+        faultReason = nil
         frozenRateSince = nil
         priorVelocity = nil
         places.removeAll()
@@ -2282,7 +2320,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                        abs(point.y - unwrappedYaw) < 0.003, abs(point.x - p.x) < 0.003 {
                         if self.frozenRateSince == nil { self.frozenRateSince = self.sampledAt }
                         if receivedAt - (self.frozenRateSince ?? receivedAt) >= 0.65 && !self.motionFault {
-                            self.motionFault = true
+                            self.latchFault("inconsistent_motion")
                             self.moveProgress?.cancel()
                             self.gaze = .fixed
                             self.stopCamera()
@@ -2345,7 +2383,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             frame["battery"] = battery.level
             frame["charge"] = String(describing: battery.charge)
         }
-        if motionFault { frame["fault"] = "inconsistent_motion" }
+        if let faultReason { frame["fault"] = faultReason }
         if let m = telemetry.motion, m.error == nil, let position, now - sampledAt < 1.5 {
             frame["age_ms"] = Int(max(0, now - sampledAt) * 1000)
             for (axis, angle, rate) in [("yaw", position.y, m.radiansPerSecond.yaw),
@@ -2363,7 +2401,11 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                                   "tracking_button": buttonEnabled, "last_action": lastAction,
                                   "mode": !ready ? "inactive" : busy ? "moving" : following ? "follow" : gaze == .fixed ? "hold" : "gesture"]
         data["enabled"] = running
-        if motionFault { data["ready"] = false; data["motion_error"] = "inconsistent_motion" }
+        if let faultReason {
+            data["ready"] = false
+            data["motion_error"] = faultReason
+            data["recovery"] = "dock.look hold or follow checks fresh stand and phone rest before clearing. Never replay automatically."
+        }
         data["last_result"] = lastResult
         data["scene"] = scene.read(at: clock)
         data["tracking_camera"] = PalPhoneSensors.trackingCamera(age: clock - frameAt)
@@ -2450,11 +2492,65 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         }
     }
 
+    private func recoverAtRest(_ direction: MuseDockDirection, cancellation: MuseDockCommandCancellation?,
+                               completion: @escaping (CommandResult) -> Void) {
+        let token = beginCommand(cancellation)
+        tunedMotionActive = true
+        gaze = .fixed
+        stopCamera()
+        let start = clock
+        if let dock = accessory, clock - sampledAt > 1 || telemetry.streams[.motion] != .receiving {
+            observeMotion(dock)
+        }
+        motionEvent("checking_rest")
+        operationTask = Task { @MainActor in
+            let imu = CMMotionManager()
+            imu.deviceMotionUpdateInterval = 0.02
+            imu.startDeviceMotionUpdates()
+            defer { imu.stopDeviceMotionUpdates() }
+            var window = PalRecoveryWindow()
+            var verified = false
+            while clock - start < 3 {
+                do { try await Task.sleep(nanoseconds: 20_000_000) } catch { break }
+                guard generation == token, ready, !Task.isCancelled, cancellation?.isCancelled != true,
+                      UIApplication.shared.applicationState == .active,
+                      !DockAccessoryManager.shared.isSystemTrackingEnabled else { break }
+                guard let sample = imu.deviceMotion, sample.timestamp >= start else { continue }
+                let r = sample.rotationRate
+                if window.observe(time: sample.timestamp, now: clock, speed: sqrt(r.x*r.x + r.y*r.y + r.z*r.z)),
+                   rest.pose(at: clock, after: start) != nil, telemetry.motion?.error == nil,
+                   telemetry.streams[.motion] == .receiving, moveProgress == nil, frozenRateSince == nil {
+                    verified = true
+                    break
+                }
+            }
+            guard generation == token else { completion(failure("interrupted")); return }
+            busy = false
+            tunedMotionActive = false
+            activeCommand = nil
+            guard verified, !Task.isCancelled, cancellation?.isCancelled != true else {
+                motionEvent("recovery_unconfirmed")
+                completion(failure("recovery_unconfirmed"))
+                return
+            }
+            faultReason = nil
+            priorVelocity = nil
+            motionEvent("fault_cleared")
+            reportInfo("fault cleared after verified rest")
+            look(direction, cancellation: cancellation, completion: completion)
+        }
+    }
+
     func look(_ direction: MuseDockDirection, gesture: Bool = false, tuning: MuseDockTuning = .defaultValues,
               cancellation: MuseDockCommandCancellation? = nil, completion: @escaping (CommandResult) -> Void) {
         guard cancellation?.isCancelled != true else { completion(failure("interrupted")); return }
         guard ready else { completion(failure(accessory == nil ? "not_docked" : "tracking_disabled")); return }
-        guard !motionFault || direction == .hold else { completion(failure("inconsistent_motion")); return }
+        if let faultReason, !busy {
+            guard direction == .hold || direction == .follow else { completion(failure(faultReason)); return }
+            recoverAtRest(direction, cancellation: cancellation, completion: completion)
+            return
+        }
+        guard !motionFault || direction == .hold else { completion(failure("dock_busy")); return }
         if direction == .hold && tunedMotionActive {
             stopActiveOperation(reason: "held")
             completion(CommandResult(success: true, value: ["stopping": true, "mode": "hold"]))
@@ -2704,7 +2800,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             let g = s.gravity, r = s.rotationRate
             guard guardYaw.accept(time: s.timestamp, rate: -(g.x*r.x + g.y*r.y + g.z*r.z)) else {
                 PalDockUSBTrace.record("guard_stop", ["measured":guardYaw.yaw,"target":delta.yaw])
-                motionFault = true
+                latchFault("inconsistent_motion")
                 motionEvent("inconsistent_motion")
                 throw Rejection.inconsistent_motion
             }
@@ -2729,7 +2825,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             if !progress.isFinished && !progress.isCancelled { progress.cancel() }
             if token == generation { moveProgress = nil }
         }
-        let deadline = clock + (requestedDuration == nil ? 3 : max(duration * 1.5 + 1.5, abs(delta.yaw) / 0.75 + 1.5))
+        let deadline = clock + (requestedDuration == nil ? 3 : PalStrokeFeedback.deadline(duration: duration, yaw: delta.yaw, pitch: delta.pitch))
         while !progress.isFinished && !progress.isCancelled && clock < deadline {
             try await Task.sleep(nanoseconds: requestedDuration == nil ? 60_000_000 : 10_000_000)
             try checkSession(token)
@@ -2744,7 +2840,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         try verifyYaw()
         guard progress.isFinished, !progress.isCancelled else {
             progress.cancel()
-            if requestedDuration != nil { motionFault = true }
+            if requestedDuration != nil { latchFault("motor_timeout") }
             throw Rejection.motor_timeout
         }
         PalDockUSBTrace.record("progress_end", ["imu_yaw":guardYaw.yaw])
@@ -2999,10 +3095,13 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private func subscribeToEvents(of accessory: DockAccessory) {
         eventsTask?.cancel()
         guard #available(iOS 17.4, *) else { telemetry.streams[.events] = .unsupported; return }
-        PalDockUSBTrace.record("subscribe", ["stream": "accessory_events"])
         telemetry.streams[.events] = .waiting
         eventsTask = Task { @MainActor [weak self] in
             do {
+                // Stagger secondary streams during DockKit session setup.
+                try await Task.sleep(nanoseconds: 350_000_000)
+                guard !Task.isCancelled, self?.accessory == accessory else { return }
+                PalDockUSBTrace.record("subscribe", ["stream": "accessory_events"])
                 for await event in try accessory.accessoryEvents {
                     guard let self, self.running, !Task.isCancelled, self.accessory == accessory else { return }
                     let rawEvent: [String: Any]
@@ -3196,10 +3295,13 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private func subscribeToBattery(of accessory: DockAccessory) {
         batteryTask?.cancel()
         guard #available(iOS 18.0, *) else { telemetry.streams[.battery] = .unsupported; return }
-        PalDockUSBTrace.record("subscribe", ["stream": "battery"])
         telemetry.streams[.battery] = .waiting
         batteryTask = Task { @MainActor [weak self] in
             do {
+                // Stagger secondary streams during DockKit session setup.
+                try await Task.sleep(nanoseconds: 550_000_000)
+                guard !Task.isCancelled, self?.accessory == accessory else { return }
+                PalDockUSBTrace.record("subscribe", ["stream": "battery"])
                 for await state in try accessory.batteryStates {
                     guard let self, self.running, !Task.isCancelled, self.accessory == accessory else { return }
                     self.recordDockFeedback("battery", ["name": state.name, "level": PalDockUSBTrace.finite(state.batteryLevel),
@@ -3458,11 +3560,14 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
 
     private func subscribeToSubjects(_ dock: DockAccessory) {
         guard #available(iOS 18, *) else { telemetry.streams[.subjects] = .unsupported; return }
-        PalDockUSBTrace.record("subscribe", ["stream": "tracking"])
         telemetry.streams[.subjects] = .waiting
         subjectTask?.cancel()
         subjectTask = Task { @MainActor [weak self] in
             do {
+                // Stagger secondary streams during DockKit session setup.
+                try await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled, self?.accessory == dock else { return }
+                PalDockUSBTrace.record("subscribe", ["stream": "tracking"])
                 for await state in try dock.trackingStates {
                     guard let self, !Task.isCancelled, self.accessory == dock else { return }
                     let stamp = state.time.timeIntervalSince1970
@@ -3624,7 +3729,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
         }
         #endif
         guard ready, let dock = accessory else { done(failure("dock_unavailable")); return }
-        guard !motionFault else { done(failure("inconsistent_motion")); return }
+        if let faultReason { done(failure(faultReason)); return }
         if name == "dock.sequence", busy, asyncSequenceRunning, let pendingTask = operationTask {
             let queuedGeneration = generation
             Task { @MainActor [weak self] in
@@ -4228,6 +4333,10 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
         for (index, stroke) in block.strokes.enumerated() {
             try checkSession(token)
             let final = index == block.strokes.count - 1
+            // Flow can drop motionStates when a pitch command supersedes
+            // an unfinished pan. Blend yaw into yaw, drain before switching axes.
+            let switchingToPitch = !final && abs(stroke.target.yaw - previous.yaw) > 1e-6
+                && abs(block.strokes[index + 1].target.pitch - stroke.target.pitch) > 1e-6
             let delay = lastMotion + 0.51 - clock
             if delay > 0 { try await Task.sleep(nanoseconds: UInt64(delay * 1e9)) }
             try checkSession(token)
@@ -4247,7 +4356,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                 }
                 let g = state.gravity, r = state.rotationRate
                 guard sensor.accept(time: state.timestamp, rate: -(g.x*r.x + g.y*r.y + g.z*r.z)) else {
-                    motionFault = true
+                    latchFault("inconsistent_motion")
                     PalDockUSBTrace.record("guard_stop", ["measured": sensor.yaw, "target": yaw])
                     throw Rejection.inconsistent_motion
                 }
@@ -4258,23 +4367,35 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             PalDockUSBTrace.record("motor", ["yaw": yaw, "pitch": pitch, "roll": 0, "duration": seconds])
             let progress = try beginTurn(dock, rotation: Vector3D(x: pitch, y: yaw, z: 0), duration: seconds)
             moveProgress = progress
-            let deadline = clock + max(seconds * 1.5 + 1.5, abs(yaw) / 0.75 + 1.5)
+            let deadline = clock + PalStrokeFeedback.deadline(duration: seconds, yaw: yaw, pitch: pitch)
             repeat {
                 try await Task.sleep(nanoseconds: 8_000_000)
                 try checkSession(token)
                 try sample()
                 guard !progress.isCancelled else { throw Rejection.interrupted }
-                if progress.isFinished { break }
-                // A superseded SDK progress may never finish on Flow. Trust two
-                // independent encoder updates after the last stroke instead.
-                if final, clock - lastMotion >= max(0.50, seconds),
-                   rest.pose(at: clock, after: lastMotion + 0.35) != nil,
-                   abs(yaw - sensor.yaw) < 6 * .pi / 180 { break }
-                if !final, clock - lastMotion >= max(0.54, seconds),
+                if progress.isFinished && !switchingToPitch { break }
+                // A finished encoder stroke can precede SDK completion on either axis.
+                let stable = rest.pose(at: clock, after: lastMotion + 0.35)
+                if switchingToPitch, progress.isFinished, stable != nil { break }
+                if PalStrokeFeedback.confirmed(stable, target: stroke.target, pitch: pitch,
+                                               yaw: yaw, imuYaw: sensor.yaw,
+                                               elapsed: clock - lastMotion, duration: seconds) { break }
+                // Final trim may correct a small miss. Intermediate pitch handoffs
+                // must never advance on the basis of yaw alone.
+                if final, let stable, clock - lastMotion >= max(0.65, seconds),
+                   abs(yaw - sensor.yaw) < 6 * .pi / 180,
+                   abs(stable.pitch - stroke.target.pitch) < 14 * .pi / 180 { break }
+                if switchingToPitch, stable != nil, clock - lastMotion >= max(0.6, seconds),
+                   abs(yaw - sensor.yaw) < 6 * .pi / 180, abs(pitch) < 0.00001 { break }
+                if !final, !switchingToPitch, clock - lastMotion >= max(0.54, seconds),
                    abs(pitch) < 0.00001, let r = imu.deviceMotion?.rotationRate,
                    abs(yaw - sensor.yaw) <= min(0.055, abs(yaw) * 0.28),
                    max(abs(r.x), abs(r.y), abs(r.z)) < 0.35 { break }
-                guard clock < deadline else { motionFault = true; throw Rejection.motor_timeout }
+                guard clock < deadline else {
+                    reportInfo("stroke timeout step=\(stroke.step) pitch=\(pitch) yaw=\(yaw) sampleAge=\(clock-sampledAt)")
+                    latchFault("motor_timeout")
+                    throw Rejection.motor_timeout
+                }
             } while true
             PalDockUSBTrace.record("progress_end", ["imu_yaw": sensor.yaw, "finished": progress.isFinished])
             pose = MuseDockPose(pitch: stroke.target.pitch, yaw: pose.yaw + sensor.yaw)

@@ -685,6 +685,37 @@ final class MuseDockTests: XCTestCase {
         XCTAssertNil(stream.liveFrame(now:4))
     }
 
+    func testIntermediatePitchNeedsFreshTargetWhenProgressIsSilent() {
+        let target = MuseDockPose(pitch: -0.14, yaw: 0.4)
+        func confirmed(_ point: MuseDockPose?, elapsed: Double = 0.8, drift: Double = 0) -> Bool {
+            PalStrokeFeedback.confirmed(point, target: target, pitch: -0.14, yaw: 0,
+                                        imuYaw: drift, elapsed: elapsed, duration: 0.3)
+        }
+        XCTAssertFalse(confirmed(nil))
+        XCTAssertFalse(confirmed(.init(pitch: 0, yaw: 0.4)))
+        XCTAssertFalse(confirmed(target, elapsed: 0.12))
+        XCTAssertFalse(confirmed(target, drift: 0.3))
+        XCTAssertTrue(confirmed(.init(pitch: -0.13, yaw: 0.4)))
+        XCTAssertGreaterThan(PalStrokeFeedback.deadline(duration: 0.4, yaw: 0, pitch: 0.5), 3)
+    }
+
+    func testRecoveryNeedsContinuousFreshGyroRest() {
+        var window = PalRecoveryWindow()
+        for i in 0...4 {
+            let t = Double(i) / 10
+            XCTAssertFalse(window.observe(time: t, now: t, speed: 0))
+        }
+        XCTAssertFalse(window.observe(time: 0.5, now: 0.5, speed: 0.3))
+        XCTAssertFalse(window.observe(time: 0.6, now: 0.6, speed: 0))
+        XCTAssertFalse(window.observe(time: 0.6, now: 1.2, speed: 0))
+        XCTAssertFalse(window.observe(time: 1.3, now: 1.3, speed: 0))
+        for i in 0...4 {
+            let t = 2 + Double(i) / 10
+            XCTAssertFalse(window.observe(time: t, now: t, speed: 0.01))
+        }
+        XCTAssertTrue(window.observe(time: 2.5, now: 2.5, speed: 0.01))
+    }
+
     func testYawGuardRejectsRunawayReverseAndStaleMotion() {
         var guardYaw = PalTurnGuard(target: 40 * .pi / 180)
         for i in 0...50 { XCTAssertTrue(guardYaw.accept(time: Double(i) * 0.01, rate: 80 * .pi / 180)) }

@@ -384,7 +384,7 @@ final class IOSCommandRegistry {
             }
         }
         registerDock(CommandDefinition(name: "dock.look",
-            summary: "Single one-way turn that leaves the stand in hold, or bare hold/follow toggle. For ANY turn-and-return, multi-step motion, or turn-then-follow, ALWAYS use dock.sequence in one call instead. No photo.",
+            summary: "Single one-way turn that leaves the stand in hold, or hold/follow toggle. After motor_timeout or inconsistent_motion use hold (or requested follow) once to verify rest and clear the fault. Do not retry failed motion automatically. For ANY turn-and-return, multi-step motion, or turn-then-follow, ALWAYS use dock.sequence in one call instead. No photo.",
             parameters: ["direction": ["type": "string", "description": "right, left, up, down, hold, or follow"]],
             optional: MuseDockTuning.commandSpecs)) { args, cancellation, done in
             guard Set(args.keys).isSubset(of: MuseDockTuning.optionKeys.union(["direction"])),
