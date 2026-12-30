@@ -54,7 +54,7 @@ Send one `dock.sequence` to visit two offsets from the start, return, nod and re
 
 Use a saved place such as `{"go":"door"}` in place of a turn. Tracking pauses during manual movement. Choose `follow` (default), `hold` or `restore` at the end. Follow mode alone does not confirm a face was detected.
 
-By default the response includes a `log`. With `async=true`, `accepted` acknowledges receipt. Read `dock.status` with `since_seq` set to `started_seq`, then use the last response's `latest_seq`. If `log_gap=true`, check the snapshot for current state because history is incomplete. The client reads `motion_log` on request. Events are not pushed into calls.
+By default the response includes a `log`. With `async=true`, `accepted` acknowledges receipt. Read `dock.status` with `since_seq` set to `started_seq`, then use the last response's `latest_seq`. If `log_gap=true`, check the snapshot for current state because history is incomplete. The client reads `motion_log` on request. Events are not pushed into calls. For Debug Flow BLE sequences, async acceptance instead returns a stable job_id; read dock.status → flow_jobs or the flow_job event in dock.telemetry. accepted means admitted, not a motor write; motion_finished means measured completion of the vendor route, not necessarily that DockKit has reconnected. Use ready/flow_reconnecting before a subsequent motor request. Explicit finish:follow or finish:restore retains tracking behavior.
 
 ## Composing and reusing motion
 
@@ -79,7 +79,7 @@ Use `dock.library` to save a fragment, then `dock.sequence` to compose, save and
 
 Debug recipes use 2–3 signed offsets from the start, ending at zero. Each change spans 3–180° yaw or 3–90° pitch in 0.3–10 seconds. For example, yaw `40,0` turns out and back with one move per target.
 
-**Debug only:** `dock.capabilities` lists registered tools. `dock.recipe` records and replays custom gestures; recording a gesture physically moves the stand. On Flow 2 Pro, `dock.flow_snapshot` pauses tracking temporarily to read Bluetooth state, and `dock.orientation` physically rotates the mount between portrait and landscape. If a rotation was not confirmed, check the mount before trying again.
+**Debug only:** `dock.capabilities` lists registered tools. `dock.velocity_lab` runs explicit native DockKit turn/shake experiments in hold with either level portrait or landscape (yaw or pitch; degrees and optional speed_deg_s are strings). Its measured extrema, residual and rest confirmation are diagnostic, not a promise of exact positioning. It never changes firmware or stand limits. `dock.recipe` records and replays custom gestures; recording a gesture physically moves the stand. On Flow 2 Pro, `dock.flow_snapshot` pauses tracking temporarily to read Bluetooth state, and `dock.orientation` physically rotates the mount between portrait and landscape. If a rotation was not confirmed, check the mount before trying again.
 
 ## Limits and release checks
 
@@ -88,3 +88,13 @@ Local following can work without a call. The call avatar does not send an image 
 The [faster search path (Russian)](2026-12-20-Flow-find-after-64.ru.md) uses the last known direction of the target to choose its first pass. Its actual speed on hardware after build 64 has not been measured. [Autonomous room scanning (Russian)](DockKit-Research-2026-12-20/README.md) remains research. The phone must stay mounted; walking it around the room is not part of the plan.
 
 Before release, verify on both stands that the switch starts disabled, unlocks on first detection with Settings closed, and remains available during hardware pause, after disconnecting, and after restarting the app. Change the setting with no stand connected, then reconnect and verify the saved choice. Repeat in Classic and Modern. Check camera permission denial and confirm that telemetry is independent of local following. Verify physical movement and fresh readings with the [monitor and diagnostic log (Russian)](DOCKKIT.ru.md); a working switch alone does not prove that the motors moved.
+
+### Physical orientation and movement scripts
+
+The same yaw, pitch and relative roll commands apply in the current physical portrait or landscape mounting mode. The motor frame is defined by gravity, not display rotation; ordinary movement scripts preserve the mounting mode. Only the separate explicit `dock.orientation` command changes it. Real accessory limits, fresh feedback and stationary verification still apply. Flow 2 Pro vendor roll uses an orientation-relative zero; a roll step with `wait_s` holds the requested angle before returning. On the tested physical iPhone, portrait roll 8° with a 0.8 s dwell, native pitch shake and native yaw shake all completed without an orientation change. Hardware and firmware variations require their own validation.
+
+## Engineering reference
+
+- [Motor diagnostics and physical-device results](FLOW-MOTOR-DIAGNOSTICS-2026-12-30.md): measured yaw, pitch and roll, feedback, transport handoffs, regression tests and remaining limitations.
+- [Older BLE experiments](DockKit-BLE-Experiments-2026-12-24/README.md): standalone research tools, not bundled in Pal Again.
+- [Telemetry research (Russian)](MUSE-REALTIME-TELEMETRY-RESEARCH.ru.md) and [proposed strategy (Russian)](MUSE-REALTIME-TELEMETRY-STRATEGY.ru.md): draft design, not a claim that push telemetry is implemented.
