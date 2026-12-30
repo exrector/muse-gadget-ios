@@ -2,11 +2,11 @@
 
 Muse Gadget turns an iPhone or iPad you no longer use every day into a gadget for your Muse: a screen, microphone, speaker, camera and set of sensors that Muse can use, plus a chat you can type or talk into.
 
-Pal Again follows the language and Light/Dark appearance selected in iOS. English, Russian, Spanish, Japanese and Simplified Chinese are included; you can override the language for Pal Again in iOS Settings without changing the language of the whole device. [Руководство на русском](USER-GUIDE.ru.md).
+Pal Again follows the language and Light/Dark appearance selected in iOS. Version 2.2 includes English, Russian, Spanish, Japanese, Simplified and Traditional Chinese, Korean, German, French, Brazilian Portuguese and Italian; you can override the language for Pal Again in iOS Settings without changing the language of the whole device. [Руководство на русском](USER-GUIDE.ru.md).
 
 > **Light & Dark avatar caching:** Pal Again stores separate local caches for light and dark avatar animations. The first few times you switch between Light and Dark Mode (or automatic system appearance changes), it downloads and prepares the matching animation pack, so the switch may take a moment. Once both caches are saved on device, switching themes happens instantly.
 
-Install it from the [App Store](https://apps.apple.com/us/app/pal-again/id6830354776), from the [TestFlight beta](https://testflight.apple.com/join/jWYJWgHz), or [build it yourself](BUILDING.md) with a Mac. This guide describes version 2.0, which is tested through its own [TestFlight link](https://testflight.apple.com/join/C3nYXZ7W) and replaces Pal Again 1.x on the device. What is new in 2.0 is marked as such.
+Install from the [App Store](https://apps.apple.com/us/app/pal-again/id6830354776) (iOS/iPadOS 15+), join the [TestFlight beta](https://testflight.apple.com/join/C3nYXZ7W) (new installations require iOS/iPadOS 16+), or [build it yourself](BUILDING.md) on a Mac. **On iOS/iPadOS 15, including iPhone 6s, use the App Store version or a self-built copy.** This guide includes features introduced in version 2.0 and later; a beta build replaces the stable installation on that device.
 
 ## What you need
 

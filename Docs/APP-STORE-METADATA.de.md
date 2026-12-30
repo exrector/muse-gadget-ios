@@ -10,7 +10,7 @@ Verwandle ein älteres iPhone, iPad oder einen iPod touch in ein Gadget für dei
 
 ## Schlüsselwörter (Keywords)
 
-`gadget,sdk,ki,assistent,begleiter,alt,gerät,stimme,chat,avatar,widget,kamera,sensoren,muse,smarthome`
+`gadget,assistent,begleiter,altgerät,wiederverwendung,stimme,chat,avatar,widget,smarthome`
 
 ## Beschreibung
 
@@ -18,7 +18,7 @@ Pal Again gibt einem älteren iPhone, iPad oder iPod touch eine neue Aufgabe: ei
 
 WAS DIESE APP IST
 
-Muse kann mit physischen Gadgets zusammenarbeiten, und das Open-Source-Muse-Gadget-SDK definiert, wie sie verbunden werden. Das SDK enthält Clients für ESP32-Boards und für Linux. Pal Again ist eine unabhängige Implementierung desselben Protokolls für iOS und iPadOS: Es koppelt genauso, verbindet sich genauso und beantwortet dieselben Befehle. Dein Gadget ist ein Gerät, das du bereits besitzt — ohne Löten und ohne Terminal.
+Das Open-Source-Muse-Gadget-SDK definiert das Protokoll für ESP32- und Linux-Gadgets. Pal Again implementiert es unabhängig für iOS und iPadOS, mit derselben Kopplung, Verbindung und denselben Befehlen. Ohne Löten oder Terminal.
 
 Pal Again ist ein Client. Dein Assistent, dein Konto und deine Unterhaltungen bleiben bei Muse. Die App gibt deinem Assistenten einen Platz auf deinem Gerät, um zu sehen, zu hören und zu sprechen.
 
@@ -35,11 +35,13 @@ WAS SIE KANN
 • Apple-Kurzbefehle und Geräte im lokalen Netzwerk — jede Aktion wird per Tipp bestätigt
 • Eine explizite Befehlsliste. iOS hat keine Shell, sodass Muse weder beliebigen Code ausführen noch beliebige Dateien lesen kann
 
+Sprach- und Videoanrufe erfordern ein Muse-Konto mit aktivierter Anruffunktion. Fehlt die Anruftaste in der Muse-App, sind auch hier keine Anrufe möglich. Andere Funktionen bleiben verfügbar.
+
 WAS DU BRAUCHST
 
 • Ein zweites Telefon mit der Muse-App und aktiviertem Entwicklermodus. Ein Telefon mit Muse kann nicht sein eigenes Gadget sein
 • Deinen eigenen SDK Token von gadgets.muse.ai. Pal Again enthält keinen vorinstallierten Token
-• Die App im Vordergrund. iOS pausiert Hintergrund-Apps, sodass die Verbindung nach dem Verlassen etwa eine halbe Minute hält und sich beim Zurückkehren selbst wiederherstellt. Ideal für einen Ständer mit Ladegerät
+• Die App für normale Gadget-Funktionen im Vordergrund lassen. iOS kann die Verbindung im Hintergrund unterbrechen; beim Zurückkehren wird sie wiederhergestellt. Ideal mit Ständer und Ladegerät.
 
 Bestätigt auf iPhone 6s (iOS 15.8.8) und iPad 6. Generation (iPadOS 17.7.11) — den ältesten Geräten, die wir zum Testen haben. Installierbar auf iPhone, iPad und iPod touch ab iOS/iPadOS 15. Verfügbar in 11 Sprachen.
 
@@ -51,7 +53,7 @@ Nach dem Koppeln fragt die App einmalig, ob anonyme Teststatistiken sowie Apple-
 
 WARUM DIE APP ETWAS KOSTET
 
-Einmalkauf ohne Abo, Werbung oder In-App-Käufe. Der Quellcode ist öffentlich unter MITNC-1.0: Jeder kann ihn selbst über GitHub bauen und signieren. Der Preis gilt für die sofort installierbare App-Store-Version und deckt Apple Developer Program, signierte Builds, Tests auf älterer Hardware sowie laufende Verbesserungen.
+Einmalkauf ohne Abo, Werbung oder In-App-Käufe. Der Quellcode ist gemäß den Lizenzbedingungen im Repository öffentlich verfügbar (eigene Pal-Again-Inhalte: MITNC-1.0; Upstream- und Drittanbieter-Code behält seine Lizenz). Ein eigener Build ist gemäß diesen Bedingungen möglich. Der Preis gilt für die sofort installierbare App-Store-Version und deckt Apple Developer Program, signierte Builds, Tests auf älterer Hardware sowie laufende Verbesserungen.
 
 QUELLCODE UND SUPPORT
 
@@ -62,10 +64,8 @@ Fehler gefunden? Nutze „Bericht senden“ in den Einstellungen oder schreibe a
 
 Pal Again ist ein unabhängiges Community-Projekt. Muse und zugehörige Marken gehören ihren jeweiligen Eigentümern.
 
-## Neuigkeiten (App Store)
+## Neuigkeiten (2.2 / App Store)
 
-• Live-Sprach- und Videoanrufe mit dem sprechenden Avatar von Muse (Vollduplex, jederzeit unterbrechbar).
-• Lokales „Hey Muse“ auf dem Hauptbildschirm — komplett auf dem Gerät verarbeitet.
-• Apple Health (Lesen & Schreiben), Apple Home (iOS/iPadOS 16.2+), Kalender, Erinnerungen und smarte Timer.
-• Jetzt in 11 Sprachen verfügbar (EN, RU, ES, JA, ZH-Hans, ZH-Hant, KO, DE, FR, PT-BR, IT).
-• Verbesserte Stabilität von Hey Muse und Audio-Koordination auf älteren iOS/iPadOS-Geräten.
+• Sechs neue Oberflächensprachen: traditionelles Chinesisch, Koreanisch, Deutsch, Französisch, brasilianisches Portugiesisch und Italienisch. Jetzt 11 Sprachen.
+• Verbesserte Anrufoberfläche und Statusanzeigen während des Gesprächs.
+• Classic- und Modern-Layouts mit optionalen serverseitigen Anrufuntertiteln in der Vollbildansicht.

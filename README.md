@@ -4,7 +4,7 @@ Native Swift clients with publicly available source for [Muse Gadgets](https://g
 
 | App | Platform | Version | Status | Documentation |
 |---|---|---|---|---|
-| **Pal Again** | iPhone, iPad, iPod touch (iOS/iPadOS 15+) | 2.2 | [App Store](https://apps.apple.com/us/app/pal-again/id6830354776) · [TestFlight](https://testflight.apple.com/join/C3nYXZ7W) | [User Guide](Docs/USER-GUIDE.md) · [на русском](Docs/USER-GUIDE.ru.md) |
+| **Pal Again** | iPhone, iPad, iPod touch (iOS/iPadOS 15+) | 2.2 | [App Store](https://apps.apple.com/us/app/pal-again/id6830354776) · [TestFlight (iOS/iPadOS 16+)](https://testflight.apple.com/join/C3nYXZ7W) | [User Guide](Docs/USER-GUIDE.md) · [на русском](Docs/USER-GUIDE.ru.md) |
 | **Pal Again for macOS** | macOS 12+ (Apple Silicon & Intel) | 1.0.1 Direct · 1.0 App Store | [TestFlight](https://testflight.apple.com/join/C3nYXZ7W) · [Direct source](MacApp/) | [User Guide (EN)](MacApp/USER-GUIDE.md) · [Техническая документация (RU)](MacApp/README.md) |
 
 ---
@@ -62,7 +62,7 @@ See [`MacApp/USER-GUIDE.md`](MacApp/USER-GUIDE.md) and [`MacApp/README.md`](MacA
 > **Make Old Devices Smart Again.**
 
 - **Stable: [Pal Again on the App Store](https://apps.apple.com/us/app/pal-again/id6830354776)** — a one-time $1 purchase, with automatic updates.
-- **Beta: [Pal Again on TestFlight](https://testflight.apple.com/join/C3nYXZ7W)** — free, with early access to new features and fixes. It replaces the App Store build on that device; you can switch back at any time. New TestFlight installations require iOS/iPadOS 16 or newer. Keep an existing TestFlight installation on iOS 15, or use the App Store version.
+- **Beta: [Pal Again on TestFlight](https://testflight.apple.com/join/C3nYXZ7W)** — free, with early access to new features and fixes. It replaces the App Store build on that device; you can switch back at any time. New TestFlight installations require iOS/iPadOS 16 or newer. For devices on iOS/iPadOS 15 (including iPhone 6s), use the App Store version or build from source. Existing TestFlight installations are subject to Apple’s build expiration and availability rules.
 - **Source available:** [Build it yourself](Docs/BUILDING.md) with a Mac, Xcode, your own Apple team and bundle ID.
 
 ## Features — version 2.2

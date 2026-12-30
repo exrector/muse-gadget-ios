@@ -10,7 +10,7 @@ Dê uma nova vida a um iPhone, iPad ou iPod touch antigo como gadget do Muse AI:
 
 ## Palavras-chave (Keywords)
 
-`gadget,sdk,ia,assistente,companheiro,antigo,aparelho,voz,chat,avatar,widget,câmera,sensores,muse`
+`gadget,assistente,companheiro,antigo,aparelho,reutilizar,voz,chat,avatar,widget,casa inteligente`
 
 ## Descrição
 
@@ -35,11 +35,13 @@ O QUE ELE FAZ
 • Atalhos da Apple e dispositivos na rede local, sempre autorizados com um toque
 • Lista explícita de comandos: o iOS não tem shell, então o Muse não executa código arbitrário nem lê arquivos arbitrários
 
+Chamadas de voz e vídeo exigem uma conta Muse com chamadas habilitadas. Se o app Muse não mostrar o botão de chamada, as chamadas também não funcionarão aqui. As demais funções continuam disponíveis.
+
 DO QUE VOCÊ PRECISA
 
 • Outro celular com o app Muse e Modo Desenvolvedor ativado. O celular que roda o Muse não pode ser seu próprio gadget
 • Seu próprio SDK Token em gadgets.muse.ai. O Pal Again não inclui um token
-• O app aberto na tela. O iOS suspende apps em segundo plano; a conexão dura cerca de meio minuto após sair e volta sozinha quando você retorna. Ótimo em um suporte com carregador
+• Mantenha o app visível para as funções normais do gadget. O iOS pode suspender a conexão em segundo plano; ela volta ao reabrir o app. Ideal com suporte e carregador.
 
 Testado no iPhone 6s (iOS 15.8.8) e no iPad de 6ª geração (iPadOS 17.7.11), nossos aparelhos mais antigos. Instalável em iPhone, iPad e iPod touch com iOS/iPadOS 15 ou posterior. Disponível em 11 idiomas.
 
@@ -51,7 +53,7 @@ Após o emparelhamento, o app pergunta uma vez se pode enviar estatísticas anô
 
 POR QUE O APP É PAGO
 
-Compra única, sem assinatura, sem anúncios e sem compras internas. O código é público sob MITNC-1.0: qualquer pessoa pode compilar e assinar pelo GitHub. O preço é pela versão pronta para instalar e cobre a assinatura do Apple Developer Program, builds assinados, testes em aparelhos antigos e melhorias contínuas.
+Compra única, sem assinatura, sem anúncios e sem compras internas. O código-fonte está disponível publicamente conforme as licenças do repositório (material original do Pal Again: MITNC-1.0; componentes upstream e de terceiros mantêm suas licenças). É possível compilar e assinar seguindo essas condições. O preço é pela versão pronta para instalar e cobre a assinatura do Apple Developer Program, builds assinados, testes em aparelhos antigos e melhorias contínuas.
 
 CÓDIGO ABERTO E SUPORTE
 
@@ -62,10 +64,8 @@ Encontrou um erro? Use “Enviar relatório” nos Ajustes ou escreva para suppo
 
 Pal Again é um projeto independente da comunidade. Muse e marcas relacionadas pertencem aos seus respectivos proprietários.
 
-## Novidades (App Store)
+## Novidades (2.2 / App Store)
 
-• Chamadas de voz e vídeo ao vivo com o avatar falante do Muse (full-duplex, interrompa quando quiser).
-• Detecção local “Hey Muse” na tela principal — totalmente no dispositivo.
-• Apple Saúde (leitura e gravação), Apple Casa (iOS/iPadOS 16.2+), Calendário, Lembretes e timers inteligentes.
-• Agora disponível em 11 idiomas (EN, RU, ES, JA, ZH-Hans, ZH-Hant, KO, DE, FR, PT-BR, IT).
-• Estabilidade aprimorada do Hey Muse e da sessão de áudio em aparelhos iOS/iPadOS mais antigos.
+• Seis novos idiomas de interface: chinês tradicional, coreano, alemão, francês, português do Brasil e italiano. Agora são 11 idiomas.
+• Melhorias na interface de chamadas e nas indicações de estado durante as conversas.
+• Interfaces Classic e Modern, com legendas opcionais de chamadas fornecidas pelo servidor em tela cheia.

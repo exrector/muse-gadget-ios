@@ -1,6 +1,13 @@
 # Pal Again — App Store metadata
 
-The App Store listing starts in English. A Russian listing can follow in a later version.
+Release-ready drafts for the iOS/iPadOS 2.2 build with 11 interface languages. Use the localized cards alongside this English card; do not publish copy claiming 11 languages until the submitted build includes them.
+
+## Release preflight
+
+- The current public App Store version may have fewer languages; verify the selected build and its supported locales before submitting the localized descriptions and release notes.
+- Check the current App Store Connect drafts first; preserve existing approved names, URLs and copyright ownership. Confirm the required copyright year and owner rather than replacing the existing entity automatically.
+- Apple limits promotional text to 170 characters, keywords to 100 UTF-8 bytes, and descriptions/release notes to 4,000 characters. Avoid other app/company names in keywords. See https://developer.apple.com/help/app-store-connect/reference/app-information/platform-version-information/.
+- Check the locale-specific name/subtitle, screenshots, description, keywords and release notes in App Store Connect.
 
 ## App Store Connect fields
 
@@ -17,11 +24,11 @@ The App Store listing starts in English. A Russian listing can follow in a later
 
 ## Promotional text
 
-Give an older iPhone, iPad, or iPod touch a new job as a gadget for your Muse: live voice & video calls, Hey Muse, Apple Health, Apple Home, chat, camera, and sensors. Open source, no ads or subscriptions.
+Give your old iPhone, iPad, or iPod touch a new job as a Muse gadget. Live calls, Hey Muse, chat, and smart home controls. No ads or subscription.
 
 ## Keywords
 
-`gadget,sdk,ai,assistant,companion,old,device,reuse,voice,chat,avatar,widget,open source,legacy`
+`gadget,assistant,companion,old,device,reuse,voice,chat,avatar,widget,smarthome,legacy`
 
 ## Description
 
@@ -29,39 +36,44 @@ Pal Again gives an older iPhone, iPad, or iPod touch a new job: a gadget for you
 
 WHAT THIS APP IS
 
-Muse can work with physical gadgets, and the open-source Muse Gadget SDK defines how they connect. The SDK includes clients for ESP32 boards and for Linux. Pal Again is an independent implementation of the same protocol for iOS and iPadOS: it pairs the same way, connects the same way and answers the same kind of commands. The gadget is a device you already own, with no soldering and no terminal.
+The open-source Muse Gadget SDK defines the protocol used by ESP32 and Linux gadgets. Pal Again independently implements it for iOS and iPadOS, using the same pairing, connection and command protocol. No soldering or terminal required.
 
 Pal Again is a client. Your assistant, your account and your conversations live with Muse. The app gives your assistant a place on your device to see, hear and speak.
 
 WHAT IT DOES
 
 • An avatar with your assistant's own face and name, moving as it listens, thinks and speaks
-• Text chat, photos and voice notes
+• Live voice and video calls with Muse (beta), with full-duplex conversation and call transcripts in chat
+• On-device "Hey Muse" wake word on the main screen
+• Text chat, photos, PDFs and voice notes
+• Apple Health (read and write), Apple Home (iOS/iPadOS 16.2+), Calendar, Reminders and smart timers
 • Speech through the device's speaker
 • Cards and captions on screen, and widgets in every size your device offers
 • Commands Muse can use: camera, location, motion sensors, vibration, flashlight, screen brightness and device status
 • Apple Shortcuts and local-network devices, each allowed by a tap on the device
 • An explicit list of commands. iOS has no shell, so Muse cannot run arbitrary code or read arbitrary files
 
+Voice/video calls require a Muse account with calls enabled. If your Muse app has no call button, calls will not work here either. Other features remain available.
+
 WHAT YOU NEED
 
 • A different phone with the Muse app and Developer Mode. A phone running Muse cannot be its own gadget
 • Your own SDK Token from gadgets.muse.ai. Pal Again does not include one
-• The app open on screen. iOS suspends apps in the background, so the connection lasts about half a minute after you leave, and comes back by itself when you return. A stand and a charger suit it well
+• Keep the app visible for ordinary gadget features. iOS can suspend the connection in the background; it reconnects when reopened. A stand and charger are ideal.
 
-Confirmed on iPhone 6s with iOS 15.8.8 and iPad (6th generation) with iPadOS 17.7.11, the oldest devices we have to test on. It can be installed on iPhone, iPad, and iPod touch running iOS or iPadOS 15 or later, so other devices may work as well. We would love to hear how yours does.
+Confirmed on iPhone 6s with iOS 15.8.8 and iPad (6th generation) with iPadOS 17.7.11, the oldest devices we have to test on. It can be installed on iPhone, iPad, and iPod touch running iOS or iPadOS 15 or later, so other devices may work as well. We would love to hear how yours does. Available in 11 interface languages.
 
 YOUR DATA
 
-Pal Again has no sign-up, advertising SDK or cross-app tracking. Like a physical gadget built with the SDK, it talks directly to your Muse, and feature data goes there only when you or Muse use a feature. A physical gadget has its camera, microphone and sensors built in. Here iOS asks your permission first, and each feature stays off until you allow it. After that, your Muse can use it while the app is open on screen. Your token is kept in the iOS Keychain.
+No sign-up, advertising SDK or cross-app tracking. Pal Again communicates directly with Muse and transfers feature data only when you or Muse use that feature. iOS requests permissions; features stay off until enabled. Your SDK Token stays in the iOS Keychain.
 
 After pairing, the app asks once whether to send anonymous testing statistics: app-flow steps, features used, results and errors, device and app versions, and Apple MetricKit crash and hang reports. They never include chat text or call transcripts, tokens, names, files, photos or audio, and can be turned off in Settings.
 
 WHY IT COSTS SOMETHING
 
-This is a one-time purchase, with no subscription, advertising or in-app purchases. The code is open source and free: anyone can build it from GitHub and sign it with their own developer certificate. The price is for the ready-to-install version. It covers the Apple Developer membership, signed builds and App Store delivery, testing on older hardware, and continued work on fixes and new features.
+This is a one-time purchase, with no subscription, advertising or in-app purchases. The source is publicly available under the licensing terms in the repository (original Pal Again material: MITNC-1.0; upstream and third-party material retains its own terms). You can build and sign it yourself subject to those terms. The price is for the ready-to-install version. It covers the Apple Developer membership, signed builds and App Store delivery, testing on older hardware, and continued work on fixes and new features.
 
-OPEN SOURCE AND SUPPORT
+SOURCE CODE AND SUPPORT
 
 Pal Again: github.com/exrector/muse-gadget-ios
 Muse Gadget SDK: github.com/facebookincubator/muse-gadget-sdk
@@ -70,9 +82,15 @@ Found a bug? Use Send a Report in Settings, or write to support@exrector.com.
 
 Pal Again is an independent community project. Muse and related marks belong to their respective owners.
 
-## Version 2.0 additions
+## What's New (2.2 / App Store)
 
-When 2.0 goes to the App Store, add to the description, after WHAT IT DOES, in capitals as the description's other headings, since the App Store shows no bold:
+• Six new interface languages: Traditional Chinese, Korean, German, French, Brazilian Portuguese and Italian. Pal Again now supports 11 languages.
+• Improved call interface and status captions during conversations.
+• Classic and Modern layouts, with optional server-provided call captions in the full-screen view.
+
+## Archived version 2.0 additions
+
+Historical 2.0 wording, retained for reference only. The current description above includes the call availability warning.
 
 ```
 LIVE VOICE AND VIDEO CALLS WITH MUSE (BETA)
@@ -106,7 +124,7 @@ Each one is asked for when it is first needed, and the app keeps working if it i
 - Motion: a short sensor reading on request from Muse.
 
 BACKGROUND
-The app declares no background modes and works only while it is open.
+The app declares audio and VoIP background modes for active calls. Ordinary gadget operation requires the app to be visible; iOS can suspend it when it goes into the background.
 
 ENCRYPTION
 The app uses standard algorithms through Apple's CryptoKit and system TLS, and contains no proprietary encryption.
@@ -127,12 +145,12 @@ The internal target, scheme and bundle identifier intentionally remain unchanged
 
 The App Store icon is a 1024×1024 opaque PNG showing a loyal dog carrying a generic apple. The fruit is original artwork and does not reproduce Apple's corporate logo.
 
-## TestFlight "What to Test" (2.1)
+## Archived TestFlight "What to Test" (2.1)
 
 If you enjoy Pal Again, please share it with your friends, family, and colleagues:
 • App Store: https://apps.apple.com/us/app/pal-again/id6830354776
 • TestFlight (beta): https://testflight.apple.com/join/C3nYXZ7W
-• GitHub (open source): https://github.com/exrector/muse-gadget-ios
+• GitHub (source code): https://github.com/exrector/muse-gadget-ios
 
 This is our biggest update yet — your Meta Muse gadget goes to the next level:
 
@@ -143,7 +161,7 @@ This is our biggest update yet — your Meta Muse gadget goes to the next level:
 • Direct Apple Calendar & Reminders, smart timers, inline photos/PDFs with Share/Save, animated thinking bubble in chat, and full support for 5 languages (EN, RU, ES, JA, ZH-Hans).
 • Optimized for almost any Apple device running iOS/iPadOS 15+ (iPhone, iPad, and iPod touch).
 
-## What's New (2.1 / App Store)
+## Archived What's New (2.1 / App Store)
 
 This is our biggest update yet — your Apple device becomes a next-level Muse AI gadget:
 

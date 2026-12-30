@@ -2,11 +2,15 @@
 
 ## Texto promocional
 
-Dale a tu viejo iPhone o iPad un nuevo trabajo como gadget para tu Muse: chat, voz, cámara, sensores y un avatar con vida. Código abierto, sin suscripción ni anuncios.
+Dale una nueva vida a tu iPhone, iPad o iPod touch como gadget para Muse: llamadas, Hey Muse, chat y hogar inteligente. Sin anuncios ni suscripción.
+
+## Subtítulo (Subtitle)
+
+`SDK client Muse AI`
 
 ## Palabras clave
 
-`gadget,sdk,ia,asistente,dispositivo,antiguo,voz,chat,avatar,widget,iphone,ipad,viejo,muse`
+`gadget,asistente,dispositivo,antiguo,reutilizar,voz,chat,avatar,widget,hogar inteligente`
 
 ## Descripción
 
@@ -14,39 +18,44 @@ Pal Again le da a tu viejo iPhone o iPad un nuevo trabajo: ser un gadget para tu
 
 QUÉ ES ESTA APP
 
-Muse puede trabajar con gadgets físicos, y el SDK de código abierto Muse Gadget define cómo se conectan. El SDK incluye clientes para placas ESP32 y para Linux. Pal Again es una implementación independiente del mismo protocolo para iOS y iPadOS: se empareja igual, se conecta igual y responde al mismo tipo de comandos. El gadget es un dispositivo que ya tienes, sin soldar nada ni usar el terminal.
+El SDK Muse Gadget de código abierto define el protocolo de los gadgets ESP32 y Linux. Pal Again lo implementa de forma independiente en iOS y iPadOS, con el mismo emparejamiento, conexión y comandos. No necesitas soldar nada ni usar el terminal.
 
 Pal Again es un cliente. Tu asistente, tu cuenta y tus conversaciones viven en Muse. La app le da a tu asistente un lugar en tu dispositivo para ver, oír y hablar.
 
 QUÉ HACE
 
 • Un avatar con la cara y el nombre de tu asistente, que se mueve mientras escucha, piensa y habla
-• Chat de texto, fotos y notas de voz
+• Llamadas de voz y vídeo en directo con Muse (beta), conversación bidireccional y transcripciones en el chat
+• Activación «Hey Muse» en la pantalla principal, procesada en el dispositivo
+• Chat de texto, fotos, PDF y notas de voz
+• Salud de Apple (lectura y escritura), Casa de Apple (iOS/iPadOS 16.2+), Calendario, Recordatorios y temporizadores inteligentes
 • Voz a través del altavoz del dispositivo
 • Tarjetas y subtítulos en pantalla, y widgets en todos los tamaños que ofrece tu dispositivo
 • Comandos que Muse puede usar: cámara, ubicación, sensores de movimiento, vibración, linterna, brillo de pantalla y estado del dispositivo
 • Atajos de Apple y dispositivos de la red local, cada uno permitido con un toque en el dispositivo
 • Una lista explícita de comandos. iOS no tiene consola, así que Muse no puede ejecutar código arbitrario ni leer archivos arbitrarios
 
+Las llamadas requieren una cuenta de Muse con esta función habilitada. Si la app Muse no muestra el botón de llamada, aquí tampoco funcionarán. Las demás funciones siguen disponibles.
+
 QUÉ NECESITAS
 
 • Otro teléfono con la app de Muse y el Modo de desarrollador. Un teléfono con Muse no puede ser su propio gadget
 • Tu propio SDK Token de gadgets.muse.ai. Pal Again no incluye uno
-• La app abierta en pantalla. iOS suspende las apps en segundo plano, así que la conexión dura alrededor de medio minuto después de salir, y vuelve sola al regresar. Un soporte y un cargador le van muy bien
+• Mantén la app visible para las funciones del gadget. iOS puede suspender la conexión en segundo plano; se restablece al volver. Un soporte y un cargador son ideales.
 
-Confirmado en iPhone 6s con iOS 15.8.8 y en iPad (6.ª generación) con iPadOS 17.7.11, los dispositivos más antiguos con los que hemos podido probar. Se puede instalar en iOS o iPadOS 15 o posterior, así que otros dispositivos podrían funcionar, pero no se han probado. Nos encantaría saber cómo va el tuyo.
+Confirmado en iPhone 6s con iOS 15.8.8 y en iPad (6.ª generación) con iPadOS 17.7.11, los dispositivos más antiguos con los que hemos podido probar. Se puede instalar en iOS o iPadOS 15 o posterior, así que otros dispositivos podrían funcionar, pero no se han probado. Nos encantaría saber cómo va el tuyo. Disponible en 11 idiomas de interfaz.
 
 TUS DATOS
 
-Pal Again no tiene registro, publicidad, analítica de comportamiento ni seguimiento. Como un gadget físico construido con el SDK, habla directamente con tu Muse, y los datos de cada función solo van allí cuando tú o Muse usáis esa función. Un gadget físico lleva la cámara, el micrófono y los sensores incorporados. Aquí iOS te pide permiso primero, y cada función permanece desactivada hasta que la permites. Después, tu Muse puede usarla mientras la app está abierta en pantalla. Tu token se guarda en el Llavero de iOS.
+Sin registro, publicidad, analítica de comportamiento ni seguimiento entre apps. Pal Again se comunica directamente con Muse y solo envía datos de una función cuando la utilizas tú o Muse. iOS solicita los permisos; cada función permanece desactivada hasta que la permites. El token se guarda en el Llavero de iOS.
 
-Tras el emparejamiento, la app pregunta una vez si quieres enviar informes anónimos de fallos y bloqueos de Apple MetricKit al desarrollador, para encontrar los problemas antes. Nunca incluyen texto del chat, tokens, el nombre del gadget, archivos, fotos ni audio, y se pueden desactivar en Ajustes.
+Tras el emparejamiento, la app pregunta una vez si quieres enviar estadísticas anónimas de pruebas (pasos de uso, funciones, resultados, errores y versiones) e informes de fallos y bloqueos de Apple MetricKit. Nunca incluyen texto del chat, transcripciones, tokens, nombres, archivos, fotos ni audio. Puedes desactivarlos en Ajustes.
 
 POR QUÉ CUESTA ALGO
 
-Es una compra única, sin suscripción, publicidad ni compras dentro de la app. El código es abierto y gratuito: cualquiera puede compilarlo desde GitHub y firmarlo con su propio certificado de desarrollador. El precio es por la versión lista para instalar. Cubre la membresía del Apple Developer Program, las versiones firmadas y la distribución por el App Store, las pruebas en hardware antiguo y el trabajo continuo en correcciones y nuevas funciones.
+Compra única, sin suscripciones, publicidad ni compras dentro de la app. Código fuente disponible según las licencias del repositorio: material original de Pal Again, MITNC-1.0; componentes de terceros, sus propias licencias. Puedes compilarlo y firmarlo conforme a esos términos. El precio de la versión lista para instalar cubre el Apple Developer Program, las pruebas en dispositivos antiguos y el desarrollo continuo.
 
-CÓDIGO ABIERTO Y SOPORTE
+CÓDIGO FUENTE Y SOPORTE
 
 Pal Again: github.com/exrector/muse-gadget-ios
 Muse Gadget SDK: github.com/facebookincubator/muse-gadget-sdk
@@ -54,3 +63,9 @@ Muse Gadget SDK: github.com/facebookincubator/muse-gadget-sdk
 ¿Encontraste un error? Usa «Enviar un informe» en Ajustes, o escribe a support@exrector.com.
 
 Pal Again es un proyecto comunitario independiente. Muse y las marcas relacionadas pertenecen a sus respectivos propietarios.
+
+## Novedades (2.2 / App Store)
+
+• Seis nuevos idiomas de interfaz: chino tradicional, coreano, alemán, francés, portugués de Brasil e italiano. Pal Again ya está disponible en 11 idiomas.
+• Mejoras en la interfaz de llamadas y los estados durante la conversación.
+• Diseños Classic y Modern, con subtítulos de llamada opcionales del servidor en la vista de pantalla completa.
