@@ -9444,7 +9444,7 @@ extension MuseAppModel {
             await pause(0.25)
         }
         let angle = Int(group)
-        let velocityLab = ["dk90","dk360","dk-360","dkpitch","dk-pitch","dkshake","dkpitchshake"].contains(group)
+        let velocityLab = ["dk90","dk360","dk-360","dkpitch","dk-pitch","dkshake","dkpitchshake","dkfly360"].contains(group)
         let flowAsyncLab = group == "flowasync"
         let flowDwellLab = group == "flowdwell"
         let earlyReleaseLab = group == "flowearly"
@@ -9460,7 +9460,12 @@ extension MuseAppModel {
         if velocityLab {
             let pitch = group == "dkpitch" || group == "dk-pitch" || group == "dkpitchshake"
             let shake = group == "dkshake" || group == "dkpitchshake"
-            let degrees: Double = pitch ? (group == "dk-pitch" ? -12 : 12) : shake ? 40 : group == "dk90" ? 90 : group == "dk-360" ? -360 : 360
+            let degrees: Double = pitch ? (group == "dk-pitch" ? -12 : 12) : shake ? 40 : group == "dk90" ? 90 : (group == "dk-360" || group == "dkfly360") ? -360 : 360
+            // Test-only composition using the same registered screen command as Muse. No
+            // special product animation mapping and no change to the motor safety envelope.
+            if group == "dkfly360" {
+                guard await send("display.play_avatar", ["name":"look_up","duration_ms":3576], "fly_overlay") else { return }
+            }
             action = "DockKit velocity"
             let result = await dock.debugDockVelocityTurn(degrees: degrees, speedFraction: pitch ? 0.4 : 1, stopLead: pitch ? 4 : shake ? 13 : 16, pitch: pitch, gesture: shake)
             PalDockUSBTrace.record("dock_velocity_lab_reply", result.value)
