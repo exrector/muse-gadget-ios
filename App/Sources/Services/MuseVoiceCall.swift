@@ -88,6 +88,23 @@ enum MuseVoiceInputGate {
     }
 }
 
+/// Amplitude alone cannot tell a human voice from the gadget's own loudspeaker.
+enum MuseLocalVoiceInterruption {
+    #if os(iOS)
+    static func allowsLocalInterruption(outputs: [AVAudioSession.Port], captured: Bool) -> Bool {
+        let separatedOutputs: Set<AVAudioSession.Port> = [
+            .headphones, .headsetMic, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .usbAudio
+        ]
+        return !captured && !outputs.isEmpty && outputs.allSatisfy { separatedOutputs.contains($0) }
+    }
+    #endif
+
+    static func nextFrameCount(previous: Int, allowed: Bool, speaking: Bool, rms: Double, threshold: Double) -> Int {
+        guard allowed, speaking, rms >= threshold else { return 0 }
+        return previous + 1
+    }
+}
+
 enum MuseEndCallAcknowledgement {
     static func isAcknowledged(status: Int, body: Data) -> Bool {
         guard (200..<300).contains(status),
@@ -561,6 +578,7 @@ final class MuseVoiceCall: ObservableObject {
                     bargeInFrames = 0
                 }
             }
+            if phase.isActive { trace(isMuted ? "mic_muted=1" : "mic_muted=0") }
             #if os(iOS)
             if !syncingMuteFromCallKit {
                 callKit.setMuted(isMuted, callID: callID)
@@ -732,6 +750,8 @@ final class MuseVoiceCall: ObservableObject {
     private let voiceSendQueue = DispatchQueue(label: "MuseGadgetLegacy.voiceSend", qos: .userInteractive)
     private var pendingVideoJoinCallID: String?
     private var gateFullDuplex = false
+    // Keep the server's full-duplex audio independent of the local playback-cut heuristic.
+    private var gateLocalVoiceInterruptAllowed = false
     private var gateInBackground = false
     private var gateEngineRunning = false
     private var gateFenced = false
@@ -925,7 +945,12 @@ final class MuseVoiceCall: ObservableObject {
 
     /// Stops Muse mid-sentence. The rest of that answer is dropped until the person speaks again.
     func interrupt() {
+        interruptPlayback(origin: "manual")
+    }
+
+    private func interruptPlayback(origin: String) {
         guard phase == .speaking else { return }
+        trace("interrupt_playback=\(origin)")
         replyIdentityGate.interrupt()
         heldReplyAudio.removeAll()
         heldReplyAudioBytes = 0
@@ -936,6 +961,19 @@ final class MuseVoiceCall: ObservableObject {
         }
         flushPlayback()
         phase = .listening
+    }
+
+    private func requestLocalVoiceInterruption() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let allowed = self.withGate {
+                self.gateLocalVoiceInterruptAllowed && self.gateReady && self.gateFullDuplex
+                    && !self.gateMuted && !self.gateShortcutMuted && !self.gateServerHeld
+                    && self.uptime() < self.gatePlayingUntil
+            }
+            guard allowed else { return }
+            self.interruptPlayback(origin: "local_voice")
+        }
     }
 
     private func connect() {
@@ -952,6 +990,8 @@ final class MuseVoiceCall: ObservableObject {
         withGate {
             gateFenced = false
             gateFenceQuietSince = nil
+            gateLocalVoiceInterruptAllowed = false
+            bargeInFrames = 0
             gateInBackground = false
             gateServerHeld = false
             gatePhaseSpeaking = false
@@ -1742,6 +1782,7 @@ final class MuseVoiceCall: ObservableObject {
                 guard let self else { return }
                 let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
                 self.routeToSpeakerIfBuiltIn()
+                self.updateLocalVoiceInterruptPolicy()
                 self.traceAudioSnapshot(when: "route_\(reasonRaw)")
             }
         }
@@ -1875,6 +1916,9 @@ final class MuseVoiceCall: ObservableObject {
         trace("route=\(route),volume=\(Int(AVAudioSession.sharedInstance().outputVolume * 100))")
         #endif
         engineRunning = true
+        #if os(iOS)
+        updateLocalVoiceInterruptPolicy()
+        #endif
         ringBuffer.reset()
         underruns = 0
         withGate {
@@ -1886,6 +1930,7 @@ final class MuseVoiceCall: ObservableObject {
             #else
             let vpEnabled = engine.inputNode.isVoiceProcessingEnabled
             gateFullDuplex = Self.fullDuplex && vpEnabled
+            gateLocalVoiceInterruptAllowed = gateFullDuplex
             trace("mac_vp=\(vpEnabled),full_duplex=\(gateFullDuplex)")
             #endif
             bargeInFrames = 0
@@ -1898,6 +1943,20 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     #if os(iOS)
+    /// On a speaker route, Muse may still hear true speech through the normal full-duplex
+    /// stream, but a raw RMS measurement must never discard incoming playback locally.
+    private func updateLocalVoiceInterruptPolicy() {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
+        let allowed = MuseLocalVoiceInterruption.allowsLocalInterruption(
+            outputs: outputs, captured: Self.isScreenOrSystemAudioCaptured()
+        )
+        withGate {
+            gateLocalVoiceInterruptAllowed = allowed
+            bargeInFrames = 0
+        }
+        trace("local_voice_interrupt_allowed=\(allowed ? 1 : 0)")
+    }
+
     /// A gadget on a desk is a speakerphone: an iPhone's loudspeaker is used, not its earpiece,
     /// unless headphones or Bluetooth are on.
     private func routeToSpeakerIfBuiltIn() {
@@ -2128,16 +2187,11 @@ final class MuseVoiceCall: ObservableObject {
                     noiseFloor += (level - noiseFloor) * 0.02
                 }
                 if level >= max(12, noiseFloor * 3) { lastSpeech = now } else if now - lastSpeech > 0.4 { silenced += 1 }
-                if museSpeaking {
-                    if level >= max(Self.audibleRMS * 1.2, noiseFloor * 3.0) {
-                        bargeInFrames += 1
-                        if bargeInFrames == 4 { shouldBargeIn = true }
-                    } else {
-                        bargeInFrames = 0
-                    }
-                } else {
-                    bargeInFrames = 0
-                }
+                bargeInFrames = MuseLocalVoiceInterruption.nextFrameCount(
+                    previous: bargeInFrames, allowed: gateLocalVoiceInterruptAllowed,
+                    speaking: museSpeaking, rms: level, threshold: max(Self.audibleRMS * 1.2, noiseFloor * 3.0)
+                )
+                if bargeInFrames == 4 { shouldBargeIn = true }
                 // Raw audio, as the SDK's hands-free call sends it: Muse's server finds the end
                 // of speech itself. Levels are only measured for the diagnostics log.
                 frames.append(frame)
@@ -2146,7 +2200,7 @@ final class MuseVoiceCall: ObservableObject {
             return (stream, gateMicEpoch)
         }
         if shouldBargeIn {
-            DispatchQueue.main.async { [weak self] in self?.interrupt() }
+            requestLocalVoiceInterruption()
         }
         guard let capture, !frames.isEmpty else { return }
         let batch: Data? = withGate {
@@ -2229,24 +2283,19 @@ final class MuseVoiceCall: ObservableObject {
                 profMicRMSSum += level
                 profMicRMSCount += 1
                 if level >= Self.audibleRMS { lastMicSpeech = now }
-                if open && museSpeaking {
-                    if level >= Self.audibleRMS * 1.2 {
-                        bargeInFrames += 1
-                        // 8 × 20 ms = 160 ms of clear speech triggers responsive barge-in.
-                        if bargeInFrames == 8 { shouldBargeIn = true }
-                    } else {
-                        bargeInFrames = 0
-                    }
-                } else {
-                    bargeInFrames = 0
-                }
+                bargeInFrames = MuseLocalVoiceInterruption.nextFrameCount(
+                    previous: bargeInFrames, allowed: open && gateLocalVoiceInterruptAllowed,
+                    speaking: museSpeaking, rms: level, threshold: Self.audibleRMS * 1.2
+                )
+                // 8 × 20 ms on a route eligible for local interruption.
+                if bargeInFrames == 8 { shouldBargeIn = true }
                 packets.append(packet)
             }
             micSent += packets.count
             profMicSent += packets.count
         }
         if shouldBargeIn {
-            DispatchQueue.main.async { [weak self] in self?.interrupt() }
+            requestLocalVoiceInterruption()
         }
         guard !packets.isEmpty else { return }
         withGate {
@@ -2611,6 +2660,9 @@ final class MuseVoiceCall: ObservableObject {
             "eng": engine.isRunning ? 1 : 0,
             "ply": ply,
             "vp": vp,
+            "local_voice_interrupt_allowed": withGate { gateLocalVoiceInterruptAllowed ? 1 : 0 },
+            "fenced": withGate { gateFenced ? 1 : 0 },
+            "mic_muted": withGate { gateMuted ? 1 : 0 },
             "sr": sr,
             "in_sr": inSR,
             "out_sr": outSR,

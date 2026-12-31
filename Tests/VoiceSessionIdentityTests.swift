@@ -75,6 +75,44 @@ final class VoiceInputGateTests: XCTestCase {
     }
 }
 
+final class LocalVoiceInterruptionTests: XCTestCase {
+    #if os(iOS)
+    func testSpeakerAndUnknownRoutesNeverAuthorizeLocalCut() {
+        for outputs: [AVAudioSession.Port] in [[], [.builtInSpeaker], [.builtInReceiver], [.headphones, .builtInSpeaker], [.airPlay]] {
+            XCTAssertFalse(MuseLocalVoiceInterruption.allowsLocalInterruption(outputs: outputs, captured: false))
+        }
+    }
+
+    func testHeadphonesKeepLocalCutUnlessCaptured() {
+        for port: AVAudioSession.Port in [.headphones, .bluetoothHFP, .bluetoothA2DP, .usbAudio] {
+            XCTAssertTrue(MuseLocalVoiceInterruption.allowsLocalInterruption(outputs: [port], captured: false))
+            XCTAssertFalse(MuseLocalVoiceInterruption.allowsLocalInterruption(outputs: [port], captured: true))
+        }
+    }
+    #endif
+
+    func testLoudSpeakerEchoCannotAccumulateInterruptFrames() {
+        var frames = 0
+        for _ in 0..<50 {
+            frames = MuseLocalVoiceInterruption.nextFrameCount(previous: frames, allowed: false, speaking: true, rms: 2500, threshold: 360)
+            XCTAssertEqual(frames, 0)
+        }
+        // Server-side full-duplex input remains open.
+        XCTAssertTrue(MuseVoiceInputGate.isOpen(ready: true, muted: false, shortcutMuted: false, serverHeld: false, fullDuplex: true, museSpeaking: true))
+    }
+
+    func testHeadphoneVoiceStillAccumulatesEightFramesAndRouteChangeResets() {
+        var frames = 0
+        for index in 1...8 {
+            frames = MuseLocalVoiceInterruption.nextFrameCount(previous: frames, allowed: true, speaking: true, rms: 2500, threshold: 360)
+            XCTAssertEqual(frames, index)
+        }
+        XCTAssertEqual(MuseLocalVoiceInterruption.nextFrameCount(previous: frames, allowed: false, speaking: true, rms: 2500, threshold: 360), 0)
+        XCTAssertEqual(MuseLocalVoiceInterruption.nextFrameCount(previous: frames, allowed: true, speaking: false, rms: 2500, threshold: 360), 0)
+        XCTAssertEqual(MuseLocalVoiceInterruption.nextFrameCount(previous: frames, allowed: true, speaking: true, rms: 100, threshold: 360), 0)
+    }
+}
+
 final class EndCallAcknowledgementTests: XCTestCase {
     func testAcceptsNestedServerAcknowledgement() throws {
         let body = try JSONSerialization.data(withJSONObject: [
