@@ -6,10 +6,12 @@ The original **Pal Again** material in this revision (iOS, iPadOS, macOS in
 (`LicenseRef-PalAgain-NC-NoAI-1.0`), only to the extent that exrector holds
 the necessary rights. It includes original apps, extensions, documentation,
 research, tests, tools and original implementations when first published.
-Personal use and noncommercial builds are permitted; commercial exploitation
-and AI processing require separate express authorization from the copyright
-holder. No permission is granted to Anthropic or its affiliates under this
-license. Pal Again is source-available, not OSI open source.
+Personal use and noncommercial builds are permitted under the applicable terms.
+**Commercial use and AI processing of protected original Pal Again material
+are prohibited under the public license.** Only exrector, as the rights holder,
+may grant a separate exception through express written authorization. No such
+exception is available to Anthropic or the other excluded parties defined in
+the license. Pal Again is source-available, not OSI open source.
 
 The following material **does not switch to the Pal Again license**:
 
