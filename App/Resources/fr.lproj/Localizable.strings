@@ -859,3 +859,19 @@
 "settings.dock.center" = "Mettre Flow à niveau et le recentrer";
 "settings.screen.lock" = "Verrouiller l’orientation actuelle";
 "settings.screen.unlock" = "Déverrouiller la rotation";
+
+"repertoire.title" = "Répertoire";
+"repertoire.subtitle" = "Comportements enregistrés du robot";
+"repertoire.empty" = "Aucun comportement. Demandez à Muse d’en créer un ou ajoutez un script.";
+"repertoire.unpaired" = "Associez d’abord Muse.";
+"repertoire.missing_clip" = "Animation non téléchargée.";
+"repertoire.hint" = "Muse peut créer et modifier ce catalogue. La copie locale sert à l’exécution.";
+"repertoire.run" = "Exécuter";
+"repertoire.close" = "Fermer";
+"repertoire.confirm_run" = "Exécuter ce comportement ?";
+"repertoire.cancel" = "Annuler";
+"repertoire.confirm_delete" = "Supprimer ce comportement ?";
+"repertoire.delete" = "Supprimer";
+"repertoire.name" = "Nom";
+"repertoire.description" = "Description";
+"repertoire.save" = "Enregistrer";

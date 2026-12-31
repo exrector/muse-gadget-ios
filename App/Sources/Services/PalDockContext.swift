@@ -647,6 +647,8 @@ dock.telemetry|Прочитай сырые показания подставки
 dock.watch|Сообщи, если кто-то появится|Подожди, изменилось ли что-нибудь|Ждёт изменения до 12 секунд. Для непрерывного наблюдения нужен новый запрос после ответа.
 dock.look|Посмотри вправо|Поверни голову налево|Поворачивает без фотографии и удерживает положение. Вверх, вниз, замри и следи за мной управляют этой же командой.
 dock.library|Покажи мои движения|Сохрани новый маршрут|Хранит составленные Muse движения на iPhone. Для запуска вставь шаг use в dock.sequence.
+behavior.catalog|Покажи мой репертуар|Сохрани или отредактируй поведение|Версионный каталог сценариев. Не двигает робота.
+behavior.run|Запусти сохранённое поведение|Исполни наш сценарий|Выполняет ровно одну сохранённую программу со всеми заданными параметрами.
 dock.sequence|Оглянись по точкам и вернись|Повернись вправо, кивни и снова следи|Выполняет цепочку поворотов, меток, пауз и жестов одним быстрым запросом без лишних задержек.
 dock.inspect|Что справа от меня?|Посмотри влево, сфотографируй и вернись|Делает один кадр при явной просьбе, возвращает его Muse и восстанавливает прежний режим.
 dock.gesture|Кивни мне|Покачай головой|Выполняет один жест подставки. Доступны да, нет, проснись и удивись.
@@ -1077,4 +1079,127 @@ final class PalMotionEnvironment {
             done(CommandResult(success:true, value:values))
         }
     }
+}
+
+// Versioned, data-only repertoire. No default behaviors are compiled into the
+// application. Scope is the existing paired-VM cache key, not an account name.
+struct PalBehaviorEntry: Codable, Identifiable {
+    var id: String
+    var title: String
+    var description: String
+    var revision: String
+    var modifiedMS: Int64
+    var deleted: Bool
+    var script: Data?
+
+    var program: [String: Any]? {
+        guard let script else { return nil }
+        return (try? JSONSerialization.jsonObject(with: script)) as? [String: Any]
+    }
+
+    func payload(includeScript: Bool = false) -> [String: Any] {
+        var row: [String: Any] = [
+            "id": id, "title": title, "description": description, "revision": revision,
+            "modified_ms": modifiedMS, "deleted": deleted
+        ]
+        if let program {
+            row["command"] = program["command"]
+            if let args = program["arguments"] as? [String: Any] {
+                if let count = (args["steps"] as? [[String: Any]])?.count { row["step_count"] = count }
+                if let clip = args["animation"] ?? (program["command"] as? String == "display.play_avatar" ? args["name"] : nil) {
+                    row["animation"] = clip
+                }
+            }
+            if includeScript { row["script"] = program }
+        }
+        return row
+    }
+}
+
+final class PalBehaviorCatalog {
+    enum Failure: String, Error {
+        case invalid_scope, invalid_id, invalid_metadata, invalid_script, unknown_behavior,
+             revision_conflict, catalog_full, storage_failed
+    }
+    private let root: URL
+    init(root: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Pal Again Repertoire", isDirectory: true)) { self.root = root }
+
+    static func validID(_ id: String) -> Bool {
+        id.range(of: "^[a-z0-9_-]{1,64}$", options: .regularExpression) == id.startIndex..<id.endIndex
+    }
+    private func url(_ scope: String) throws -> URL {
+        guard scope.count == 64, scope.allSatisfy(\.isHexDigit) else { throw Failure.invalid_scope }
+        return root.appendingPathComponent(scope).appendingPathExtension("json")
+    }
+    func entries(scope: String) throws -> [PalBehaviorEntry] {
+        let file = try url(scope)
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        do {
+            let data = try Data(contentsOf: file)
+            guard data.count <= 16 * 1024 * 1024 else { throw Failure.storage_failed }
+            return try JSONDecoder().decode([PalBehaviorEntry].self, from: data).sorted { $0.id < $1.id }
+        } catch { throw Failure.storage_failed }
+    }
+    func entry(scope: String, id: String) throws -> PalBehaviorEntry {
+        guard Self.validID(id) else { throw Failure.invalid_id }
+        guard let value = try entries(scope: scope).first(where: { $0.id == id }), !value.deleted else {
+            throw Failure.unknown_behavior
+        }
+        return value
+    }
+    private func publish(_ rows: [PalBehaviorEntry], scope: String) throws {
+        let file = try url(scope)
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(rows)
+            guard data.count <= 16 * 1024 * 1024 else { throw Failure.catalog_full }
+            try data.write(to: file, options: .atomic)
+            NotificationCenter.default.post(name: .palRepertoireChanged, object: nil)
+        } catch let error as Failure { throw error }
+        catch { throw Failure.storage_failed }
+    }
+    // Main-thread caller serializes changes from settings and gadget commands.
+    @discardableResult
+    func save(scope: String, id: String, title: String, description: String,
+              script: [String: Any], expectedRevision: String?) throws -> PalBehaviorEntry {
+        guard Self.validID(id) else { throw Failure.invalid_id }
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty, trimmedTitle.utf8.count <= 160,
+              !trimmedDescription.isEmpty, trimmedDescription.utf8.count <= 2000 else { throw Failure.invalid_metadata }
+        guard JSONSerialization.isValidJSONObject(script),
+              let data = try? JSONSerialization.data(withJSONObject: script, options: [.sortedKeys]),
+              data.count <= 65_536 else { throw Failure.invalid_script }
+        var rows = try entries(scope: scope)
+        let index = rows.firstIndex { $0.id == id }
+        if let index {
+            guard expectedRevision == rows[index].revision else { throw Failure.revision_conflict }
+        } else {
+            guard expectedRevision == nil else { throw Failure.revision_conflict }
+            guard rows.count < 256 else { throw Failure.catalog_full }
+        }
+        let value = PalBehaviorEntry(id: id, title: trimmedTitle, description: trimmedDescription,
+                    revision: UUID().uuidString, modifiedMS: Int64(Date().timeIntervalSince1970 * 1000),
+                    deleted: false, script: data)
+        if let index { rows[index] = value } else { rows.append(value) }
+        try publish(rows, scope: scope)
+        return value
+    }
+    @discardableResult
+    func delete(scope: String, id: String, expectedRevision: String) throws -> PalBehaviorEntry {
+        var rows = try entries(scope: scope)
+        guard let i = rows.firstIndex(where: { $0.id == id }), !rows[i].deleted else { throw Failure.unknown_behavior }
+        guard rows[i].revision == expectedRevision else { throw Failure.revision_conflict }
+        rows[i].revision = UUID().uuidString
+        rows[i].modifiedMS = Int64(Date().timeIntervalSince1970 * 1000)
+        rows[i].deleted = true
+        rows[i].script = nil
+        try publish(rows, scope: scope)
+        return rows[i]
+    }
+}
+
+extension Notification.Name {
+    static let palRepertoireChanged = Notification.Name("PalAgain.repertoireChanged")
 }

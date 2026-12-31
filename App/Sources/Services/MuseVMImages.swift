@@ -499,6 +499,7 @@ final class MuseVMImageService {
     private static let maxReactionCount = 32
 
     // The VM owns the manifest; these are cached media only, never identity assets.
+    var repertoireScope: String? { reactionScope }
     private var reactionScope: String? {
         storeLock.lock()
         defer { storeLock.unlock() }
@@ -665,6 +666,7 @@ final class MuseVMImageService {
             activeCache = cacheForVM(next)
             Self.post(.museAvatarChanged, nil)
             Self.post(.palReactionStop, nil)
+            Self.post(.palRepertoireChanged, nil)
         }
         index = next
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

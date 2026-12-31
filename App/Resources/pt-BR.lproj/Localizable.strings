@@ -859,3 +859,19 @@
 "settings.dock.center" = "Nivelar e centralizar o Flow";
 "settings.screen.lock" = "Bloquear orientação atual";
 "settings.screen.unlock" = "Desbloquear rotação";
+
+"repertoire.title" = "Repertório";
+"repertoire.subtitle" = "Comportamentos salvos do robô";
+"repertoire.empty" = "Nenhum comportamento. Peça ao Muse para criar um ou adicione um roteiro.";
+"repertoire.unpaired" = "Emparelhe o Muse primeiro.";
+"repertoire.missing_clip" = "Animação não baixada.";
+"repertoire.hint" = "O Muse pode criar e editar este catálogo. A cópia local é usada na execução.";
+"repertoire.run" = "Executar";
+"repertoire.close" = "Fechar";
+"repertoire.confirm_run" = "Executar este comportamento?";
+"repertoire.cancel" = "Cancelar";
+"repertoire.confirm_delete" = "Excluir este comportamento?";
+"repertoire.delete" = "Excluir";
+"repertoire.name" = "Nome";
+"repertoire.description" = "Descrição";
+"repertoire.save" = "Salvar";

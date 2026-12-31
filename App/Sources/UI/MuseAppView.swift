@@ -6929,6 +6929,200 @@ private struct DockSettingsSection: View {
     }
 }
 
+/// One versioned catalogue, edited as data and shared with Muse through behavior.catalog.
+private struct PalRepertoireView: View {
+    @ObservedObject var model: MuseAppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var entries: [PalBehaviorEntry] = []
+    @State private var availableClips: Set<String> = []
+    @State private var error: String?
+    @State private var editor: Draft?
+    @State private var pendingRun: PalBehaviorEntry?
+    @State private var pendingDelete: PalBehaviorEntry?
+    @State private var confirmRun = false
+    @State private var confirmDelete = false
+
+    private struct Draft: Identifiable {
+        let id = UUID()
+        let entry: PalBehaviorEntry?
+        let scope: String
+    }
+
+    private var registry: IOSCommandRegistry { model.environment.commands }
+    private var scope: String? { registry.repertoireScope?() }
+
+    var body: some View {
+        NavigationView {
+            List {
+                Section {
+                    if !model.isPaired || scope == nil {
+                        Text(PalL10n.text("repertoire.unpaired")).foregroundColor(.secondary)
+                    } else if entries.isEmpty {
+                        Text(PalL10n.text("repertoire.empty")).foregroundColor(.secondary)
+                    }
+                    ForEach(entries) { entry in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Button {
+                                if let scope { editor = Draft(entry: entry, scope: scope) }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(entry.title).font(.headline)
+                                    Text(entry.description).font(.subheadline).foregroundColor(.secondary)
+                                    Text(entry.id).font(.caption.monospaced()).foregroundColor(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                            let command = entry.program?["command"] as? String ?? ""
+                            let args = entry.program?["arguments"] as? [String: Any] ?? [:]
+                            let clip = (args["animation"] ?? (command == "display.play_avatar" ? args["name"] : nil)) as? String
+                            HStack {
+                                if let steps = args["steps"] as? [[String: Any]] {
+                                    Label("\(steps.count)", systemImage: "list.number")
+                                } else { Label(command, systemImage: command.hasPrefix("dock.") ? "gyroscope" : "film") }
+                                if let clip {
+                                    Label(clip, systemImage: availableClips.contains(clip) ? "play.rectangle" : "exclamationmark.triangle")
+                                }
+                            }.font(.caption).foregroundColor(.secondary)
+                            if let clip, !availableClips.contains(clip) {
+                                Text(PalL10n.text("repertoire.missing_clip")).font(.caption).foregroundColor(.secondary)
+                            }
+                            HStack {
+                                Button { pendingRun = entry; confirmRun = true } label: {
+                                    Label(PalL10n.text("repertoire.run"), systemImage: "play.fill")
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(!model.isPaired || !registry.names.contains(command)
+                                    || (command.hasPrefix("dock.") && !model.dockReady)
+                                    || (clip.map { !availableClips.contains($0) } ?? false))
+                                Spacer()
+                                Button(role: .destructive) { pendingDelete = entry; confirmDelete = true } label: {
+                                    Image(systemName: "trash")
+                                }.buttonStyle(.borderless)
+                            }
+                            .padding(.top, 4)
+                        }.padding(.vertical, 4)
+                    }
+                } footer: {
+                    Text(PalL10n.text("repertoire.hint"))
+                }
+                if let error { Text(error).foregroundColor(.red).font(.caption) }
+            }
+            .navigationTitle(PalL10n.text("repertoire.title"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(PalL10n.text("repertoire.close")) { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button { if let scope { editor = Draft(entry: nil, scope: scope) } } label: {
+                        Image(systemName: "plus")
+                    }.disabled(!model.isPaired || scope == nil)
+                }
+            }
+            .onAppear(perform: refresh)
+            .onReceive(NotificationCenter.default.publisher(for: .palRepertoireChanged)) { _ in refresh() }
+            .onReceive(NotificationCenter.default.publisher(for: .museAvatarChanged)) { _ in refresh() }
+            .sheet(item: $editor, onDismiss: refresh) { draft in
+                PalRepertoireEditor(registry: registry, scope: draft.scope, entry: draft.entry)
+            }
+            .alert(PalL10n.text("repertoire.confirm_run"), isPresented: $confirmRun) {
+                Button(PalL10n.text("repertoire.run")) {
+                    guard let entry = pendingRun else { return }
+                    // Explicit user action; leave settings so the same overlay can be seen.
+                    let expectedScope = scope
+                    dismiss()
+                    model.isSettingsOpen = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        guard expectedScope == registry.repertoireScope?(), model.isPaired else { return }
+                        registry.invoke(name: "behavior.run", arguments: ["id":entry.id,"revision":entry.revision]) { result in
+                            if !result.success {
+                                DispatchQueue.main.async { model.alertMessage = result.value["error"] as? String ?? "behavior_failed" }
+                            }
+                        }
+                    }
+                }
+                Button(PalL10n.text("repertoire.cancel"), role: .cancel) {}
+            } message: { Text(pendingRun?.title ?? "") }
+            .alert(PalL10n.text("repertoire.confirm_delete"), isPresented: $confirmDelete) {
+                Button(PalL10n.text("repertoire.delete"), role: .destructive) {
+                    if let entry = pendingDelete {
+                        do { _ = try registry.deleteBehavior(id: entry.id, revision: entry.revision); refresh() }
+                        catch { self.error = String(describing: error) }
+                    }
+                }
+                Button(PalL10n.text("repertoire.cancel"), role: .cancel) {}
+            } message: { Text(pendingDelete?.title ?? "") }
+        }
+        .navigationViewStyle(.stack)
+    }
+    private func refresh() {
+        guard model.isPaired, scope != nil else { entries = []; availableClips = []; return }
+        do { entries = try registry.repertoireEntries().filter { !$0.deleted }; error = nil }
+        catch { self.error = String(describing: error) }
+        model.environment.vmImages.listReactions { result in
+            let clips = Set(result.value["available"] as? [String] ?? [])
+            DispatchQueue.main.async { availableClips = clips }
+        }
+    }
+}
+
+private struct PalRepertoireEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let registry: IOSCommandRegistry
+    let scope: String
+    let entry: PalBehaviorEntry?
+    @State private var id: String
+    @State private var title: String
+    @State private var description: String
+    @State private var script: String
+    @State private var error: String?
+
+    init(registry: IOSCommandRegistry, scope: String, entry: PalBehaviorEntry?) {
+        self.registry = registry; self.scope = scope; self.entry = entry
+        _id = State(initialValue: entry?.id ?? "")
+        _title = State(initialValue: entry?.title ?? "")
+        _description = State(initialValue: entry?.description ?? "")
+        let data = entry?.program.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.prettyPrinted, .sortedKeys]) }
+        _script = State(initialValue: data.flatMap { String(data: $0, encoding: .utf8) } ?? "")
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    TextField("ID", text: $id).autocapitalization(.none).disableAutocorrection(true).disabled(entry != nil)
+                    TextField(PalL10n.text("repertoire.name"), text: $title)
+                    TextField(PalL10n.text("repertoire.description"), text: $description)
+                }
+                Section(header: Text("JSON")) {
+                    TextEditor(text: $script).font(.system(.footnote, design: .monospaced)).frame(minHeight: 190)
+                }
+                if let error { Text(error).foregroundColor(.red) }
+            }
+            .navigationTitle(PalL10n.text("repertoire.title"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(PalL10n.text("repertoire.cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(PalL10n.text("repertoire.save")) {
+                        do {
+                            guard registry.repertoireScope?() == scope,
+                                  let data = script.data(using: .utf8),
+                                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                                throw PalBehaviorCatalog.Failure.invalid_script
+                            }
+                            _ = try registry.saveBehavior(id: id, title: title, description: description, script: json, revision: entry?.revision)
+                            dismiss()
+                        } catch { self.error = String(describing: error) }
+                    }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
 private struct MuseSettingsView: View {
     @ObservedObject var model: MuseAppModel
     @ObservedObject var diagnostics: MuseDiagnostics
@@ -6943,6 +7137,7 @@ private struct MuseSettingsView: View {
     @State private var showShortcuts = false
     @State private var showLocalDevices = false
     @State private var showCommandBook = false
+    @State private var showRepertoire = false
 
     @State private var importsPixelAvatar = false
 
@@ -7369,6 +7564,15 @@ private struct MuseSettingsView: View {
                         .museCard()
                 }
 
+                if model.isPaired {
+                    Button { showRepertoire = true } label: {
+                        SettingsNavigationRow(icon: "list.bullet.rectangle.portrait",
+                            title: PalL10n.text("repertoire.title"), detail: PalL10n.text("repertoire.subtitle"))
+                    }
+                    .buttonStyle(.plain)
+                    .museCard()
+                }
+
                 Button { showHelp = true } label: {
                     SettingsNavigationRow(
                         icon: "questionmark.circle.fill",
@@ -7472,6 +7676,9 @@ private struct MuseSettingsView: View {
         }
         .sheet(isPresented: $showHelp) {
             PalHelpView()
+        }
+        .sheet(isPresented: $showRepertoire) {
+            PalRepertoireView(model: model)
         }
         // An alert rather than a confirmation dialog: on iPad the dialog becomes a popover
         // anchored to this whole screen and may never appear.

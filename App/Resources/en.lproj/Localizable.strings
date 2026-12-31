@@ -859,3 +859,19 @@
 "settings.dock.center" = "Level and center Flow";
 "settings.screen.lock" = "Lock current orientation";
 "settings.screen.unlock" = "Unlock rotation";
+
+"repertoire.title" = "Repertoire";
+"repertoire.subtitle" = "Saved robot behaviors";
+"repertoire.empty" = "No behaviors yet. Ask Muse to create one or add a script.";
+"repertoire.unpaired" = "Pair with Muse first.";
+"repertoire.missing_clip" = "Animation not downloaded.";
+"repertoire.hint" = "Muse can create and edit this catalogue. The local copy is used for execution.";
+"repertoire.run" = "Run";
+"repertoire.close" = "Close";
+"repertoire.confirm_run" = "Run this behavior?";
+"repertoire.cancel" = "Cancel";
+"repertoire.confirm_delete" = "Delete this behavior?";
+"repertoire.delete" = "Delete";
+"repertoire.name" = "Name";
+"repertoire.description" = "Description";
+"repertoire.save" = "Save";

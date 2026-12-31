@@ -859,3 +859,19 @@
 "settings.dock.center" = "將 Flow 調平並回中";
 "settings.screen.lock" = "鎖定目前方向";
 "settings.screen.unlock" = "解除旋轉鎖定";
+
+"repertoire.title" = "行為庫";
+"repertoire.subtitle" = "已儲存的機器人行為";
+"repertoire.empty" = "尚無行為。請讓 Muse 建立一個或新增指令稿。";
+"repertoire.unpaired" = "請先與 Muse 配對。";
+"repertoire.missing_clip" = "動畫尚未下載。";
+"repertoire.hint" = "Muse 可以建立和編輯此行為庫。執行使用本機副本。";
+"repertoire.run" = "執行";
+"repertoire.close" = "關閉";
+"repertoire.confirm_run" = "執行此行為？";
+"repertoire.cancel" = "取消";
+"repertoire.confirm_delete" = "刪除此行為？";
+"repertoire.delete" = "刪除";
+"repertoire.name" = "名稱";
+"repertoire.description" = "描述";
+"repertoire.save" = "儲存";

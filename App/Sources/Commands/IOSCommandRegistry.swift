@@ -120,7 +120,7 @@ The call avatar is not camera input. Find and follow on front only. Never use a 
 - For Apple Home (iOS 16.2+), call `home.inventory` first; never report a HomeKit failure as completed.
 - For Apple Health, `health.summary/activity/sleep/heart_rate/body/vitals/workouts/profile` read data, `health.log*` save entries, and `health.delete` deletes Pal Again entries.
 - Normally stay still at the stand reference. Return gestures to home:start and hold. Use dock.recenter for the hardware reference when available. Aimed turns and named destinations stay where requested. Only follow a moving person on request. Never assume anyone is in view.
-- Compose physical actions yourself in one dock.sequence. Join steps continuously, save_as reusable programs and combine with use. Discover names via dock.library list. Use async=true for nonblocking routes. For Flow job_id read dock.status flow_jobs; otherwise use since_seq for events. Check every successful reply for optional dock_live. Use fresh yaw_deg, pitch_deg, rates, age_ms and events to plan the next move. If absent or stale, request dock.status only when needed. During requested monitoring, use since_seq with latest_seq, slow down at rest and stop when done. A snapshot is not a live stream. Never infer sight from motion. Use dock.inspect only for requested photos.
+- Compose physical actions yourself in one dock.sequence. Join steps continuously, save_as reusable programs and combine with use. Use behavior.catalog to save/list/edit named scripts, and behavior.run to execute them. Use async=true for nonblocking routes. For Flow job_id read dock.status flow_jobs; otherwise use since_seq for events. Check every successful reply for optional dock_live. Use fresh yaw_deg, pitch_deg, rates, age_ms and events to plan the next move. If absent or stale, request dock.status only when needed. During requested monitoring, use since_seq with latest_seq, slow down at rest and stop when done. A snapshot is not a live stream. Never infer sight from motion. Use dock.inspect only for requested photos.
 
 ## Hardware differences
 
@@ -216,6 +216,143 @@ enum MuseDeviceCapabilities {
 final class IOSCommandRegistry {
     var liveDockFrame: (() -> [String: Any]?)?
     var motionLibrary = PalMotionLibrary()
+    var repertoire = PalBehaviorCatalog()
+    var repertoireScope: (() -> String?)?
+
+    // Preserve the existing constructor: validate and expand motor steps once at save.
+    // Only declared robot/media actions may be installed, never arbitrary SDK commands.
+    func normalizedBehavior(_ script: [String: Any]) throws -> [String: Any] {
+        guard Set(script.keys) == ["command","arguments"],
+              let command = script["command"] as? String,
+              let arguments = script["arguments"] as? [String: Any] else {
+            throw PalBehaviorCatalog.Failure.invalid_script
+        }
+        var normalized = arguments
+        switch command {
+        case "dock.sequence":
+            guard Set(arguments.keys).isSubset(of: ["steps","finish","precision","continuous"]) else {
+                throw PalBehaviorCatalog.Failure.invalid_script
+            }
+            normalized = try motionLibrary.resolve(arguments)
+        case "dock.velocity_lab":
+            guard Set(arguments.keys).isSubset(of: ["action","axis","degrees","speed_deg_s","animation","animation_duration_ms"]),
+                  arguments.values.allSatisfy({ $0 is String }),
+                  let angle = Double(arguments["degrees"] as? String ?? ""), angle.isFinite,
+                  let action = arguments["action"] as? String, ["turn","shake"].contains(action),
+                  ["yaw","pitch"].contains(arguments["axis"] as? String ?? "yaw"),
+                  abs(angle) >= 1, abs(angle) <= 360 else { throw PalBehaviorCatalog.Failure.invalid_script }
+            if arguments["animation"] != nil {
+                guard action == "turn", (arguments["axis"] as? String ?? "yaw") == "yaw",
+                      let clip = arguments["animation"] as? String, Self.validBehaviorClip(clip),
+                      arguments["animation_duration_ms"] == nil || (Int(arguments["animation_duration_ms"] as? String ?? "").map { (100...60000).contains($0) } ?? false) else {
+                    throw PalBehaviorCatalog.Failure.invalid_script
+                }
+            } else if arguments["animation_duration_ms"] != nil { throw PalBehaviorCatalog.Failure.invalid_script }
+        case "display.play_avatar":
+            guard Set(arguments.keys).isSubset(of: ["name","duration_ms"]),
+                  let clip = arguments["name"] as? String, Self.validBehaviorClip(clip),
+                  arguments["duration_ms"] == nil || ((arguments["duration_ms"] as? Int).map { (100...60000).contains($0) } ?? false) else {
+                throw PalBehaviorCatalog.Failure.invalid_script
+            }
+        default: throw PalBehaviorCatalog.Failure.invalid_script
+        }
+        return ["command": command, "arguments": normalized]
+    }
+    private static func validBehaviorClip(_ clip: String) -> Bool {
+        clip.range(of: "^[a-z0-9_-]{1,32}$", options: .regularExpression) == clip.startIndex..<clip.endIndex
+    }
+
+    func repertoireEntries() throws -> [PalBehaviorEntry] {
+        guard let scope = repertoireScope?() else { throw PalBehaviorCatalog.Failure.invalid_scope }
+        return try repertoire.entries(scope: scope)
+    }
+    @discardableResult
+    func saveBehavior(id: String, title: String, description: String, script: [String: Any], revision: String?) throws -> PalBehaviorEntry {
+        guard let scope = repertoireScope?() else { throw PalBehaviorCatalog.Failure.invalid_scope }
+        return try repertoire.save(scope: scope, id: id, title: title, description: description,
+                                   script: normalizedBehavior(script), expectedRevision: revision)
+    }
+    @discardableResult
+    func deleteBehavior(id: String, revision: String) throws -> PalBehaviorEntry {
+        guard let scope = repertoireScope?() else { throw PalBehaviorCatalog.Failure.invalid_scope }
+        return try repertoire.delete(scope: scope, id: id, expectedRevision: revision)
+    }
+    private func registerRepertoire() {
+        register(CommandDefinition(name: "behavior.catalog",
+            summary: "Manage the paired VM's versioned local repertoire, without moving. list includes deletion tombstones; get returns script. save creates (omit expected_revision) or updates (supply current expected_revision); delete requires current revision. Mirror entries to your VM manifest; conflict means reread, never overwrite blindly.",
+            parameters: ["action": ["type":"string", "description":"list, get, save, delete"]],
+            optional: [
+                "id": ["type":"string","description":"Stable id, lower-case letters/digits/hyphen/underscore, required except list."],
+                "title": ["type":"string","description":"Human-readable name on save."],
+                "description": ["type":"string","description":"Meaning and when to play, required on save."],
+                "script": ["type":"object","description":"On save: {command: dock.sequence|dock.velocity_lab|display.play_avatar, arguments: the existing command's parameters}. Motion-only is allowed. Choose dock.sequence for arbitrary motor steps; velocity_lab supports a synchronized named animation on qualified Debug yaw turns."],
+                "expected_revision": ["type":"string","description":"Current opaque revision required to edit/delete, missing for new records."]
+            ], timeoutMS: 15000)) { [weak self] args, done in
+            DispatchQueue.main.async {
+                guard let self, let scope = self.repertoireScope?() else { done(.init(success:false,value:["error":"not_connected"])); return }
+                do {
+                    let result: [String: Any]
+                    switch args["action"] as? String {
+                    case "list": result = ["entries": try self.repertoireEntries().map { $0.payload() }]
+                    case "get":
+                        guard let id = args["id"] as? String else { throw PalBehaviorCatalog.Failure.invalid_id }
+                        result = ["entry": try self.repertoire.entry(scope: scope, id: id).payload(includeScript: true)]
+                    case "save":
+                        guard let id = args["id"] as? String, let title = args["title"] as? String,
+                              let description = args["description"] as? String, let script = args["script"] as? [String: Any],
+                              args["expected_revision"] == nil || args["expected_revision"] is String else {
+                            throw PalBehaviorCatalog.Failure.invalid_metadata
+                        }
+                        result = ["entry": try self.saveBehavior(id:id,title:title,description:description,script:script,
+                                                                  revision: args["expected_revision"] as? String).payload(includeScript: true)]
+                    case "delete":
+                        guard let id = args["id"] as? String, let revision = args["expected_revision"] as? String else { throw PalBehaviorCatalog.Failure.revision_conflict }
+                        result = ["entry": try self.deleteBehavior(id:id,revision:revision).payload()]
+                    default: throw PalBehaviorCatalog.Failure.invalid_metadata
+                    }
+                    done(.init(success:true,value:result))
+                } catch {
+                    done(.init(success:false,value:["error": (error as? PalBehaviorCatalog.Failure)?.rawValue ?? "invalid_script"]))
+                }
+            }
+        }
+        registerDock(CommandDefinition(name: "behavior.run",
+            summary: "Run a named saved behavior locally, exactly once. It invokes the validated constructor/motion or screen action; unavailable hardware is an error, not success. A motion-only script is valid. Do not separately play an animation already bound to a velocity turn.",
+            parameters: ["id":["type":"string","description":"Stable catalog behavior ID."]],
+            optional: ["revision":["type":"string","description":"If set, execute only this exact revision."]], timeoutMS: 120000)) { [weak self] args, cancellation, done in
+            DispatchQueue.main.async {
+                guard let self, let scope = self.repertoireScope?(), let id = args["id"] as? String,
+                      !cancellation.isCancelled, UIApplication.shared.applicationState == .active else {
+                    done(.init(success:false,value:["error":"foreground_required"])); return
+                }
+                do {
+                    let entry = try self.repertoire.entry(scope: scope, id: id)
+                    if let expected = args["revision"] as? String, expected != entry.revision { throw PalBehaviorCatalog.Failure.revision_conflict }
+                    guard let raw = entry.program else { throw PalBehaviorCatalog.Failure.invalid_script }
+                    let script = try self.normalizedBehavior(raw)
+                    guard let command = script["command"] as? String, let arguments = script["arguments"] as? [String:Any] else {
+                        throw PalBehaviorCatalog.Failure.invalid_script
+                    }
+                    func completed(_ result: CommandResult) {
+                        var reply = result.value
+                        reply["behavior_id"] = entry.id
+                        reply["revision"] = entry.revision
+                        done(.init(success:result.success,value:reply))
+                    }
+                    if let handler = self.dockHandlers[command] {
+                        handler(arguments,cancellation,completed)
+                    } else if command == "display.play_avatar", let handler = self.handlers[command] {
+                        handler(arguments,completed)
+                    } else {
+                        done(.init(success:false,value:["error":"behavior_not_supported","command":command]))
+                    }
+                } catch {
+                    done(.init(success:false,value:["error":(error as? PalBehaviorCatalog.Failure)?.rawValue ?? "invalid_script"]))
+                }
+            }
+        }
+    }
+
     var dockInspectHandler: ((MuseDockDirection, MuseDockCommandCancellation, @escaping (CommandResult) -> Void) -> Void)?
     var dockHandler: ((MuseDockDirection?, MuseDockTuning, MuseDockCommandCancellation, @escaping (CommandResult) -> Void) -> Void)?
     var dockStatusHandler: ((Int?, @escaping (CommandResult) -> Void) -> Void)?
@@ -638,6 +775,8 @@ final class IOSCommandRegistry {
     ) -> IOSCommandRegistry {
         let registry = IOSCommandRegistry()
         registry.registerReference()
+        registry.repertoireScope = { [weak images] in images?.repertoireScope }
+        registry.registerRepertoire()
         if #available(iOS 18, *), UIDevice.current.userInterfaceIdiom == .phone {
             registry.registerDockCommands()
         }

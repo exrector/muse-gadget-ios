@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 @testable import MuseGadgetLegacy
 
 final class MuseDockTests: XCTestCase {
@@ -810,6 +811,71 @@ final class MuseDockTests: XCTestCase {
         XCTAssertThrowsError(try lib.resolve(["steps":[["use":"взмах"]]]))
         XCTAssertThrowsError(try lib.resolve(["steps":Array(repeating:["use":"a"],count:65)]))
         XCTAssertThrowsError(try lib.save("bad", program:["steps":[["yaw":true]]]))
+    }
+
+    func testRepertoirePersistsVersionsScopesAndTombstones() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let catalog = PalBehaviorCatalog(root: dir)
+        let scope = String(repeating: "a", count: 64), other = String(repeating: "b", count: 64)
+        let script: [String: Any] = ["command":"dock.sequence", "arguments":["steps":[["yaw":12],["home":"start"]]]]
+        let record = try catalog.save(scope: scope,id:"sample",title:"Sample",description:"A motion",script:script,expectedRevision:nil)
+        XCTAssertEqual(try PalBehaviorCatalog(root:dir).entry(scope:scope,id:"sample").revision, record.revision)
+        XCTAssertTrue(try catalog.entries(scope:other).isEmpty)
+        XCTAssertThrowsError(try catalog.save(scope:scope,id:"sample",title:"Stale",description:"Conflict",script:script,expectedRevision:nil))
+        let changed = try catalog.save(scope:scope,id:"sample",title:"Edited",description:"New meaning",script:script,expectedRevision:record.revision)
+        XCTAssertNotEqual(record.revision, changed.revision)
+        XCTAssertThrowsError(try catalog.delete(scope:scope,id:"sample",expectedRevision:record.revision))
+        let deleted = try catalog.delete(scope:scope,id:"sample",expectedRevision:changed.revision)
+        XCTAssertTrue(deleted.deleted); XCTAssertNil(deleted.script)
+        XCTAssertThrowsError(try catalog.entry(scope:scope,id:"sample"))
+        XCTAssertEqual(try catalog.entries(scope:scope).first?.revision, deleted.revision)
+        XCTAssertThrowsError(try catalog.save(scope:scope,id:"sample",title:"Old",description:"Stale resurrection",script:script,expectedRevision:nil))
+    }
+
+    func testBehaviorCatalogAndRunUseExistingConstructorOnce() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let grants = MuseGrantStore()
+        let registry = IOSCommandRegistry.defaultRegistry(
+            nativeServices: NativeCommandServices(permissions: PermissionCenter()),
+            shortcuts: MuseShortcutsBridge(grants: grants, approvals: MuseApprovalCenter()),
+            grants: grants, lan: MuseLANServices(permissions: PermissionCenter(), grants: grants, approvals: MuseApprovalCenter()),
+            images: MuseVMImageService())
+        registry.repertoire = PalBehaviorCatalog(root: dir)
+        registry.repertoireScope = { String(repeating:"c",count:64) }
+        let script: [String:Any] = ["command":"dock.sequence","arguments":["steps":[["yaw":12],["home":"start"]],"finish":"hold"]]
+        XCTAssertThrowsError(try registry.normalizedBehavior(["command":"system.run","arguments":["cmd":"echo unsafe"]]))
+        XCTAssertThrowsError(try registry.normalizedBehavior(["command":"dock.sequence","arguments":["steps":[["yaw":361]]]]))
+        var calls = 0
+        registry.dockExtra = { name,args,_,done in
+            calls += 1
+            XCTAssertEqual(name, "dock.sequence")
+            XCTAssertEqual((args["steps"] as? [[String:Any]])?.count, 2)
+            done(.init(success:true,value:["rest_verified":true]))
+        }
+        let saved = expectation(description:"catalog save without motion")
+        registry.invoke(name:"behavior.catalog", arguments:["action":"save","id":"demo","title":"Demo","description":"Local constructor","script":script]) { result in
+            XCTAssertTrue(result.success); XCTAssertEqual(calls,0)
+            saved.fulfill()
+        }
+        wait(for:[saved],timeout:5)
+        let entry = try XCTUnwrap(registry.repertoireEntries().first)
+        let listed = expectation(description:"catalog list")
+        registry.invoke(name:"behavior.catalog",arguments:["action":"list"]) { result in
+            XCTAssertEqual((result.value["entries"] as? [[String:Any]])?.first?["id"] as? String,"demo")
+            listed.fulfill()
+        }
+        wait(for:[listed],timeout:5)
+        guard registry.names.contains("dock.sequence"), UIApplication.shared.applicationState == .active else { return }
+        let ran = expectation(description:"one existing motion invocation")
+        registry.invoke(name:"behavior.run",arguments:["id":"demo","revision":entry.revision]) { result in
+            XCTAssertTrue(result.success); XCTAssertEqual(calls,1)
+            XCTAssertEqual(result.value["behavior_id"] as? String,"demo")
+            XCTAssertEqual(result.value["rest_verified"] as? Bool,true)
+            ran.fulfill()
+        }
+        wait(for:[ran],timeout:5)
     }
 
     func testFullNodUsesBothBufferedStopsAndReturnsLevel() throws {

@@ -859,3 +859,19 @@
 "settings.dock.center" = "Flow ausrichten und zentrieren";
 "settings.screen.lock" = "Aktuelle Ausrichtung sperren";
 "settings.screen.unlock" = "Drehung freigeben";
+
+"repertoire.title" = "Repertoire";
+"repertoire.subtitle" = "Gespeicherte Roboterverhalten";
+"repertoire.empty" = "Noch keine Verhaltensweisen. Bitte Muse, eine zu erstellen, oder füge ein Skript hinzu.";
+"repertoire.unpaired" = "Verbinde zuerst Muse.";
+"repertoire.missing_clip" = "Animation nicht heruntergeladen.";
+"repertoire.hint" = "Muse kann diesen Katalog erstellen und bearbeiten. Die lokale Kopie wird zur Ausführung verwendet.";
+"repertoire.run" = "Ausführen";
+"repertoire.close" = "Schließen";
+"repertoire.confirm_run" = "Dieses Verhalten ausführen?";
+"repertoire.cancel" = "Abbrechen";
+"repertoire.confirm_delete" = "Dieses Verhalten löschen?";
+"repertoire.delete" = "Löschen";
+"repertoire.name" = "Name";
+"repertoire.description" = "Beschreibung";
+"repertoire.save" = "Speichern";

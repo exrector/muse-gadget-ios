@@ -859,3 +859,19 @@
 "settings.dock.center" = "调平 Flow 并回中";
 "settings.screen.lock" = "锁定当前方向";
 "settings.screen.unlock" = "解除旋转锁定";
+
+"repertoire.title" = "行为库";
+"repertoire.subtitle" = "保存的机器人行为";
+"repertoire.empty" = "暂无行为。请让 Muse 创建一个或添加脚本。";
+"repertoire.unpaired" = "请先与 Muse 配对。";
+"repertoire.missing_clip" = "动画尚未下载。";
+"repertoire.hint" = "Muse 可以创建和编辑此行为库。执行使用本地副本。";
+"repertoire.run" = "执行";
+"repertoire.close" = "关闭";
+"repertoire.confirm_run" = "执行此行为？";
+"repertoire.cancel" = "取消";
+"repertoire.confirm_delete" = "删除此行为？";
+"repertoire.delete" = "删除";
+"repertoire.name" = "名称";
+"repertoire.description" = "描述";
+"repertoire.save" = "保存";

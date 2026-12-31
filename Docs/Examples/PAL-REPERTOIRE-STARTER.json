@@ -1,0 +1,258 @@
+{
+  "format": "pal-repertoire-starter-v1",
+  "entries": [
+    {
+      "id": "greeting",
+      "title": "Приветствие",
+      "description": "Один небольшой кивок при приветствии. Возврат к исходной позе; без экранного ролика.",
+      "script": {
+        "command": "dock.sequence",
+        "arguments": {
+          "steps": [
+            {
+              "gesture": "yes",
+              "degrees": 8,
+              "speed_deg_s": 25
+            }
+          ],
+          "finish": "hold",
+          "continuous": true
+        }
+      }
+    },
+    {
+      "id": "yes",
+      "title": "Согласие",
+      "description": "Один заметный кивок. Возвращается в исходную позу.",
+      "script": {
+        "command": "dock.sequence",
+        "arguments": {
+          "steps": [
+            {
+              "gesture": "yes",
+              "degrees": 12,
+              "speed_deg_s": 40
+            }
+          ],
+          "finish": "hold",
+          "continuous": true
+        }
+      }
+    },
+    {
+      "id": "no",
+      "title": "Несогласие",
+      "description": "Один выразительный поворот головы из стороны в сторону. Без изменения ориентации экрана.",
+      "script": {
+        "command": "dock.sequence",
+        "arguments": {
+          "steps": [
+            {
+              "gesture": "no",
+              "degrees": 25,
+              "speed_deg_s": 70
+            }
+          ],
+          "finish": "hold",
+          "continuous": true
+        }
+      }
+    },
+    {
+      "id": "yes_emphatic",
+      "title": "Энергичное согласие",
+      "description": "Два последовательных кивка с проверяемым возвратом, без движения по roll.",
+      "script": {
+        "command": "dock.sequence",
+        "arguments": {
+          "steps": [
+            {
+              "gesture": "yes",
+              "degrees": 12,
+              "speed_deg_s": 45
+            },
+            {
+              "gesture": "yes",
+              "degrees": 12,
+              "speed_deg_s": 45
+            }
+          ],
+          "finish": "hold",
+          "continuous": true
+        }
+      }
+    },
+    {
+      "id": "curious",
+      "title": "Любопытство",
+      "description": "Небольшой поворот и наклон головы, пауза, возврат к исходной позе.",
+      "script": {
+        "command": "dock.sequence",
+        "arguments": {
+          "steps": [
+            {
+              "yaw": 12,
+              "pitch": -5,
+              "speed_deg_s": 20
+            },
+            {
+              "wait_s": 0.8
+            },
+            {
+              "home": "start",
+              "speed_deg_s": 20
+            }
+          ],
+          "finish": "hold",
+          "continuous": true
+        }
+      }
+    },
+    {
+      "id": "surprised",
+      "title": "Удивление",
+      "description": "Быстро приподнять голову, короткая пауза и плавно вернуться.",
+      "script": {
+        "command": "dock.sequence",
+        "arguments": {
+          "steps": [
+            {
+              "pitch": -8,
+              "speed_deg_s": 40
+            },
+            {
+              "wait_s": 0.35
+            },
+            {
+              "home": "start",
+              "speed_deg_s": 18
+            }
+          ],
+          "finish": "hold",
+          "continuous": true
+        }
+      }
+    },
+    {
+      "id": "pondering",
+      "title": "Задумчивость",
+      "description": "Посмотреть немного вверх и в сторону, задержаться и вернуться.",
+      "script": {
+        "command": "dock.sequence",
+        "arguments": {
+          "steps": [
+            {
+              "yaw": 15,
+              "pitch": -10,
+              "speed_deg_s": 16
+            },
+            {
+              "wait_s": 1.0
+            },
+            {
+              "home": "start",
+              "speed_deg_s": 16
+            }
+          ],
+          "finish": "hold",
+          "continuous": true
+        }
+      }
+    },
+    {
+      "id": "scan_room",
+      "title": "Осматривание",
+      "description": "Поворот на 45 градусов вправо, затем на 45 влево от исходной точки, возврат. Без автоматического поиска лица.",
+      "script": {
+        "command": "dock.sequence",
+        "arguments": {
+          "steps": [
+            {
+              "yaw": 45,
+              "speed_deg_s": 45
+            },
+            {
+              "from_start_yaw": -45,
+              "speed_deg_s": 45
+            },
+            {
+              "home": "start",
+              "speed_deg_s": 45
+            }
+          ],
+          "finish": "hold",
+          "continuous": true
+        }
+      }
+    },
+    {
+      "id": "joy",
+      "title": "Радость",
+      "description": "Несколько небольших выразительных движений в двух осях с возвратом к началу.",
+      "script": {
+        "command": "dock.sequence",
+        "arguments": {
+          "steps": [
+            {
+              "yaw": 15,
+              "pitch": -5,
+              "speed_deg_s": 35
+            },
+            {
+              "from_start_yaw": -15,
+              "from_start_pitch": -5,
+              "speed_deg_s": 35
+            },
+            {
+              "home": "start",
+              "speed_deg_s": 35
+            }
+          ],
+          "finish": "hold",
+          "continuous": true
+        }
+      }
+    },
+    {
+      "id": "sleepy",
+      "title": "Усталость",
+      "description": "Медленно опустить голову, выдержать секунду и вернуться; не выключает приложение.",
+      "script": {
+        "command": "dock.sequence",
+        "arguments": {
+          "steps": [
+            {
+              "pitch": 10,
+              "speed_deg_s": 12
+            },
+            {
+              "wait_s": 1.0
+            },
+            {
+              "home": "start",
+              "speed_deg_s": 12
+            }
+          ],
+          "finish": "hold",
+          "continuous": true
+        }
+      }
+    },
+    {
+      "id": "look_for_fly",
+      "title": "Муха по кругу",
+      "description": "Проверочный быстрый физический оборот yaw с готовой анимацией look_up. Требует Debug, совместимой готовой подставки, покоя, свободного хода и телеметрии.",
+      "script": {
+        "command": "dock.velocity_lab",
+        "arguments": {
+          "action": "turn",
+          "axis": "yaw",
+          "degrees": "360",
+          "speed_deg_s": "114.59",
+          "animation": "look_up",
+          "animation_duration_ms": "3576"
+        }
+      }
+    }
+  ]
+}
