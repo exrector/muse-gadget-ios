@@ -112,7 +112,7 @@ The call avatar is not camera input. Find and follow on front only. Never use a 
 - `display.set_caption` / `display.show_card` show text until `display.clear_card` (`timer` rings, notifies, and messages chat at zero). Send workspace files (`![title](sandbox:/workspace/...)` or `[name](sandbox:/workspace/...)`) for inline chat media, or `display.draw_file` to pin an image.
 - `camera.capture` returns JPEG to Muse only; save to `/workspace/...` and send to chat (or `display.draw_file`) to show the owner.
 - `notification.*`, `calendar.*`, and `reminder.*` work natively without Shortcuts.
-- Avatar syncs from the Gadget API; use `display.set_name` only when asked.
+- Avatar syncs from the Gadget API; use `display.set_name` only when asked. For custom silent MP4 reactions keep the manifest on your VM, install with `display.set_avatar {name,path}`, list cached clips with `display.list_animations`, play once over either mode using `display.play_avatar {name}`. This never moves the stand. Use `display.stop_avatar` to stop. Original Muse voice continues during calls.
 - Use the live call voice for all call replies. Never use local speech for stand actions. Voice recording and calls are separate.
 - `motion.snapshot/sample/barometer/steps` read motion and pressure; `haptics.impact/play` trigger haptics.
 - `shortcuts.run` runs an approved Shortcut (`shortcuts.list`); prefer built-in native commands when available.
@@ -786,6 +786,34 @@ final class IOSCommandRegistry {
         )) { _, completion in
             nativeServices.showCard(nil, completion: completion)
         }
+
+        registry.register(CommandDefinition(
+            name: "display.set_avatar",
+            summary: "Cache a named silent MP4 reaction from the paired VM. Does NOT replace the official avatar or play the clip. Keep your manifest in your VM; cache persists through identity sync.",
+            parameters: ["name": ["type": "string", "description": "Unique reaction name, a-z, 0-9, hyphen or underscore, up to 32 characters."],
+                         "path": ["type": "string", "description": "Relative VM path to silent MP4, up to 32 MiB and 60 seconds."]],
+            timeoutMS: 180_000
+        )) { args, completion in
+            images.installReaction(name: args["name"] as? String ?? "", path: args["path"] as? String ?? "", completion: completion)
+        }
+        registry.register(CommandDefinition(
+            name: "display.list_animations",
+            summary: "List cached named user reaction clips, not the official avatar states.",
+            parameters: [:]
+        )) { _, completion in images.listReactions(completion: completion) }
+        registry.register(CommandDefinition(
+            name: "display.play_avatar",
+            summary: "Play a cached silent reaction once over the avatar, including live video calls. Keeps Muse audio/video connection running underneath. No motor action. A new play replaces the previous one. Acceptance is not playback completion.",
+            parameters: ["name": ["type": "string", "description": "Name returned by display.list_animations."]],
+            optional: ["duration_ms": ["type": "integer", "description": "Optional target duration for matching a motion, within 0.5x–2x source playback rate."]]
+        )) { args, completion in
+            images.playReaction(name: args["name"] as? String ?? "", durationMS: args["duration_ms"] as? Int, completion: completion)
+        }
+        registry.register(CommandDefinition(
+            name: "display.stop_avatar",
+            summary: "Stop the current custom reaction and reveal the current live or local avatar.",
+            parameters: [:]
+        )) { _, completion in images.stopReaction(completion: completion) }
 
         registry.register(CommandDefinition(
             name: "display.set_name",

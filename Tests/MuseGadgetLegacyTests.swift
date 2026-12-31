@@ -3195,6 +3195,59 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertThrowsError(try store.saveAnimation(Data("....ftypnot a video".utf8), name: "idle"))
     }
 
+    func testCustomReactionImportDoesNotChangeOfficialAvatarAndIsVMBound() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let gif = directory.appendingPathComponent("source.gif")
+        let mp4 = directory.appendingPathComponent("source.mp4")
+        try sampleGIF(frames: 4).write(to: gif)
+        try MuseAvatarVideoBuilder.build(source: gif, destination: mp4)
+        let data = try Data(contentsOf: mp4)
+        let service = MuseVMImageService(store: MuseAvatarStore(directory: directory))
+        service.selectVM(nodeID: "node", vmID: "first")
+        service.setPreferredAppearance(dark: false)
+        let official = MuseAvatarStore(directory: directory.appendingPathComponent("light", isDirectory: true))
+        _ = try official.saveAnimation(data, name: "idle")
+        let before = service.avatarVideoFiles()
+        service.readVMFile = { _, _, done in done(.success(data)) }
+        let added = expectation(description: "reaction cached")
+        service.installReaction(name: "spin_360", path: "workspace/spin_360.mp4") { result in
+            XCTAssertTrue(result.success)
+            XCTAssertEqual(result.value["duration_ms"] as? Int, 2000)
+            added.fulfill()
+        }
+        wait(for: [added], timeout: 8)
+        XCTAssertEqual(service.avatarVideoFiles(), before)
+        let listed = expectation(description: "reaction listed")
+        service.listReactions { result in
+            XCTAssertEqual(result.value["available"] as? [String], ["spin_360"])
+            listed.fulfill()
+        }
+        wait(for: [listed], timeout: 5)
+        service.readVMFile = { _, _, done in done(.success(Data("invalid".utf8))) }
+        let rejected = expectation(description: "invalid replacement rejected")
+        service.installReaction(name: "spin_360", path: "workspace/spin_360.mp4") { result in
+            XCTAssertFalse(result.success)
+            rejected.fulfill()
+        }
+        wait(for: [rejected], timeout: 5)
+        service.selectVM(nodeID: "node", vmID: "second")
+        let isolated = expectation(description: "other VM has no reactions")
+        service.listReactions { result in
+            XCTAssertEqual(result.value["available"] as? [String], [])
+            isolated.fulfill()
+        }
+        wait(for: [isolated], timeout: 5)
+        service.selectVM(nodeID: "node", vmID: "first")
+        let restored = expectation(description: "original VM cache retained")
+        service.listReactions { result in
+            XCTAssertEqual(result.value["available"] as? [String], ["spin_360"])
+            restored.fulfill()
+        }
+        wait(for: [restored], timeout: 5)
+    }
+
     func testPlayingAMovementStillBeingBuiltSaysItIsNotReady() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -3638,7 +3691,8 @@ final class MuseGadgetLegacyTests: XCTestCase {
             images: MuseVMImageService()
         )
         let names = Set(registry.names)
-        XCTAssertTrue(names.isDisjoint(with: ["display.set_avatar", "display.play_avatar", "display.clear_avatar"]))
+        XCTAssertFalse(names.contains("display.clear_avatar"))
+        XCTAssertTrue(["display.set_avatar", "display.play_avatar", "display.stop_avatar", "display.list_animations"].allSatisfy(names.contains))
         let legacyCommandNames: Set<String> = [
             "device.guide", "device.health", "display.set_caption", "audio.speak",
             "haptics.impact", "display.set_brightness", "display.show_card", "display.clear_card",

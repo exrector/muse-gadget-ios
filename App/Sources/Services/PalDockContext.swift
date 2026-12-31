@@ -339,6 +339,7 @@ enum PalDockUSBTrace {
     // session stays running. No request/reply bodies, vision or BLE identities.
     private static let motorKinds: Set<String> = [
         "motion", "motion_step", "motor", "progress_end", "route_error", "guard_stop",
+        "reaction_start", "reaction_end",
         "dock_velocity_start", "dock_velocity_sample", "dock_velocity_reverse",
         "dock_velocity_refresh", "dock_velocity_stop", "dock_velocity_neutral_repeat",
         "dock_velocity_sensor_error", "dock_velocity_result", "dock_pitch_envelope_stop",
@@ -346,7 +347,7 @@ enum PalDockUSBTrace {
         "flow_roll", "flow_command", "flow_dwell", "flow_result", "flow_speed_sample", "flow_early_write", "roll_status", "roll_origin", "flow_center"
     ]
     private static let numericMotorFields: Set<String> = [
-        "seq", "ms", "t_ms", "step", "age_ms", "yaw_deg", "pitch_deg", "yaw_deg_s", "pitch_deg_s",
+        "in_call", "seq", "ms", "t_ms", "step", "age_ms", "yaw_deg", "pitch_deg", "yaw_deg_s", "pitch_deg_s",
         "target_yaw_deg", "target_pitch_deg", "imu_pitch_deg", "imu_yaw_deg", "command_pitch_deg",
         "command_yaw_deg", "pitch_observed", "yaw_observed", "progress_finished",
         "yaw", "pitch", "roll", "duration", "imu_yaw", "finished", "measured", "target",
@@ -657,6 +658,10 @@ display.set_brightness|Приглуши экран|Сделай дисплей �
 display.show_card|Покажи карточку|Выведи таймер|Отображает структурированную карточку или таймер.
 display.clear_card|Убери карточку|Спрячь надпись|Снимает карточку или подпись.
 display.set_name|Поменяй имя аватара|Назовись по-другому|Меняет отображаемое имя.
+display.set_avatar|Добавь ролик поворота|Сохрани свою анимацию|Кэширует беззвучный MP4 из VM под отдельным именем; не заменяет официальный аватар.
+display.list_animations|Какие реакции готовы|Покажи установленные клипы|Список локально закэшированных пользовательских роликов.
+display.play_avatar|Проиграй анимацию поворота|Покажи свою реакцию|Один ролик поверх обычного аватара или живого видео; без движения и без звука.
+display.stop_avatar|Останови анимацию|Верни живой аватар|Убирает пользовательский ролик.
 display.draw_file|Покажи картинку из файла|Выведи схему на дисплей|Показывает изображение из рабочего пространства.
 display.clear_image|Спрячь картинку|Убери изображение|Снимает показанное изображение.
 audio.speak|Прочитай вслух|Озвучь этот текст|Использует локальный синтез речи.

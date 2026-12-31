@@ -384,7 +384,7 @@ final class MuseAppModel: ObservableObject {
     @Published var runtimeState: MuseRuntimeState
     @Published var isPaired: Bool {
         didSet {
-            if !isPaired { localPixelAvatar = nil; cancelAutomaticSpeech(); clearModernChatSubtitle() }
+            if !isPaired { localPixelAvatar = nil; cancelAutomaticSpeech(); clearModernChatSubtitle(); stopReaction() }
         }
     }
     @Published var permissionStates: [AppPermission: PermissionState] = [:]
@@ -720,6 +720,54 @@ final class MuseAppModel: ObservableObject {
     @Published var avatarFiles: [String: URL] = [:]
     @Published var avatarOneShot: String?
     private var avatarPlayGeneration = 0
+    @Published private(set) var reactionPlayer: AVPlayer?
+    private var reactionPlaybackID = UUID()
+    private var reactionObservation: NSKeyValueObservation?
+    private var reactionBegan: TimeInterval?
+
+    private func startReaction(_ request: PalReactionRequest) {
+        guard isPaired, UIApplication.shared.applicationState == .active else { return }
+        stopReaction()
+        let id = UUID()
+        reactionPlaybackID = id
+        let item = AVPlayerItem(url: request.url)
+        let player = AVPlayer(playerItem: item)
+        player.isMuted = true
+        player.preventsDisplaySleepDuringVideoPlayback = false
+        player.actionAtItemEnd = .pause
+        reactionPlayer = player
+        let inCall = voiceCall.phase.isActive
+        reactionObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            guard player.timeControlStatus == .playing else { return }
+            DispatchQueue.main.async {
+                guard let self, self.reactionPlaybackID == id, self.reactionBegan == nil else { return }
+                self.reactionBegan = ProcessInfo.processInfo.systemUptime
+                PalDockUSBTrace.record("reaction_start", ["duration": request.duration, "in_call": inCall])
+                self.environment.diagnostics.record("reaction_start", detail: "duration_ms:\(Int(request.duration * 1000))")
+            }
+        }
+        player.playImmediately(atRate: request.rate)
+        // Completion follows the actual media item; a watchdog only clears failed/stalled media.
+        DispatchQueue.main.asyncAfter(deadline: .now() + request.duration + 8) { [weak self] in
+            guard let self, self.reactionPlaybackID == id else { return }
+            self.stopReaction()
+        }
+    }
+
+    private func stopReaction() {
+        reactionPlaybackID = UUID()
+        reactionObservation?.invalidate()
+        reactionObservation = nil
+        if let player = reactionPlayer {
+            if let began = reactionBegan {
+                PalDockUSBTrace.record("reaction_end", ["duration": ProcessInfo.processInfo.systemUptime - began])
+                environment.diagnostics.record("reaction_end")
+            }
+            player.pause()
+        }
+        reactionBegan = nil
+        reactionPlayer = nil
+    }
     /// DockKit stand controller, alive only while the app is active on iOS 17+; nil elsewhere.
     private var dockController: AnyObject?
     private static let dockAutoKey = "palDockAutomaticReplies.v1"
@@ -1425,12 +1473,27 @@ final class MuseAppModel: ObservableObject {
                 if self?.avatarPlayGeneration == token { self?.avatarOneShot = nil }
             }
         }
+        NotificationCenter.default.addObserver(forName: .palReactionPlay, object: nil, queue: .main) { [weak self] note in
+            guard let request = note.object as? PalReactionRequest else { return }
+            self?.startReaction(request)
+        }
+        NotificationCenter.default.addObserver(forName: .palReactionStop, object: nil, queue: .main) { [weak self] _ in
+            self?.stopReaction()
+        }
+        for notification in [AVPlayerItem.didPlayToEndTimeNotification, AVPlayerItem.failedToPlayToEndTimeNotification] {
+            NotificationCenter.default.addObserver(forName: notification, object: nil, queue: .main) { [weak self] note in
+                guard let self, let item = note.object as? AVPlayerItem,
+                      self.reactionPlayer?.currentItem === item else { return }
+                self.stopReaction()
+            }
+        }
         applyIdleTimerPolicy()
         publishWidget()
         MuseWidgetPublisher.publishAvatar(environment.vmImages.currentAvatar())
         for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.cancelAutomaticSpeech()
+                self?.stopReaction()
                 self?.clearModernChatSubtitle()
                 self?.environment.chatStore.flush()
                 self?.environment.chatCloud.flush()
@@ -4524,6 +4587,7 @@ private struct MuseAvatarFace: View {
     @ObservedObject var model: MuseAppModel
 
     var body: some View {
+        Group {
         if let pack = model.localPixelAvatar, !model.isVoiceCallOpen, !model.voiceCall.phase.isActive {
             MusePixelAvatarView(pack: pack, action: model.pixelAvatarAction)
                 .accessibilityLabel(PalL10n.text("pixel_avatar.title"))
@@ -4537,6 +4601,13 @@ private struct MuseAvatarFace: View {
                 if !model.avatarFiles.isEmpty && !model.voiceCall.phase.isActive {
                     MuseAvatarPlayer(files: model.avatarFiles, name: model.avatarAnimationName, version: model.avatarVersion)
                 }
+            }
+        }
+        }
+        .overlay {
+            if !model.voiceCall.phase.isActive, let player = model.reactionPlayer {
+                PalReactionSurface(player: player, background: UIColor(model.avatarBackgroundColor))
+                    .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
     }
@@ -5805,6 +5876,12 @@ private struct MuseVoiceCallView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: call.hasVideo)
+        .overlay {
+            if let player = model.reactionPlayer {
+                PalReactionSurface(player: player, background: UIColor(model.avatarBackgroundColor))
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
     }
 
     @ViewBuilder private var face: some View {
@@ -8987,6 +9064,12 @@ private struct MuseMinimalStageView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: call.hasVideo)
+        .overlay {
+            if let player = model.reactionPlayer {
+                PalReactionSurface(player: player, background: UIColor(model.avatarBackgroundColor))
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
     }
 
     /// Uses the same authenticated transcript as Classic. A chat response is shown only when

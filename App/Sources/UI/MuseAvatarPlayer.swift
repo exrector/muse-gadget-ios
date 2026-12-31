@@ -428,3 +428,46 @@ struct MusePixelAvatarView: UIViewRepresentable {
         (view as? MusePixelAvatarImageView)?.update(pack: pack, requested: action)
     }
 }
+
+
+// One opaque, noninteractive layer, independent of the official avatar renderer.
+// The AVPlayer is owned by the model, so a UI layout change never restarts the movie.
+struct PalReactionSurface: UIViewRepresentable {
+    let player: AVPlayer
+    let background: UIColor
+
+    final class Surface: UIView {
+        override static var layerClass: AnyClass { AVPlayerLayer.self }
+        var videoLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+        private var readyObservation: NSKeyValueObservation?
+
+        func update(player: AVPlayer, background: UIColor) {
+            guard videoLayer.player !== player else {
+                if videoLayer.isReadyForDisplay { backgroundColor = background }
+                return
+            }
+            readyObservation?.invalidate()
+            backgroundColor = .clear
+            videoLayer.videoGravity = .resizeAspect
+            videoLayer.player = player
+            readyObservation = videoLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+                DispatchQueue.main.async {
+                    guard let self, self.videoLayer.player === player, layer.isReadyForDisplay else { return }
+                    self.backgroundColor = background
+                }
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> Surface {
+        let view = Surface()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+    func updateUIView(_ uiView: Surface, context: Context) {
+        uiView.update(player: player, background: background)
+    }
+    static func dismantleUIView(_ uiView: Surface, coordinator: ()) {
+        uiView.videoLayer.player = nil
+    }
+}

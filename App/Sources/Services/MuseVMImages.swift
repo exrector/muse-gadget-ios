@@ -495,6 +495,136 @@ final class MuseVMImageService {
     private var activeCache: Cache
     private var activeDark: Bool
     private let videoQueue = DispatchQueue(label: "MuseGadgetLegacy.avatarVideos", qos: .userInitiated)
+    private let reactionQueue = DispatchQueue(label: "MuseGadgetLegacy.reactions", qos: .userInitiated)
+    private static let maxReactionCount = 32
+
+    // The VM owns the manifest; these are cached media only, never identity assets.
+    private var reactionScope: String? {
+        storeLock.lock()
+        defer { storeLock.unlock() }
+        return index?.current
+    }
+
+    private func reactionDirectory(_ scope: String) -> URL {
+        root.appendingPathComponent("reactions", isDirectory: true).appendingPathComponent(scope, isDirectory: true)
+    }
+
+    private func reactionNames(_ scope: String) -> [String] {
+        let urls = (try? FileManager.default.contentsOfDirectory(at: reactionDirectory(scope),
+                         includingPropertiesForKeys: nil)) ?? []
+        return urls.filter { $0.pathExtension == "mp4" }
+            .map { $0.deletingPathExtension().lastPathComponent }
+            .filter { Self.validReactionName($0) }.sorted()
+    }
+
+    private static func validReactionName(_ name: String) -> Bool {
+        name.range(of: "^[a-z0-9_-]{1,32}$", options: .regularExpression) == name.startIndex..<name.endIndex
+    }
+
+    private static func reactionDuration(_ url: URL) -> Double? {
+        let asset = AVURLAsset(url: url)
+        let duration = CMTimeGetSeconds(asset.duration)
+        guard duration.isFinite, (0.1...60).contains(duration),
+              asset.isPlayable, asset.tracks(withMediaType: .audio).isEmpty,
+              asset.tracks(withMediaType: .video).count == 1,
+              let track = asset.tracks(withMediaType: .video).first else { return nil }
+        let size = track.naturalSize.applying(track.preferredTransform)
+        guard size.width.isFinite, size.height.isFinite,
+              (1...4096).contains(abs(size.width)), (1...4096).contains(abs(size.height)) else { return nil }
+        return duration
+    }
+
+    func installReaction(name: String, path: String, completion: @escaping (CommandResult) -> Void) {
+        guard Self.validReactionName(name), path.lowercased().hasSuffix(".mp4") else {
+            completion(.init(success: false, value: ["error": "invalid_animation"])); return
+        }
+        guard let scope = reactionScope else {
+            completion(.init(success: false, value: ["error": "not_connected"])); return
+        }
+        read(path: path, completion: completion) { [weak self] data in
+            guard let self else { completion(.init(success: false, value: ["error": "interrupted"])); return }
+            self.reactionQueue.async {
+                guard self.reactionScope == scope, data.count <= Self.maxFileBytes else {
+                    completion(.init(success: false, value: ["error": "interrupted"])); return
+                }
+                guard data.count > 8, data[4..<8] == Data("ftyp".utf8) else {
+                    completion(.init(success: false, value: ["error": "invalid_animation"])); return
+                }
+                let directory = self.reactionDirectory(scope)
+                let destination = directory.appendingPathComponent(name + ".mp4")
+                let trial = directory.appendingPathComponent(UUID().uuidString + ".tmp.mp4")
+                defer { try? FileManager.default.removeItem(at: trial) }
+                do {
+                    let existing = self.reactionNames(scope)
+                    guard existing.contains(name) || existing.count < Self.maxReactionCount else {
+                        completion(.init(success: false, value: ["error": "animation_cache_full"])); return
+                    }
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try data.write(to: trial, options: .atomic)
+                    guard let duration = Self.reactionDuration(trial) else {
+                        completion(.init(success: false, value: ["error": "invalid_silent_video"])); return
+                    }
+                    guard self.reactionScope == scope else {
+                        completion(.init(success: false, value: ["error": "interrupted"])); return
+                    }
+                    // Atomic publication keeps the previous valid clip on any validation failure.
+                    try data.write(to: destination, options: .atomic)
+                    var excluded = destination
+                    var values = URLResourceValues(); values.isExcludedFromBackup = true
+                    try? excluded.setResourceValues(values)
+                    completion(.init(success: true, value: ["name": name, "duration_ms": Int((duration * 1000).rounded()), "bytes": data.count]))
+                } catch {
+                    completion(.init(success: false, value: ["error": "save_failed"]))
+                }
+            }
+        }
+    }
+
+    func listReactions(completion: @escaping (CommandResult) -> Void) {
+        reactionQueue.async {
+            guard let scope = self.reactionScope else {
+                completion(.init(success: false, value: ["error": "not_connected"])); return
+            }
+            completion(.init(success: true, value: ["available": self.reactionNames(scope)]))
+        }
+    }
+
+    func playReaction(name: String, durationMS: Int? = nil, completion: @escaping (CommandResult) -> Void) {
+        reactionQueue.async {
+            guard let scope = self.reactionScope else {
+                completion(.init(success: false, value: ["error": "not_connected"])); return
+            }
+            let names = self.reactionNames(scope)
+            guard Self.validReactionName(name), names.contains(name),
+                  let duration = Self.reactionDuration(self.reactionDirectory(scope).appendingPathComponent(name + ".mp4")) else {
+                completion(.init(success: false, value: ["error": "unknown_animation", "available": names])); return
+            }
+            let target = durationMS.map { Double($0) / 1000 } ?? duration
+            let rate = duration / target
+            guard target.isFinite, (0.1...60).contains(target), (0.5...2).contains(rate) else {
+                completion(.init(success: false, value: ["error": "invalid_duration"])); return
+            }
+            let request = PalReactionRequest(name: name, url: self.reactionDirectory(scope).appendingPathComponent(name + ".mp4"),
+                                      scope: scope, duration: target, rate: Float(rate))
+            DispatchQueue.main.async {
+                guard self.reactionScope == scope else {
+                    completion(.init(success: false, value: ["error": "interrupted"])); return
+                }
+                #if os(iOS)
+                guard UIApplication.shared.applicationState == .active else {
+                    completion(.init(success: false, value: ["error": "foreground_required"])); return
+                }
+                #endif
+                NotificationCenter.default.post(name: .palReactionPlay, object: request)
+                completion(.init(success: true, value: ["accepted": true, "name": name, "duration_ms": Int((target * 1000).rounded())]))
+            }
+        }
+    }
+
+    func stopReaction(completion: @escaping (CommandResult) -> Void) {
+        Self.post(.palReactionStop, nil)
+        completion(.init(success: true, value: ["stopped": true]))
+    }
 
     init(store: MuseAvatarStore = MuseAvatarStore()) {
         root = store.storageDirectory
@@ -523,6 +653,7 @@ final class MuseVMImageService {
         if index != nil {
             activeCache = cacheForVM(next)
             Self.post(.museAvatarChanged, nil)
+            Self.post(.palReactionStop, nil)
         }
         index = next
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -902,12 +1033,22 @@ final class MuseVMImageService {
     }
 }
 
+struct PalReactionRequest {
+    let name: String
+    let url: URL
+    let scope: String
+    let duration: Double
+    let rate: Float
+}
+
 struct MuseAvatarPlayRequest {
     let name: String
     let duration: TimeInterval
 }
 
 extension Notification.Name {
+    static let palReactionPlay = Notification.Name("MuseGadgetLegacy.reactionPlay")
+    static let palReactionStop = Notification.Name("MuseGadgetLegacy.reactionStop")
     static let museAvatarPlay = Notification.Name("MuseGadgetLegacy.avatarPlay")
     static let museAvatarBackgroundChanged = Notification.Name("MuseGadgetLegacy.avatarBackground")
     static let museAvatarPreparing = Notification.Name("MuseGadgetLegacy.avatarPreparing")
