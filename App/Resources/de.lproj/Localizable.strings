@@ -325,7 +325,7 @@
 "Для того, что Muse произносит вслух. Кнопки громкости устройства тоже действуют" = "Für das, was Muse laut sagt. Die Lautstärketasten des Geräts gelten weiterhin";
 "Записывать заметки и голос для Muse, пока приложение открыто" = "Sprachnotizen aufnehmen und für Muse aufzeichnen, solange die App geöffnet ist";
 "После этого удалите это устройство и в приложении Muse: Settings → Devices. Иначе создать пару заново не получится. SDK Token останется в Связке ключей." = "Entferne dieses Gerät danach auch in der Muse-App: Settings → Devices. Sonst kann es nicht erneut gekoppelt werden. Dein SDK Token bleibt im Schlüsselbund.";
-"about.licensing.summary" = "Der Pal Again-Quellcode ist öffentlich verfügbar. MITNC-1.0 gilt für originales Pal Again-Material (iOS, iPadOS, macOS und Diagnose-Backend); Apache 2.0 und andere bestehende Lizenzen gelten weiterhin für ausgeschlossene Komponenten. Muse und zugehörige Marken gehören ihren Eigentümern.";
+"about.licensing.summary" = "Der Pal Again-Quellcode ist öffentlich verfügbar. Pal Again Noncommercial and No AI License 1.0 gilt für originales Pal Again-Material (iOS, iPadOS, macOS und Diagnose-Backend); Apache 2.0 und andere bestehende Lizenzen gelten weiterhin für ausgeschlossene Komponenten. Muse und zugehörige Marken gehören ihren Eigentümern.";
 "Разрешено" = "Erlaubt";
 "settings.approved_count_format" = "%d erlaubt";
 "Включаем Bluetooth…" = "Bluetooth wird gestartet…";
@@ -770,7 +770,7 @@
 "about.user_guide" = "Benutzerhandbuch";
 "about.macos_edition" = "Pal Again für macOS (GitHub Releases)";
 "mac.about.section" = "Hilfe & Über";
-"mac.about.summary" = "Pal Again für macOS — schwebender Open-Source-Begleiter für Muse. Ziehe Dateien auf den Avatar, um sie zu senden, nutze den Tastatur-Button für den Kompaktchat oder öffne die Einstellungen für Skins, Berechtigungen und Diagnose.";
+"mac.about.summary" = "Pal Again für macOS — schwebender Begleiter mit öffentlich verfügbarem Quellcode für Muse. Ziehe Dateien auf den Avatar, um sie zu senden, nutze den Tastatur-Button für den Kompaktchat oder öffne die Einstellungen für Skins, Berechtigungen und Diagnose.";
 "mac.about.support" = "Support";
 
 "chat.add_attachment" = "Datei oder Foto anhängen";

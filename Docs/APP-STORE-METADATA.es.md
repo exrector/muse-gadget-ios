@@ -53,7 +53,7 @@ Tras el emparejamiento, la app pregunta una vez si quieres enviar estadísticas 
 
 POR QUÉ CUESTA ALGO
 
-Compra única, sin suscripciones, publicidad ni compras dentro de la app. Código fuente disponible según las licencias del repositorio: material original de Pal Again, MITNC-1.0; componentes de terceros, sus propias licencias. Puedes compilarlo y firmarlo conforme a esos términos. El precio de la versión lista para instalar cubre el Apple Developer Program, las pruebas en dispositivos antiguos y el desarrollo continuo.
+Compra única, sin suscripciones, publicidad ni compras dentro de la app. Código fuente disponible según las licencias del repositorio: material original de Pal Again, Pal Again Noncommercial and No AI License 1.0; componentes de terceros, sus propias licencias. Puedes compilarlo y firmarlo conforme a esos términos. El precio de la versión lista para instalar cubre el Apple Developer Program, las pruebas en dispositivos antiguos y el desarrollo continuo.
 
 CÓDIGO FUENTE Y SOPORTE
 

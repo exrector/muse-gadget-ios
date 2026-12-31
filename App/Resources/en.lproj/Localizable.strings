@@ -325,7 +325,7 @@
 "Для того, что Muse произносит вслух. Кнопки громкости устройства тоже действуют" = "For what Muse says aloud. The device's volume buttons still apply";
 "Записывать заметки и голос для Muse, пока приложение открыто" = "Record voice notes, and record for Muse while the app is open";
 "После этого удалите это устройство и в приложении Muse: Settings → Devices. Иначе создать пару заново не получится. SDK Token останется в Связке ключей." = "Afterwards, remove this device in the Muse app too: Settings → Devices. Otherwise it cannot be paired again. Your SDK Token will remain in Keychain.";
-"about.licensing.summary" = "The Pal Again source is publicly available. MITNC-1.0 covers original Pal Again material (iOS, iPadOS, macOS, and diagnostics backend); Apache 2.0 and other existing licenses still apply to excluded components. Muse and related marks belong to their owners.";
+"about.licensing.summary" = "The Pal Again source is publicly available. Pal Again Noncommercial and No AI License 1.0 covers original Pal Again material (iOS, iPadOS, macOS, and diagnostics backend); Apache 2.0 and other existing licenses still apply to excluded components. Muse and related marks belong to their owners.";
 "Разрешено" = "Allowed";
 "settings.approved_count_format" = "%d approved";
 "Включаем Bluetooth…" = "Starting Bluetooth…";
@@ -770,7 +770,7 @@
 "about.user_guide" = "User Guide";
 "about.macos_edition" = "Pal Again for macOS (GitHub Releases)";
 "mac.about.section" = "Help & About";
-"mac.about.summary" = "Pal Again for macOS — open-source floating companion for Muse. Drop files onto the avatar to send them, use the keyboard button for compact chat, or open Settings for skins, permissions, and diagnostics.";
+"mac.about.summary" = "Pal Again for macOS — floating companion with publicly available source for Muse. Drop files onto the avatar to send them, use the keyboard button for compact chat, or open Settings for skins, permissions, and diagnostics.";
 "mac.about.support" = "Support";
 
 "chat.add_attachment" = "Attach a file or photo";

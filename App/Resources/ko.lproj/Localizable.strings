@@ -325,7 +325,7 @@
 "Для того, что Muse произносит вслух. Кнопки громкости устройства тоже действуют" = "Muse가 소리 내어 말하는 내용에 적용됩니다. 기기 볼륨 버튼도 그대로 작동합니다";
 "Записывать заметки и голос для Muse, пока приложение открыто" = "앱이 열려 있는 동안 음성 메모 및 Muse용 녹음";
 "После этого удалите это устройство и в приложении Muse: Settings → Devices. Иначе создать пару заново не получится. SDK Token останется в Связке ключей." = "그 후에는 Muse 앱에서도 이 기기를 제거하세요: 설정 → 기기. 그렇지 않으면 다시 페어링할 수 없습니다. SDK Token은 키체인에 그대로 남습니다.";
-"about.licensing.summary" = "Pal Again 소스는 공개되어 있습니다. MITNC-1.0은 オリジ널 Pal Again 자료(iOS, iPadOS, macOS, 진단 백엔드)에 적용되며, 제외된 구성 요소에는 Apache 2.0 및 기타 기존 라이선스가 계속 적용됩니다. Muse 및 관련 상표는 각 소유자에게 있습니다.";
+"about.licensing.summary" = "Pal Again 소스는 공개되어 있습니다. Pal Again Noncommercial and No AI License 1.0은 オリジ널 Pal Again 자료(iOS, iPadOS, macOS, 진단 백엔드)에 적용되며, 제외된 구성 요소에는 Apache 2.0 및 기타 기존 라이선스가 계속 적용됩니다. Muse 및 관련 상표는 각 소유자에게 있습니다.";
 "Разрешено" = "허용됨";
 "settings.approved_count_format" = "%d개 승인됨";
 "Включаем Bluetooth…" = "Bluetooth 켜는 중…";
@@ -770,7 +770,7 @@
 "about.user_guide" = "사용 설명서";
 "about.macos_edition" = "macOS용 Pal Again (GitHub Releases)";
 "mac.about.section" = "도움말 및 정보";
-"mac.about.summary" = "macOS용 Pal Again — Muse를 위한 오픈 소스 플로팅 컴패니언입니다. 아바타에 파일을 놓아 보내고, 키보드 버튼으로 컴팩트 채팅을 사용하거나, 설정에서 스킨, 권한, 진단을 확인하세요.";
+"mac.about.summary" = "macOS용 Pal Again — Muse를 위한 소스 코드가 공개된 플로팅 컴패니언입니다. 아바타에 파일을 놓아 보내고, 키보드 버튼으로 컴팩트 채팅을 사용하거나, 설정에서 스킨, 권한, 진단을 확인하세요.";
 "mac.about.support" = "지원";
 
 "chat.add_attachment" = "파일 또는 사진 첨부";

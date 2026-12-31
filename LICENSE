@@ -1,92 +1,37 @@
-MIT + NO CLAUDE License (MITNC-1.0)
-SPDX-License-Identifier: LicenseRef-MITNC-1.0
-
-Application to this repository: see LICENSE-SCOPE.md. This license covers only
-the copyright holder’s original Pal Again material identified there.
-Third-party, upstream, and separately licensed material is excluded.
-
+Pal Again Noncommercial and No AI License 1.0
+SPDX-License-Identifier: LicenseRef-PalAgain-NC-NoAI-1.0
 Copyright (c) 2026 exrector
 
-Permission is hereby granted, free of charge, to any person or entity —
-EXCEPT any Excluded Party defined below — obtaining a copy of this
-software, source code, research, prose, documentation, benchmarks,
-datasets, weights, configurations, and associated files (the "Work"),
-to deal in the Work without restriction, including without limitation
-the rights to use, copy, modify, merge, publish, distribute, sublicense,
-and/or sell copies of the Work, and to permit persons to whom the Work
-is furnished to do so, subject to the following conditions:
+1. Scope and retained rights
 
-1. NOTICE AND FLOW-DOWN.
-   The above copyright notice, this permission notice, and Section 2
-   (NO CLAUDE EXCLUSION) shall be included in all copies or substantial
-   portions of the Work. Any redistribution, sublicense, or derivative
-   work (including trained weights, datasets, or benchmarks derived from
-   the Work) must remain subject to Section 2. Any purported license or
-   sublicense to an Excluded Party is void.
+"Covered Material" means original Pal Again software, source code, documentation, research, tests, designs, data, configurations, assets and original modifications, including material subsequently incorporated into a published Pal Again revision, only insofar as the copyright holder possesses the rights necessary to license them. Third-party material and upstream SDK code retain their respective licenses; nothing in this license limits any separately granted rights in that material. The applicable repository licensing-scope document identifies exceptions.
 
-2. NO CLAUDE EXCLUSION AND RESERVATION OF RIGHTS.
-   This Section 2 is a limitation on the scope of the license grant and
-   an express reservation of all rights against Excluded Parties,
-   including an express machine-readable and contractual opt-out from
-   text and data mining (including under Article 4(3) of EU Directive
-   2019/790 and equivalent laws worldwide). No license, permission, or
-   right of any kind under copyright, patent, or otherwise is granted
-   to any Excluded Party.
+The copyright holder reserves all rights not expressly granted, subject to applicable mandatory law.
 
-   (a) "Excluded Party" means:
-       (i)   Anthropic, PBC, its successors and assigns, and any entity
-             that controls, is controlled by, or is under common control
-             with Anthropic, PBC ("Affiliate", where "control" means
-             ownership of more than 50% of voting interests or the direct
-             power to direct management or policies);
-       (ii)  any officer, director, employee, contractor, or agent when
-             acting for, on behalf of, or at the direction of Anthropic,
-             PBC or its Affiliates; and
-       (iii) any crawler, scraper, training pipeline, evaluation harness,
-             model, product, service, or automated system owned, operated,
-             or controlled by Anthropic, PBC or its Affiliates (including
-             without limitation Claude, Claude Code, ClaudeBot,
-             Claude-Web, Claude-User, Claude-SearchBot, anthropic-ai, and
-             any successor or internal research model) to the extent
-             operating for the benefit of Anthropic, PBC or its Affiliates.
+2. Noncommercial license
 
-   (b) Excluded Uses. All rights are reserved against any Excluded Party
-       with respect to accessing, copying, crawling, scraping, indexing,
-       ingesting, training on, pretraining on, post-training on,
-       fine-tuning on, reinforcing on, distilling from, evaluating on,
-       benchmarking on, generating synthetic data from, modifying,
-       distributing, or otherwise using the Work — in whole or in part,
-       whether source code, research, prose, documentation, benchmarks,
-       datasets, weights, prompts, configurations, or any other material
-       — for any purpose whatsoever, including model training, algorithmic
-       or compute-multiplier research, safety or alignment evaluation,
-       commercial products, or internal research.
+Subject to the conditions below, the copyright holder permits individuals to inspect, download, copy, build, install, run, study, modify and share Covered Material and derivative works solely for noncommercial purposes, without a license fee. Personal experiments and self-built copies are permitted. Redistribution must preserve this license, the copyright attribution, applicable notices, and a clear indication of modifications. A recipient receives no greater rights than these terms provide.
 
-   (c) No Pass-Through; Independent Users. No licensee may sublicense,
-       transfer, sell, or knowingly provide the Work (or any derivative
-       work, dataset, or weights derived from it) to an Excluded Party.
-       Merely hosting or publishing the Work on a public repository or
-       website does not breach this section. Nothing in Section 2
-       restricts independent third-party licensees from using the Work
-       with their own chosen tools or services for their own non-Anthropic
-       purposes; however, such use grants no license or right of any kind
-       to Anthropic, PBC or its Affiliates to retain, train on, evaluate
-       on, distill from, or otherwise use the Work.
+A noncommercial purpose is one not directed toward commercial advantage, compensation, revenue generation or the operation, promotion or development of a commercial product or service. Selling copies or builds, paid redistribution, incorporating Covered Material into a monetized service, and exploiting it commercially require the copyright holder's separate express written permission. The copyright holder retains the right to sell official builds and grant separate commercial licenses.
 
-   (d) Termination and Severability. Any violation of Section 2
-       automatically terminates the breaching party's rights under this
-       license without affecting the rights of compliant downstream
-       recipients. A non-Excluded licensee who cures an unintentional
-       breach within 30 days of written notice has its rights reinstated.
-       If any part of Section 2 is held unenforceable, no license or right
-       is granted to any Excluded Party to the maximum extent permitted by
-       law, and all remaining provisions remain in full effect.
+3. No AI or machine-learning license
 
-3. DISCLAIMER.
-   THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-   OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
-   IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-   CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-   TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE WORK
-   OR THE USE OR OTHER DEALINGS IN THE WORK.
+No permission is granted to submit, transfer, copy, ingest, query, analyze, transform, index for semantic retrieval, create embeddings of, generate derivatives or synthetic data from, or otherwise process Covered Material using any artificial intelligence or machine-learning system, or to use it to develop, train, fine-tune, evaluate, benchmark, distill or serve such a system. This restriction covers local and remote systems, open and closed models, automated agents, public and private services, and all providers, regardless of whether their use is commercial. This reservation applies equally to source code, documentation, research, snippets and derived representations to the extent protected by applicable law.
+
+Licensees must not knowingly provide Covered Material to any such system or authorize others to do so under this license. Ordinary human-directed compilation, unit testing without AI analysis, packaging and non-AI development tools are not prohibited by this clause. Running the intended functionality of Pal Again, including its documented communication with Muse, does not by itself grant any permission to ingest the protected source code or research into an AI system.
+
+Only the copyright holder (exrector), acting as rights holder, may expressly authorize AI processing of Covered Material in writing, including instructions given directly to an assistant for the holder's own development or maintenance task. Such authorization is limited to the specified task and the holder's interests; it is not a general license to the provider, other users or the public and does not authorize model training, independent retention, redistribution or reuse. The authorization does not apply to the excluded parties in Section 4. No existing provider relationship or public access implies permission. The public grant remains no-AI.
+
+4. Anthropic exclusion
+
+No license is granted to Anthropic, PBC, its successors, controlled affiliates, persons acting on their behalf, or systems operated for their benefit. No licensee may knowingly transfer, sublicense or furnish Covered Material to those parties. This exclusion is independent of the general noncommercial and AI restrictions and covers both human and automated use under this license.
+
+5. Text and data mining reservation
+
+The copyright holder expressly reserves rights relating to text and data mining, AI training and other automated AI processing, including under Article 4(3) of Directive (EU) 2019/790 and implementing laws where applicable. No permission is implied by the public accessibility of this material. The reservation is subject to rights and exceptions that cannot lawfully be waived or restricted.
+
+6. Violation and disclaimer
+
+Any exercise of a copyright-controlled right outside the scope of the grant is unauthorized. Material violations terminate the breaching recipient's permission to use Covered Material under this license; compliant downstream recipients are not thereby deprived of their own rights. Reinstatement requires the copyright holder's written permission. The license does not alter rights validly granted by earlier licenses.
+
+This license is effective for material offered under it on or after December 31, 2026. Covered Material is supplied as is. To the extent permitted by law, the copyright holder disclaims warranties and liability arising from use or distribution of the material. If a provision is unenforceable, the remainder continues to apply insofar as permitted by law.

@@ -325,7 +325,7 @@
 "Для того, что Muse произносит вслух. Кнопки громкости устройства тоже действуют" = "Para o que Muse fala em voz alta. Os botões de volume do dispositivo também funcionam";
 "Записывать заметки и голос для Muse, пока приложение открыто" = "Gravar notas de voz e gravar para Muse enquanto o app está aberto";
 "После этого удалите это устройство и в приложении Muse: Settings → Devices. Иначе создать пару заново не получится. SDK Token останется в Связке ключей." = "Depois, remova este dispositivo também no app Muse: Settings → Devices. Caso contrário, não será possível parear novamente. Seu SDK Token permanecerá nas Chaves.";
-"about.licensing.summary" = "O código-fonte do Pal Again está disponível publicamente. A MITNC-1.0 cobre o material original do Pal Again (iOS, iPadOS, macOS e backend de diagnóstico); a Apache 2.0 e outras licenças existentes continuam valendo para os componentes excluídos. Muse e marcas relacionadas pertencem aos seus proprietários.";
+"about.licensing.summary" = "O código-fonte do Pal Again está disponível publicamente. A Pal Again Noncommercial and No AI License 1.0 cobre o material original do Pal Again (iOS, iPadOS, macOS e backend de diagnóstico); a Apache 2.0 e outras licenças existentes continuam valendo para os componentes excluídos. Muse e marcas relacionadas pertencem aos seus proprietários.";
 "Разрешено" = "Permitido";
 "settings.approved_count_format" = "%d aprovados";
 "Включаем Bluetooth…" = "Iniciando Bluetooth…";
@@ -770,7 +770,7 @@
 "about.user_guide" = "Guia do usuário";
 "about.macos_edition" = "Pal Again para macOS (GitHub Releases)";
 "mac.about.section" = "Ajuda e sobre";
-"mac.about.summary" = "Pal Again para macOS — companheiro flutuante de código aberto para Muse. Solte arquivos sobre o avatar para enviá-los, use o botão de teclado para o chat compacto ou abra os Ajustes para skins, permissões e diagnóstico.";
+"mac.about.summary" = "Pal Again para macOS — companheiro flutuante com código-fonte disponível publicamente para Muse. Solte arquivos sobre o avatar para enviá-los, use o botão de teclado para o chat compacto ou abra os Ajustes para skins, permissões e diagnóstico.";
 "mac.about.support" = "Suporte";
 
 "chat.add_attachment" = "Anexar um arquivo ou foto";

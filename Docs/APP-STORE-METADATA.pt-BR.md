@@ -53,7 +53,7 @@ Após o emparelhamento, o app pergunta uma vez se pode enviar estatísticas anô
 
 POR QUE O APP É PAGO
 
-Compra única, sem assinatura, sem anúncios e sem compras internas. O código-fonte está disponível publicamente conforme as licenças do repositório (material original do Pal Again: MITNC-1.0; componentes upstream e de terceiros mantêm suas licenças). É possível compilar e assinar seguindo essas condições. O preço é pela versão pronta para instalar e cobre a assinatura do Apple Developer Program, builds assinados, testes em aparelhos antigos e melhorias contínuas.
+Compra única, sem assinatura, sem anúncios e sem compras internas. O código-fonte está disponível publicamente conforme as licenças do repositório (material original do Pal Again: Pal Again Noncommercial and No AI License 1.0; componentes upstream e de terceiros mantêm suas licenças). É possível compilar e assinar seguindo essas condições. O preço é pela versão pronta para instalar e cobre a assinatura do Apple Developer Program, builds assinados, testes em aparelhos antigos e melhorias contínuas.
 
 CÓDIGO ABERTO E SUPORTE
 

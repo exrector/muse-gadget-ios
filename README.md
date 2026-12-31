@@ -190,9 +190,9 @@ Please [report device compatibility](https://github.com/exrector/muse-gadget-ios
 git clone --recurse-submodules https://github.com/exrector/muse-gadget-ios.git
 ```
 
-[![Pal Again licensing: MIT + NO CLAUDE](https://img.shields.io/badge/Pal_Again-MITNC--1.0-red.svg)](LICENSE-SCOPE.md)
+[![Pal Again licensing: Noncommercial and No AI](https://img.shields.io/badge/Pal_Again-Noncommercial%20%7C%20No%20AI-red.svg)](LICENSE-SCOPE.md)
 
-Pal Again for iOS, iPadOS, and macOS participates in the [MIT + NO CLAUDE initiative](https://github.com/the-shop/mitnc). [MITNC-1.0](LICENSE) applies to original Pal Again material (including `MacApp/` and `DiagnosticsBackend/`) as described in the [licensing scope](LICENSE-SCOPE.md). Upstream and other excluded files retain their existing terms and [notices](NOTICE). Muse and related marks belong to their respective owners. Muse service and token access are governed separately by the [Muse Gadget SDK Token Terms](https://gadgets.muse.ai/sdk-terms).
+Original Pal Again material (including `MacApp/` and `DiagnosticsBackend/`) is source-available under the [Pal Again Noncommercial and No AI License 1.0](LICENSE), as described in the [licensing scope](LICENSE-SCOPE.md). Personal study, self-builds and noncommercial modification and redistribution are welcome under these terms. Commercial exploitation and AI processing of the protected material require express permission from exrector; Anthropic remains excluded. See the [AI and text/data mining reservation](AI-POLICY.md). Earlier grants remain valid under their original terms. Upstream and other excluded files retain their existing terms and [notices](NOTICE). Muse and related marks belong to their respective owners. Muse service and token access are governed separately by the [Muse Gadget SDK Token Terms](https://gadgets.muse.ai/sdk-terms).
 
 ## Support development
 

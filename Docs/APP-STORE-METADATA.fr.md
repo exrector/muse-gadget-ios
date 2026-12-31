@@ -53,7 +53,7 @@ Après le jumelage, l’app demande une fois si vous acceptez d’envoyer des st
 
 POURQUOI L’APP EST PAYANTE
 
-Achat unique, sans abonnement, sans publicité et sans achats intégrés. Le code source est disponible publiquement selon les licences du dépôt (contenu original de Pal Again : MITNC-1.0 ; composants amont et tiers : licences respectives). Vous pouvez le compiler et le signer selon ces conditions. Le prix correspond à la version prête à installer et couvre le programme Apple Developer, les builds signés, les tests sur d’anciens appareils et le développement continu.
+Achat unique, sans abonnement, sans publicité et sans achats intégrés. Le code source est disponible publiquement selon les licences du dépôt (contenu original de Pal Again : Pal Again Noncommercial and No AI License 1.0 ; composants amont et tiers : licences respectives). Vous pouvez le compiler et le signer selon ces conditions. Le prix correspond à la version prête à installer et couvre le programme Apple Developer, les builds signés, les tests sur d’anciens appareils et le développement continu.
 
 CODE SOURCE ET ASSISTANCE
 

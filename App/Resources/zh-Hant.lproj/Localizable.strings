@@ -325,7 +325,7 @@
 "Для того, что Muse произносит вслух. Кнопки громкости устройства тоже действуют" = "用於 Muse 朗讀的內容。裝置的音量按鈕仍然有效";
 "Записывать заметки и голос для Muse, пока приложение открыто" = "App 開啟期間可錄製語音備忘錄，並為 Muse 錄音";
 "После этого удалите это устройство и в приложении Muse: Settings → Devices. Иначе создать пару заново не получится. SDK Token останется в Связке ключей." = "之後請也在 Muse App 中刪除此裝置：「設定」→「裝置」，否則無法重新配對。您的 SDK Token 會保留在「鑰匙圈」中。";
-"about.licensing.summary" = "Pal Again 的原始碼公開可查。MITNC-1.0 適用於 Pal Again 的原創內容（iOS、iPadOS、macOS 與診斷後端）；不在其範圍內的元件仍適用 Apache 2.0 及其他原有授權。Muse 及相關商標屬於各自權利人。";
+"about.licensing.summary" = "Pal Again 的原始碼公開可查。Pal Again Noncommercial and No AI License 1.0 適用於 Pal Again 的原創內容（iOS、iPadOS、macOS 與診斷後端）；不在其範圍內的元件仍適用 Apache 2.0 及其他原有授權。Muse 及相關商標屬於各自權利人。";
 "Разрешено" = "已允許";
 "settings.approved_count_format" = "已核准 %d 項";
 "Включаем Bluetooth…" = "正在啟動 Bluetooth…";
@@ -770,7 +770,7 @@
 "about.user_guide" = "使用指南";
 "about.macos_edition" = "Pal Again for macOS (GitHub Releases)";
 "mac.about.section" = "說明與關於";
-"mac.about.summary" = "Pal Again for macOS — 開源的 Muse 桌面浮動夥伴。將檔案拖放到頭像即可傳送，點一下鍵盤按鈕開啟迷你聊天，或開啟「設定」調整樣式、權限和診斷。";
+"mac.about.summary" = "Pal Again for macOS — 原始碼公開可查的 Muse 桌面浮動夥伴。將檔案拖放到頭像即可傳送，點一下鍵盤按鈕開啟迷你聊天，或開啟「設定」調整樣式、權限和診斷。";
 "mac.about.support" = "支援";
 
 "chat.add_attachment" = "附加檔案或照片";

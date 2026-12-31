@@ -71,7 +71,7 @@ After pairing, the app asks once whether to send anonymous testing statistics: a
 
 WHY IT COSTS SOMETHING
 
-This is a one-time purchase, with no subscription, advertising or in-app purchases. The source is publicly available under the licensing terms in the repository (original Pal Again material: MITNC-1.0; upstream and third-party material retains its own terms). You can build and sign it yourself subject to those terms. The price is for the ready-to-install version. It covers the Apple Developer membership, signed builds and App Store delivery, testing on older hardware, and continued work on fixes and new features.
+This is a one-time purchase, with no subscription, advertising or in-app purchases. The source is publicly available under the licensing terms in the repository (original Pal Again material: Pal Again Noncommercial and No AI License 1.0; upstream and third-party material retains its own terms). You can build and sign it yourself subject to those terms. The price is for the ready-to-install version. It covers the Apple Developer membership, signed builds and App Store delivery, testing on older hardware, and continued work on fixes and new features.
 
 SOURCE CODE AND SUPPORT
 

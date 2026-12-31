@@ -1,0 +1,12 @@
+{
+  "policy_version": 1,
+  "scope": "original Pal Again material as defined in LICENSE-SCOPE.md",
+  "license": "LicenseRef-PalAgain-NC-NoAI-1.0",
+  "ai_processing": "prohibited_without_express_rightsholder_authorization",
+  "ai_training": "not_granted",
+  "text_and_data_mining_reservation": true,
+  "commercial_exploitation": "requires_express_rightsholder_authorization",
+  "excluded_party": "Anthropic and covered affiliates and agents",
+  "prior_grants_and_third_party_licenses": "unchanged",
+  "policy": "AI-POLICY.md"
+}

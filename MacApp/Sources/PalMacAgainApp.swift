@@ -5252,6 +5252,10 @@ private struct MacSettingsView: View {
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let licenseURL = URL(string: "https://github.com/exrector/muse-gadget-ios/blob/main/LICENSE") {
+                        Link("Pal Again Noncommercial and No AI License 1.0", destination: licenseURL)
+                            .font(.caption2)
+                    }
                     if let licenseURL = URL(string: "https://github.com/exrector/muse-gadget-ios/blob/main/LICENSES/Apache-2.0.txt") {
                         Link("Apache License 2.0", destination: licenseURL)
                             .font(.caption2)

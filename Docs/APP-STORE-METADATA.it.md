@@ -53,7 +53,7 @@ Dopo l’abbinamento, l’app chiede una sola volta se inviare statistiche di te
 
 PERCHÉ È A PAGAMENTO
 
-Acquisto una tantum, senza abbonamenti, pubblicità o acquisti in-app. Il codice sorgente è disponibile secondo le licenze del repository (materiale originale di Pal Again: MITNC-1.0; componenti upstream e di terzi mantengono le rispettive licenze). Puoi compilarlo e firmarlo nel rispetto di tali condizioni. Il prezzo copre la versione pronta all’installazione, l’Apple Developer Program, le build firmate, i test su hardware meno recente e lo sviluppo continuo.
+Acquisto una tantum, senza abbonamenti, pubblicità o acquisti in-app. Il codice sorgente è disponibile secondo le licenze del repository (materiale originale di Pal Again: Pal Again Noncommercial and No AI License 1.0; componenti upstream e di terzi mantengono le rispettive licenze). Puoi compilarlo e firmarlo nel rispetto di tali condizioni. Il prezzo copre la versione pronta all’installazione, l’Apple Developer Program, le build firmate, i test su hardware meno recente e lo sviluppo continuo.
 
 CODICE SORGENTE E SUPPORTO
 
