@@ -30,3 +30,31 @@ If the server still misinterprets residual speaker echo, disabling **Full duplex
   Max. Launch succeeded; no app data was removed.
 - Actual post-change speakerphone and deliberate-interruption tests are still
   pending. Do not treat the simulator as an acoustic test.
+
+## Physical follow-up on the candidate
+
+The owner confirmed that the long monologue played through without
+unrequested interruption, then intentionally spoke during a reply and Muse
+responded to the new utterance. A subsequent read of the same completed
+342.037-second video-call trace at 100% speaker volume confirmed:
+
+- 1,367 profiler ticks, including 1,362 with the audio engine running and
+  VoiceProcessingIO enabled; local amplitude interruption was disabled and
+  the playback fence remained clear on every tick.
+- 17 ticks of simultaneous speaking and microphone RMS >= 360. No manual
+  or local-voice interruption event; no microphone mute event.
+- At approximately 180.25 s and 270.26 s, audible audio was still arriving
+  while microphone packets continued to be sent (10–15 per 250 ms). Incoming
+  audio then fell to zero or quiet keepalive rate, the buffered speech drained,
+  and video continued. The local fence was never raised. This agrees with
+  the observed deliberate interruption being upstream behavior; the RTP
+  trace does not expose Meta's internal cancellation reason.
+
+Full duplex means simultaneous listening and speaking; cancellation of a
+reply is a separate policy. The gadget no longer erases the reply merely
+because its own loudspeaker is loud. It cannot restore future speech that
+the server has stopped transmitting. This physical test supports the
+speakerphone fix; it is not a claim that every future echo or network
+condition is eliminated.
+
+Full combined iOS simulator regression: 363 tests, 0 failures.
