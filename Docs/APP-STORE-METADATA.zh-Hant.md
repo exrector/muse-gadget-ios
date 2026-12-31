@@ -53,7 +53,7 @@ Pal Again 無須註冊，沒有廣告 SDK，也不進行跨 App 追蹤。如同 
 
 為何需要付費
 
-一次性買斷，無訂閱、無廣告、無 App 內購買。原始碼依儲存庫的授權條款公開（Pal Again 原創部分採 MITNC-1.0，上游與第三方元件保留各自的授權）。可依相關條款自行編譯與簽署。費用用於現成可安裝的 App Store 版本，涵蓋 Apple Developer Program 年費、簽署建置、舊裝置測試與持續維護更新。
+一次性買斷，無訂閱、無廣告、無 App 內購買。原始碼依儲存庫的授權條款公開（Pal Again 原創部分採 Pal Again Noncommercial and No AI License 1.0，上游與第三方元件保留各自的授權）。可依相關條款自行編譯與簽署。費用用於現成可安裝的 App Store 版本，涵蓋 Apple Developer Program 年費、簽署建置、舊裝置測試與持續維護更新。
 
 原始碼與支援
 

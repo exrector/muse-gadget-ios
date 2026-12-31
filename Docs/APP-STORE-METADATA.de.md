@@ -53,7 +53,7 @@ Nach dem Koppeln fragt die App einmalig, ob anonyme Teststatistiken sowie Apple-
 
 WARUM DIE APP ETWAS KOSTET
 
-Einmalkauf ohne Abo, Werbung oder In-App-Käufe. Der Quellcode ist gemäß den Lizenzbedingungen im Repository öffentlich verfügbar (eigene Pal-Again-Inhalte: MITNC-1.0; Upstream- und Drittanbieter-Code behält seine Lizenz). Ein eigener Build ist gemäß diesen Bedingungen möglich. Der Preis gilt für die sofort installierbare App-Store-Version und deckt Apple Developer Program, signierte Builds, Tests auf älterer Hardware sowie laufende Verbesserungen.
+Einmalkauf ohne Abo, Werbung oder In-App-Käufe. Der Quellcode ist gemäß den Lizenzbedingungen im Repository öffentlich verfügbar (eigene Pal-Again-Inhalte: Pal Again Noncommercial and No AI License 1.0; Upstream- und Drittanbieter-Code behält seine Lizenz). Ein eigener Build ist gemäß diesen Bedingungen möglich. Der Preis gilt für die sofort installierbare App-Store-Version und deckt Apple Developer Program, signierte Builds, Tests auf älterer Hardware sowie laufende Verbesserungen.
 
 QUELLCODE UND SUPPORT
 

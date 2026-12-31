@@ -8007,9 +8007,9 @@ private struct PalAboutView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Divider().overlay(MuseTheme.stroke)
                         NavigationLink {
-                            BundledLegalDocumentView(title: "MIT + NO CLAUDE (MITNC-1.0)", resourceName: "LICENSE")
+                            BundledLegalDocumentView(title: "Pal Again Noncommercial and No AI License 1.0", resourceName: "LICENSE")
                         } label: {
-                            AboutNavigationRow(title: "MIT + NO CLAUDE (MITNC-1.0)")
+                            AboutNavigationRow(title: "Pal Again Noncommercial and No AI License 1.0")
                         }
                         Divider().overlay(MuseTheme.stroke)
                         NavigationLink {
