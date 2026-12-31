@@ -3266,6 +3266,59 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertThrowsError(try store.saveAnimation(Data("....ftypnot a video".utf8), name: "idle"))
     }
 
+    func testCustomReactionImportDoesNotChangeOfficialAvatarAndIsVMBound() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let gif = directory.appendingPathComponent("source.gif")
+        let mp4 = directory.appendingPathComponent("source.mp4")
+        try sampleGIF(frames: 4).write(to: gif)
+        try MuseAvatarVideoBuilder.build(source: gif, destination: mp4)
+        let data = try Data(contentsOf: mp4)
+        let service = MuseVMImageService(store: MuseAvatarStore(directory: directory))
+        service.selectVM(nodeID: "node", vmID: "first")
+        service.setPreferredAppearance(dark: false)
+        let official = MuseAvatarStore(directory: directory.appendingPathComponent("light", isDirectory: true))
+        _ = try official.saveAnimation(data, name: "idle")
+        let before = service.avatarVideoFiles()
+        service.readVMFile = { _, _, done in done(.success(data)) }
+        let added = expectation(description: "reaction cached")
+        service.installReaction(name: "spin_360", path: "workspace/spin_360.mp4") { result in
+            XCTAssertTrue(result.success)
+            XCTAssertEqual(result.value["duration_ms"] as? Int, 2000)
+            added.fulfill()
+        }
+        wait(for: [added], timeout: 8)
+        XCTAssertEqual(service.avatarVideoFiles(), before)
+        let listed = expectation(description: "reaction listed")
+        service.listReactions { result in
+            XCTAssertEqual(result.value["available"] as? [String], ["spin_360"])
+            listed.fulfill()
+        }
+        wait(for: [listed], timeout: 5)
+        service.readVMFile = { _, _, done in done(.success(Data("invalid".utf8))) }
+        let rejected = expectation(description: "invalid replacement rejected")
+        service.installReaction(name: "spin_360", path: "workspace/spin_360.mp4") { result in
+            XCTAssertFalse(result.success)
+            rejected.fulfill()
+        }
+        wait(for: [rejected], timeout: 5)
+        service.selectVM(nodeID: "node", vmID: "second")
+        let isolated = expectation(description: "other VM has no reactions")
+        service.listReactions { result in
+            XCTAssertEqual(result.value["available"] as? [String], [])
+            isolated.fulfill()
+        }
+        wait(for: [isolated], timeout: 5)
+        service.selectVM(nodeID: "node", vmID: "first")
+        let restored = expectation(description: "original VM cache retained")
+        service.listReactions { result in
+            XCTAssertEqual(result.value["available"] as? [String], ["spin_360"])
+            restored.fulfill()
+        }
+        wait(for: [restored], timeout: 5)
+    }
+
     func testPlayingAMovementStillBeingBuiltSaysItIsNotReady() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -3709,7 +3762,8 @@ final class MuseGadgetLegacyTests: XCTestCase {
             images: MuseVMImageService()
         )
         let names = Set(registry.names)
-        XCTAssertTrue(names.isDisjoint(with: ["display.set_avatar", "display.play_avatar", "display.clear_avatar"]))
+        XCTAssertFalse(names.contains("display.clear_avatar"))
+        XCTAssertTrue(["display.set_avatar", "display.play_avatar", "display.stop_avatar", "display.list_animations"].allSatisfy(names.contains))
         let legacyCommandNames: Set<String> = [
             "device.guide", "device.health", "display.set_caption", "audio.speak",
             "haptics.impact", "display.set_brightness", "display.show_card", "display.clear_card",
@@ -4218,6 +4272,119 @@ final class MuseGadgetLegacyTests: XCTestCase {
         ]))
         XCTAssertEqual(idle, [.activity(nil)])
         XCTAssertFalse(timeline.isMuseWorking)
+    }
+
+    func testDockPoseReturningAndAxisMatching() {
+        let home = MuseDockPose(pitch: 0.1, yaw: 0.05)
+        // A 185° turn on a boundless yaw stand (e.g. Flow 2 Pro) must unwind directly (-185°),
+        // never wrapping +175° further in the same direction to +360°.
+        let overshot = MuseDockPose(pitch: 0.14, yaw: 0.05 + 185 * .pi / 180)
+        let infiniteYaw = -Double.greatestFiniteMagnitude..<Double.greatestFiniteMagnitude
+        let unwind = overshot.returning(to: home, yawRange: infiniteYaw)
+        XCTAssertEqual(unwind.yaw, -185 * .pi / 180, accuracy: 1e-6)
+        XCTAssertEqual(unwind.pitch, -0.04, accuracy: 1e-6)
+
+        // A wrapped 355° coordinate takes the short -5° path when allowed by yaw limits.
+        let wrapped = MuseDockPose(pitch: 0.1, yaw: 0.05 + 355 * .pi / 180)
+        let shortReturn = wrapped.returning(to: home, yawRange: infiniteYaw)
+        XCTAssertEqual(shortReturn.yaw, 5 * .pi / 180, accuracy: 1e-6)
+
+        // Single-axis turns tolerate pitch coupling during yaw pans, while saved places check both axes.
+        let driftedPitch = MuseDockPose(pitch: home.pitch + 5 * .pi / 180, yaw: home.yaw + 1 * .pi / 180)
+        XCTAssertTrue(driftedPitch.matches(home, horizontal: true))
+        XCTAssertFalse(driftedPitch.matches(home, horizontal: false))
+        XCTAssertFalse(driftedPitch.matches(home, horizontal: nil))
+    }
+
+    func testDockRestRequiresTwoFreshStationarySamplesAfterMotion() {
+        var rest = PalDockRest()
+        let p = MuseDockPose(pitch: 0.1, yaw: 0.4)
+        rest.update(p, pitchRate: 0, yawRate: 0, at: 10.0, source: 100.0)
+        XCTAssertNil(rest.pose(at: 10.05, after: 9.0))
+        rest.update(p, pitchRate: 0.01, yawRate: -0.01, at: 10.25, source: 100.25)
+        XCTAssertNotNil(rest.pose(at: 10.45, after: 9.0))
+        // Pre-move samples must never confirm a move started at 10.1.
+        XCTAssertNil(rest.pose(at: 10.45, after: 10.1))
+        // High angular velocity clears stationary readiness.
+        rest.update(p, pitchRate: 0, yawRate: 0.5, at: 10.50, source: 100.50)
+        XCTAssertNil(rest.pose(at: 10.55, after: 9.0))
+    }
+
+    func testDockSequenceDecodingPlanningAndRegistryValidation() throws {
+        let validArgs: [String: Any] = [
+            "steps": [
+                ["yaw": 60, "speed_deg_s": 60],
+                ["save": "Midpoint"],
+                ["gesture": "yes", "degrees": 8, "speed_deg_s": 24],
+                ["yaw": -120, "pitch": -6, "speed_deg_s": 75],
+                ["wait_s": 0.35],
+                ["gesture": "no", "degrees": 10, "speed_deg_s": 36],
+                ["go": "Desk", "speed_deg_s": 90],
+                ["go": "Midpoint"],
+                ["forget": "Midpoint"],
+                ["yaw_deg_s": 45, "duration_s": 0.4],
+                ["from_start_yaw": 30, "from_start_pitch": 0],
+                ["to_yaw": 0],
+                ["framing": "center"],
+                ["roi": [0.1, 0.1, 0.8, 0.8]],
+                ["focus_x": 0.5, "focus_y": 0.5],
+                ["track": "follow"],
+                ["track": "hold"],
+                ["gesture": "wakeup"],
+                ["home": "start"]
+            ],
+            "finish": "restore"
+        ]
+        let seq = try XCTUnwrap(PalDockSequence(validArgs))
+        XCTAssertTrue(seq.resolvesToFollow(wasFollowing: true))
+        XCTAssertFalse(seq.resolvesToFollow(wasFollowing: false))
+
+        let limits = PalDockTelemetry.Limits(
+            yaw: .init(radians: -Double.pi * 4 ..< Double.pi * 4, maximumRadiansPerSecond: 2.0),
+            pitch: .init(radians: -0.67 ..< 0.48, maximumRadiansPerSecond: 2.0),
+            roll: nil
+        )
+        let start = MuseDockPose(pitch: 0.1, yaw: 0.2)
+        let places = ["desk": MuseDockPose(pitch: 0.05, yaw: -0.3)]
+        let plan = try seq.plan(from: start, places: places, limits: limits)
+        XCTAssertEqual(plan.first?.action, "move")
+        XCTAssertEqual(plan.last?.action, "home")
+        XCTAssertTrue(plan.map(\.action).contains("velocity"))
+        XCTAssertTrue(plan.map(\.action).contains("framing"))
+        XCTAssertTrue(plan.map(\.action).contains("wakeup"))
+
+        // 360° spin + return is valid when yaw range allows multi-turn rotation.
+        let spin360 = try XCTUnwrap(PalDockSequence(["steps": [["yaw": 360], ["home": "start"]]]))
+        XCTAssertEqual(try spin360.plan(from: start, places: [:], limits: limits).count, 2)
+
+        // Reject unknown places before suspending tracking.
+        let unknownPlaceSeq = try XCTUnwrap(PalDockSequence(["steps": [["go": "nowhere"]]]))
+        XCTAssertThrowsError(try unknownPlaceSeq.plan(from: start, places: [:], limits: limits)) { error in
+            XCTAssertEqual(error as? PalDockSequence.Invalid, .unknown_place)
+        }
+
+        // Reject malformed inputs (booleans as numbers, empty steps, invalid finish, tiny angles < 1°).
+        XCTAssertNil(PalDockSequence(["steps": []]))
+        for field in ["speak", "caption", "avatar", "haptic"] {
+            XCTAssertNil(PalDockSequence(["steps": [["yaw": 40], [field: "tap"]]]))
+        }
+        XCTAssertNil(PalDockSequence(["steps": [["yaw": 40]], "async": 1]))
+        XCTAssertNil(PalDockSequence(["steps": [["yaw": true]]]))
+        XCTAssertNil(PalDockSequence(["steps": [["yaw": 0.5]]]))
+        XCTAssertNil(PalDockSequence(["steps": [["yaw": 30]], "finish": "spin"]))
+        XCTAssertNil(PalDockSequence(["steps": [["roi": [0.5, 0.5, 0.8, 0.8]]]]))
+
+        let registry = IOSCommandRegistry()
+        registry.registerDockCommands()
+        XCTAssertNotNil(registry.commandSpecs["dock.sequence"])
+        XCTAssertNotNil(PalCommandBook.byID["dock.sequence"])
+        let badExp = expectation(description: "invalid_sequence")
+        registry.invoke(name: "dock.sequence", arguments: ["steps": []]) { result in
+            XCTAssertFalse(result.success)
+            XCTAssertEqual(result.value["error"] as? String, "invalid_sequence")
+            badExp.fulfill()
+        }
+        wait(for: [badExp], timeout: 2)
     }
 
     private func acknowledgedTimeline() -> MuseChatTimeline {

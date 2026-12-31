@@ -107,21 +107,20 @@ The call avatar is not camera input. Find and follow on front only. Never use a 
 
 ## Using it
 
-- It works only while Pal Again is open on screen. iOS suspends apps in the background, so commands then fail with `foreground_required`. Ask the owner to open the app rather than retrying.
-- Protected features need an iOS permission the owner already gave. A command never shows a permission prompt; it fails with `permission_required`, and only the owner can allow it in iOS Settings.
-- `display.set_caption` / `display.show_card` show text until `display.clear_card` (`timer` rings, notifies, and messages chat at zero). Send workspace files/presentations (`![title](sandbox:/workspace/...)` or `[name](sandbox:/workspace/...)`) for inline chat media, or `display.draw_file` to pin an image beside chat.
-- `camera.capture` returns JPEG to Muse only (never shows it automatically); save to `/workspace/...` and send to chat (or `display.draw_file`) to show it to the owner.
-- `notification.*` manages local notifications; `calendar.*` and `reminder.*` use EventKit directly without Shortcuts.
-- The avatar syncs automatically from the Gadget API. Use `display.set_name` to change the displayed name only when asked.
-- `audio.speak` speaks aloud; `voice.record` records ~2 s. `call.start`, `call.status`, `call.mute`, `call.unmute`, `call.hangup` inspect and control live calls (after `call.hangup`, do not speak a second farewell).
-- `motion.snapshot`, `motion.sample`, `motion.barometer`, and `motion.steps` read foreground motion, barometer, and short step intervals.
-- `haptics.impact` and `haptics.play` (on supported iPhones) trigger haptics.
-- `shortcuts.run` runs an owner-approved Shortcut (`shortcuts.list` lists approved names). Running a Shortcut briefly switches to Shortcuts; active calls use CallKit to stay alive across app switches, though iOS may still pause audio if the Shortcut uses audio. Prefer built-in native commands when available.
-- `lan.discover` lists devices that announce themselves on the local network. `lan.request` sends one HTTP or HTTPS request, only to private IPv4 addresses and `.local` names, and the first request to each device needs the owner's tap. WebSocket, MQTT, UDP and raw sockets are not available.
-- When Apple Home commands are listed (requires iOS/iPadOS 16.2+), call `home.inventory` first. `home.control`, `home.read`, and `home.scene` return their final HomeKit result; never describe a failure as completed.
-- When Apple Health commands are listed, `health.summary/activity/sleep/heart_rate/body/vitals/workouts/profile` read data, `health.log`, `health.log_blood_pressure`, `health.log_workout`, and `health.log_sleep` save entries, and `health.delete` deletes entries created by Pal Again.
-
-- If listed, check `dock.status`. Use `dock.look` for turns only, `dock.inspect` for requested photos with return. Never infer sight from motion.
+- It works only while Pal Again is open on screen; background commands fail with `foreground_required` (ask the owner to open the app rather than retrying).
+- Protected features require prior iOS permission; commands fail with `permission_required` without showing a prompt.
+- `display.set_caption` / `display.show_card` show text until `display.clear_card` (`timer` rings, notifies, and messages chat at zero). Send workspace files (`![title](sandbox:/workspace/...)` or `[name](sandbox:/workspace/...)`) for inline chat media, or `display.draw_file` to pin an image.
+- `camera.capture` returns JPEG to Muse only; save to `/workspace/...` and send to chat (or `display.draw_file`) to show the owner.
+- `notification.*`, `calendar.*`, and `reminder.*` work natively without Shortcuts.
+- Avatar syncs from the Gadget API; use `display.set_name` only when asked. For custom silent MP4 reactions keep the manifest on your VM, install with `display.set_avatar {name,path}`, list cached clips with `display.list_animations`, play once over either mode using `display.play_avatar {name}`. This never moves the stand. Use `display.stop_avatar` to stop. Original Muse voice continues during calls.
+- Use the live call voice for all call replies. Never use local speech for stand actions. Voice recording and calls are separate.
+- `motion.snapshot/sample/barometer/steps` read motion and pressure; `haptics.impact/play` trigger haptics.
+- `shortcuts.run` runs an approved Shortcut (`shortcuts.list`); prefer built-in native commands when available.
+- `lan.discover` lists local devices; `lan.request` sends one HTTP/HTTPS request to private IPv4 or `.local` (first request per device needs owner's tap).
+- For Apple Home (iOS 16.2+), call `home.inventory` first; never report a HomeKit failure as completed.
+- For Apple Health, `health.summary/activity/sleep/heart_rate/body/vitals/workouts/profile` read data, `health.log*` save entries, and `health.delete` deletes Pal Again entries.
+- Follow normally. Social gestures: reference:person, relative steps, home:start, finish:restore. Unknown attention: wait/find; never substitute stand zero. Honor explicit hold and recenter.
+- Compose physical actions yourself in one dock.sequence. Join steps continuously, save_as reusable programs and combine with use. Use behavior.catalog to save/list/edit named scripts, and behavior.run to execute them. Use async=true for nonblocking routes. For Flow job_id read dock.status flow_jobs; otherwise use since_seq for events. Check every successful reply for optional dock_live. Use fresh yaw_deg, pitch_deg, rates, age_ms and events to plan the next move. If absent or stale, request dock.status only when needed. During requested monitoring, use since_seq with latest_seq, slow down at rest and stop when done. A snapshot is not a live stream. Never infer sight from motion. Use dock.inspect only for requested photos.
 
 ## Hardware differences
 
@@ -215,18 +214,159 @@ enum MuseDeviceCapabilities {
 }
 
 final class IOSCommandRegistry {
+    var liveDockFrame: (() -> [String: Any]?)?
+    var motionLibrary = PalMotionLibrary()
+    var repertoire = PalBehaviorCatalog()
+    var repertoireScope: (() -> String?)?
+
+    // Preserve the existing constructor: validate and expand motor steps once at save.
+    // Only declared robot/media actions may be installed, never arbitrary SDK commands.
+    func normalizedBehavior(_ script: [String: Any]) throws -> [String: Any] {
+        guard Set(script.keys) == ["command","arguments"],
+              let command = script["command"] as? String,
+              let arguments = script["arguments"] as? [String: Any] else {
+            throw PalBehaviorCatalog.Failure.invalid_script
+        }
+        var normalized = arguments
+        switch command {
+        case "dock.sequence":
+            guard Set(arguments.keys).isSubset(of: ["steps","finish","precision","continuous","reference"]) else {
+                throw PalBehaviorCatalog.Failure.invalid_script
+            }
+            normalized = try motionLibrary.resolve(arguments)
+            if normalized["finish"] == nil { normalized["finish"] = "restore" }
+        case "dock.velocity_lab":
+            guard Set(arguments.keys).isSubset(of: ["action","axis","degrees","speed_deg_s","animation","animation_duration_ms"]),
+                  arguments.values.allSatisfy({ $0 is String }),
+                  let angle = Double(arguments["degrees"] as? String ?? ""), angle.isFinite,
+                  let action = arguments["action"] as? String, ["turn","shake"].contains(action),
+                  ["yaw","pitch"].contains(arguments["axis"] as? String ?? "yaw"),
+                  abs(angle) >= 1, abs(angle) <= 360 else { throw PalBehaviorCatalog.Failure.invalid_script }
+            if arguments["animation"] != nil {
+                guard action == "turn", (arguments["axis"] as? String ?? "yaw") == "yaw",
+                      let clip = arguments["animation"] as? String, Self.validBehaviorClip(clip),
+                      arguments["animation_duration_ms"] == nil || (Int(arguments["animation_duration_ms"] as? String ?? "").map { (100...60000).contains($0) } ?? false) else {
+                    throw PalBehaviorCatalog.Failure.invalid_script
+                }
+            } else if arguments["animation_duration_ms"] != nil { throw PalBehaviorCatalog.Failure.invalid_script }
+        case "display.play_avatar":
+            guard Set(arguments.keys).isSubset(of: ["name","duration_ms"]),
+                  let clip = arguments["name"] as? String, Self.validBehaviorClip(clip),
+                  arguments["duration_ms"] == nil || ((arguments["duration_ms"] as? Int).map { (100...60000).contains($0) } ?? false) else {
+                throw PalBehaviorCatalog.Failure.invalid_script
+            }
+        default: throw PalBehaviorCatalog.Failure.invalid_script
+        }
+        return ["command": command, "arguments": normalized]
+    }
+    private static func validBehaviorClip(_ clip: String) -> Bool {
+        clip.range(of: "^[a-z0-9_-]{1,32}$", options: .regularExpression) == clip.startIndex..<clip.endIndex
+    }
+
+    func repertoireEntries() throws -> [PalBehaviorEntry] {
+        guard let scope = repertoireScope?() else { throw PalBehaviorCatalog.Failure.invalid_scope }
+        return try repertoire.entries(scope: scope)
+    }
+    @discardableResult
+    func saveBehavior(id: String, title: String, description: String, script: [String: Any], revision: String?) throws -> PalBehaviorEntry {
+        guard let scope = repertoireScope?() else { throw PalBehaviorCatalog.Failure.invalid_scope }
+        return try repertoire.save(scope: scope, id: id, title: title, description: description,
+                                   script: normalizedBehavior(script), expectedRevision: revision)
+    }
+    @discardableResult
+    func deleteBehavior(id: String, revision: String) throws -> PalBehaviorEntry {
+        guard let scope = repertoireScope?() else { throw PalBehaviorCatalog.Failure.invalid_scope }
+        return try repertoire.delete(scope: scope, id: id, expectedRevision: revision)
+    }
+    private func registerRepertoire() {
+        register(CommandDefinition(name: "behavior.catalog",
+            summary: "Manage the paired VM's versioned local repertoire, without moving. list includes deletion tombstones; get returns script. save creates (omit expected_revision) or updates (supply current expected_revision); delete requires current revision. Mirror entries to your VM manifest; conflict means reread, never overwrite blindly.",
+            parameters: ["action": ["type":"string", "description":"list, get, save, delete"]],
+            optional: [
+                "id": ["type":"string","description":"Stable id, lower-case letters/digits/hyphen/underscore, required except list."],
+                "title": ["type":"string","description":"Human-readable name on save."],
+                "description": ["type":"string","description":"Meaning and when to play, required on save."],
+                "script": ["type":"object","description":"On save: {command: dock.sequence|dock.velocity_lab|display.play_avatar, arguments: the existing command's parameters}. Motion-only is allowed. Choose dock.sequence for arbitrary motor steps; velocity_lab supports a synchronized named animation on qualified Debug yaw turns."],
+                "expected_revision": ["type":"string","description":"Current opaque revision required to edit/delete, missing for new records."]
+            ], timeoutMS: 15000)) { [weak self] args, done in
+            DispatchQueue.main.async {
+                guard let self, let scope = self.repertoireScope?() else { done(.init(success:false,value:["error":"not_connected"])); return }
+                do {
+                    let result: [String: Any]
+                    switch args["action"] as? String {
+                    case "list": result = ["entries": try self.repertoireEntries().map { $0.payload() }]
+                    case "get":
+                        guard let id = args["id"] as? String else { throw PalBehaviorCatalog.Failure.invalid_id }
+                        result = ["entry": try self.repertoire.entry(scope: scope, id: id).payload(includeScript: true)]
+                    case "save":
+                        guard let id = args["id"] as? String, let title = args["title"] as? String,
+                              let description = args["description"] as? String, let script = args["script"] as? [String: Any],
+                              args["expected_revision"] == nil || args["expected_revision"] is String else {
+                            throw PalBehaviorCatalog.Failure.invalid_metadata
+                        }
+                        result = ["entry": try self.saveBehavior(id:id,title:title,description:description,script:script,
+                                                                  revision: args["expected_revision"] as? String).payload(includeScript: true)]
+                    case "delete":
+                        guard let id = args["id"] as? String, let revision = args["expected_revision"] as? String else { throw PalBehaviorCatalog.Failure.revision_conflict }
+                        result = ["entry": try self.deleteBehavior(id:id,revision:revision).payload()]
+                    default: throw PalBehaviorCatalog.Failure.invalid_metadata
+                    }
+                    done(.init(success:true,value:result))
+                } catch {
+                    done(.init(success:false,value:["error": (error as? PalBehaviorCatalog.Failure)?.rawValue ?? "invalid_script"]))
+                }
+            }
+        }
+        registerDock(CommandDefinition(name: "behavior.run",
+            summary: "Run a named saved behavior locally, exactly once. It invokes the validated constructor/motion or screen action; unavailable hardware is an error, not success. A motion-only script is valid. Do not separately play an animation already bound to a velocity turn.",
+            parameters: ["id":["type":"string","description":"Stable catalog behavior ID."]],
+            optional: ["revision":["type":"string","description":"If set, execute only this exact revision."]], timeoutMS: 120000)) { [weak self] args, cancellation, done in
+            DispatchQueue.main.async {
+                guard let self, let scope = self.repertoireScope?(), let id = args["id"] as? String,
+                      !cancellation.isCancelled, UIApplication.shared.applicationState == .active else {
+                    done(.init(success:false,value:["error":"foreground_required"])); return
+                }
+                do {
+                    let entry = try self.repertoire.entry(scope: scope, id: id)
+                    if let expected = args["revision"] as? String, expected != entry.revision { throw PalBehaviorCatalog.Failure.revision_conflict }
+                    guard let raw = entry.program else { throw PalBehaviorCatalog.Failure.invalid_script }
+                    let script = try self.normalizedBehavior(raw)
+                    guard let command = script["command"] as? String, let arguments = script["arguments"] as? [String:Any] else {
+                        throw PalBehaviorCatalog.Failure.invalid_script
+                    }
+                    func completed(_ result: CommandResult) {
+                        var reply = result.value
+                        reply["behavior_id"] = entry.id
+                        reply["revision"] = entry.revision
+                        done(.init(success:result.success,value:reply))
+                    }
+                    if let handler = self.dockHandlers[command] {
+                        handler(arguments,cancellation,completed)
+                    } else if command == "display.play_avatar", let handler = self.handlers[command] {
+                        handler(arguments,completed)
+                    } else {
+                        done(.init(success:false,value:["error":"behavior_not_supported","command":command]))
+                    }
+                } catch {
+                    done(.init(success:false,value:["error":(error as? PalBehaviorCatalog.Failure)?.rawValue ?? "invalid_script"]))
+                }
+            }
+        }
+    }
+
     var dockInspectHandler: ((MuseDockDirection, MuseDockCommandCancellation, @escaping (CommandResult) -> Void) -> Void)?
     var dockHandler: ((MuseDockDirection?, MuseDockTuning, MuseDockCommandCancellation, @escaping (CommandResult) -> Void) -> Void)?
+    var dockStatusHandler: ((Int?, @escaping (CommandResult) -> Void) -> Void)?
 
     var dockExtra: ((String, [String: Any], MuseDockCommandCancellation, @escaping (CommandResult) -> Void) -> Void)?
 
     private func registerDockExtras() {
         var extras: [(String, String, String, String)] = [
             ("dock.distance", "camera", "front or back", "Prefer front. Only on explicit request for the rear use back. Measure center depth in meters using front TrueDepth or rear LiDAR. No image."),
-            ("dock.gesture", "name", "yes, no, wakeup, kapow", "Perform one physical expression when following. For yes/no, optionally choose amplitude and tempo per request. No photo."),
+            ("dock.gesture", "name", "yes, no, full_yes, wakeup, kapow", "Perform one physical expression. Use person-relative dock.sequence for social gestures and restore tracking. full_yes (полное согласие) cycles twice through both safe pitch extremes then levels. For yes/no, optionally choose amplitude and tempo per request. No photo."),
             ("dock.focus", "target", "speaker, left, right", "Select a subject using Apple tracking data. No identity inference."),
-            ("dock.place", "action", "save, go, list, forget", "Session direction memory. Use name for save/go/forget. Save only on request. Relative to this stand."),
-            ("dock.find", "", "", "Search locally with the front camera: level, pan right then left in a sector up to 120 degrees. Stop on a visible person or via hold. No identification or photos. Найди меня, оглянись, потерял меня, ищи."),
+            ("dock.place", "action", "save, go, list, forget", "Go turns directly to a saved session position. Use name for save/go/forget. Save only on request. Relative to this stand."),
+            ("dock.find", "", "", "Search locally with the front camera: level, pan right then left in a sector up to 120 degrees. Stop on a visible person or via hold. A fully searched empty sector returns to forward zero. No identification or photos. Найди меня, оглянись, потерял меня, ищи."),
             ("dock.telemetry", "", "", "Read stand motion, phone gravity, stream health, subject tracking, Vision people and face angles separately, plus limits, power, hardware and command events. Follow cursor while more=true; evicted history cannot be read. No images, audio or subject IDs."),
             ("dock.watch", "", "", "Wait up to 12s for a change since scene.cursor from dock.status. Read events after your previous index. Renew only while monitoring is requested.")
         ]
@@ -234,29 +374,46 @@ final class IOSCommandRegistry {
         extras.append(("dock.recipe", "action", "learn, run, list, forget",
             "Compose a relative gesture. On user request learn physically executes once and saves only after each waypoint is measured. Run moves again. Use list first. No automatic retries."))
         extras.append(("dock.capabilities", "", "", "Discover available stand tools and current requirements. Does not move or open a Bluetooth session."))
+        extras.append(("dock.velocity_lab","action","turn or shake",
+            "Experimental native DockKit velocity, no vendor BLE. Only on explicit request, level portrait or landscape in hold, telemetry enabled. axis yaw or pitch, signed degrees for turn, amplitude for shake, optional speed_deg_s as strings; yaw can use reported maximum, pitch uses separately qualified safe rate and clamps amplitude to the live safe range. Measured result includes extrema, residual and verified rest. Stop with dock.look hold. Do not retry uncertain moves."))
+        extras.append(("dock.flow_lab","action","reports, pulse","Flow diagnostics in foreground with telemetry. reports reads recent results. pulse sends 96/2 yaw rate steps only on explicit request in level portrait or landscape hold. rate is a positive 1–40 deg/s for a pair or signed CSV for up to 8 steps, ms 100–500 per step, total excursion within ±15°. Returns to origin. Check observed_motion, sign_changed, speed_samples. Do not retry failures."))
         extras.append(("dock.flow_snapshot", "", "", "Read Flow 2 Pro vendor status and all three angles using a brief dedicated BLE session that pauses tracking. Requires telemetry permission. raw=yes returns only validated status and angle replies, not arbitrary Bluetooth traffic. No motor movement."))
+        extras.append(("dock.recenter", "", "", "Flow 2 Pro hardware center. Level roll, pitch and yaw using the stand reference even after a failed roll. Requires telemetry; preserves portrait or landscape. Pauses tracking. Default hold. Wait for reconnection and rest before moving. Never repeat on error."))
         extras.append(("dock.orientation", "target", "portrait or landscape",
             "Only on explicit user request, physically rotate the mounted iPhone on an Insta360 Flow 2 Pro to portrait or landscape. Do not retry automatically. Do not call for screen layout, or if the holder/cable is obstructed. Поверни телефон вертикально или горизонтально."))
         #endif
         for (name, field, hint, summary) in extras {
             var optional: [String: Any] = [:]
+            if name == "dock.velocity_lab" {
+                optional["axis"] = ["type":"string","description":"yaw or pitch; default yaw"]
+                optional["degrees"] = ["type":"string","description":"Signed angle for turn, amplitude for shake. Yaw turn ≤360, shake ≤50; pitch lab ≤20."]
+                optional["speed_deg_s"] = ["type":"string","description":"Requested absolute angular speed; capped to the qualified safe rate on pitch and stand maximum on yaw."]
+                optional["animation"] = ["type":"string","description":"Optional cached silent clip name for a yaw turn. Preloaded by the device and shown only during measured movement; do not also call display.play_avatar."]
+                optional["animation_duration_ms"] = ["type":"string","description":"Optional expected duration in milliseconds for the clip playback rate. Motion edges control its actual screen interval."]
+            }
+            if name == "dock.flow_lab" {
+                optional["rate"] = ["type":"string","description":"Requested degrees/s, e.g. 20,-20"]
+                optional["ms"] = ["type":"string","description":"Milliseconds per step, default 250"]
+            }
             if name == "dock.recipe" {
                 optional["name"] = ["type": "string", "description": "Required except list. 1-32 letters, digits, _ or -"]
                 optional["axis"] = ["type": "string", "description": "Learn only. yaw positive right or pitch positive down, viewer perspective"]
-                optional["offsets"] = ["type": "string", "description": "Learn only. 2-3 comma-separated degrees relative to start, end at zero. Each leg 3-20 yaw or 3-12 pitch. Example 8,-6,0"]
-                optional["seconds"] = ["type": "string", "description": "Learn only. Seconds per leg 0.6-2"]
+                optional["offsets"] = ["type": "string", "description": "Learn only. 2-3 comma-separated degrees relative to start, end at zero. Each turn 3-180 yaw or 3-90 pitch. Example 40,0"]
+                optional["seconds"] = ["type": "string", "description": "Learn only. Seconds per continuous turn 0.3-10"]
             }
             if name == "dock.place" { optional["name"] = ["type":"string", "description":"Short local direction label"] }
             if name == "dock.watch" { optional["cursor"] = ["type":"string", "description":"Previous event cursor"] }
+            if name == "dock.recenter" { optional["finish"] = ["type":"string", "description":"hold (default) or follow after verified rest"] }
             if name == "dock.flow_snapshot" { optional["raw"] = ["type":"string", "description":"yes or no; include known status/angle response frames"] }
             if name == "dock.telemetry" {
+                optional["wait_ms"] = ["type":"string", "description":"With cursor, wait 0–12000 ms for the next telemetry batch. Returns immediately on fresh data. Renew with the returned cursor while monitoring."]
                 optional["cursor"] = ["type":"string", "description":"Previous cursor, or oldest to start at earliest retained event. Omit for a short recent view."]
             }
             if name == "dock.gesture" { optional = MuseDockTuning.commandSpecs }
             let required: [String: Any] = field.isEmpty ? [:] : [field: ["type":"string", "description":hint]]
             let keys = Set(required.keys).union(optional.keys)
             registerDock(CommandDefinition(name: name, summary: summary, parameters: required, optional: optional,
-                                           timeoutMS: name == "dock.find" ? 60_000 : 30_000)) { [weak self] args, cancellation, done in
+                                           timeoutMS: ["dock.find", "dock.recipe", "dock.gesture", "dock.recenter"].contains(name) ? 60_000 : 30_000)) { [weak self] args, cancellation, done in
                 let motionKeys = name == "dock.gesture" ? MuseDockTuning.optionKeys : []
                 guard Set(args.keys).isSubset(of: keys), field.isEmpty || args[field] != nil,
                       args.filter({ !motionKeys.contains($0.key) }).values.allSatisfy({
@@ -267,6 +424,9 @@ final class IOSCommandRegistry {
                 if name == "dock.flow_snapshot", let raw = args["raw"] as? String, !["yes", "no"].contains(raw) {
                     done(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
                 }
+                if name == "dock.recenter", let finish = args["finish"] as? String, !["hold","follow"].contains(finish) {
+                    done(CommandResult(success: false, value: ["error":"invalid_finish"])); return
+                }
                 if name == "dock.orientation", !["portrait", "landscape"].contains(args["target"] as? String ?? "") {
                     done(CommandResult(success: false, value: ["error": "invalid_orientation"])); return
                 }
@@ -274,7 +434,7 @@ final class IOSCommandRegistry {
                     let raw = (args["name"] as? String) ?? ""
                     let yes = ["yes", "да", "кивни"].contains(raw)
                     let no = ["no", "нет", "покачай головой"].contains(raw)
-                    guard let tuning = MuseDockTuning.parse(args, maximumDegrees: yes ? 12 : 10),
+                    guard let tuning = MuseDockTuning.parse(args, maximumDegrees: yes ? 90 : 180),
                           tuning.isDefault || yes || no else {
                         done(CommandResult(success: false, value: ["error":"invalid_motion_parameters"])); return
                     }
@@ -336,9 +496,33 @@ final class IOSCommandRegistry {
             }
         }
         registerDock(CommandDefinition(name: "dock.status",
-            summary: "Check stand connection, tracking camera freshness, tracking mode, supported axes and recent angles in degrees. No image.",
-            parameters: [:])) { args, cancellation, done in
-            guard args.isEmpty else { done(CommandResult(success: false, value: ["error": "invalid_arguments"])); return }
+            summary: "Non-blocking stand snapshot: connection, mode, angles, limits, framing, saved places with coordinates, and autonomous motion_log (edges + 1 Hz snapshots while moving, silent at rest). Pass since_seq for incremental log delta; prefer this over blocking dock.watch during calls. No image.",
+            parameters: [:],
+            optional: [
+                "since_seq": ["type": "integer", "description": "Return only motion_log events with seq > since_seq."]
+            ])) { [weak self] args, cancellation, done in
+            guard Set(args.keys).isSubset(of: ["since_seq"]) else {
+                done(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
+            }
+            var sinceSeq: Int?
+            if let raw = args["since_seq"] {
+                guard let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+                      n.doubleValue.isFinite, n.doubleValue >= 0, n.doubleValue < Double(Int.max), floor(n.doubleValue) == n.doubleValue else {
+                    done(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
+                }
+                sinceSeq = n.intValue
+            }
+            if let sinceSeq {
+                DispatchQueue.main.async { [weak self] in
+                    guard !cancellation.isCancelled else { done(CommandResult(success: false, value: ["error": "interrupted"])); return }
+                    if let statusHandler = self?.dockStatusHandler {
+                        statusHandler(sinceSeq, done)
+                    } else {
+                        perform(nil, .defaultValues, cancellation, done)
+                    }
+                }
+                return
+            }
             perform(nil, .defaultValues, cancellation, done)
         }
         registerDock(CommandDefinition(name: "dock.inspect",
@@ -359,7 +543,7 @@ final class IOSCommandRegistry {
             }
         }
         registerDock(CommandDefinition(name: "dock.look",
-            summary: "One bounded turn from viewer perspective, with optional angle and tempo chosen for this request. Hold stops a tuned motion or pauses tracking; follow resumes. No photo. Check observed result before claiming motion.",
+            summary: "Single one-way turn that leaves the stand in hold, or hold/follow toggle. After motor_timeout or inconsistent_motion use hold (or requested follow) once to verify rest and clear the fault. Do not retry failed motion automatically. For ANY turn-and-return, multi-step motion, or turn-then-follow, ALWAYS use dock.sequence in one call instead. No photo.",
             parameters: ["direction": ["type": "string", "description": "right, left, up, down, hold, or follow"]],
             optional: MuseDockTuning.commandSpecs)) { args, cancellation, done in
             guard Set(args.keys).isSubset(of: MuseDockTuning.optionKeys.union(["direction"])),
@@ -367,12 +551,124 @@ final class IOSCommandRegistry {
                 done(CommandResult(success: false, value: ["error": "invalid_direction"]))
                 return
             }
-            guard let tuning = MuseDockTuning.parse(args, maximumDegrees: direction.horizontal ? 20 : 12),
+            guard let tuning = MuseDockTuning.parse(args, maximumDegrees: direction.horizontal ? 360 : 90),
                   direction.degrees != 0 || tuning.isDefault else {
                 done(CommandResult(success: false, value: ["error": "invalid_motion_parameters"]))
                 return
             }
             perform(direction, tuning, cancellation, done)
+        }
+        registerDock(CommandDefinition(
+            name: "dock.library",
+            summary: "Manage custom motion programs on this phone without moving. Compose arbitrary steps yourself. Run or combine programs with dock.sequence steps [{\"use\":\"name\"}].",
+            parameters: ["action": ["type":"string", "description":"list, get, save, replace, forget"]],
+            optional: [
+                "name": ["type":"string", "description":"Program name except for list."],
+                "steps": ["type":"array", "description":"For save/replace, same as dock.sequence, including use."],
+                "finish": ["type":"string", "description":"follow, hold, restore"],
+                "precision": ["type":"string", "description":"auto, precise, expressive"],
+                "continuous": ["type":"boolean", "description":"Blend by default."]
+            ], timeoutMS: 5000
+        )) { [weak self] args, cancellation, done in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !cancellation.isCancelled, self.dockExtra != nil,
+                      UIApplication.shared.applicationState == .active else {
+                    done(.init(success: false, value: ["error":"foreground_required"])); return
+                }
+                do {
+                    let lib = self.motionLibrary
+                    let action = args["action"] as? String
+                    var reply: [String: Any] = [:]
+                    switch action {
+                    case "list" where args.count == 1: reply["names"] = lib.names
+                    case "get" where args.count == 2: reply["program"] = try lib.load(args["name"])
+                    case "forget" where args.count == 2:
+                        try lib.forget(args["name"])
+                        reply["forgotten"] = true
+                    case "save", "replace":
+                        guard Set(args.keys).isSubset(of: ["action","name","steps","finish","continuous","precision"]) else {
+                            throw PalMotionLibrary.Failure.invalid_sequence
+                        }
+                        let program = args.filter { $0.key != "action" && $0.key != "name" }
+                        if action == "replace" { _ = try lib.load(args["name"]) }
+                        try lib.save(args["name"], program: program, replace: action == "replace")
+                        reply["saved_as"] = try lib.label(args["name"])
+                    default: throw PalMotionLibrary.Failure.invalid_action
+                    }
+                    done(.init(success: true, value: reply))
+                } catch {
+                    done(.init(success: false, value: ["error":(error as? PalMotionLibrary.Failure)?.rawValue ?? "invalid_program"]))
+                }
+            }
+        }
+        #if DEBUG
+        let rollGuide = " Flow 2 Pro BLE roll pauses DockKit for several seconds. Use only on request, portrait or landscape, telemetry enabled, relative steps, no timing overrides. Cumulative offsets roll ±40°, pitch ±10°, yaw ±30°. For потряси ушами use roll +20 then roll -40 then home:start. Continuous crosses level without pausing. Insert wait_s after an angle to dwell there. Automatic return to start. Async acceptance returns a job_id; use dock.status flow_jobs for completion. The next motor request waits for safe reconnection."
+        #else
+        let rollGuide = ""
+        #endif
+        registerDock(CommandDefinition(
+            name: "dock.sequence",
+            summary: "Compose freely in one continuous call. For emphatic agreement use gesture full_yes. For disagreement use one gesture no, never split at center. Example [{\"yaw\":180},{\"home\":\"start\"}]. Tracking pauses during turns. Stop with dock.look hold. Use normal Muse voice only. No audio or photos." + rollGuide,
+            parameters: [
+                "steps": [
+                    "type": "array",
+                    "description": "1-128 steps including saved fragments {\"use\":\"name\"}. Use step objects (omit speed_deg_s/duration_s for max stand speed): relative move {\"yaw\": -360..360, \"pitch\": -90..90, \"roll\": -90..90, \"speed_deg_s\"|\"duration_s\"}, exact stand pose {\"to_yaw\", \"to_pitch\"}, offset from start {\"from_start_yaw\", \"from_start_pitch\"}, angular velocity {\"yaw_deg_s\", \"pitch_deg_s\", \"duration_s\": 0.05..10}, return {\"home\": \"start\"|\"zero\"}, waypoint {\"save\": \"name\"} | {\"go\": \"name\"} | {\"forget\": \"name\"}, gesture {\"gesture\": \"yes\"|\"no\"|\"wakeup\"|\"kapow\", \"degrees\", \"speed_deg_s\"|\"duration_s\"}, framing {\"framing\": \"automatic\"|\"center\"|\"left\"|\"right\"}, ROI {\"roi\": [x,y,w,h]}, focus {\"focus\": \"speaker\"|\"left\"|\"right\"} | {\"focus_x\": 0..1, \"focus_y\": 0..1}, tracking {\"track\": \"follow\"|\"hold\"}, pause {\"wait_s\": 0.01..10}, or immediately after track follow wait locally for {\"wait_for\":\"face\"|\"empty\"|\"speaker\",\"timeout_s\":0.1..30} (timeout stops route)."
+                ]
+            ],
+            optional: [
+                "finish": [
+                    "type": "string",
+                    "description": "Mode after completion: restore (default, resumes prior follow or hold), follow to reacquire a person, hold only for deliberate fixation."
+                ],
+                "reference": ["type":"string","description":"start (default, current physical pose), person (fresh centered single face while following; relative steps and home:start only), or station (explicit mechanical coordinates). Fixed to the confirmed pose at admission. Never assume an unknown person reference."],
+                "save_as": ["type": "string", "description": "Save this new composition locally on acceptance for future reuse. Use a new name."],
+                "precision": ["type":"string", "description":"auto hands off small gesture errors to follow with a fresh single face. expressive also allows final moves/home. precise always verifies. Saved destinations remain precise."],
+                "continuous": [
+                    "type": "boolean",
+                    "description": "Default true: blend compatible legs and verify only at the end of a motion block. False for precise stops at each waypoint. To shake head once use a single gesture no step."
+                ],
+                "async": [
+                    "type": "boolean",
+                    "description": "Return accepted immediately, not completion. Read dock.status with since_seq=started_seq (DockKit) or flow_jobs with job_id (Flow BLE). Follow-up movement waits for safe readiness."
+                ]
+            ],
+            timeoutMS: 120_000
+        )) { [weak self] args, cancellation, done in
+            guard args["steps"] is [[String: Any]], (args["steps"] as? [[String: Any]])?.isEmpty == false else {
+                done(CommandResult(success: false, value: ["error": "invalid_sequence"]))
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
+                guard !cancellation.isCancelled else {
+                    done(CommandResult(success: false, value: ["error": "interrupted"]))
+                    return
+                }
+                guard let handler = self?.dockExtra else {
+                    done(CommandResult(success: false, value: ["error": "foreground_required"]))
+                    return
+                }
+                do {
+                    guard let library = self?.motionLibrary else { throw PalMotionLibrary.Failure.invalid_action }
+                    let program = try library.resolve(args)
+                    var name: String?
+                    if let raw = args["save_as"] {
+                        let label = try library.label(raw)
+                        guard !library.names.contains(label) else { throw PalMotionLibrary.Failure.name_taken }
+                        name = label
+                    }
+                    handler("dock.sequence", program, cancellation) { result in
+                        guard result.success, !cancellation.isCancelled, let name else { done(result); return }
+                        var value = result.value
+                        do {
+                            try library.save(name, program: program)
+                            value["saved_as"] = name
+                        } catch { value["save_error"] = (error as? PalMotionLibrary.Failure)?.rawValue ?? "save_failed" }
+                        done(.init(success: true, value: value))
+                    }
+                } catch {
+                    done(.init(success: false, value: ["error": (error as? PalMotionLibrary.Failure)?.rawValue ?? "invalid_sequence"]))
+                }
+            }
         }
     }
 
@@ -481,6 +777,8 @@ final class IOSCommandRegistry {
     ) -> IOSCommandRegistry {
         let registry = IOSCommandRegistry()
         registry.registerReference()
+        registry.repertoireScope = { [weak images] in images?.repertoireScope }
+        registry.registerRepertoire()
         if #available(iOS 18, *), UIDevice.current.userInterfaceIdiom == .phone {
             registry.registerDockCommands()
         }
@@ -631,6 +929,34 @@ final class IOSCommandRegistry {
         )) { _, completion in
             nativeServices.showCard(nil, completion: completion)
         }
+
+        registry.register(CommandDefinition(
+            name: "display.set_avatar",
+            summary: "Cache a named silent MP4 reaction from the paired VM. Does NOT replace the official avatar or play the clip. Keep your manifest in your VM; cache persists through identity sync.",
+            parameters: ["name": ["type": "string", "description": "Unique reaction name, a-z, 0-9, hyphen or underscore, up to 32 characters."],
+                         "path": ["type": "string", "description": "Relative VM path to silent MP4, up to 32 MiB and 60 seconds."]],
+            timeoutMS: 180_000
+        )) { args, completion in
+            images.installReaction(name: args["name"] as? String ?? "", path: args["path"] as? String ?? "", completion: completion)
+        }
+        registry.register(CommandDefinition(
+            name: "display.list_animations",
+            summary: "List cached named user reaction clips, not the official avatar states.",
+            parameters: [:]
+        )) { _, completion in images.listReactions(completion: completion) }
+        registry.register(CommandDefinition(
+            name: "display.play_avatar",
+            summary: "Play a cached silent reaction once over the avatar, including live video calls. Keeps Muse audio/video connection running underneath. No motor action. A new play replaces the previous one. Acceptance is not playback completion.",
+            parameters: ["name": ["type": "string", "description": "Name returned by display.list_animations."]],
+            optional: ["duration_ms": ["type": "integer", "description": "Optional target duration for matching a motion, within 0.5x–2x source playback rate."]]
+        )) { args, completion in
+            images.playReaction(name: args["name"] as? String ?? "", durationMS: args["duration_ms"] as? Int, completion: completion)
+        }
+        registry.register(CommandDefinition(
+            name: "display.stop_avatar",
+            summary: "Stop the current custom reaction and reveal the current live or local avatar.",
+            parameters: [:]
+        )) { _, completion in images.stopReaction(completion: completion) }
 
         registry.register(CommandDefinition(
             name: "display.set_name",
@@ -1025,8 +1351,31 @@ extension IOSCommandRegistry: MuseCommandDispatching {
         onWorkerFinished: @escaping () -> Void,
         completion: @escaping (_ success: Bool, _ value: [String: Any]) -> Void
     ) {
-        invoke(name: name, arguments: arguments, timeoutMS: timeoutMS, onWorkerFinished: onWorkerFinished) { result in
-            completion(result.success, result.value)
+        // Link discards a result if finishWorker has already removed its invocation.
+        // Join result delivery and native completion without blocking either queue.
+        // A timeout delivers an error but still holds the slot until the worker exits.
+        let delivered = DispatchGroup()
+        delivered.enter()
+        invoke(name: name, arguments: arguments, timeoutMS: timeoutMS, onWorkerFinished: {
+            delivered.notify(queue: .global(qos: .userInitiated)) { onWorkerFinished() }
+        }) { [weak self] result in
+            guard result.success else {
+                completion(false, result.value)
+                delivered.leave()
+                return
+            }
+            let reply = { [weak self] in
+                defer { delivered.leave() }
+                var value = result.value
+                if let frame = self?.liveDockFrame?(), value["dock_live"] == nil,
+                   JSONSerialization.isValidJSONObject(frame),
+                   let bytes = try? JSONSerialization.data(withJSONObject: frame), bytes.count <= 8192 {
+                    value["dock_live"] = frame
+                }
+                completion(true, value)
+            }
+            if Thread.isMainThread { reply() }
+            else { DispatchQueue.main.async { reply() } }
         }
     }
 }

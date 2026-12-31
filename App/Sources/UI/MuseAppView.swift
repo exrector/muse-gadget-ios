@@ -384,7 +384,7 @@ final class MuseAppModel: ObservableObject {
     @Published var runtimeState: MuseRuntimeState
     @Published var isPaired: Bool {
         didSet {
-            if !isPaired { localPixelAvatar = nil; cancelAutomaticSpeech(); clearModernChatSubtitle() }
+            if !isPaired { localPixelAvatar = nil; cancelAutomaticSpeech(); clearModernChatSubtitle(); stopReaction() }
         }
     }
     @Published var permissionStates: [AppPermission: PermissionState] = [:]
@@ -720,13 +720,68 @@ final class MuseAppModel: ObservableObject {
     @Published var avatarFiles: [String: URL] = [:]
     @Published var avatarOneShot: String?
     private var avatarPlayGeneration = 0
+    @Published private(set) var reactionPlayer: AVPlayer?
+    private var reactionPlaybackID = UUID()
+    private var reactionObservation: NSKeyValueObservation?
+    private var reactionBegan: TimeInterval?
+    private var reactionMotionTied = false
+
+    private func startReaction(_ request: PalReactionRequest, prepared: AVPlayer? = nil, motionTied: Bool = false) {
+        guard isPaired, UIApplication.shared.applicationState == .active else { return }
+        stopReaction()
+        let id = UUID()
+        reactionPlaybackID = id
+        let player = prepared ?? AVPlayer(playerItem: AVPlayerItem(url: request.url))
+        player.isMuted = true
+        player.preventsDisplaySleepDuringVideoPlayback = false
+        player.actionAtItemEnd = .pause
+        reactionMotionTied = motionTied
+        reactionPlayer = player
+        let inCall = voiceCall.phase.isActive
+        reactionObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            guard player.timeControlStatus == .playing else { return }
+            DispatchQueue.main.async {
+                guard let self, self.reactionPlaybackID == id, self.reactionBegan == nil else { return }
+                self.reactionBegan = ProcessInfo.processInfo.systemUptime
+                PalDockUSBTrace.record("reaction_start", ["duration": request.duration, "in_call": inCall])
+                self.environment.diagnostics.record("reaction_start", detail: "duration_ms:\(Int(request.duration * 1000))")
+            }
+        }
+        player.playImmediately(atRate: request.rate)
+        // Completion follows the actual media item; a watchdog only clears failed/stalled media.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (motionTied ? 60 : request.duration + 8)) { [weak self] in
+            guard let self, self.reactionPlaybackID == id else { return }
+            self.stopReaction()
+        }
+    }
+
+    private func stopReaction() {
+        reactionPlaybackID = UUID()
+        reactionObservation?.invalidate()
+        reactionObservation = nil
+        if let player = reactionPlayer {
+            if let began = reactionBegan {
+                PalDockUSBTrace.record("reaction_end", ["duration": ProcessInfo.processInfo.systemUptime - began])
+                environment.diagnostics.record("reaction_end")
+            }
+            player.pause()
+        }
+        reactionBegan = nil
+        reactionMotionTied = false
+        reactionPlayer = nil
+    }
     /// DockKit stand controller, alive only while the app is active on iOS 17+; nil elsewhere.
     private var dockController: AnyObject?
+    private static let dockAutoKey = "palDockAutomaticReplies.v1"
+    @Published var dockAutoReplies = UserDefaults.standard.bool(forKey: MuseAppModel.dockAutoKey) {
+        didSet { UserDefaults.standard.set(dockAutoReplies, forKey: Self.dockAutoKey) }
+    }
     private static let dockTelemetryPermissionKey = "dockTelemetryShareEnabledLocal"
     // Save permission on this device, but the live grant only exists while active.
     @Published var dockTelemetryShareEnabled = UserDefaults.standard.bool(forKey: MuseAppModel.dockTelemetryPermissionKey) {
         didSet {
             guard oldValue != dockTelemetryShareEnabled else { return }
+            if !dockTelemetryShareEnabled { dockAutoReplies = false }
             UserDefaults.standard.set(dockTelemetryShareEnabled, forKey: Self.dockTelemetryPermissionKey)
             #if canImport(DockKit)
             if #available(iOS 17.0, *), let dock = dockController as? MuseDockController {
@@ -748,7 +803,11 @@ final class MuseAppModel: ObservableObject {
 
     private var dockWaiting = MuseDockWaitingPolicy()
     @Published private(set) var dockPreviouslyDetected = DockDetectionHistory.load()
-    @Published private(set) var dockConnected = false
+    @Published private(set) var dockConnected = false {
+        didSet {
+            NotificationCenter.default.post(name: PalScreenMode.connection, object: dockConnected)
+        }
+    }
     @Published var needsApproval = false
 
     private func rememberDock() {
@@ -777,6 +836,13 @@ final class MuseAppModel: ObservableObject {
 
     @Published private(set) var dockReady = false
     @Published private(set) var dockFixed = false
+    func recenterFlow() {
+        environment.commands.invoke(name: "dock.recenter", arguments: ["finish":"hold"]) { [weak self] result in
+            if !result.success {
+                self?.alertMessage = "Flow · " + (result.value["error"] as? String ?? "unavailable")
+            }
+        }
+    }
     func toggleDockFollow() {
         environment.commands.invoke(name: "dock.look", arguments: ["direction": dockFixed ? "follow" : "hold"]) { [weak self] result in
             if !result.success {
@@ -1409,12 +1475,29 @@ final class MuseAppModel: ObservableObject {
                 if self?.avatarPlayGeneration == token { self?.avatarOneShot = nil }
             }
         }
+        NotificationCenter.default.addObserver(forName: .palReactionPlay, object: nil, queue: .main) { [weak self] note in
+            guard let request = note.object as? PalReactionRequest else { return }
+            self?.startReaction(request)
+        }
+        NotificationCenter.default.addObserver(forName: .palReactionStop, object: nil, queue: .main) { [weak self] _ in
+            self?.stopReaction()
+        }
+        for notification in [AVPlayerItem.didPlayToEndTimeNotification, AVPlayerItem.failedToPlayToEndTimeNotification] {
+            NotificationCenter.default.addObserver(forName: notification, object: nil, queue: .main) { [weak self] note in
+                guard let self, let item = note.object as? AVPlayerItem,
+                      self.reactionPlayer?.currentItem === item else { return }
+                // A motion-bound clip holds its last frame until the gyro end edge.
+                if self.reactionMotionTied && notification == AVPlayerItem.didPlayToEndTimeNotification { return }
+                self.stopReaction()
+            }
+        }
         applyIdleTimerPolicy()
         publishWidget()
         MuseWidgetPublisher.publishAvatar(environment.vmImages.currentAvatar())
         for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willTerminateNotification] {
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.cancelAutomaticSpeech()
+                self?.stopReaction()
                 self?.clearModernChatSubtitle()
                 self?.environment.chatStore.flush()
                 self?.environment.chatCloud.flush()
@@ -2600,6 +2683,9 @@ final class MuseAppModel: ObservableObject {
             if direction == nil { done(CommandResult(success: true, value: ["enabled":false,"mode":"off"])) }
             else { done(CommandResult(success: false, value: ["error":"dock_tracking_off"])) }
         }
+        environment.commands.dockStatusHandler = { _, done in
+            done(CommandResult(success: true, value: ["enabled": false, "mode": "off"]))
+        }
         environment.commands.dockInspectHandler = { _, _, done in done(CommandResult(success: false, value: ["error":"dock_tracking_off"])) }
         environment.commands.dockExtra = { _, _, _, done in done(CommandResult(success: false, value: ["error":"dock_tracking_off"])) }
     }
@@ -2634,6 +2720,11 @@ final class MuseAppModel: ObservableObject {
         guard dockTrackingEnabled else { setDockOff(); return }
         let dock = MuseDockController()
         dock.setLiveTelemetryEnabled(dockTelemetryShareEnabled)
+        environment.commands.liveDockFrame = { [weak self, weak dock] in
+            guard let self, self.dockAutoReplies, self.dockTelemetryShareEnabled,
+                  self.dockTrackingEnabled, self.isPaired, UIApplication.shared.applicationState == .active else { return nil }
+            return dock?.liveReply()
+        }
         // Stand movement remains autonomous. Keep the existing avatar reaction
         // path scoped to the same mode as before.
         dock.onPresence = { [weak self] count, light in
@@ -2657,6 +2748,16 @@ final class MuseAppModel: ObservableObject {
         dock.onMode = { [weak self] ready, fixed in
             #if DEBUG
             let launch = ProcessInfo.processInfo.arguments
+            if ready, fixed, !ranOrientationRouteCheck, launch.contains("--pal-dock-usb-trace"),
+               let flag = launch.first(where: { $0.hasPrefix("--turn-lab=") }), #available(iOS 18, *) {
+                ranOrientationRouteCheck = true
+                Task { @MainActor [weak self] in
+                    guard let self, let dock = self.dockController as? MuseDockController else { return }
+                    guard !MuseAppModel.benchOnce else { return }
+                    MuseAppModel.benchOnce = true
+                    await self.runTurnLab(dock,String(flag.dropFirst(11)))
+                }
+            }
             if ready, !ranOrientationRouteCheck, launch.contains("--pal-flow-check-command-route"),
                launch.contains("--pal-flow-orientation-check-only") {
                 ranOrientationRouteCheck = true
@@ -2680,6 +2781,15 @@ final class MuseAppModel: ObservableObject {
             }
         }
         dock.onDisconnect = { [weak self] in self?.dockWaiting.reset() }
+        environment.commands.dockStatusHandler = { [weak self, weak dock] sinceSeq, done in
+            guard let self, let dock, UIApplication.shared.applicationState == .active else {
+                done(CommandResult(success: false, value: ["error": "foreground_required"]))
+                return
+            }
+            var status = dock.status(sinceSeq: sinceSeq)
+            status["look_up_available"] = self.avatarFiles["look_up"] != nil
+            done(CommandResult(success: true, value: status))
+        }
         environment.commands.dockHandler = { [weak self, weak dock] direction, tuning, cancellation, done in
             guard let self, let dock, UIApplication.shared.applicationState == .active else {
                 done(CommandResult(success: false, value: ["error": "foreground_required"]))
@@ -2705,18 +2815,89 @@ final class MuseAppModel: ObservableObject {
             }
         }
         if #available(iOS 18, *) {
-            environment.commands.dockExtra = { [weak dock] name, args, cancellation, done in
-                guard let dock, UIApplication.shared.applicationState == .active else {
+            environment.commands.dockExtra = { [weak self, weak dock] name, args, cancellation, done in
+                guard let self, let dock, UIApplication.shared.applicationState == .active else {
                     done(CommandResult(success: false, value: ["error":"foreground_required"])); return
                 }
-                let motion = (name == "dock.recipe" && ["learn", "run"].contains(args["action"] as? String ?? "")) || name == "dock.gesture" || name == "dock.find" || name == "dock.place" || name == "dock.orientation"
-                if motion { dock.noteMuseDockCommand(name, request: args) }
-                dock.extra(name, args, cancellation: cancellation) { [weak dock] result in
-                    if motion { dock?.noteMuseDockResult(name, result: result) }
-                    var value = result.value
-                    if !["dock.watch", "dock.telemetry", "dock.flow_snapshot", "dock.capabilities"].contains(name) { value["dock"] = dock?.status() }
-                    done(CommandResult(success: result.success, value: value))
+                let motion = (name == "dock.recipe" && ["learn", "run"].contains(args["action"] as? String ?? "")) || name == "dock.gesture" || name == "dock.find" || name == "dock.place" || name == "dock.recenter" || name == "dock.orientation" || name == "dock.sequence" || name == "dock.velocity_lab"
+                func run(_ edge: (@Sendable (Bool) -> Void)? = nil, final: (() -> [String: Any])? = nil) {
+                    if motion { dock.noteMuseDockCommand(name, request: args) }
+                    dock.extra(name, args, cancellation: cancellation, motionEdge: edge) { [weak dock] result in
+                        let playback = final?() ?? [:]
+                        if motion { dock?.noteMuseDockResult(name, result: result) }
+                        var value = result.value
+                        value.merge(playback) { original, _ in original }
+                        if !["dock.watch", "dock.telemetry", "dock.flow_snapshot", "dock.capabilities"].contains(name) { value["dock"] = dock?.status() }
+                        done(CommandResult(success: result.success, value: value))
+                    }
                 }
+                #if DEBUG
+                if name == "dock.velocity_lab", let animation = args["animation"] as? String {
+                    guard args["action"] as? String == "turn", (args["axis"] as? String ?? "yaw") == "yaw",
+                          args["animation_duration_ms"] == nil || Int(args["animation_duration_ms"] as? String ?? "") != nil else {
+                        done(.init(success: false, value: ["error":"animation_requires_yaw_turn"])); return
+                    }
+                    let duration = (args["animation_duration_ms"] as? String).flatMap(Int.init)
+                    self.environment.vmImages.resolveReaction(name: animation, durationMS: duration) { [weak self, weak dock] request, result in
+                        guard let request else { done(result); return }
+                        guard let self, let dock else { done(.init(success: false, value: ["error":"interrupted"])); return }
+                        Task { @MainActor in
+                            let player = AVPlayer(playerItem: AVPlayerItem(url: request.url))
+                            player.isMuted = true
+                            let deadline = ProcessInfo.processInfo.systemUptime + 4
+                            while player.status == .unknown, cancellation.isCancelled == false,
+                                  ProcessInfo.processInfo.systemUptime < deadline {
+                                try? await Task.sleep(nanoseconds: 20_000_000)
+                            }
+                            guard player.status == .readyToPlay, !cancellation.isCancelled else {
+                                done(.init(success: false, value: ["error":"animation_not_ready"])); return
+                            }
+                            var prerollResult: Bool?
+                            player.preroll(atRate: request.rate) { success in
+                                DispatchQueue.main.async { prerollResult = success }
+                            }
+                            let preloadDeadline = ProcessInfo.processInfo.systemUptime + 4
+                            while prerollResult == nil, !cancellation.isCancelled,
+                                  ProcessInfo.processInfo.systemUptime < preloadDeadline {
+                                try? await Task.sleep(nanoseconds: 10_000_000)
+                            }
+                            guard prerollResult == true, !cancellation.isCancelled, self.dockController === dock,
+                                  self.isPaired, UIApplication.shared.applicationState == .active,
+                                  self.environment.vmImages.isCurrentReaction(request) else {
+                                player.cancelPendingPrerolls()
+                                done(.init(success: false, value: ["error":"animation_not_ready"])); return
+                            }
+                            var ownedPlayback: UUID?
+                            var playbackStarted = false
+                            // Worker callback is edge-triggered; UI changes are dispatched to the main actor.
+                            let edge: @Sendable (Bool) -> Void = { [weak self] moving in
+                                DispatchQueue.main.async {
+                                    guard let self else { return }
+                                    if moving {
+                                        guard !cancellation.isCancelled, self.environment.vmImages.isCurrentReaction(request) else { return }
+                                        self.startReaction(request, prepared: player, motionTied: true)
+                                        ownedPlayback = self.reactionPlaybackID
+                                    } else if let ownedPlayback, self.reactionPlaybackID == ownedPlayback {
+                                        playbackStarted = self.reactionBegan != nil
+                                        self.stopReaction()
+                                    }
+                                }
+                            }
+                            run(edge, final: {
+                                // A failed move with no edge must never display the clip.
+                                player.cancelPendingPrerolls()
+                                if let ownedPlayback, self.reactionPlaybackID == ownedPlayback {
+                                    playbackStarted = self.reactionBegan != nil
+                                    self.stopReaction()
+                                }
+                                return ["animation": animation, "animation_started": playbackStarted, "animation_motion_bound": true]
+                            })
+                        }
+                    }
+                    return
+                }
+                #endif
+                run()
             }
             environment.commands.dockInspectHandler = { [weak self, weak dock] direction, cancellation, done in
                 guard let self, let dock, UIApplication.shared.applicationState == .active else {
@@ -2754,6 +2935,8 @@ final class MuseAppModel: ObservableObject {
         }
         environment.commands.dockExtra = nil
         environment.commands.dockHandler = nil
+        environment.commands.liveDockFrame = nil
+        environment.commands.dockStatusHandler = nil
         environment.commands.dockInspectHandler = nil
         dock.setLiveTelemetryEnabled(false)
         dock.stop()
@@ -4486,6 +4669,7 @@ private struct MuseAvatarFace: View {
     @ObservedObject var model: MuseAppModel
 
     var body: some View {
+        Group {
         if let pack = model.localPixelAvatar, !model.isVoiceCallOpen, !model.voiceCall.phase.isActive {
             MusePixelAvatarView(pack: pack, action: model.pixelAvatarAction)
                 .accessibilityLabel(PalL10n.text("pixel_avatar.title"))
@@ -4499,6 +4683,13 @@ private struct MuseAvatarFace: View {
                 if !model.avatarFiles.isEmpty && !model.voiceCall.phase.isActive {
                     MuseAvatarPlayer(files: model.avatarFiles, name: model.avatarAnimationName, version: model.avatarVersion)
                 }
+            }
+        }
+        }
+        .overlay {
+            if !model.voiceCall.phase.isActive, let player = model.reactionPlayer {
+                PalReactionSurface(player: player, background: UIColor(model.avatarBackgroundColor))
+                    .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
     }
@@ -5767,6 +5958,12 @@ private struct MuseVoiceCallView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: call.hasVideo)
+        .overlay {
+            if let player = model.reactionPlayer {
+                PalReactionSurface(player: player, background: UIColor(model.avatarBackgroundColor))
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
     }
 
     @ViewBuilder private var face: some View {
@@ -6471,6 +6668,26 @@ private struct MuseStageCapsule: ViewModifier {
     }
 }
 
+private struct PalOrientationButton: View {
+    @AppStorage(PalScreenMode.lockKey) private var orientation = 0
+    private var locked: Bool { PalScreenMode.lockedMask(orientation) != nil }
+    var body: some View {
+        Button {
+            NotificationCenter.default.post(name: PalScreenMode.toggleLock, object: nil)
+        } label: {
+            Image(systemName: locked ? "lock.rotation" : "lock.open")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundColor(locked ? MuseTheme.mint : .white)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(MuseStageCapsule())
+        .accessibilityLabel(PalL10n.text(locked ? "settings.screen.unlock" : "settings.screen.lock"))
+        .accessibilityIdentifier("pal.orientation.lock")
+    }
+}
+
 private struct MuseConnectionDockHUD: View {
     @ObservedObject var model: MuseAppModel
     let dockButtonID: String
@@ -6483,6 +6700,7 @@ private struct MuseConnectionDockHUD: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            if UIDevice.current.userInterfaceIdiom == .phone { PalOrientationButton() }
             if model.dockReady {
                 Button(action: model.toggleDockFollow) {
                     Image(systemName: model.dockFixed ? "viewfinder" : "pause.circle")
@@ -6648,6 +6866,8 @@ struct DockSettingsAvailability {
 private struct DockSettingsSection: View {
     @ObservedObject var model: MuseAppModel
     @State private var showMonitor = false
+    @AppStorage(PalScreenMode.lockKey) private var lockedScreen = 0
+    @AppStorage(PalScreenMode.key) private var screenMode = PalScreenMode.dock.rawValue
 
     private var access: DockSettingsAvailability {
         .init(previouslyDetected: model.dockPreviouslyDetected,
@@ -6656,6 +6876,26 @@ private struct DockSettingsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                Toggle(PalL10n.text("settings.screen.lock"), isOn: Binding(
+                    get: { PalScreenMode.lockedMask(lockedScreen) != nil },
+                    set: { enabled in
+                        if enabled != (PalScreenMode.pinned != nil) {
+                            NotificationCenter.default.post(name: PalScreenMode.toggleLock, object: nil)
+                        }
+                    }))
+                Picker(PalL10n.text("settings.screen.mode"), selection: $screenMode) {
+                    ForEach(PalScreenMode.allCases, id: \.rawValue) { mode in
+                        Text(PalL10n.text("settings.screen." + mode.rawValue)).tag(mode.rawValue)
+                    }
+                }
+                .pickerStyle(.menu)
+                .disabled(PalScreenMode.lockedMask(lockedScreen) != nil)
+                .accessibilityIdentifier("settings.screen.mode")
+                .onChange(of: screenMode) { _ in
+                    NotificationCenter.default.post(name: PalScreenMode.update, object: nil)
+                }
+            }
             Toggle(PalL10n.text("settings.dock_tracking.title"), isOn: Binding(
                 get: { access.canToggle && model.dockTrackingEnabled },
                 set: { requested in
@@ -6675,8 +6915,20 @@ private struct DockSettingsSection: View {
                     Text(PalL10n.text("settings.dock_telemetry.hint"))
                         .font(.caption)
                         .foregroundColor(MuseTheme.secondary)
+                    if model.dockTelemetryShareEnabled {
+                        Toggle(PalL10n.text("settings.dock_telemetry.auto"), isOn: $model.dockAutoReplies)
+                    }
                 }
                 if model.dockReady { MuseDockFollowButton(model: model) }
+                #if DEBUG
+                if model.dockReady && model.dockTelemetryShareEnabled {
+                    Button(action: model.recenterFlow) {
+                        Label(PalL10n.text("settings.dock.center"), systemImage: "scope")
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("settings.dock.center")
+                }
+                #endif
                 Button { showMonitor = true } label: {
                     Label("Монитор DockKit", systemImage: "waveform.path")
                 }
@@ -6686,6 +6938,200 @@ private struct DockSettingsSection: View {
             }
         }
 
+    }
+}
+
+/// One versioned catalogue, edited as data and shared with Muse through behavior.catalog.
+private struct PalRepertoireView: View {
+    @ObservedObject var model: MuseAppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var entries: [PalBehaviorEntry] = []
+    @State private var availableClips: Set<String> = []
+    @State private var error: String?
+    @State private var editor: Draft?
+    @State private var pendingRun: PalBehaviorEntry?
+    @State private var pendingDelete: PalBehaviorEntry?
+    @State private var confirmRun = false
+    @State private var confirmDelete = false
+
+    private struct Draft: Identifiable {
+        let id = UUID()
+        let entry: PalBehaviorEntry?
+        let scope: String
+    }
+
+    private var registry: IOSCommandRegistry { model.environment.commands }
+    private var scope: String? { registry.repertoireScope?() }
+
+    var body: some View {
+        NavigationView {
+            List {
+                Section {
+                    if !model.isPaired || scope == nil {
+                        Text(PalL10n.text("repertoire.unpaired")).foregroundColor(.secondary)
+                    } else if entries.isEmpty {
+                        Text(PalL10n.text("repertoire.empty")).foregroundColor(.secondary)
+                    }
+                    ForEach(entries) { entry in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Button {
+                                if let scope { editor = Draft(entry: entry, scope: scope) }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(entry.title).font(.headline)
+                                    Text(entry.description).font(.subheadline).foregroundColor(.secondary)
+                                    Text(entry.id).font(.caption.monospaced()).foregroundColor(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                            let command = entry.program?["command"] as? String ?? ""
+                            let args = entry.program?["arguments"] as? [String: Any] ?? [:]
+                            let clip = (args["animation"] ?? (command == "display.play_avatar" ? args["name"] : nil)) as? String
+                            HStack {
+                                if let steps = args["steps"] as? [[String: Any]] {
+                                    Label("\(steps.count)", systemImage: "list.number")
+                                } else { Label(command, systemImage: command.hasPrefix("dock.") ? "gyroscope" : "film") }
+                                if let clip {
+                                    Label(clip, systemImage: availableClips.contains(clip) ? "play.rectangle" : "exclamationmark.triangle")
+                                }
+                            }.font(.caption).foregroundColor(.secondary)
+                            if let clip, !availableClips.contains(clip) {
+                                Text(PalL10n.text("repertoire.missing_clip")).font(.caption).foregroundColor(.secondary)
+                            }
+                            HStack {
+                                Button { pendingRun = entry; confirmRun = true } label: {
+                                    Label(PalL10n.text("repertoire.run"), systemImage: "play.fill")
+                                }
+                                .buttonStyle(.borderless)
+                                .disabled(!model.isPaired || !registry.names.contains(command)
+                                    || (command.hasPrefix("dock.") && !model.dockReady)
+                                    || (clip.map { !availableClips.contains($0) } ?? false))
+                                Spacer()
+                                Button(role: .destructive) { pendingDelete = entry; confirmDelete = true } label: {
+                                    Image(systemName: "trash")
+                                }.buttonStyle(.borderless)
+                            }
+                            .padding(.top, 4)
+                        }.padding(.vertical, 4)
+                    }
+                } footer: {
+                    Text(PalL10n.text("repertoire.hint"))
+                }
+                if let error { Text(error).foregroundColor(.red).font(.caption) }
+            }
+            .navigationTitle(PalL10n.text("repertoire.title"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(PalL10n.text("repertoire.close")) { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button { if let scope { editor = Draft(entry: nil, scope: scope) } } label: {
+                        Image(systemName: "plus")
+                    }.disabled(!model.isPaired || scope == nil)
+                }
+            }
+            .onAppear(perform: refresh)
+            .onReceive(NotificationCenter.default.publisher(for: .palRepertoireChanged)) { _ in refresh() }
+            .onReceive(NotificationCenter.default.publisher(for: .museAvatarChanged)) { _ in refresh() }
+            .sheet(item: $editor, onDismiss: refresh) { draft in
+                PalRepertoireEditor(registry: registry, scope: draft.scope, entry: draft.entry)
+            }
+            .alert(PalL10n.text("repertoire.confirm_run"), isPresented: $confirmRun) {
+                Button(PalL10n.text("repertoire.run")) {
+                    guard let entry = pendingRun else { return }
+                    // Explicit user action; leave settings so the same overlay can be seen.
+                    let expectedScope = scope
+                    dismiss()
+                    model.isSettingsOpen = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        guard expectedScope == registry.repertoireScope?(), model.isPaired else { return }
+                        registry.invoke(name: "behavior.run", arguments: ["id":entry.id,"revision":entry.revision]) { result in
+                            if !result.success {
+                                DispatchQueue.main.async { model.alertMessage = result.value["error"] as? String ?? "behavior_failed" }
+                            }
+                        }
+                    }
+                }
+                Button(PalL10n.text("repertoire.cancel"), role: .cancel) {}
+            } message: { Text(pendingRun?.title ?? "") }
+            .alert(PalL10n.text("repertoire.confirm_delete"), isPresented: $confirmDelete) {
+                Button(PalL10n.text("repertoire.delete"), role: .destructive) {
+                    if let entry = pendingDelete {
+                        do { _ = try registry.deleteBehavior(id: entry.id, revision: entry.revision); refresh() }
+                        catch { self.error = String(describing: error) }
+                    }
+                }
+                Button(PalL10n.text("repertoire.cancel"), role: .cancel) {}
+            } message: { Text(pendingDelete?.title ?? "") }
+        }
+        .navigationViewStyle(.stack)
+    }
+    private func refresh() {
+        guard model.isPaired, scope != nil else { entries = []; availableClips = []; return }
+        do { entries = try registry.repertoireEntries().filter { !$0.deleted }; error = nil }
+        catch { self.error = String(describing: error) }
+        model.environment.vmImages.listReactions { result in
+            let clips = Set(result.value["available"] as? [String] ?? [])
+            DispatchQueue.main.async { availableClips = clips }
+        }
+    }
+}
+
+private struct PalRepertoireEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let registry: IOSCommandRegistry
+    let scope: String
+    let entry: PalBehaviorEntry?
+    @State private var id: String
+    @State private var title: String
+    @State private var description: String
+    @State private var script: String
+    @State private var error: String?
+
+    init(registry: IOSCommandRegistry, scope: String, entry: PalBehaviorEntry?) {
+        self.registry = registry; self.scope = scope; self.entry = entry
+        _id = State(initialValue: entry?.id ?? "")
+        _title = State(initialValue: entry?.title ?? "")
+        _description = State(initialValue: entry?.description ?? "")
+        let data = entry?.program.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.prettyPrinted, .sortedKeys]) }
+        _script = State(initialValue: data.flatMap { String(data: $0, encoding: .utf8) } ?? "")
+    }
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section {
+                    TextField("ID", text: $id).autocapitalization(.none).disableAutocorrection(true).disabled(entry != nil)
+                    TextField(PalL10n.text("repertoire.name"), text: $title)
+                    TextField(PalL10n.text("repertoire.description"), text: $description)
+                }
+                Section(header: Text("JSON")) {
+                    TextEditor(text: $script).font(.system(.footnote, design: .monospaced)).frame(minHeight: 190)
+                }
+                if let error { Text(error).foregroundColor(.red) }
+            }
+            .navigationTitle(PalL10n.text("repertoire.title"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(PalL10n.text("repertoire.cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(PalL10n.text("repertoire.save")) {
+                        do {
+                            guard registry.repertoireScope?() == scope,
+                                  let data = script.data(using: .utf8),
+                                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                                throw PalBehaviorCatalog.Failure.invalid_script
+                            }
+                            _ = try registry.saveBehavior(id: id, title: title, description: description, script: json, revision: entry?.revision)
+                            dismiss()
+                        } catch { self.error = String(describing: error) }
+                    }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
     }
 }
 
@@ -6703,6 +7149,7 @@ private struct MuseSettingsView: View {
     @State private var showShortcuts = false
     @State private var showLocalDevices = false
     @State private var showCommandBook = false
+    @State private var showRepertoire = false
 
     @State private var importsPixelAvatar = false
 
@@ -7129,6 +7576,15 @@ private struct MuseSettingsView: View {
                         .museCard()
                 }
 
+                if model.isPaired {
+                    Button { showRepertoire = true } label: {
+                        SettingsNavigationRow(icon: "list.bullet.rectangle.portrait",
+                            title: PalL10n.text("repertoire.title"), detail: PalL10n.text("repertoire.subtitle"))
+                    }
+                    .buttonStyle(.plain)
+                    .museCard()
+                }
+
                 Button { showHelp = true } label: {
                     SettingsNavigationRow(
                         icon: "questionmark.circle.fill",
@@ -7232,6 +7688,9 @@ private struct MuseSettingsView: View {
         }
         .sheet(isPresented: $showHelp) {
             PalHelpView()
+        }
+        .sheet(isPresented: $showRepertoire) {
+            PalRepertoireView(model: model)
         }
         // An alert rather than a confirmation dialog: on iPad the dialog becomes a popover
         // anchored to this whole screen and may never appear.
@@ -9008,6 +9467,12 @@ private struct MuseMinimalStageView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: call.hasVideo)
+        .overlay {
+            if let player = model.reactionPlayer {
+                PalReactionSurface(player: player, background: UIColor(model.avatarBackgroundColor))
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
     }
 
     /// Uses the same authenticated transcript as Classic. A chat response is shown only when
@@ -9382,3 +9847,122 @@ private struct MuseMinimalStageView: View {
         }
     }
 }
+
+#if DEBUG && canImport(DockKit)
+import CoreMotion
+@available(iOS 18, *)
+extension MuseAppModel {
+    @MainActor private static var benchOnce = false
+    @MainActor private func runTurnLab(_ dock: MuseDockController, _ group: String) async {
+        let imu = CMMotionManager()
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        imu.deviceMotionUpdateInterval = 0.01
+        imu.startDeviceMotionUpdates(to: queue) { s,_ in
+            guard let s else { return }
+            let r = s.rotationRate, g = s.gravity
+            PalDockUSBTrace.record("gyro", ["t": s.timestamp, "vert": r.x*g.x + r.y*g.y + r.z*g.z,
+                                             "x":r.x,"y":r.y,"z":r.z])
+        }
+        let start = ProcessInfo.processInfo.systemUptime
+        let label = UILabel()
+        label.numberOfLines = 2
+        label.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
+        label.textAlignment = .center
+        label.textColor = .white
+        label.backgroundColor = UIColor.black.withAlphaComponent(0.84)
+        label.layer.cornerRadius = 10
+        label.clipsToBounds = true
+        if let window = UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene}).first(where:{$0.activationState == .foregroundActive})?.windows.first(where:{$0.isKeyWindow}) {
+            label.frame = CGRect(x: (window.bounds.width - 390)/2, y: window.bounds.height - 82, width:390, height:56)
+            window.addSubview(label)
+        }
+        var action = group
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats:true) { _ in
+            MainActor.assumeIsolated {
+                let m = dock.telemetrySnapshot().motion
+                let d = 180 / Double.pi
+                label.text = String(format:"%5.2f   ",ProcessInfo.processInfo.systemUptime-start) + action + String(format:"\nyaw %6.1f°  pitch %5.1f°   v %6.1f°/s", (m?.radians.yaw ?? .nan)*d,(m?.radians.pitch ?? .nan)*d,(m?.radiansPerSecond.yaw ?? .nan)*d)
+            }
+        }
+        let place = "lab-" + UUID().uuidString.prefix(8)
+        let idle = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer {
+            timer.invalidate()
+            label.removeFromSuperview()
+            imu.stopDeviceMotionUpdates()
+            UIApplication.shared.isIdleTimerDisabled = idle
+            PalDockUSBTrace.record("lab_end", ["group":group])
+        }
+        func pause(_ sec: Double) async { try? await Task.sleep(nanoseconds:UInt64(sec*1e9)) }
+        func send(_ command: String, _ args:[String:Any], _ title: String) async -> Bool {
+            guard !voiceCall.phase.isActive, UIApplication.shared.applicationState == .active,
+                  dockController === dock, (dockReady || group == "flowasync") else { return false }
+            action = title
+            PalDockUSBTrace.record("request", ["tag":title, "name":command, "args":args])
+            let reply: CommandResult = await withCheckedContinuation { c in
+                environment.commands.invoke(name:command, arguments:args) { c.resume(returning:$0) }
+            }
+            var row: [String:Any] = ["tag":title, "ok":reply.success]
+            for key in ["accepted","job_id","phase","flow_jobs","flow_reconnecting","peak_deg_s","travel_deg","sign_changed","centered","command_sent","motor_ms","peak_roll_deg_s","returned","recovery","motion_error","angles","status","source","tracking_ready","log","saved_as","names","mode","elapsed_ms","completed_legs","error","measured_offsets_deg","applied_leg_seconds","yaw_deg","pitch_deg"] { row[key] = reply.value[key] }
+            PalDockUSBTrace.record("reply",row)
+            action += reply.success ? "  OK" : "  " + (reply.value["error"] as? String ?? "FAIL")
+            return reply.success
+        }
+        PalDockUSBTrace.record("lab_start", ["group":group])
+        await pause(3)
+        for _ in 0..<80 {
+            if dock.status()["ready"] as? Bool == true, dock.status()["mode"] as? String == "hold" { break }
+            await pause(0.25)
+        }
+        let angle = Int(group)
+        let velocityLab = ["dk90","dk360","dk-360","dkpitch","dk-pitch","dkshake","dkpitchshake","dkfly360"].contains(group)
+        let flowAsyncLab = group == "flowasync"
+        let flowDwellLab = group == "flowdwell"
+        let earlyReleaseLab = group == "flowearly"
+        guard velocityLab || flowAsyncLab || flowDwellLab || earlyReleaseLab || (angle.map { [7,20,30,40].contains($0) } == true),
+              let m = imu.deviceMotion,
+              PalMotorFrame(gx:m.gravity.x,gy:m.gravity.y,gz:m.gravity.z)?.level(tolerance:0.06) == true,
+              dock.status()["mode"] as? String == "hold",
+              await send("dock.look",["direction":"hold"],"hold") else { return }
+        await pause(1.1)
+        guard let q = imu.deviceMotion,
+              PalMotorFrame(gx:q.gravity.x,gy:q.gravity.y,gz:q.gravity.z)?.level(tolerance:0.06) == true,
+              max(abs(q.rotationRate.x),abs(q.rotationRate.y),abs(q.rotationRate.z)) < 0.03 else { return }
+        if velocityLab {
+            let pitch = group == "dkpitch" || group == "dk-pitch" || group == "dkpitchshake"
+            let shake = group == "dkshake" || group == "dkpitchshake"
+            let degrees: Double = pitch ? (group == "dk-pitch" ? -12 : 12) : shake ? 40 : group == "dk90" ? 90 : (group == "dk-360" || group == "dkfly360") ? -360 : 360
+            if group == "dkfly360" {
+                _ = await send("dock.velocity_lab", ["action":"turn", "axis":"yaw", "degrees":"360",
+                    "speed_deg_s":"114.59", "animation":"look_up", "animation_duration_ms":"3576"], "fly_turn_synced")
+                return
+            }
+            action = "DockKit velocity"
+            let result = await dock.debugDockVelocityTurn(degrees: degrees, speedFraction: pitch ? 0.4 : 1, stopLead: pitch ? 4 : shake ? 13 : 16, pitch: pitch, gesture: shake)
+            PalDockUSBTrace.record("dock_velocity_lab_reply", result.value)
+        } else if earlyReleaseLab {
+            action = "Flow early release"
+            PalDockUSBTrace.record("flow_early_request", ["yaw_deg":5])
+            let result = await dock.debugFlowEarlyRelease()
+            PalDockUSBTrace.record("flow_early_result", result.value)
+        } else if flowDwellLab {
+            _ = await send("dock.sequence",["steps":[["roll":8],["wait_s":0.8],["home":"start"]],"finish":"hold"],"roll_dwell")
+        } else if flowAsyncLab {
+            let accepted = await send("dock.sequence",["steps":[["roll":3],["home":"start"]],"finish":"hold","async":true],"flow_async")
+            if accepted {
+                _ = await send("dock.status",[:],"flow_pending")
+                _ = await send("dock.sequence",["steps":[["yaw":5],["home":"start"]],"finish":"hold"],"queued_move")
+            }
+        } else if angle == 7 {
+            _ = await send("dock.flow_snapshot",[:],"snapshot")
+        } else if let angle {
+            _ = await send("dock.flow_lab",["action":"pulse","rate":String(angle)],"pulse")
+        }
+        await pause(13)
+        _ = await send("dock.status",[:],"after")
+        await pause(1)
+    }
+}
+#endif

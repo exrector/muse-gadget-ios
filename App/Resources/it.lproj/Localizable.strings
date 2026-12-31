@@ -816,6 +816,7 @@
 "Не удалось открыть изображение." = "Impossibile aprire l'immagine.";
 
 "settings.dock_telemetry.title" = "Consenti a Muse di leggere la telemetria del supporto";
+"settings.dock_telemetry.auto" = "Includi la telemetria in ogni risposta riuscita a Muse";
 "settings.dock_telemetry.hint" = "Mentre Pal Again è aperto, Muse può richiedere il movimento del supporto, l'inclinazione del telefono, lo stato dello stream, i riquadri delle persone e gli angoli del viso. Nessuna immagine o suono. I log diagnostici restano sul dispositivo.";
 
 "mac.captions.title" = "Sottotitoli della chiamata";
@@ -856,3 +857,28 @@
 "chat.has_attachments" = "Contiene allegati";
 "chat.approval_pending" = "Approvazione richiesta";
 "chat.approval_in_muse" = "È necessaria un’approvazione in Muse. Apri l’app Muse per gestire questa richiesta. Durante una chiamata, rispondi a voce.";
+
+"settings.screen.mode" = "Orientamento di Pal Again";
+"settings.screen.system" = "Come in iOS";
+"settings.screen.dock" = "In base al supporto";
+"settings.screen.landscape" = "Orizzontale";
+"settings.screen.portrait" = "Verticale";
+"settings.dock.center" = "Livella e centra Flow";
+"settings.screen.lock" = "Blocca orientamento attuale";
+"settings.screen.unlock" = "Sblocca rotazione";
+
+"repertoire.title" = "Repertorio";
+"repertoire.subtitle" = "Comportamenti salvati del robot";
+"repertoire.empty" = "Nessun comportamento. Chiedi a Muse di crearne uno o aggiungi uno script.";
+"repertoire.unpaired" = "Associa prima Muse.";
+"repertoire.missing_clip" = "Animazione non scaricata.";
+"repertoire.hint" = "Muse può creare e modificare il catalogo. La copia locale viene usata per l’esecuzione.";
+"repertoire.run" = "Esegui";
+"repertoire.close" = "Chiudi";
+"repertoire.confirm_run" = "Eseguire questo comportamento?";
+"repertoire.cancel" = "Annulla";
+"repertoire.confirm_delete" = "Eliminare questo comportamento?";
+"repertoire.delete" = "Elimina";
+"repertoire.name" = "Nome";
+"repertoire.description" = "Descrizione";
+"repertoire.save" = "Salva";

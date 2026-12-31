@@ -142,3 +142,15 @@ decision API. An eventual implementation needs explicit owner gesture,
 server-verifiable request identity and scope, validity/expiry, replay
 protection and a confirmed server result, with sensitive details kept off
 shared video/idle screens. No new approval code was added.
+
+## Main integration (31 December)
+
+Both the Modern fixes and the independently developed DockKit/repertoire
+branch were integrated without replacing the existing main documentation
+or the maintainer's local Xcode configuration. Localization additions
+were combined in all 11 languages. The combined source passed 359/359
+simulator tests and the protocol smoke suite; a generic iOS Release
+build with signing disabled also succeeded. The physical 6s and Flow
+tests described above refer to the individual verified builds, not a
+new physical retest of the merge. The robot branch is retained for
+further development.

@@ -816,6 +816,7 @@
 "Не удалось открыть изображение." = "Não foi possível abrir a imagem.";
 
 "settings.dock_telemetry.title" = "Deixar Muse ler a telemetria do suporte";
+"settings.dock_telemetry.auto" = "Incluir telemetria em cada resposta bem-sucedida ao Muse";
 "settings.dock_telemetry.hint" = "Enquanto o Pal Again está aberto, Muse pode solicitar o movimento do suporte, a inclinação do telefone, a integridade do stream, as caixas de pessoas e os ângulos faciais. Sem imagens ou som. Os logs de diagnóstico ficam no dispositivo.";
 
 "mac.captions.title" = "Legendas da chamada";
@@ -856,3 +857,28 @@
 "chat.has_attachments" = "Contém anexos";
 "chat.approval_pending" = "Aprovação necessária";
 "chat.approval_in_muse" = "É necessária aprovação no Muse. Abra o aplicativo Muse para tratar esta solicitação. Durante uma chamada, responda por voz.";
+
+"settings.screen.mode" = "Orientação do Pal Again";
+"settings.screen.system" = "Seguir o iOS";
+"settings.screen.dock" = "Seguir o suporte";
+"settings.screen.landscape" = "Paisagem";
+"settings.screen.portrait" = "Retrato";
+"settings.dock.center" = "Nivelar e centralizar o Flow";
+"settings.screen.lock" = "Bloquear orientação atual";
+"settings.screen.unlock" = "Desbloquear rotação";
+
+"repertoire.title" = "Repertório";
+"repertoire.subtitle" = "Comportamentos salvos do robô";
+"repertoire.empty" = "Nenhum comportamento. Peça ao Muse para criar um ou adicione um roteiro.";
+"repertoire.unpaired" = "Emparelhe o Muse primeiro.";
+"repertoire.missing_clip" = "Animação não baixada.";
+"repertoire.hint" = "O Muse pode criar e editar este catálogo. A cópia local é usada na execução.";
+"repertoire.run" = "Executar";
+"repertoire.close" = "Fechar";
+"repertoire.confirm_run" = "Executar este comportamento?";
+"repertoire.cancel" = "Cancelar";
+"repertoire.confirm_delete" = "Excluir este comportamento?";
+"repertoire.delete" = "Excluir";
+"repertoire.name" = "Nome";
+"repertoire.description" = "Descrição";
+"repertoire.save" = "Salvar";

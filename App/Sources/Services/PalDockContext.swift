@@ -168,6 +168,25 @@ struct PalDockLiveTelemetry {
     private var sequence = 0
     var nextSequence: Int { sequence + 1 }
     private var events: [Event] = []
+    private var latest: [String: Event] = [:]
+
+    // Only the already filtered telemetry rows may cross the command boundary.
+    // Frame children belong to the latest matching frame, never to a stale face.
+    func liveFrame(now: Double) -> [String: Any]? {
+        guard enabled else { return nil }
+        var out: [String: Any] = ["cursor": "\(session):\(sequence)", "uptime_s": now]
+        for (kind, event) in latest {
+            let age = now - event.uptime
+            guard age >= 0, age <= (kind == "accessory_event" ? 10 : 2) else { continue }
+            var data = event.data
+            data["age_ms"] = Int(age * 1000)
+            out[kind] = data
+        }
+        return out
+    }
+
+    mutating func clearFrame() { latest.removeAll() }
+
     private static let retention: TimeInterval = 60
     private static let capacity = 4_096
     private static let pageSize = 48
@@ -176,8 +195,8 @@ struct PalDockLiveTelemetry {
     private static let rowBudget = 5_000
     private static let maxRowBytes = 2_000
     private static let allowed: Set<String> = [
-        "connection", "limits", "motion", "battery", "accessory_event",
-        "stream_error", "motion_intent", "motion_result", "tracking", "tracking_subject", "vision", "vision_face", "vision_people", "vision_person", "stand_health"
+        "connection", "limits", "motion", "battery", "accessory_event", "flow_sample",
+        "stream_error", "motion_intent", "motion_result", "motion_step", "tracking", "tracking_subject", "vision", "vision_face", "vision_people", "vision_person", "stand_health"
     ]
 
     mutating func setEnabled(_ enabled: Bool) {
@@ -185,6 +204,7 @@ struct PalDockLiveTelemetry {
         self.enabled = enabled
         session = UUID().uuidString
         sequence = 0
+        clearFrame()
         events.removeAll()
     }
 
@@ -221,7 +241,21 @@ struct PalDockLiveTelemetry {
         prune(now)
         if events.count == Self.capacity { events.removeFirst() }
         sequence += 1
-        events.append(Event(sequence: sequence, uptime: now, kind: kind, data: data))
+        let event = Event(sequence: sequence, uptime: now, kind: kind, data: data)
+        events.append(event)
+        switch kind {
+        case "tracking": latest.removeValue(forKey: "tracking_subject")
+        case "vision": latest.removeValue(forKey: "vision_face")
+        case "vision_people": latest.removeValue(forKey: "vision_person")
+        case "tracking_subject", "vision_face", "vision_person":
+            let parent = kind == "tracking_subject" ? "tracking" : (kind == "vision_face" ? "vision" : "vision_people")
+            guard let tick = latest[parent]?.sequence,
+                  data[kind == "tracking_subject" ? "tracking_seq" : "frame_seq"] as? Int == tick,
+                  latest[kind] == nil else { return }
+        case "stand_health", "accessory_event", "flow_sample": break
+        default: return
+        }
+        latest[kind] = event
     }
 
     mutating func page(after supplied: String?, now: TimeInterval) -> CommandResult {
@@ -288,12 +322,117 @@ struct PalDockLiveTelemetry {
 enum PalDockUSBTrace {
     static func record(_ kind: String, _ payload: @autoclosure () -> [String: Any]) {
         #if DEBUG
-        guard let recorder, ProcessInfo.processInfo.systemUptime < recorder.deadline else { return }
-        recorder.append(kind, payload())
+        let full = recorder
+        let captureFull = full.map { ProcessInfo.processInfo.systemUptime < $0.deadline } ?? false
+        let captureMotor = motorKinds.contains(kind)
+        guard captureFull || captureMotor else { return }
+        let value = payload()
+        if captureMotor, let projected = motorProjection(kind, value) {
+            motorRecorder?.append(kind, projected)
+        }
+        if captureFull { full?.append(kind, value) }
         #endif
     }
 
     #if DEBUG
+    // Debug motor-only trace for independent inspection while a normal Muse
+    // session stays running. No request/reply bodies, vision or BLE identities.
+    private static let motorKinds: Set<String> = [
+        "motion", "motion_step", "motor", "progress_end", "route_error", "guard_stop",
+        "reaction_start", "reaction_end", "reaction_motion_edge",
+        "dock_velocity_start", "dock_velocity_sample", "dock_velocity_reverse",
+        "dock_velocity_refresh", "dock_velocity_stop", "dock_velocity_neutral_repeat",
+        "dock_velocity_sensor_error", "dock_velocity_result", "dock_pitch_envelope_stop",
+        "pitch_velocity_trim_failed", "yaw_velocity_trim_failed",
+        "flow_roll", "flow_command", "flow_dwell", "flow_result", "flow_speed_sample", "flow_early_write", "roll_status", "roll_origin", "flow_center"
+    ]
+    private static let numericMotorFields: Set<String> = [
+        "in_call", "start", "seq", "ms", "t_ms", "step", "age_ms", "yaw_deg", "pitch_deg", "yaw_deg_s", "pitch_deg_s",
+        "target_yaw_deg", "target_pitch_deg", "imu_pitch_deg", "imu_yaw_deg", "command_pitch_deg",
+        "command_yaw_deg", "pitch_observed", "yaw_observed", "progress_finished",
+        "yaw", "pitch", "roll", "duration", "imu_yaw", "finished", "measured", "target",
+        "sdk_utc_epoch_s", "interface_orientation", "target_deg", "request_deg_s", "stop_lead_deg",
+        "gesture", "independent_worker", "angle_deg", "speed_deg_s", "waypoint", "requested_deg_s",
+        "age_s", "invalid", "absolute_pitch_deg", "command_sent", "stop_sent", "rest_verified",
+        "peak_deg_s", "measured_deg", "absolute_error_deg", "requested_angle_deg", "effective_angle_deg",
+        "original_requested_deg_s", "pitch_rate_qualified_deg_s", "stroke_measured_deg",
+        "pitch_trim_verified", "pitch_trim_ms", "yaw_trim_verified", "yaw_trim_ms", "pitch_recovery_verified",
+        "amplitude_deg", "minimum_deg", "maximum_deg", "reversals_sent", "motion_ms", "braking_ms",
+        "roll_deg", "roll_deg_s", "flow_setpoint_deg", "phone_deg", "pitch_delta_deg", "yaw_delta_deg",
+        "target_roll_deg", "requested_dwell_s", "verified_dwell_s", "returned", "peak_roll_deg_s",
+        "motor_ms", "sign_changed", "observed_motion", "travel_deg", "landscape", "time", "angle", "gravity", "horizon_error_deg"
+    ]
+    static func motorProjection(_ kind: String, _ fields: [String: Any]) -> [String: Any]? {
+        guard motorKinds.contains(kind) else { return nil }
+        var result = fields.filter { numericMotorFields.contains($0.key) && $0.value is NSNumber }
+        // A narrow status vocabulary preserves diagnostics without storing
+        // any arbitrary request text, localized error text, or identity.
+        let states: Set<String> = ["stroke_feedback","stroke_unconfirmed","stroke","arrived","planned","planning",
+            "begin","correcting","pitch_trim","yaw_velocity_trim","yaw_velocity_trimmed",
+            "pitch_velocity_trim","pitch_velocity_trimmed","finished","hold","rest_verified",
+            "not_settled","inconsistent_motion","motor_timeout","interrupted","at_limit","motor_error",
+            "roll_sample","speed_sample"]
+        if let state = fields["state"] as? String, states.contains(state) { result["state"] = state }
+        if let axis = fields["axis"] as? String, ["yaw","pitch"].contains(axis) { result["axis"] = axis }
+        for key in ["positions_rad","velocities_rad_s"] {
+            if let raw = fields[key] as? [String:Any] {
+                result[key] = raw.filter { ["x","y","z"].contains($0.key) && $0.value is NSNumber }
+            }
+        }
+        if let error = fields["error"] { result["has_error"] = !(error is NSNull) }
+        if kind == "route_error" || kind.hasSuffix("_failed") { result["has_error"] = true }
+        return result
+    }
+
+    private static let motorRecorder = MotorRecorder()
+    private final class MotorRecorder: @unchecked Sendable {
+        private let queue = DispatchQueue(label:"PalAgain.DockKit.MotorTrace",qos:.utility)
+        private let url: URL
+        private let previous: URL
+        private var handle: FileHandle?
+        private var count = 0
+        private let maxBytes = 2 * 1024 * 1024
+        init?() {
+            guard let dir = try? FileManager.default.url(for:.cachesDirectory,in:.userDomainMask,
+                    appropriateFor:nil,create:true) else { return nil }
+            url = dir.appendingPathComponent("PalDockMotorTrace.jsonl")
+            previous = dir.appendingPathComponent("PalDockMotorTrace.previous.jsonl")
+        }
+        func append(_ kind: String, _ data: [String:Any]) {
+            let row: [String:Any] = ["kind":kind,"utc_epoch_s":Date().timeIntervalSince1970,
+                                     "uptime_s":ProcessInfo.processInfo.systemUptime,"data":data]
+            guard var bytes = try? JSONSerialization.data(withJSONObject:row) else { return }
+            bytes.append(0x0a)
+            queue.async { [self, bytes] in
+                do {
+                    if handle == nil {
+                        if !FileManager.default.fileExists(atPath:url.path) {
+                            guard FileManager.default.createFile(atPath:url.path,contents:nil) else { return }
+                        }
+                        handle = try FileHandle(forWritingTo:url)
+                        count = Int(try handle?.seekToEnd() ?? 0)
+                    }
+                    if count + bytes.count > maxBytes {
+                        try handle?.close()
+                        handle = nil
+                        if FileManager.default.fileExists(atPath:previous.path) {
+                            try FileManager.default.removeItem(at:previous)
+                        }
+                        try FileManager.default.moveItem(at:url,to:previous)
+                        guard FileManager.default.createFile(atPath:url.path,contents:nil) else { return }
+                        handle = try FileHandle(forWritingTo:url)
+                        count = 0
+                    }
+                    try handle?.write(contentsOf:bytes)
+                    count += bytes.count
+                } catch {
+                    try? handle?.close()
+                    handle = nil
+                }
+            }
+        }
+    }
+
     private static let recorder: Recorder? = {
         guard ProcessInfo.processInfo.arguments.contains("--pal-dock-usb-trace") else { return nil }
         return Recorder()
@@ -346,6 +485,8 @@ enum PalDockUSBTrace {
                                       "uptime_s": uptime, "data": payload]
             guard var bytes = try? JSONSerialization.data(withJSONObject: row) else { return }
             bytes.append(0x0A)
+            if ["flow_candidate","reply","request","motor","motion_step","progress_end","flow_roll","flow_center","lab_start","lab_end","flow_vendor_identity_verified","flow_job","flow_early_request","flow_early_write","flow_early_result","flow_speed_sample","dock_velocity_start","dock_velocity_sample","dock_velocity_sensor_error","dock_velocity_refresh","dock_velocity_reverse","dock_velocity_neutral_repeat","dock_velocity_stop","dock_velocity_result","dock_velocity_lab_reply","guard_stop","flow_ble_probe_end","flow_ble_probe_connected","flow_gatt_probe_services","flow_gatt_probe_start","flow_gatt_probe_characteristic","gyro","motion","route_error"].contains(kind),
+               let text = String(data:bytes,encoding:.utf8) { print("LAB64"+text, terminator:""); fflush(stdout) }
             try? file?.write(contentsOf: bytes)
         }
     }
@@ -497,11 +638,18 @@ device.commands|Как попросить тебя повернуться?|На�
 dock.status|Куда ты смотришь?|Сколько лиц видно и светло ли там?|Считывает режим, реальные углы, события и доступные наблюдения. Людей по имени не узнаёт.
 dock.capabilities|Какие команды есть у подставки?|Что умеет эта подставка?|Доступные операции и условия, без движения.
 dock.flow_snapshot|Прочитай сырые данные Insta360|Какие три угла и режим у Flow?|Снимок прямого BLE, raw=yes для проверенных сырых ответов; временно приостанавливает слежение, не двигает мотор.
+dock.velocity_lab|Повернись резко через DockKit|Резко мотни головой|Debug: прямые скорости yaw/pitch в hold, измеренный угол и остановка; не повторять ошибку.
+dock.flow_lab|Покажи результаты испытаний Flow|Проверь отклик двигателя Flow|Debug: reports читает замеры; pulse только по явному запросу в hold, с ограничениями и возвратом.
+dock.recenter|Выровняй горизонт|Верни подставку в центр|Штатное центрирование Flow по трём осям. По умолчанию hold. Для слежения после проверки покоя укажи finish=follow.
 dock.orientation|Поверни телефон в портрет|Переключи держатель в альбом|Физический поворот Flow 2 Pro, target=portrait или landscape. Только по явной просьбе.
 dock.recipe|Придумай и запомни новый кивок|Повтори сохранённый жест|Научиться означает реально выполнить движение и проверить углы. Можно повторить, перечислить или забыть жесты.
 dock.telemetry|Прочитай сырые показания подставки|Какие углы и скорость были только что?|Читает ограниченную историю датчиков подставки, только если разрешено в настройках.
 dock.watch|Сообщи, если кто-то появится|Подожди, изменилось ли что-нибудь|Ждёт изменения до 12 секунд. Для непрерывного наблюдения нужен новый запрос после ответа.
 dock.look|Посмотри вправо|Поверни голову налево|Поворачивает без фотографии и удерживает положение. Вверх, вниз, замри и следи за мной управляют этой же командой.
+dock.library|Покажи мои движения|Сохрани новый маршрут|Хранит составленные Muse движения на iPhone. Для запуска вставь шаг use в dock.sequence.
+behavior.catalog|Покажи мой репертуар|Сохрани или отредактируй поведение|Версионный каталог сценариев. Не двигает робота.
+behavior.run|Запусти сохранённое поведение|Исполни наш сценарий|Выполняет ровно одну сохранённую программу со всеми заданными параметрами.
+dock.sequence|Оглянись по точкам и вернись|Повернись вправо, кивни и снова следи|Выполняет цепочку поворотов, меток, пауз и жестов одним быстрым запросом без лишних задержек.
 dock.inspect|Что справа от меня?|Посмотри влево, сфотографируй и вернись|Делает один кадр при явной просьбе, возвращает его Muse и восстанавливает прежний режим.
 dock.gesture|Кивни мне|Покачай головой|Выполняет один жест подставки. Доступны да, нет, проснись и удивись.
 dock.place|Запомни, где дверь|Посмотри на дверь|Запоминает текущее направление под именем, показывает список, возвращается или забывает. Метки действуют до отключения.
@@ -512,6 +660,10 @@ display.set_brightness|Приглуши экран|Сделай дисплей �
 display.show_card|Покажи карточку|Выведи таймер|Отображает структурированную карточку или таймер.
 display.clear_card|Убери карточку|Спрячь надпись|Снимает карточку или подпись.
 display.set_name|Поменяй имя аватара|Назовись по-другому|Меняет отображаемое имя.
+display.set_avatar|Добавь ролик поворота|Сохрани свою анимацию|Кэширует беззвучный MP4 из VM под отдельным именем; не заменяет официальный аватар.
+display.list_animations|Какие реакции готовы|Покажи установленные клипы|Список локально закэшированных пользовательских роликов.
+display.play_avatar|Проиграй анимацию поворота|Покажи свою реакцию|Один ролик поверх обычного аватара или живого видео; без движения и без звука.
+display.stop_avatar|Останови анимацию|Верни живой аватар|Убирает пользовательский ролик.
 display.draw_file|Покажи картинку из файла|Выведи схему на дисплей|Показывает изображение из рабочего пространства.
 display.clear_image|Спрячь картинку|Убери изображение|Снимает показанное изображение.
 audio.speak|Прочитай вслух|Озвучь этот текст|Использует локальный синтез речи.
@@ -927,4 +1079,127 @@ final class PalMotionEnvironment {
             done(CommandResult(success:true, value:values))
         }
     }
+}
+
+// Versioned, data-only repertoire. No default behaviors are compiled into the
+// application. Scope is the existing paired-VM cache key, not an account name.
+struct PalBehaviorEntry: Codable, Identifiable {
+    var id: String
+    var title: String
+    var description: String
+    var revision: String
+    var modifiedMS: Int64
+    var deleted: Bool
+    var script: Data?
+
+    var program: [String: Any]? {
+        guard let script else { return nil }
+        return (try? JSONSerialization.jsonObject(with: script)) as? [String: Any]
+    }
+
+    func payload(includeScript: Bool = false) -> [String: Any] {
+        var row: [String: Any] = [
+            "id": id, "title": title, "description": description, "revision": revision,
+            "modified_ms": modifiedMS, "deleted": deleted
+        ]
+        if let program {
+            row["command"] = program["command"]
+            if let args = program["arguments"] as? [String: Any] {
+                if let count = (args["steps"] as? [[String: Any]])?.count { row["step_count"] = count }
+                if let clip = args["animation"] ?? (program["command"] as? String == "display.play_avatar" ? args["name"] : nil) {
+                    row["animation"] = clip
+                }
+            }
+            if includeScript { row["script"] = program }
+        }
+        return row
+    }
+}
+
+final class PalBehaviorCatalog {
+    enum Failure: String, Error {
+        case invalid_scope, invalid_id, invalid_metadata, invalid_script, unknown_behavior,
+             revision_conflict, catalog_full, storage_failed
+    }
+    private let root: URL
+    init(root: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Pal Again Repertoire", isDirectory: true)) { self.root = root }
+
+    static func validID(_ id: String) -> Bool {
+        id.range(of: "^[a-z0-9_-]{1,64}$", options: .regularExpression) == id.startIndex..<id.endIndex
+    }
+    private func url(_ scope: String) throws -> URL {
+        guard scope.count == 64, scope.allSatisfy(\.isHexDigit) else { throw Failure.invalid_scope }
+        return root.appendingPathComponent(scope).appendingPathExtension("json")
+    }
+    func entries(scope: String) throws -> [PalBehaviorEntry] {
+        let file = try url(scope)
+        guard FileManager.default.fileExists(atPath: file.path) else { return [] }
+        do {
+            let data = try Data(contentsOf: file)
+            guard data.count <= 16 * 1024 * 1024 else { throw Failure.storage_failed }
+            return try JSONDecoder().decode([PalBehaviorEntry].self, from: data).sorted { $0.id < $1.id }
+        } catch { throw Failure.storage_failed }
+    }
+    func entry(scope: String, id: String) throws -> PalBehaviorEntry {
+        guard Self.validID(id) else { throw Failure.invalid_id }
+        guard let value = try entries(scope: scope).first(where: { $0.id == id }), !value.deleted else {
+            throw Failure.unknown_behavior
+        }
+        return value
+    }
+    private func publish(_ rows: [PalBehaviorEntry], scope: String) throws {
+        let file = try url(scope)
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(rows)
+            guard data.count <= 16 * 1024 * 1024 else { throw Failure.catalog_full }
+            try data.write(to: file, options: .atomic)
+            NotificationCenter.default.post(name: .palRepertoireChanged, object: nil)
+        } catch let error as Failure { throw error }
+        catch { throw Failure.storage_failed }
+    }
+    // Main-thread caller serializes changes from settings and gadget commands.
+    @discardableResult
+    func save(scope: String, id: String, title: String, description: String,
+              script: [String: Any], expectedRevision: String?) throws -> PalBehaviorEntry {
+        guard Self.validID(id) else { throw Failure.invalid_id }
+        let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTitle.isEmpty, trimmedTitle.utf8.count <= 160,
+              !trimmedDescription.isEmpty, trimmedDescription.utf8.count <= 2000 else { throw Failure.invalid_metadata }
+        guard JSONSerialization.isValidJSONObject(script),
+              let data = try? JSONSerialization.data(withJSONObject: script, options: [.sortedKeys]),
+              data.count <= 65_536 else { throw Failure.invalid_script }
+        var rows = try entries(scope: scope)
+        let index = rows.firstIndex { $0.id == id }
+        if let index {
+            guard expectedRevision == rows[index].revision else { throw Failure.revision_conflict }
+        } else {
+            guard expectedRevision == nil else { throw Failure.revision_conflict }
+            guard rows.count < 256 else { throw Failure.catalog_full }
+        }
+        let value = PalBehaviorEntry(id: id, title: trimmedTitle, description: trimmedDescription,
+                    revision: UUID().uuidString, modifiedMS: Int64(Date().timeIntervalSince1970 * 1000),
+                    deleted: false, script: data)
+        if let index { rows[index] = value } else { rows.append(value) }
+        try publish(rows, scope: scope)
+        return value
+    }
+    @discardableResult
+    func delete(scope: String, id: String, expectedRevision: String) throws -> PalBehaviorEntry {
+        var rows = try entries(scope: scope)
+        guard let i = rows.firstIndex(where: { $0.id == id }), !rows[i].deleted else { throw Failure.unknown_behavior }
+        guard rows[i].revision == expectedRevision else { throw Failure.revision_conflict }
+        rows[i].revision = UUID().uuidString
+        rows[i].modifiedMS = Int64(Date().timeIntervalSince1970 * 1000)
+        rows[i].deleted = true
+        rows[i].script = nil
+        try publish(rows, scope: scope)
+        return rows[i]
+    }
+}
+
+extension Notification.Name {
+    static let palRepertoireChanged = Notification.Name("PalAgain.repertoireChanged")
 }

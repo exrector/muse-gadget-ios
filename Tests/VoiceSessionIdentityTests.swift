@@ -251,6 +251,48 @@ final class InvocationLifecycleTests: XCTestCase {
         _ = try accepted(book.begin(id: "next", ownerGeneration: 1, timeoutMS: nil))
     }
 
+    func testLinkSuccessSurvivesTelemetryHopBeforeWorkerRelease() throws {
+        let registry = IOSCommandRegistry()
+        let link = DispatchQueue(label: "test.link.serial")
+        let book = MuseInvocationBook(maxConcurrent: 2)
+        let names = ["call.status", "dock.status"]
+        for name in names {
+            registry.register(CommandDefinition(name: name, summary: "Status", parameters: [:])) { _, finish in
+                finish(CommandResult(success: true, value: ["name": name]))
+            }
+        }
+        registry.liveDockFrame = {
+            XCTAssertTrue(Thread.isMainThread)
+            return ["yaw_deg": 12.5]
+        }
+        let finished = expectation(description: "Both workers released")
+        finished.expectedFulfillmentCount = names.count
+        let delivered = expectation(description: "Both results admitted")
+        delivered.expectedFulfillmentCount = names.count
+        for name in names {
+            let invocation = try link.sync { try accepted(book.begin(id: name, ownerGeneration: 1, timeoutMS: nil)) }
+            link.async {
+                registry.dispatchRegisteredCommand(name: name, advertised: Set(names), arguments: [:],
+                    timeoutMS: 3000, onWorkerFinished: {
+                        link.async {
+                            book.finishWorker(invocation)
+                            finished.fulfill()
+                        }
+                    }) { ok, value in
+                        link.async {
+                            XCTAssertTrue(ok)
+                            XCTAssertEqual(value["name"] as? String, name)
+                            XCTAssertEqual((value["dock_live"] as? [String: Any])?["yaw_deg"] as? Double, 12.5)
+                            XCTAssertTrue(book.deliverResult(invocation, currentOwnerGeneration: 1))
+                            delivered.fulfill()
+                        }
+                    }
+            }
+        }
+        wait(for: [delivered, finished], timeout: 5)
+        XCTAssertEqual(link.sync { book.activeCount }, 0)
+    }
+
     func testRegistrySeparatesTimeoutDeliveryFromWorkerCompletion() throws {
         var scheduled: (Int, DispatchWorkItem)?
         let registry = IOSCommandRegistry(scheduleTimeout: { scheduled = ($0, $1) })

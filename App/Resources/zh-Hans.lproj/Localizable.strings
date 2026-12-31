@@ -816,6 +816,7 @@
 "Не удалось открыть изображение." = "无法打开图片。";
 
 "settings.dock_telemetry.title" = "允许 Muse 读取支架数据";
+"settings.dock_telemetry.auto" = "每次成功回复 Muse 时附加遥测数据";
 "settings.dock_telemetry.hint" = "Pal Again 打开时，Muse 可按需读取支架运动、手机倾斜、数据流状态、人体边框和面部角度。不传输图像或音频。诊断日志保留在设备上。";
 
 "mac.captions.title" = "通话字幕";
@@ -856,3 +857,28 @@
 "chat.has_attachments" = "包含附件";
 "chat.approval_pending" = "需要批准";
 "chat.approval_in_muse" = "需要在 Muse 中批准。请打开 Muse 应用处理此请求。在通话中，请语音回答批准请求。";
+
+"settings.screen.mode" = "Pal Again 屏幕方向";
+"settings.screen.system" = "跟随 iOS";
+"settings.screen.dock" = "跟随支架方向";
+"settings.screen.landscape" = "横屏";
+"settings.screen.portrait" = "竖屏";
+"settings.dock.center" = "调平 Flow 并回中";
+"settings.screen.lock" = "锁定当前方向";
+"settings.screen.unlock" = "解除旋转锁定";
+
+"repertoire.title" = "行为库";
+"repertoire.subtitle" = "保存的机器人行为";
+"repertoire.empty" = "暂无行为。请让 Muse 创建一个或添加脚本。";
+"repertoire.unpaired" = "请先与 Muse 配对。";
+"repertoire.missing_clip" = "动画尚未下载。";
+"repertoire.hint" = "Muse 可以创建和编辑此行为库。执行使用本地副本。";
+"repertoire.run" = "执行";
+"repertoire.close" = "关闭";
+"repertoire.confirm_run" = "执行此行为？";
+"repertoire.cancel" = "取消";
+"repertoire.confirm_delete" = "删除此行为？";
+"repertoire.delete" = "删除";
+"repertoire.name" = "名称";
+"repertoire.description" = "描述";
+"repertoire.save" = "保存";

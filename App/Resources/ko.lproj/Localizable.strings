@@ -816,6 +816,7 @@
 "Не удалось открыть изображение." = "이미지를 열 수 없습니다.";
 
 "settings.dock_telemetry.title" = "Muse가 스탠드 텔레메트리를 읽도록 허용";
+"settings.dock_telemetry.auto" = "Muse에 보내는 모든 성공 응답에 원격 측정 데이터 포함";
 "settings.dock_telemetry.hint" = "Pal Again이 열려 있는 동안 Muse가 스탠드 동작, 휴대폰 기울기, 스트림 상태, 사람 박스, 얼굴 각도를 요청할 수 있습니다. 이미지나 소리는 없습니다. 진단 로그는 기기에 남습니다.";
 
 "mac.captions.title" = "통화 자막";
@@ -856,3 +857,28 @@
 "chat.has_attachments" = "첨부 파일 있음";
 "chat.approval_pending" = "승인 필요";
 "chat.approval_in_muse" = "Muse에서 승인이 필요합니다. Muse 앱을 열어 이 요청을 처리하세요. 통화 중에는 승인 요청에 음성으로 답하세요.";
+
+"settings.screen.mode" = "Pal Again 화면 방향";
+"settings.screen.system" = "iOS 설정 사용";
+"settings.screen.dock" = "스탠드 방향에 맞춤";
+"settings.screen.landscape" = "가로";
+"settings.screen.portrait" = "세로";
+"settings.dock.center" = "Flow 수평 및 중앙 정렬";
+"settings.screen.lock" = "현재 방향 잠금";
+"settings.screen.unlock" = "회전 잠금 해제";
+
+"repertoire.title" = "레퍼토리";
+"repertoire.subtitle" = "저장된 로봇 동작";
+"repertoire.empty" = "아직 동작이 없습니다. Muse에게 만들라고 요청하거나 스크립트를 추가하세요.";
+"repertoire.unpaired" = "먼저 Muse와 연결하세요.";
+"repertoire.missing_clip" = "애니메이션이 다운로드되지 않았습니다.";
+"repertoire.hint" = "Muse가 이 목록을 만들고 편집할 수 있습니다. 실행에는 로컬 복사본을 사용합니다.";
+"repertoire.run" = "실행";
+"repertoire.close" = "닫기";
+"repertoire.confirm_run" = "이 동작을 실행할까요?";
+"repertoire.cancel" = "취소";
+"repertoire.confirm_delete" = "이 동작을 삭제할까요?";
+"repertoire.delete" = "삭제";
+"repertoire.name" = "이름";
+"repertoire.description" = "설명";
+"repertoire.save" = "저장";

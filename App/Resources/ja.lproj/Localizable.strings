@@ -816,6 +816,7 @@
 "Не удалось открыть изображение." = "画像を開けませんでした。";
 
 "settings.dock_telemetry.title" = "Museにスタンドのデータ読み取りを許可";
+"settings.dock_telemetry.auto" = "Museへの成功応答に毎回テレメトリを含める";
 "settings.dock_telemetry.hint" = "Pal Again を開いている間、Muse は台の動き、端末の傾き、ストリームの状態、人物の枠と顔の角度を取得できます。画像や音声は送りません。診断ログは端末内に残ります。";
 
 "mac.captions.title" = "通話の字幕";
@@ -856,3 +857,28 @@
 "chat.has_attachments" = "添付ファイルあり";
 "chat.approval_pending" = "承認が必要です";
 "chat.approval_in_muse" = "Muse で承認が必要です。このリクエストは Muse アプリで確認してください。通話中の承認には音声で回答してください。";
+
+"settings.screen.mode" = "Pal Again の画面の向き";
+"settings.screen.system" = "iOS に従う";
+"settings.screen.dock" = "スタンドの向きに合わせる";
+"settings.screen.landscape" = "横向き";
+"settings.screen.portrait" = "縦向き";
+"settings.dock.center" = "Flow を水平にして中央に戻す";
+"settings.screen.lock" = "現在の向きを固定";
+"settings.screen.unlock" = "回転のロックを解除";
+
+"repertoire.title" = "レパートリー";
+"repertoire.subtitle" = "保存されたロボットの動作";
+"repertoire.empty" = "まだ動作はありません。Museに作成を頼むか、スクリプトを追加してください。";
+"repertoire.unpaired" = "先にMuseとペアリングしてください。";
+"repertoire.missing_clip" = "アニメーションが未取得です。";
+"repertoire.hint" = "Museはこのカタログを作成・編集できます。実行にはローカルコピーを使用します。";
+"repertoire.run" = "実行";
+"repertoire.close" = "閉じる";
+"repertoire.confirm_run" = "この動作を実行しますか？";
+"repertoire.cancel" = "キャンセル";
+"repertoire.confirm_delete" = "この動作を削除しますか？";
+"repertoire.delete" = "削除";
+"repertoire.name" = "名前";
+"repertoire.description" = "説明";
+"repertoire.save" = "保存";

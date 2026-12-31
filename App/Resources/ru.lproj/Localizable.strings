@@ -816,6 +816,7 @@
 "Не удалось открыть изображение." = "Не удалось открыть изображение.";
 
 "settings.dock_telemetry.title" = "Разрешить Muse читать телеметрию подставки";
+"settings.dock_telemetry.auto" = "Добавлять телеметрию к каждому успешному ответу для Muse";
 "settings.dock_telemetry.hint" = "По запросу Muse получит движение подставки, наклон телефона, состояние потоков, рамки людей и углы лица, пока Pal Again открыт. Без кадров и звука. Технический журнал остаётся на устройстве.";
 
 "mac.captions.title" = "Субтитры звонков";
@@ -856,3 +857,28 @@
 "chat.has_attachments" = "Есть вложения";
 "chat.approval_pending" = "Нужно разрешение";
 "chat.approval_in_muse" = "Требуется разрешение в Muse. Для этого запроса откройте приложение Muse. В звонке отвечайте на запрос разрешения голосом.";
+
+"settings.screen.mode" = "Ориентация Pal Again";
+"settings.screen.system" = "Как в iOS";
+"settings.screen.dock" = "По положению на подставке";
+"settings.screen.landscape" = "Горизонтально";
+"settings.screen.portrait" = "Вертикально";
+"settings.dock.center" = "Выровнять Flow и вернуть в центр";
+"settings.screen.lock" = "Зафиксировать текущую ориентацию";
+"settings.screen.unlock" = "Разблокировать поворот";
+
+"repertoire.title" = "Репертуар";
+"repertoire.subtitle" = "Сохранённые поведения робота";
+"repertoire.empty" = "Пока нет поведений. Попросите Muse создать одно или добавьте сценарий.";
+"repertoire.unpaired" = "Сначала подключите Muse.";
+"repertoire.missing_clip" = "Анимация не загружена.";
+"repertoire.hint" = "Muse может создавать и редактировать этот каталог. Локальная копия используется для исполнения.";
+"repertoire.run" = "Запустить";
+"repertoire.close" = "Закрыть";
+"repertoire.confirm_run" = "Запустить это поведение?";
+"repertoire.cancel" = "Отмена";
+"repertoire.confirm_delete" = "Удалить это поведение?";
+"repertoire.delete" = "Удалить";
+"repertoire.name" = "Название";
+"repertoire.description" = "Описание";
+"repertoire.save" = "Сохранить";

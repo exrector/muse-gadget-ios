@@ -816,6 +816,7 @@
 "Не удалось открыть изображение." = "無法開啟圖片。";
 
 "settings.dock_telemetry.title" = "允許 Muse 讀取支架遙測資料";
+"settings.dock_telemetry.auto" = "每次成功回覆 Muse 時附加遙測資料";
 "settings.dock_telemetry.hint" = "Pal Again 開啟時，Muse 可要求支架動態、手機傾斜、串流狀態、人物框和臉部角度。不含影像或聲音。診斷日誌保留在裝置上。";
 
 "mac.captions.title" = "通話字幕";
@@ -856,3 +857,28 @@
 "chat.has_attachments" = "包含附件";
 "chat.approval_pending" = "需要核准";
 "chat.approval_in_muse" = "需要在 Muse 中核准。請開啟 Muse 應用程式處理此要求。通話時請以語音回答核准要求。";
+
+"settings.screen.mode" = "Pal Again 螢幕方向";
+"settings.screen.system" = "跟隨 iOS";
+"settings.screen.dock" = "跟隨支架方向";
+"settings.screen.landscape" = "橫向";
+"settings.screen.portrait" = "直向";
+"settings.dock.center" = "將 Flow 調平並回中";
+"settings.screen.lock" = "鎖定目前方向";
+"settings.screen.unlock" = "解除旋轉鎖定";
+
+"repertoire.title" = "行為庫";
+"repertoire.subtitle" = "已儲存的機器人行為";
+"repertoire.empty" = "尚無行為。請讓 Muse 建立一個或新增指令稿。";
+"repertoire.unpaired" = "請先與 Muse 配對。";
+"repertoire.missing_clip" = "動畫尚未下載。";
+"repertoire.hint" = "Muse 可以建立和編輯此行為庫。執行使用本機副本。";
+"repertoire.run" = "執行";
+"repertoire.close" = "關閉";
+"repertoire.confirm_run" = "執行此行為？";
+"repertoire.cancel" = "取消";
+"repertoire.confirm_delete" = "刪除此行為？";
+"repertoire.delete" = "刪除";
+"repertoire.name" = "名稱";
+"repertoire.description" = "描述";
+"repertoire.save" = "儲存";

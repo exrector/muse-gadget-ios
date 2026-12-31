@@ -816,6 +816,7 @@
 "Не удалось открыть изображение." = "Impossible d’ouvrir l’image.";
 
 "settings.dock_telemetry.title" = "Laisser Muse lire la télémétrie du support";
+"settings.dock_telemetry.auto" = "Inclure la télémétrie dans chaque réponse réussie à Muse";
 "settings.dock_telemetry.hint" = "Tant que Pal Again est ouvert, Muse peut demander les mouvements du support, l’inclinaison du téléphone, l’état du flux, les cadres de personne et les angles du visage. Aucune image ni son. Les journaux de diagnostic restent sur l’appareil.";
 
 "mac.captions.title" = "Sous-titres d’appel";
@@ -856,3 +857,28 @@
 "chat.has_attachments" = "Contient des pièces jointes";
 "chat.approval_pending" = "Autorisation requise";
 "chat.approval_in_muse" = "Une autorisation est requise dans Muse. Ouvrez l’application Muse pour traiter cette demande. Pendant un appel, répondez oralement.";
+
+"settings.screen.mode" = "Orientation de Pal Again";
+"settings.screen.system" = "Comme dans iOS";
+"settings.screen.dock" = "Selon le support";
+"settings.screen.landscape" = "Paysage";
+"settings.screen.portrait" = "Portrait";
+"settings.dock.center" = "Mettre Flow à niveau et le recentrer";
+"settings.screen.lock" = "Verrouiller l’orientation actuelle";
+"settings.screen.unlock" = "Déverrouiller la rotation";
+
+"repertoire.title" = "Répertoire";
+"repertoire.subtitle" = "Comportements enregistrés du robot";
+"repertoire.empty" = "Aucun comportement. Demandez à Muse d’en créer un ou ajoutez un script.";
+"repertoire.unpaired" = "Associez d’abord Muse.";
+"repertoire.missing_clip" = "Animation non téléchargée.";
+"repertoire.hint" = "Muse peut créer et modifier ce catalogue. La copie locale sert à l’exécution.";
+"repertoire.run" = "Exécuter";
+"repertoire.close" = "Fermer";
+"repertoire.confirm_run" = "Exécuter ce comportement ?";
+"repertoire.cancel" = "Annuler";
+"repertoire.confirm_delete" = "Supprimer ce comportement ?";
+"repertoire.delete" = "Supprimer";
+"repertoire.name" = "Nom";
+"repertoire.description" = "Description";
+"repertoire.save" = "Enregistrer";
