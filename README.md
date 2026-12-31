@@ -101,6 +101,14 @@ Turn your device into a screen, microphone, speaker, camera, health, smart-home 
 
 > **Experimental iPhone feature in this source branch.** A motorized stand can move the phone. Check clearance and cable slack before enabling it. Support varies by stand, firmware and iOS version.
 
+<p align="center">
+  <a href="Docs/images/dockkit/flow-2-pro-portrait.jpg"><img src="Docs/images/dockkit/flow-2-pro-portrait.jpg" width="32%" alt="Pal Again on Insta360 Flow 2 Pro in portrait"></a>
+  <a href="https://github.com/exrector/muse-gadget-ios/raw/refs/heads/main/Docs/images/dockkit/flow-2-pro-demo.mp4"><img src="Docs/images/dockkit/flow-2-pro-demo.jpg" width="24%" alt="Play the real DockKit robot demo with sound"></a>
+  <a href="Docs/images/dockkit/flow-2-pro-landscape.jpg"><img src="Docs/images/dockkit/flow-2-pro-landscape.jpg" width="32%" alt="Pal Again on Insta360 Flow 2 Pro in landscape"></a>
+</p>
+
+<p align="center"><sub>Portrait · <a href="https://github.com/exrector/muse-gadget-ios/raw/refs/heads/main/Docs/images/dockkit/flow-2-pro-demo.mp4">▶ Hey, let's get me some legs! (MP4, with sound)</a> · Landscape<br>Real iPhone 15 Pro Max and Insta360 Flow 2 Pro hardware.</sub></p>
+
 Mount your iPhone on a compatible stand and open **Settings → Enable DockKit**. The switch stays gray until Pal Again detects a docked accessory for the first time. The app remembers this locally, even if Settings was closed. You can then turn DockKit on or off at any time, including after disconnecting the stand or restarting the app. Discovery alone does not start the camera or move the stand. The stand’s physical tracking button can pause tracking independently.
 
 - **iPhone, iOS 17+** — local front-camera following while Pal Again is active, even outside a call. DockKit is off by default and independent of Hey Muse and microphone mute.
