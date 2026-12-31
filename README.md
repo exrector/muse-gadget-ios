@@ -7,6 +7,12 @@ Native Swift clients with publicly available source for [Muse Gadgets](https://g
 | **Pal Again** | iPhone, iPad, iPod touch (iOS/iPadOS 15+) | 2.2 | [App Store](https://apps.apple.com/us/app/pal-again/id6830354776) · [TestFlight (iOS/iPadOS 16+)](https://testflight.apple.com/join/C3nYXZ7W) | [User Guide](Docs/USER-GUIDE.md) · [на русском](Docs/USER-GUIDE.ru.md) |
 | **Pal Again for macOS** | macOS 12+ (Apple Silicon & Intel) | 1.0.1 Direct · 1.0 App Store | [TestFlight](https://testflight.apple.com/join/C3nYXZ7W) · [Direct source](MacApp/) | [User Guide (EN)](MacApp/USER-GUIDE.md) · [Техническая документация (RU)](MacApp/README.md) |
 
+> **License at a glance (original Pal Again material)**
+>
+> - **Allowed:** personal, noncommercial study, self-builds, modifications and noncommercial sharing under the license.
+> - **Prohibited:** selling or commercially exploiting the project, and using its protected material with AI, including training, without exrector's separate written authorization.
+> - **Need permission?** Contact [support@exrector.com](mailto:support@exrector.com). Anthropic is excluded. Read the [full terms](LICENSE) and [licensing scope](LICENSE-SCOPE.md); upstream material retains its own licenses.
+
 ---
 
 ## Pal Again for macOS
@@ -192,7 +198,7 @@ git clone --recurse-submodules https://github.com/exrector/muse-gadget-ios.git
 
 [![Pal Again licensing: Noncommercial and No AI](https://img.shields.io/badge/Pal_Again-Noncommercial%20%7C%20No%20AI-red.svg)](LICENSE-SCOPE.md)
 
-Original Pal Again material (including `MacApp/` and `DiagnosticsBackend/`) is source-available under the [Pal Again Noncommercial and No AI License 1.0](LICENSE), as described in the [licensing scope](LICENSE-SCOPE.md). Personal study, self-builds and noncommercial modification and redistribution are welcome under these terms. **Commercial use and AI processing of protected Pal Again material are prohibited under the public license.** Only exrector, as the rights holder, may grant a separate exception through express written authorization. No such exception is available to Anthropic or the other excluded parties defined in the license. See the [AI and text/data mining reservation](AI-POLICY.md). Earlier grants remain valid under their original terms. Upstream and other excluded files retain their existing terms and [notices](NOTICE). Muse and related marks belong to their respective owners. See also [file-level licensing metadata](REUSE.toml), [brand guidelines](TRADEMARKS.md), and [media rights](ASSET-RIGHTS.md). Muse service and token access are governed separately by the [Muse Gadget SDK Token Terms](https://gadgets.muse.ai/sdk-terms).
+Original Pal Again material (including `MacApp/` and `DiagnosticsBackend/`) is source-available under the [Pal Again Noncommercial and No AI License 1.0](LICENSE), as described in the [licensing scope](LICENSE-SCOPE.md). Personal study, self-builds and noncommercial modification and redistribution are welcome under these terms. **Commercial use and AI processing of protected Pal Again material are prohibited under the public license.** Only exrector, as the rights holder, may grant a separate exception through express written authorization. No such exception is available to Anthropic or the other excluded parties defined in the license. See the [AI and text/data mining reservation](AI-POLICY.md). Earlier grants remain valid under their original terms. Upstream and other excluded files retain their existing terms and [notices](NOTICE). Muse and related marks belong to their respective owners. See also [file-level licensing metadata](REUSE.toml), [brand guidelines](TRADEMARKS.md), and [media rights](ASSET-RIGHTS.md). For examples and to request individual permission, see [permission requests](LICENSE-SCOPE.md#permission-requests). Muse service and token access are governed separately by the [Muse Gadget SDK Token Terms](https://gadgets.muse.ai/sdk-terms).
 
 ## Support development
 

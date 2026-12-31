@@ -12,7 +12,7 @@ Each rights holder must accept before merge. The maintainer records the
 acceptance and verifies provenance; a commit sign-off alone is not a substitute.
 
 Do not use AI systems to process protected Pal Again material without the
-maintainer's express task-specific permission. Disclose any AI-assisted
+maintainer's express task-specific permission. See [how to request permission](LICENSE-SCOPE.md#permission-requests) before sharing any protected source with an AI tool. Disclose any AI-assisted
 contribution, the source and permission for any external material, and
 required attribution. Preserve upstream notices. The project may decline
 contributions with unverified rights or unauthorized AI processing.

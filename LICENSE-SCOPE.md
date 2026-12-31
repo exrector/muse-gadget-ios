@@ -13,6 +13,53 @@ may grant a separate exception through express written authorization. No such
 exception is available to Anthropic or the other excluded parties defined in
 the license. Pal Again is source-available, not OSI open source.
 
+## Practical examples
+
+The public license allows individuals to inspect, build, run, study, modify
+and share original Pal Again material solely for noncommercial purposes,
+subject to the license conditions and required attribution.
+
+The following uses are outside the noncommercial grant and require separate
+express written authorization from exrector:
+
+- Selling the application, modified builds, access to them, or distributing
+  copies for payment.
+- Incorporating protected Pal Again code or assets into a commercial product,
+  a paid service, a monetized application, or commercial development.
+- Operating or deploying protected material for a business or commercial
+  advantage, even if the resulting software is never sold to the public.
+- Using a free distribution as promotion for a commercial offering, or
+  obtaining compensation tied to protected material. Donations, sponsorships
+  or cost reimbursements associated with a derivative build are not
+  automatically an exemption; ask before undertaking such an arrangement.
+
+Free personal builds and legitimate noncommercial contributions remain
+welcome. No general exception is granted for AI-assisted personal development,
+including analysis, debugging and patch generation with a model. A contributor
+who wishes to use an AI assistant with protected material must first request
+task-specific written authorization. Ordinary non-AI tools and the intended
+operation of the application remain permitted as stated in the license.
+
+## Permission requests
+
+Email [support@exrector.com](mailto:support@exrector.com) with the subject
+`Pal Again — permission request`. Include:
+
+- The requesting person or organization and contact details.
+- The exact material or version, intended use, distribution or commercial
+  model, and duration.
+- If AI processing is requested, the specific task, tool/provider, data
+  required and retention or reuse arrangements.
+
+Do not send tokens, private chats, or other sensitive data. Requests are
+considered individually. Silence, public access, a contributor agreement or
+an existing account with any provider is not permission. Only a separate
+express written authorization from exrector grants the stated exception;
+any such authorization remains subject to its specific scope and the license's
+excluded-party provision. No approval is implied by this document.
+
+## Upstream and third-party material
+
 The following material **does not switch to the Pal Again license**:
 
 | Material | Terms |
