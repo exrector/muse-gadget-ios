@@ -147,6 +147,13 @@ final class MuseGadgetLegacyTests: XCTestCase {
         _ = try await checkBottom()
     }
 
+    func testModernControlChromeUsesIdenticalRadiusForBothOrientations() {
+        XCTAssertEqual(ModernControlLayout.panelCornerRadius(in: CGSize(width: 346, height: 62)), 31)
+        XCTAssertEqual(ModernControlLayout.panelCornerRadius(in: CGSize(width: 62, height: 346)), 31)
+        XCTAssertEqual(ModernControlLayout.panelCornerRadius(in: CGSize(width: 320, height: 54)), 27)
+        XCTAssertEqual(ModernControlLayout.panelCornerRadius(in: .zero), 0)
+    }
+
     func testModernOverlayKeepsAttachmentOnlyImageAndAudio() {
         let picture = MuseChatItem(author: .muse, text: "![Picture](sandbox:/workspace/picture.png)")
         let rendered = MuseOverlayMessageContent(picture)

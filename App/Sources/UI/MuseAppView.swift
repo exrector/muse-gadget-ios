@@ -8695,10 +8695,39 @@ enum ModernControlLayout {
     static let railHeight = 6 * diameter + 5 * spacing + 2 * endPadding
     static let railWidth = diameter + 2 * sidePadding
 
+    /// Use the measured bounds, not SwiftUI's separate continuous capsule
+    /// clipping and inset-stroke calculations on older iOS releases.
+    static func panelCornerRadius(in size: CGSize) -> CGFloat {
+        max(0, min(size.width, size.height) / 2)
+    }
+
     static func trailingInset(for size: CGSize) -> CGFloat {
         let wide = size.width > size.height * 1.15
         let railTop = (size.height - railHeight) / 2
         return wide && railTop < top + 44 + spacing ? edge + railWidth + spacing : edge
+    }
+}
+
+/// All chrome is rendered within the same measured circular rounded rectangle.
+/// The material, tint and inset border share one outline, including on iOS 15.
+private struct ModernControlChrome: View {
+    let ringColor: Color
+
+    var body: some View {
+        GeometryReader { geometry in
+            let shape = RoundedRectangle(
+                cornerRadius: ModernControlLayout.panelCornerRadius(in: geometry.size),
+                style: .circular
+            )
+            ZStack {
+                shape.fill(Color.black.opacity(0.32))
+                shape.fill(.ultraThinMaterial)
+                shape.strokeBorder(ringColor, lineWidth: 2)
+            }
+            .clipShape(shape)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -9062,10 +9091,7 @@ private struct MuseMinimalStageView: View {
                 VStack(spacing: ModernControlLayout.spacing) { minimalControlButtons }
                     .padding(.vertical, ModernControlLayout.endPadding)
                     .padding(.horizontal, ModernControlLayout.sidePadding)
-                    .background(.ultraThinMaterial)
-                    .background(Color.black.opacity(0.32))
-                    .clipShape(Capsule())
-                    .overlay(Capsule().strokeBorder(statusRingColor, lineWidth: 2))
+                    .background { ModernControlChrome(ringColor: statusRingColor) }
                     .animation(.easeInOut(duration: 0.35), value: isOnline)
                     .padding(.trailing, rightPad)
             }
@@ -9075,10 +9101,7 @@ private struct MuseMinimalStageView: View {
                 HStack(spacing: 10) { minimalControlButtons }
                     .padding(.horizontal, 10)
                     .padding(.vertical, portraitControlVerticalPadding)
-                    .background(.ultraThinMaterial)
-                    .background(Color.black.opacity(0.32))
-                    .clipShape(Capsule())
-                    .overlay(Capsule().strokeBorder(statusRingColor, lineWidth: 2))
+                    .background { ModernControlChrome(ringColor: statusRingColor) }
                     .animation(.easeInOut(duration: 0.35), value: isOnline)
             }
             .padding(.bottom, bottomPad)

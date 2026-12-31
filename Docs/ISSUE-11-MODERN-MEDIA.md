@@ -68,3 +68,29 @@ Results (2026-12-31):
 - Signed generic iOS-device Debug build succeeded with the existing iOS 15
   deployment target. No physical device was updated; the experimental robot
   build and the user's uncommitted project/signing changes were left alone.
+
+## Physical validation: iPhone 6s, iOS 15.8.8
+
+The maintainer installed commit 030fd37 over the existing app via USB and
+confirmed all three Classic baseline checks, then all three Modern checks
+with the same files without retransmission: pinned indicator, thumbnail
+and viewer, PNG/TXT/WAV opening. New content arriving directly in Modern
+was also confirmed with a new pinned image and chat attachment. The
+maintainer confirmed media visibility/accessibility and uninterrupted call
+operation. This covers the media portion of issue #11 on a device older
+than the reporter's iPhone 8; the reporter's exact iOS 16 build and original
+server/local approval request remain unverified.
+
+During this physical check a separate cosmetic issue appeared on iOS 15:
+the green online outline at the edges of the Modern control rail did not
+match its translucent background. The portrait and landscape rails now
+share one measured circular rounded rectangle for material, tint and the
+2-point inset stroke. The shape's radius is half the shorter measured side,
+so the rounded ends do not depend on separate legacy Capsule calculations.
+No control placement, call state or interaction is changed. The revised
+visual appearance still needs a physical check on the 6s.
+
+The geometry regression test passed for both 346 × 62 pt and 62 × 346 pt,
+and a smaller 320 × 54 pt rail. Full iPhone simulator suite: 326/326 passed.
+Signed iOS-device build succeeded; installed in place on the same iPhone 6s
+via USB, without resetting its app data, ready for the visual recheck.
