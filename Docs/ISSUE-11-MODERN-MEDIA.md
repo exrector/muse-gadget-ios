@@ -102,3 +102,43 @@ cosmetic fixes are ready for integration. Remaining issue #11 follow-up:
 ask the reporter what precise action requested approval (server vs
 local), and invite confirmation on their iPhone 8/iOS 16.7.16. Voice
 memo capture remains intentionally Classic-only.
+
+## Server approval: protocol recheck (31 December 2026)
+
+The current upstream public SDK main was checked at commit
+[85de4517](https://github.com/meta/muse-gadget-sdk/commit/85de4517137af1b21074e2a78fd926773b4d42a0),
+including the chat, voice, side-chat and command-guard branches. It has a
+server activity indicator (`agent.status` with `activity_code: needs_approval`)
+and explicitly mentions `approvals.snapshot`; the
+[firmware guidance](https://github.com/meta/muse-gadget-sdk/blob/85de4517137af1b21074e2a78fd926773b4d42a0/esp32/AGENTS.md#L1304-L1324)
+intentionally does not display snapshot details on shared screens. The
+[synthetic parser test](https://github.com/meta/muse-gadget-sdk/blob/85de4517137af1b21074e2a78fd926773b4d42a0/esp32/tests/apps_vm_chat_harness.c#L141-L156)
+contains approval IDs, text and pending status to ensure large snapshots
+are skipped safely; it is not a documented decision contract. The
+[voice workflow](https://github.com/meta/muse-gadget-sdk/blob/85de4517137af1b21074e2a78fd926773b4d42a0/esp32/AGENTS.md#L1025-L1035)
+supports spoken approval in the call that presented the request.
+
+The maintainer already reported this exact gap in upstream
+[issue #1009](https://github.com/meta/muse-gadget-sdk/issues/1009) on
+29 December: typed assent and a later call did not resolve the original
+text-chat approval. Retrying inside a call created a new spoken request;
+the original remained pending. Issue #1009 was open with no comments as
+of this check. Independent developers report the same limitation in
+[#395](https://github.com/meta/muse-gadget-sdk/issues/395) (a Linux gadget
+report describes an approval snapshot with decision options but credential
+scope restrictions on approval routes) and [#818](https://github.com/meta/muse-gadget-sdk/issues/818).
+Those comments are developer observations, not an official API guarantee.
+The public command-guard example also describes why its executor cannot
+provide a true confirmation round trip.
+
+Do not repurpose reply-option widgets for approval: their implementation
+sends a text-message origin with a widget choice and can update
+`/widgets/state`, not a native pending security decision. Do not try
+private mobile-app endpoints, impersonate an approved credential, send
+a text "yes" as an approval, or replay an operation to create an approval.
+The existing status-only notice and referring the user to Muse for the
+original request are appropriate pending an official gadget-scoped
+decision API. An eventual implementation needs explicit owner gesture,
+server-verifiable request identity and scope, validity/expiry, replay
+protection and a confirmed server result, with sensitive details kept off
+shared video/idle screens. No new approval code was added.
