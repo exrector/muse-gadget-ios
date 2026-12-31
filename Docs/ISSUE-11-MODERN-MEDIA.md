@@ -94,3 +94,11 @@ The geometry regression test passed for both 346 × 62 pt and 62 × 346 pt,
 and a smaller 320 × 54 pt rail. Full iPhone simulator suite: 326/326 passed.
 Signed iOS-device build succeeded; installed in place on the same iPhone 6s
 via USB, without resetting its app data, ready for the visual recheck.
+
+Final maintainer visual recheck after installing 05dd1be (18:44 MSK,
+31 December): the revised control-rail outline was confirmed OK following
+the requested portrait and landscape check on iPhone 6s. The media and
+cosmetic fixes are ready for integration. Remaining issue #11 follow-up:
+ask the reporter what precise action requested approval (server vs
+local), and invite confirmation on their iPhone 8/iOS 16.7.16. Voice
+memo capture remains intentionally Classic-only.
