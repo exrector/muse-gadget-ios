@@ -250,6 +250,8 @@ final class IOSCommandRegistry {
                 optional["axis"] = ["type":"string","description":"yaw or pitch; default yaw"]
                 optional["degrees"] = ["type":"string","description":"Signed angle for turn, amplitude for shake. Yaw turn ≤360, shake ≤50; pitch lab ≤20."]
                 optional["speed_deg_s"] = ["type":"string","description":"Requested absolute angular speed; capped to the qualified safe rate on pitch and stand maximum on yaw."]
+                optional["animation"] = ["type":"string","description":"Optional cached silent clip name for a yaw turn. Preloaded by the device and shown only during measured movement; do not also call display.play_avatar."]
+                optional["animation_duration_ms"] = ["type":"string","description":"Optional expected duration in milliseconds for the clip playback rate. Motion edges control its actual screen interval."]
             }
             if name == "dock.flow_lab" {
                 optional["rate"] = ["type":"string","description":"Requested degrees/s, e.g. 20,-20"]

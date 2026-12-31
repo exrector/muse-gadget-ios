@@ -589,35 +589,46 @@ final class MuseVMImageService {
         }
     }
 
-    func playReaction(name: String, durationMS: Int? = nil, completion: @escaping (CommandResult) -> Void) {
+    // Resolve the same cached clip without playing it. A motion owner can preroll it
+    // and start only when the IMU confirms movement, rather than sending two commands.
+    func resolveReaction(name: String, durationMS: Int? = nil,
+                         completion: @escaping (PalReactionRequest?, CommandResult) -> Void) {
         reactionQueue.async {
             guard let scope = self.reactionScope else {
-                completion(.init(success: false, value: ["error": "not_connected"])); return
+                completion(nil, .init(success: false, value: ["error": "not_connected"])); return
             }
             let names = self.reactionNames(scope)
+            let url = self.reactionDirectory(scope).appendingPathComponent(name + ".mp4")
             guard Self.validReactionName(name), names.contains(name),
-                  let duration = Self.reactionDuration(self.reactionDirectory(scope).appendingPathComponent(name + ".mp4")) else {
-                completion(.init(success: false, value: ["error": "unknown_animation", "available": names])); return
+                  let duration = Self.reactionDuration(url) else {
+                completion(nil, .init(success: false, value: ["error": "unknown_animation", "available": names])); return
             }
             let target = durationMS.map { Double($0) / 1000 } ?? duration
             let rate = duration / target
             guard target.isFinite, (0.1...60).contains(target), (0.5...2).contains(rate) else {
-                completion(.init(success: false, value: ["error": "invalid_duration"])); return
+                completion(nil, .init(success: false, value: ["error": "invalid_duration"])); return
             }
-            let request = PalReactionRequest(name: name, url: self.reactionDirectory(scope).appendingPathComponent(name + ".mp4"),
-                                      scope: scope, duration: target, rate: Float(rate))
+            let request = PalReactionRequest(name: name, url: url, scope: scope, duration: target, rate: Float(rate))
             DispatchQueue.main.async {
                 guard self.reactionScope == scope else {
-                    completion(.init(success: false, value: ["error": "interrupted"])); return
+                    completion(nil, .init(success: false, value: ["error": "interrupted"])); return
                 }
                 #if os(iOS)
                 guard UIApplication.shared.applicationState == .active else {
-                    completion(.init(success: false, value: ["error": "foreground_required"])); return
+                    completion(nil, .init(success: false, value: ["error": "foreground_required"])); return
                 }
                 #endif
-                NotificationCenter.default.post(name: .palReactionPlay, object: request)
-                completion(.init(success: true, value: ["accepted": true, "name": name, "duration_ms": Int((target * 1000).rounded())]))
+                completion(request, .init(success: true, value: ["accepted": true, "name": name, "duration_ms": Int((target * 1000).rounded())]))
             }
+        }
+    }
+
+    func isCurrentReaction(_ request: PalReactionRequest) -> Bool { reactionScope == request.scope }
+
+    func playReaction(name: String, durationMS: Int? = nil, completion: @escaping (CommandResult) -> Void) {
+        resolveReaction(name: name, durationMS: durationMS) { request, result in
+            if let request { NotificationCenter.default.post(name: .palReactionPlay, object: request) }
+            completion(result)
         }
     }
 

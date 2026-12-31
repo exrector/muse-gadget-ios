@@ -3999,9 +3999,19 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     private static func driveVelocity(dock: DockAccessory, sensor: DockVelocitySensor,
                                       lease: DockVelocityLease, degrees: Double, requested: Double,
                                       stopLead: Double, pitch: Bool, gesture: Bool,
-                                      pitchEnvelope: PalPitchVelocityEnvelope? = nil) async -> VelocityOutcome {
+                                      pitchEnvelope: PalPitchVelocityEnvelope? = nil,
+                                      motionEdge: (@Sendable (Bool) -> Void)? = nil) async -> VelocityOutcome {
         func now() -> Double { ProcessInfo.processInfo.systemUptime }
         var outcome = VelocityOutcome()
+        var edgeStarted = false
+        var edgeEnded = false
+        func finishEdge() {
+            guard edgeStarted, !edgeEnded else { return }
+            edgeEnded = true
+            PalDockUSBTrace.record("reaction_motion_edge", ["start":false])
+            motionEdge?(false)
+        }
+        defer { finishEdge() }
         let target = abs(degrees) * .pi / 180
         let waypoints = (gesture ? [degrees, -degrees, 0] : [degrees]).map { $0 * .pi / 180 }
         let path = target * (gesture ? 4 : 1)
@@ -4026,6 +4036,13 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             outcome.minimum = value.minimum
             outcome.maximum = value.maximum
             if abs(value.rate) > 0.07 && outcome.motionAt == nil { outcome.motionAt = now() }
+            // The screen is a part of the finite motor action, not its own command.
+            // Ignore any motion observed before we own/send the motor command.
+            if motionEdge != nil, outcome.commanded, !edgeStarted, abs(value.rate) > 5 * .pi / 180 {
+                edgeStarted = true
+                PalDockUSBTrace.record("reaction_motion_edge", ["start":true])
+                motionEdge?(true)
+            }
             if now() - lastLog >= 0.035 {
                 lastLog = now()
                 PalDockUSBTrace.record("dock_velocity_sample", [
@@ -4127,7 +4144,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                         if quietSince == nil { quietSince = now() }
                         if now() - (quietSince ?? now()) > 0.3,
                            hadMotion || now() >= stopAt + 4.5 {
-                            outcome.stillAt = now(); break
+                            outcome.stillAt = now(); finishEdge(); break
                         }
                     } else {
                         quietSince = nil
@@ -4158,7 +4175,8 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     /// stop-capable lease are required. The debug lab does not change limits.
     @MainActor @available(iOS 18, *)
     func debugDockVelocityTurn(degrees: Double, speedFraction: Double, stopLead: Double, pitch: Bool = false,
-                               gesture: Bool = false, cancellation: MuseDockCommandCancellation? = nil) async -> CommandResult {
+                               gesture: Bool = false, cancellation: MuseDockCommandCancellation? = nil,
+                               motionEdge: (@Sendable (Bool) -> Void)? = nil) async -> CommandResult {
         guard cancellation?.isCancelled != true,
               UIApplication.shared.applicationState == .active, running, ready, !busy,
               gaze == .fixed, !motionFault, let dock = accessory,
@@ -4238,7 +4256,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         let worker = Task.detached(priority:.high) {
             await Self.driveVelocity(dock:dock,sensor:sensor,lease:lease,degrees:targetDegrees,
                                      requested:rate,stopLead:lead,pitch:pitch,gesture:gesture,
-                                     pitchEnvelope:envelope)
+                                     pitchEnvelope:envelope, motionEdge:motionEdge)
         }
         var outcome = await worker.value
         var verifiedAt: Double?
@@ -5315,7 +5333,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
 
     @available(iOS 18, *)
     func extra(_ name: String, _ args: [String: Any], cancellation: MuseDockCommandCancellation? = nil,
-               _ done: @escaping (CommandResult) -> Void) {
+               motionEdge: (@Sendable (Bool) -> Void)? = nil, _ done: @escaping (CommandResult) -> Void) {
         guard cancellation?.isCancelled != true else { done(failure("interrupted")); return }
         if name == "dock.telemetry" {
             let cursor = args["cursor"] as? String
@@ -5407,7 +5425,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             let lead = min(abs(degrees) * 0.45, pitch ? 4 : 16)
             Task { @MainActor in
                 let result = await debugDockVelocityTurn(degrees:degrees,speedFraction:fraction,
-                    stopLead:lead,pitch:pitch,gesture:gesture,cancellation:cancellation)
+                    stopLead:lead,pitch:pitch,gesture:gesture,cancellation:cancellation,motionEdge:motionEdge)
                 done(result)
             }
             return

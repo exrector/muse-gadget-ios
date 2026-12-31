@@ -724,17 +724,18 @@ final class MuseAppModel: ObservableObject {
     private var reactionPlaybackID = UUID()
     private var reactionObservation: NSKeyValueObservation?
     private var reactionBegan: TimeInterval?
+    private var reactionMotionTied = false
 
-    private func startReaction(_ request: PalReactionRequest) {
+    private func startReaction(_ request: PalReactionRequest, prepared: AVPlayer? = nil, motionTied: Bool = false) {
         guard isPaired, UIApplication.shared.applicationState == .active else { return }
         stopReaction()
         let id = UUID()
         reactionPlaybackID = id
-        let item = AVPlayerItem(url: request.url)
-        let player = AVPlayer(playerItem: item)
+        let player = prepared ?? AVPlayer(playerItem: AVPlayerItem(url: request.url))
         player.isMuted = true
         player.preventsDisplaySleepDuringVideoPlayback = false
         player.actionAtItemEnd = .pause
+        reactionMotionTied = motionTied
         reactionPlayer = player
         let inCall = voiceCall.phase.isActive
         reactionObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
@@ -748,7 +749,7 @@ final class MuseAppModel: ObservableObject {
         }
         player.playImmediately(atRate: request.rate)
         // Completion follows the actual media item; a watchdog only clears failed/stalled media.
-        DispatchQueue.main.asyncAfter(deadline: .now() + request.duration + 8) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + (motionTied ? 60 : request.duration + 8)) { [weak self] in
             guard let self, self.reactionPlaybackID == id else { return }
             self.stopReaction()
         }
@@ -766,6 +767,7 @@ final class MuseAppModel: ObservableObject {
             player.pause()
         }
         reactionBegan = nil
+        reactionMotionTied = false
         reactionPlayer = nil
     }
     /// DockKit stand controller, alive only while the app is active on iOS 17+; nil elsewhere.
@@ -1484,6 +1486,8 @@ final class MuseAppModel: ObservableObject {
             NotificationCenter.default.addObserver(forName: notification, object: nil, queue: .main) { [weak self] note in
                 guard let self, let item = note.object as? AVPlayerItem,
                       self.reactionPlayer?.currentItem === item else { return }
+                // A motion-bound clip holds its last frame until the gyro end edge.
+                if self.reactionMotionTied && notification == AVPlayerItem.didPlayToEndTimeNotification { return }
                 self.stopReaction()
             }
         }
@@ -2811,18 +2815,89 @@ final class MuseAppModel: ObservableObject {
             }
         }
         if #available(iOS 18, *) {
-            environment.commands.dockExtra = { [weak dock] name, args, cancellation, done in
-                guard let dock, UIApplication.shared.applicationState == .active else {
+            environment.commands.dockExtra = { [weak self, weak dock] name, args, cancellation, done in
+                guard let self, let dock, UIApplication.shared.applicationState == .active else {
                     done(CommandResult(success: false, value: ["error":"foreground_required"])); return
                 }
                 let motion = (name == "dock.recipe" && ["learn", "run"].contains(args["action"] as? String ?? "")) || name == "dock.gesture" || name == "dock.find" || name == "dock.place" || name == "dock.recenter" || name == "dock.orientation" || name == "dock.sequence" || name == "dock.velocity_lab"
-                if motion { dock.noteMuseDockCommand(name, request: args) }
-                dock.extra(name, args, cancellation: cancellation) { [weak dock] result in
-                    if motion { dock?.noteMuseDockResult(name, result: result) }
-                    var value = result.value
-                    if !["dock.watch", "dock.telemetry", "dock.flow_snapshot", "dock.capabilities"].contains(name) { value["dock"] = dock?.status() }
-                    done(CommandResult(success: result.success, value: value))
+                func run(_ edge: (@Sendable (Bool) -> Void)? = nil, final: (() -> [String: Any])? = nil) {
+                    if motion { dock.noteMuseDockCommand(name, request: args) }
+                    dock.extra(name, args, cancellation: cancellation, motionEdge: edge) { [weak dock] result in
+                        let playback = final?() ?? [:]
+                        if motion { dock?.noteMuseDockResult(name, result: result) }
+                        var value = result.value
+                        value.merge(playback) { original, _ in original }
+                        if !["dock.watch", "dock.telemetry", "dock.flow_snapshot", "dock.capabilities"].contains(name) { value["dock"] = dock?.status() }
+                        done(CommandResult(success: result.success, value: value))
+                    }
                 }
+                #if DEBUG
+                if name == "dock.velocity_lab", let animation = args["animation"] as? String {
+                    guard args["action"] as? String == "turn", (args["axis"] as? String ?? "yaw") == "yaw",
+                          args["animation_duration_ms"] == nil || Int(args["animation_duration_ms"] as? String ?? "") != nil else {
+                        done(.init(success: false, value: ["error":"animation_requires_yaw_turn"])); return
+                    }
+                    let duration = (args["animation_duration_ms"] as? String).flatMap(Int.init)
+                    self.environment.vmImages.resolveReaction(name: animation, durationMS: duration) { [weak self, weak dock] request, result in
+                        guard let request else { done(result); return }
+                        guard let self, let dock else { done(.init(success: false, value: ["error":"interrupted"])); return }
+                        Task { @MainActor in
+                            let player = AVPlayer(playerItem: AVPlayerItem(url: request.url))
+                            player.isMuted = true
+                            let deadline = ProcessInfo.processInfo.systemUptime + 4
+                            while player.status == .unknown, cancellation.isCancelled == false,
+                                  ProcessInfo.processInfo.systemUptime < deadline {
+                                try? await Task.sleep(nanoseconds: 20_000_000)
+                            }
+                            guard player.status == .readyToPlay, !cancellation.isCancelled else {
+                                done(.init(success: false, value: ["error":"animation_not_ready"])); return
+                            }
+                            var prerollResult: Bool?
+                            player.preroll(atRate: request.rate) { success in
+                                DispatchQueue.main.async { prerollResult = success }
+                            }
+                            let preloadDeadline = ProcessInfo.processInfo.systemUptime + 4
+                            while prerollResult == nil, !cancellation.isCancelled,
+                                  ProcessInfo.processInfo.systemUptime < preloadDeadline {
+                                try? await Task.sleep(nanoseconds: 10_000_000)
+                            }
+                            guard prerollResult == true, !cancellation.isCancelled, self.dockController === dock,
+                                  self.isPaired, UIApplication.shared.applicationState == .active,
+                                  self.environment.vmImages.isCurrentReaction(request) else {
+                                player.cancelPendingPrerolls()
+                                done(.init(success: false, value: ["error":"animation_not_ready"])); return
+                            }
+                            var ownedPlayback: UUID?
+                            var playbackStarted = false
+                            // Worker callback is edge-triggered; UI changes are dispatched to the main actor.
+                            let edge: @Sendable (Bool) -> Void = { [weak self] moving in
+                                DispatchQueue.main.async {
+                                    guard let self else { return }
+                                    if moving {
+                                        guard !cancellation.isCancelled, self.environment.vmImages.isCurrentReaction(request) else { return }
+                                        self.startReaction(request, prepared: player, motionTied: true)
+                                        ownedPlayback = self.reactionPlaybackID
+                                    } else if let ownedPlayback, self.reactionPlaybackID == ownedPlayback {
+                                        playbackStarted = self.reactionBegan != nil
+                                        self.stopReaction()
+                                    }
+                                }
+                            }
+                            run(edge, final: {
+                                // A failed move with no edge must never display the clip.
+                                player.cancelPendingPrerolls()
+                                if let ownedPlayback, self.reactionPlaybackID == ownedPlayback {
+                                    playbackStarted = self.reactionBegan != nil
+                                    self.stopReaction()
+                                }
+                                return ["animation": animation, "animation_started": playbackStarted, "animation_motion_bound": true]
+                            })
+                        }
+                    }
+                    return
+                }
+                #endif
+                run()
             }
             environment.commands.dockInspectHandler = { [weak self, weak dock] direction, cancellation, done in
                 guard let self, let dock, UIApplication.shared.applicationState == .active else {
@@ -9461,10 +9536,10 @@ extension MuseAppModel {
             let pitch = group == "dkpitch" || group == "dk-pitch" || group == "dkpitchshake"
             let shake = group == "dkshake" || group == "dkpitchshake"
             let degrees: Double = pitch ? (group == "dk-pitch" ? -12 : 12) : shake ? 40 : group == "dk90" ? 90 : (group == "dk-360" || group == "dkfly360") ? -360 : 360
-            // Test-only composition using the same registered screen command as Muse. No
-            // special product animation mapping and no change to the motor safety envelope.
             if group == "dkfly360" {
-                guard await send("display.play_avatar", ["name":"look_up","duration_ms":3576], "fly_overlay") else { return }
+                _ = await send("dock.velocity_lab", ["action":"turn", "axis":"yaw", "degrees":"360",
+                    "speed_deg_s":"114.59", "animation":"look_up", "animation_duration_ms":"3576"], "fly_turn_synced")
+                return
             }
             action = "DockKit velocity"
             let result = await dock.debugDockVelocityTurn(degrees: degrees, speedFraction: pitch ? 0.4 : 1, stopLead: pitch ? 4 : shake ? 13 : 16, pitch: pitch, gesture: shake)

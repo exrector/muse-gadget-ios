@@ -339,7 +339,7 @@ enum PalDockUSBTrace {
     // session stays running. No request/reply bodies, vision or BLE identities.
     private static let motorKinds: Set<String> = [
         "motion", "motion_step", "motor", "progress_end", "route_error", "guard_stop",
-        "reaction_start", "reaction_end",
+        "reaction_start", "reaction_end", "reaction_motion_edge",
         "dock_velocity_start", "dock_velocity_sample", "dock_velocity_reverse",
         "dock_velocity_refresh", "dock_velocity_stop", "dock_velocity_neutral_repeat",
         "dock_velocity_sensor_error", "dock_velocity_result", "dock_pitch_envelope_stop",
@@ -347,7 +347,7 @@ enum PalDockUSBTrace {
         "flow_roll", "flow_command", "flow_dwell", "flow_result", "flow_speed_sample", "flow_early_write", "roll_status", "roll_origin", "flow_center"
     ]
     private static let numericMotorFields: Set<String> = [
-        "in_call", "seq", "ms", "t_ms", "step", "age_ms", "yaw_deg", "pitch_deg", "yaw_deg_s", "pitch_deg_s",
+        "in_call", "start", "seq", "ms", "t_ms", "step", "age_ms", "yaw_deg", "pitch_deg", "yaw_deg_s", "pitch_deg_s",
         "target_yaw_deg", "target_pitch_deg", "imu_pitch_deg", "imu_yaw_deg", "command_pitch_deg",
         "command_yaw_deg", "pitch_observed", "yaw_observed", "progress_finished",
         "yaw", "pitch", "roll", "duration", "imu_yaw", "finished", "measured", "target",
