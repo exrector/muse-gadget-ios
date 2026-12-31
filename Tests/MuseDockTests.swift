@@ -195,7 +195,7 @@ final class MuseDockTests: XCTestCase {
         XCTAssertEqual(plan([["roll": 40], ["roll": -80]]), [40,-40,0])
         XCTAssertNil(plan([["roll": 3, "yaw": 31]]))
         XCTAssertNil(plan([["roll": 3, "pitch": 11]]))
-        let strict = try XCTUnwrap(PalDockSequence(["steps":[["roll":3],["roll":-6]], "continuous":false]))
+        let strict = try XCTUnwrap(PalDockSequence(["steps":[["roll":3],["roll":-6]], "continuous":false, "finish":"hold"]))
         XCTAssertEqual(strict.flowPoints?.map { ($0.roll * 180 / .pi).rounded() }, [3,0,-3,0])
         XCTAssertFalse(strict.resolvesToFollow(wasFollowing: true))
         XCTAssertTrue(PalStandReference.offCenter(x: 1, y: 0, pose: .init(pitch: 0, yaw: 0.2)))
@@ -876,6 +876,43 @@ final class MuseDockTests: XCTestCase {
             ran.fulfill()
         }
         wait(for:[ran],timeout:5)
+    }
+
+    func testAttentionReferenceKeepsOffCenterOriginAndRestoresTracking() throws {
+        let rad = Double.pi / 180
+        let start = MuseDockPose(pitch: -15 * rad, yaw: 40 * rad)
+        let limits = PalDockTelemetry.Limits(
+            yaw:.init(radians:-Double.pi..<Double.pi,maximumRadiansPerSecond:2),
+            pitch:.init(radians:-0.8..<0.8,maximumRadiansPerSecond:2),roll:nil)
+        let route = try XCTUnwrap(PalDockSequence([
+            "reference":"person","steps":[["yaw":12,"pitch":-5],["home":"start"]]
+        ]))
+        XCTAssertEqual(route.reference,.person)
+        XCTAssertTrue(route.resolvesToFollow(wasFollowing:true))
+        XCTAssertFalse(route.resolvesToFollow(wasFollowing:false))
+        let poses = try route.plan(from:start,places:[:],limits:limits).compactMap { $0.target }
+        XCTAssertEqual(poses.count,2)
+        XCTAssertEqual(poses[0].yaw/rad,52,accuracy:0.001)
+        XCTAssertEqual(poses[0].pitch/rad,-20,accuracy:0.001)
+        XCTAssertTrue(poses[1].near(start,tolerance:0.00001))
+        XCTAssertNil(PalDockSequence(["reference":"person","steps":[["home":"zero"]]]))
+        XCTAssertNil(PalDockSequence(["reference":"person","steps":[["to_yaw":10]]]))
+        XCTAssertNil(PalDockSequence(["reference":"world","steps":[["yaw":10]]]))
+        let absolute = try XCTUnwrap(PalDockSequence(["reference":"station","steps":[["home":"zero"]]]))
+        XCTAssertTrue(try XCTUnwrap(absolute.plan(from:start,places:[:],limits:limits).first?.target)
+            .near(.init(pitch:0,yaw:0)))
+    }
+
+    func testAttentionAnchorRejectsStaleOrOffCenterFaceAndMovedStand() {
+        let rad = Double.pi / 180
+        let pose = MuseDockPose(pitch:-15*rad,yaw:40*rad)
+        let anchor = PalAttentionAnchor(pose:pose,time:100)
+        XCTAssertTrue(PalAttentionAnchor.centered(CGRect(x:0.4,y:0.4,width:0.2,height:0.2)))
+        XCTAssertFalse(PalAttentionAnchor.centered(CGRect(x:0.1,y:0.4,width:0.2,height:0.2)))
+        XCTAssertTrue(anchor.usable(now:100.3,current:pose))
+        XCTAssertFalse(anchor.usable(now:101,current:pose))
+        XCTAssertFalse(anchor.usable(now:99,current:pose))
+        XCTAssertFalse(anchor.usable(now:100.2,current:.init(pitch:0,yaw:40*rad)))
     }
 
     func testFullNodUsesBothBufferedStopsAndReturnsLevel() throws {

@@ -15,8 +15,9 @@
               "speed_deg_s": 25
             }
           ],
-          "finish": "hold",
-          "continuous": true
+          "finish": "restore",
+          "continuous": true,
+          "reference": "person"
         }
       }
     },
@@ -34,8 +35,9 @@
               "speed_deg_s": 40
             }
           ],
-          "finish": "hold",
-          "continuous": true
+          "finish": "restore",
+          "continuous": true,
+          "reference": "person"
         }
       }
     },
@@ -53,8 +55,9 @@
               "speed_deg_s": 70
             }
           ],
-          "finish": "hold",
-          "continuous": true
+          "finish": "restore",
+          "continuous": true,
+          "reference": "person"
         }
       }
     },
@@ -77,8 +80,9 @@
               "speed_deg_s": 45
             }
           ],
-          "finish": "hold",
-          "continuous": true
+          "finish": "restore",
+          "continuous": true,
+          "reference": "person"
         }
       }
     },
@@ -103,8 +107,9 @@
               "speed_deg_s": 20
             }
           ],
-          "finish": "hold",
-          "continuous": true
+          "finish": "restore",
+          "continuous": true,
+          "reference": "person"
         }
       }
     },
@@ -128,8 +133,9 @@
               "speed_deg_s": 18
             }
           ],
-          "finish": "hold",
-          "continuous": true
+          "finish": "restore",
+          "continuous": true,
+          "reference": "person"
         }
       }
     },
@@ -154,8 +160,9 @@
               "speed_deg_s": 16
             }
           ],
-          "finish": "hold",
-          "continuous": true
+          "finish": "restore",
+          "continuous": true,
+          "reference": "person"
         }
       }
     },
@@ -180,8 +187,9 @@
               "speed_deg_s": 45
             }
           ],
-          "finish": "hold",
-          "continuous": true
+          "finish": "restore",
+          "continuous": true,
+          "reference": "start"
         }
       }
     },
@@ -208,8 +216,9 @@
               "speed_deg_s": 35
             }
           ],
-          "finish": "hold",
-          "continuous": true
+          "finish": "restore",
+          "continuous": true,
+          "reference": "person"
         }
       }
     },
@@ -233,8 +242,9 @@
               "speed_deg_s": 12
             }
           ],
-          "finish": "hold",
-          "continuous": true
+          "finish": "restore",
+          "continuous": true,
+          "reference": "person"
         }
       }
     },

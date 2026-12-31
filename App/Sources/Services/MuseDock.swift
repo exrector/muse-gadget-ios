@@ -516,9 +516,13 @@ struct PalMotionLibrary {
                 guard step.count == 1 else { throw Failure.invalid_sequence }
                 let program = try load(name)
                 guard let body = program["steps"] as? [[String: Any]] else { throw Failure.invalid_sequence }
+                if steps.count != 1, let required = program["reference"] as? String,
+                   required != "start", args["reference"] as? String != required {
+                    throw Failure.invalid_sequence
+                }
                 expanded += body
                 if steps.count == 1 {
-                    for k in ["finish", "continuous", "precision"] where result[k] == nil { result[k] = program[k] }
+                    for k in ["finish", "continuous", "precision", "reference"] where result[k] == nil { result[k] = program[k] }
                 }
             } else { expanded.append(step) }
             guard expanded.count <= PalDockSequence.maxSteps else { throw Failure.invalid_sequence }
@@ -549,9 +553,27 @@ struct PalMotionLibrary {
 
 /// Decoded before the first movement. Gives Muse full local composition over DockKit
 /// and synchronized gadget feedback in a single zero-round-trip execution.
+// Station coordinates are fixed; a person anchor is a recent centered optical
+// bearing expressed in that frame, not a measured 3-D location or identity.
+struct PalAttentionAnchor {
+    let pose: MuseDockPose
+    let time: Double
+
+    static func centered(_ bounds: CGRect) -> Bool {
+        bounds.midX.isFinite && bounds.midY.isFinite &&
+        abs(bounds.midX - 0.5) <= 0.12 && abs(bounds.midY - 0.5) <= 0.12
+    }
+
+    func usable(now: Double, current: MuseDockPose) -> Bool {
+        (0...0.65).contains(now - time) &&
+        pose.near(current, tolerance: 3 * .pi / 180)
+    }
+}
+
 struct PalDockSequence {
     static let maxSteps = 128
     enum Finish: String { case follow, hold, restore }
+    enum Reference: String { case start, person, station }
     enum Trigger: String { case face, empty, speaker }
     enum Framing: String { case automatic, center, left, right }
     enum FocusTarget: Equatable {
@@ -578,6 +600,7 @@ struct PalDockSequence {
 
     let steps: [Step]
     let finish: Finish
+    let reference: Reference
     let isAsync: Bool
     enum Precision: String { case auto, precise, expressive }
     let precision: Precision
@@ -651,10 +674,13 @@ struct PalDockSequence {
     }
 
     init?(_ args: [String: Any]) {
-        guard Set(args.keys).isSubset(of: ["steps", "finish", "async", "continuous", "precision"]),
+        guard Set(args.keys).isSubset(of: ["steps", "finish", "async", "continuous", "precision", "reference"]),
               let rows = args["steps"] as? [[String: Any]], (1...Self.maxSteps).contains(rows.count),
-              let rawFinish = (args["finish"] ?? "hold") as? String,
-              let finishMode = Finish(rawValue: rawFinish) else { return nil }
+              let rawFinish = (args["finish"] ?? "restore") as? String,
+              let finishMode = Finish(rawValue: rawFinish),
+              let rawReference = (args["reference"] ?? "start") as? String,
+              let referenceMode = Reference(rawValue: rawReference) else { return nil }
+        reference = referenceMode
         if let rawAsync = args["async"] {
             guard let n = rawAsync as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID(), let flag = rawAsync as? Bool else { return nil }
             isAsync = flag
@@ -780,6 +806,18 @@ struct PalDockSequence {
             }
         }
         guard !parsed.isEmpty, parsed.count <= Self.maxSteps else { return nil }
+        if reference == .person {
+            // A person-relative behavior cannot silently travel to a stand/world
+            // waypoint or switch its anchor in the middle of the gesture.
+            guard parsed.allSatisfy({ step in
+                switch step {
+                case .move, .velocity, .gesture("yes", _), .gesture("no", _),
+                     .targetPose(_, _, true, _), .home(false, _), .wait:
+                    return true
+                default: return false
+                }
+            }) else { return nil }
+        }
         steps = parsed
     }
 
@@ -2504,6 +2542,22 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     // Used on the main queue to reject a result queued before consent was revoked.
     private var visionConsentToken: UUID?
     private var handoffFaceAt = -Double.infinity // main queue only
+    private var attentionAnchor: PalAttentionAnchor?
+    // Only enabled after the user explicitly enables DockKit in settings.
+    // Explicit Hold remains respected, including across app restarts.
+    private var diagnosticLaunch: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--turn-lab=") ||
+            $0.hasPrefix("--pal-flow-") || $0.hasPrefix("--pal-belkin-") })
+        #else
+        false
+        #endif
+    }
+    private var defaultFollow: Bool {
+        guard !diagnosticLaunch else { return false }
+        return (UserDefaults.standard.object(forKey: "palDockPrefersFollow") as? Bool ?? true)
+            && AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+    }
     private var lastFaceMetadata = -Double.infinity
     private var frameFaces = 0
     private var motionTask: Task<Void, Never>?
@@ -2851,6 +2905,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     func start() {
         guard !running else { return }
         running = true
+        followAfterReconnect = defaultFollow
         #if DEBUG
         updateMonitor()
         PalBelkinBLEInventory.shared.startIfRequested()
@@ -3004,7 +3059,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             let needsVerification = !holdRequested
             #endif
             if needsVerification {
-                recoverAtRest(holdRequested ? .hold : .follow, cancellation: nil, activation: initial) { [weak self] result in
+                recoverAtRest(holdRequested ? .hold : .follow, cancellation: nil, activation: initial && diagnosticLaunch) { [weak self] result in
                     self?.reportInfo(result.success ? "rest verified" : "recovery held")
                 }
             }
@@ -3444,6 +3499,15 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
             data["recovery"] = "dock.look hold or follow checks fresh stand and phone rest before clearing. Never replay automatically."
         }
         data["last_result"] = lastResult
+        data["station_reference_deg"] = ["yaw":0, "pitch":0, "roll":0]
+        if let anchor = attentionAnchor, let pose = freshPose,
+           following, anchor.usable(now: clock, current: pose) {
+            data["attention_reference"] = ["valid":true, "kind":"centered_face_bearing",
+                "age_ms":Int((clock-anchor.time)*1000),
+                "yaw_deg":anchor.pose.yaw*180 / .pi, "pitch_deg":anchor.pose.pitch*180 / .pi] as [String:Any]
+        } else {
+            data["attention_reference"] = ["valid":false, "kind":"unknown"]
+        }
         data["scene"] = scene.read(at: clock)
         data["tracking_camera"] = PalPhoneSensors.trackingCamera(age: clock - frameAt)
         data["searching"] = searching
@@ -3681,7 +3745,12 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     func look(_ direction: MuseDockDirection, gesture: Bool = false, tuning: MuseDockTuning = .defaultValues,
               cancellation: MuseDockCommandCancellation? = nil, completion: @escaping (CommandResult) -> Void) {
         guard cancellation?.isCancelled != true else { completion(failure("interrupted")); return }
-        if direction == .hold { followAfterReconnect = false }
+        if direction == .hold {
+            followAfterReconnect = false
+            if !diagnosticLaunch {
+                UserDefaults.standard.set(false, forKey: "palDockPrefersFollow")
+            }
+        }
         #if DEBUG
         if direction == .hold {
             queueIDs.removeAll()
@@ -3731,6 +3800,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else {
                     completion(failure("camera_unavailable")); return
                 }
+                if !diagnosticLaunch { UserDefaults.standard.set(true, forKey: "palDockPrefersFollow") }
                 lastTrackingUpdate = -.infinity
                 if gaze == .fixed {
                     recoverAtRest(.follow, cancellation: cancellation, completion: completion)
@@ -3771,7 +3841,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
     }
 
     private enum Rejection: Error {
-        case no_position, unsupported_axis, at_limit, not_settled, interrupted, unsafe_return, motor_timeout, inconsistent_motion, condition_timeout
+        case no_position, unsupported_axis, at_limit, not_settled, interrupted, unsafe_return, motor_timeout, inconsistent_motion, condition_timeout, attention_reference_changed
     }
 
     /// Expire only the operation that owns the stand. Invalidate its generation
@@ -4883,6 +4953,7 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         setSweepVision(nil)
         frameAt = -.infinity
         handoffFaceAt = -.infinity
+        attentionAnchor = nil
         followLock = PalFollowLock()
         scene.suspend()
         telemetry.tracking = nil
@@ -4918,6 +4989,13 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         DispatchQueue.main.async { [weak self] in
             guard let self, self.ready else { return }
             self.handoffFaceAt = single ? stamp : -.infinity
+            if let face = faces.first as? AVMetadataFaceObject, single,
+               self.trackingFrames, PalAttentionAnchor.centered(face.bounds),
+               self.clock - self.sampledAt <= 0.5, let pose = self.freshPose {
+                self.attentionAnchor = .init(pose: pose, time: stamp)
+            } else {
+                self.attentionAnchor = nil
+            }
         }
         let now = Date()
         guard present, now.timeIntervalSince(lastTrackSent) >= 0.08 else { return }
@@ -5650,8 +5728,17 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             done(failure("camera_unavailable")); return
         }
         guard let limits = telemetry.limits, let start = freshPose else { done(failure("no_position")); return }
+        let personOrigin: PalAttentionAnchor?
+        if route.reference == .person {
+            guard wasFollowing, let anchor = attentionAnchor, anchor.usable(now: clock, current: start) else {
+                done(failure("attention_reference_unavailable")); return
+            }
+            personOrigin = anchor
+        } else { personOrigin = nil }
         #if DEBUG
         if limits.roll == nil, let offsets = route.flowPoints {
+            // BLE handoff has no confirmed camera/pose snapshot at motor start yet.
+            guard personOrigin == nil else { done(failure("attention_reference_unsupported_for_vendor_roll")); return }
             // Each leg has a 3 s feedback deadline. Leave room for discovery and return
             // inside the registry's 120 s command timeout.
             guard Double(offsets.count) * 3.3 + offsets.reduce(0.0, { $0 + $1.dwell }) + 18 < 119 else { done(failure("flow_roll_exceeds_deadline")); return }
@@ -5803,6 +5890,15 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
                     if settleGap > 0 { try await Task.sleep(nanoseconds: UInt64(settleGap * 1e9)) }
                 }
                 var current = try await confirmedPose(token)
+                if let anchor = personOrigin, !anchor.pose.near(current, tolerance: 3 * .pi / 180) {
+                    // Tracking moved before reaching rest. No motor action has begun.
+                    throw Rejection.attention_reference_changed
+                }
+                // Revalidate with the confirmed start rather than a moving sample.
+                if personOrigin != nil {
+                    do { _ = try route.plan(from: current, places: places, limits: limits) }
+                    catch { throw Rejection.attention_reference_changed }
+                }
                 originPose = current
                 var plannedRef = current
                 let totalSteps = route.steps.count
@@ -6060,17 +6156,21 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             activeSequenceBegan = nil
             lastResult = problem ?? "finished"
             if let problem {
-                gaze = .fixed
-                stopCamera()
                 motionEvent(problem, step: stepIndex, since: began)
-                #if DEBUG
-                // A user stop, cancellation or lost session must never cause new motion.
-                if ["motor_timeout", "not_settled", "motor_error", "condition_timeout", "inconsistent_motion"].contains(problem),
-                   liveTelemetry.enabled, cancellation?.isCancelled != true, ready, buttonEnabled,
-                   accessory?.hardwareModel?.localizedCaseInsensitiveContains("Flow 2 Pro") == true {
-                    recoverAtRest(.hold, cancellation: nil, checkLevel: true) { _ in }
+                if problem == "attention_reference_changed" && wasFollowing && !motionFault {
+                    // No gesture was dispatched. Reacquire the person instead.
+                    gaze = .follow
+                    startCamera()
+                } else {
+                    gaze = .fixed
+                    stopCamera()
+                    // An unconfirmed stroke is not authorization to drive home.
+                    // Stop, verify rest, leave the last pose for explicit recovery.
+                    if ["motor_timeout", "not_settled", "motor_error", "inconsistent_motion"].contains(problem),
+                       ready, buttonEnabled, cancellation?.isCancelled != true {
+                        recoverAtRest(.hold, cancellation: nil) { _ in }
+                    }
                 }
-                #endif
             } else if resumeFollow {
                 lastTrackingUpdate = -.infinity
                 gaze = .follow
@@ -6085,6 +6185,7 @@ extension MuseDockController: AVCaptureVideoDataOutputSampleBufferDelegate {
             guard !repliedAsync else { return }
             var result: [String: Any] = [
                 "completed_legs": completed,
+                "reference": route.reference.rawValue,
                 "mode": following ? "follow" : "hold",
                 "elapsed_ms": Int((clock - began) * 1000),
                 "start_pose": [
