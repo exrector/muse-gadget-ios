@@ -2,6 +2,23 @@
 
 Pal Again exists to give older iPhones and iPads a useful second life. Contributions are welcome: code, device testing, translations, accessibility reviews, documentation and reproducible bug reports all help.
 
+## Contribution rights and approval
+
+For new copyrightable contributions, read and explicitly accept
+[Pal Again Contributor Agreement 1.0](CONTRIBUTOR-AGREEMENT.md) in the pull
+request. The contributor retains ownership; the separate grant lets the
+maintainer distribute the contribution in official paid and free builds.
+Each rights holder must accept before merge. The maintainer records the
+acceptance and verifies provenance; a commit sign-off alone is not a substitute.
+
+Do not use AI systems to process protected Pal Again material without the
+maintainer's express task-specific permission. Disclose any AI-assisted
+contribution, the source and permission for any external material, and
+required attribution. Preserve upstream notices. The project may decline
+contributions with unverified rights or unauthorized AI processing.
+
+Ordinary bug reports and suggestions do not require a contributor agreement.
+
 ## Before opening a pull request
 
 1. Read [BUILDING.md](Docs/BUILDING.md) and build the current `main` branch.

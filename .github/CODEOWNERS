@@ -1,0 +1,17 @@
+# Rights and licensing changes require the maintainer's review.
+# This requests review; it is not a claim of a configured required-status rule.
+/LICENSE @exrector
+/LICENSE-SCOPE.md @exrector
+/LICENSES/ @exrector
+/NOTICE @exrector
+/REUSE.toml @exrector
+/AI-POLICY.md @exrector
+/ai-policy.json @exrector
+/CONTRIBUTOR-AGREEMENT.md @exrector
+/CONTRIBUTING.md @exrector
+/TRADEMARKS.md @exrector
+/ASSET-RIGHTS.md @exrector
+/.github/CODEOWNERS @exrector
+/.github/pull_request_template.md @exrector
+/.github/workflows/licensing.yml @exrector
+/Tools/check-license-metadata.py @exrector
