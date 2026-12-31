@@ -1,0 +1,11 @@
+Pal Again Media Rights Notice
+This is a scope notice, not an additional license grant.
+
+For the original portions in which exrector has the necessary rights, the
+Pal Again Noncommercial and No AI License 1.0 applies as stated in LICENSE.
+For separately owned material, embedded content, names, marks or designs, only
+the respective rights holder's terms and applicable law apply. No ownership
+or clearance is asserted for unidentified rights. The notice does not grant
+additional permissions or override separately granted rights.
+
+See ASSET-RIGHTS.md and TRADEMARKS.md for more information.

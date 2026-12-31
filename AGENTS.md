@@ -1,5 +1,15 @@
 # AGENTS.md
 
+## Rights and authorized automation
+
+This file is not a grant of access or AI-processing rights. Original Pal Again
+material is covered by [LICENSE](LICENSE) and the [AI rights reservation](AI-POLICY.md).
+Only exrector's express task-specific authorization permits processing on the
+rights holder's behalf; no independent training or reuse is authorized.
+Preserve upstream licenses, copyright and attribution notices. For new
+materials, verify rights and update [REUSE.toml](REUSE.toml); see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 # **КРИТИЧЕСКИ ВАЖНО: РЕАЛЬНЫЕ USB-УСТРОЙСТВА И ТЕСТОВЫЕ ВЕТКИ**
 
 ## **НИКОГДА НЕ ОБЪЯВЛЯТЬ IPHONE ИЛИ IPAD НЕДОСТУПНЫМ ТОЛЬКО ПО `devicectl`, `xcdevice` ИЛИ `ios-remote`**
