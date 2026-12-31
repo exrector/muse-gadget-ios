@@ -147,6 +147,70 @@ final class MuseGadgetLegacyTests: XCTestCase {
         _ = try await checkBottom()
     }
 
+    func testModernOverlayKeepsAttachmentOnlyImageAndAudio() {
+        let picture = MuseChatItem(author: .muse, text: "![Picture](sandbox:/workspace/picture.png)")
+        let rendered = MuseOverlayMessageContent(picture)
+        XCTAssertTrue(rendered.isVisible)
+        XCTAssertTrue(rendered.hasMedia)
+        XCTAssertTrue(rendered.text.isEmpty)
+        XCTAssertEqual(rendered.attachments.map(\.vmPath), ["workspace/picture.png"])
+        XCTAssertEqual(rendered.attachments.first?.isImage, true)
+
+        let files = MuseOverlayMessageContent(.init(author: .muse,
+            text: "[Audio](sandbox:/workspace/reply.m4a) [Notes](sandbox:/workspace/note.pdf)"))
+        XCTAssertTrue(files.isVisible)
+        XCTAssertEqual(files.attachments.map(\.vmPath), ["workspace/reply.m4a","workspace/note.pdf"])
+        XCTAssertTrue(files.attachments.allSatisfy { !$0.isImage })
+        XCTAssertFalse(MuseOverlayMessageContent(.init(author: .muse, text:" ")).isVisible)
+    }
+
+    func testModernOverlayKeepsUserTextAndPeerPhotoMarker() {
+        let raw = "[my text](sandbox:/workspace/example.pdf)"
+        let content = MuseOverlayMessageContent(.init(author:.user,text:raw))
+        XCTAssertEqual(content.text, raw)
+        XCTAssertTrue(content.attachments.isEmpty)
+        let peer = MuseOverlayMessageContent(.init(author:.user,text:"",hasRemoteImage:true))
+        XCTAssertTrue(peer.isVisible)
+        XCTAssertFalse(peer.text.isEmpty)
+    }
+
+    @MainActor
+    func testModernOverlayOpensCachedAttachmentPreview() async throws {
+        // No VM connection or customer data: create a unique fixture in this test's
+        // simulator cache, then use the same attachment store the Classic UI uses.
+        let model = MuseAppModel(environment: AppEnvironment())
+        let filename = "issue11-" + UUID().uuidString + ".txt"
+        let path = "workspace/" + filename
+        let digest = SHA256.hash(data: Data(path.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("MuseChatAttachments", isDirectory: true)
+            .appendingPathComponent(digest, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent(filename)
+        try Data("Modern attachment test".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousKey = scene.windows.first { $0.isKeyWindow }
+        let window = UIWindow(windowScene: scene)
+        let item = MuseChatItem(author: .muse, text: "[Notes](sandbox:/" + path + ")")
+        let host = UIHostingController(rootView: MuseOverlayTranscript(items: [item], model: model)
+            .frame(width: 335, height: 248))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; previousKey?.makeKey() }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let attachment = try XCTUnwrap(MuseOverlayMessageContent(item).attachments.first)
+        model.loadChatAttachment(attachment, openWhenReady: true)
+        XCTAssertEqual(model.chatAttachments.activePreview?.url, file)
+        for _ in 0..<20 where host.presentedViewController == nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertNotNil(host.presentedViewController, "Modern must present the same QuickLook used by Classic")
+        model.chatAttachments.activePreview = nil
+        try await Task.sleep(nanoseconds: 350_000_000)
+    }
+
     @MainActor
     func testOverlayFollowsStreamingCall() async throws {
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)

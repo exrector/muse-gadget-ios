@@ -849,3 +849,10 @@
 "Make Old Devices Smart Again" = "Vecchi dispositivi, di nuovo intelligenti";
 "Make Old Devices Smart Again." = "Vecchi dispositivi, di nuovo intelligenti.";
 "call.needs_approval" = "Serve approvazione — di’ sì o no";
+
+/* Modern chat media and server approval status. */
+"chat.pinned_image" = "Immagine fissata";
+"chat.remove_pin" = "Rimuovi immagine fissata";
+"chat.has_attachments" = "Contiene allegati";
+"chat.approval_pending" = "Approvazione richiesta";
+"chat.approval_in_muse" = "È necessaria un’approvazione in Muse. Apri l’app Muse per gestire questa richiesta. Durante una chiamata, rispondi a voce.";

@@ -4279,6 +4279,13 @@ private struct MuseChatView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
 
+            if model.needsApproval && !model.voiceCall.phase.isActive {
+                MuseChatApprovalNotice()
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .background(MuseTheme.bar)
+            }
+
             if screenInChat, let image = model.drawnImage {
                 MuseDrawnImagePanel(image: image) { model.drawnImage = nil }
                     .padding(.horizontal, 16)
@@ -6317,6 +6324,7 @@ private struct MuseChatAttachmentView: View {
     let attachment: MuseSandboxAttachment
     let model: MuseAppModel
     @ObservedObject var store: MuseChatAttachmentStore
+    var compact = false
 
     var body: some View {
         let state = store.states[attachment.vmPath]
@@ -6331,7 +6339,7 @@ private struct MuseChatAttachmentView: View {
                             Image(uiImage: loadedImage)
                                 .resizable()
                                 .scaledToFit()
-                                .frame(maxWidth: 280, maxHeight: 320)
+                                .frame(maxWidth: compact ? 200 : 280, maxHeight: compact ? 140 : 320)
                                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
                         .buttonStyle(.plain)
@@ -6343,7 +6351,7 @@ private struct MuseChatAttachmentView: View {
                         ProgressView().scaleEffect(0.85)
                         Text(attachment.displayName)
                             .font(.caption)
-                            .foregroundColor(MuseTheme.secondary)
+                            .foregroundColor(compact ? .white : MuseTheme.secondary)
                             .lineLimit(1)
                     }
                     .padding(.vertical, 4)
@@ -6377,20 +6385,24 @@ private struct MuseChatAttachmentView: View {
                 }
                 Text(attachment.displayName)
                     .font(.subheadline.weight(.medium))
-                    .foregroundColor(.primary)
+                    .foregroundColor(compact ? .white : .primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 6)
                 Text(actionLabel(for: state))
                     .font(.caption.weight(.bold))
-                    .foregroundColor(MuseTheme.accent)
+                    .foregroundColor(compact ? MuseTheme.mint : MuseTheme.accent)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .background(MuseTheme.background.opacity(0.65))
+            .background {
+                if compact { Color.black.opacity(0.55) }
+                else { MuseTheme.background.opacity(0.65) }
+            }
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("chat.attachment." + attachment.vmPath)
     }
 
     private func iconName(for state: MuseChatAttachmentStore.EntryState?) -> String {
@@ -7907,12 +7919,60 @@ private extension MuseRuntimeState {
 
 // MARK: - Modern Full-Screen Interface (iPhone & iPad)
 
+struct MuseOverlayMessageContent {
+    let text: String
+    let attachments: [MuseSandboxAttachment]
+    let hasPhoto: Bool
+
+    init(_ item: MuseChatItem) {
+        let source = item.hasRemoteImage && item.image == nil
+            ? [PalL10n.text("📷 Фото с другого устройства"), item.text].filter { !$0.isEmpty }.joined(separator: "\n")
+            : item.text
+        let parsed = item.author == .user
+            ? MuseSandboxMarkup(text: source, attachments: [])
+            : MuseSandboxMarkup.parse(MuseWidgetMarkup.parse(source).text)
+        text = parsed.text
+        attachments = parsed.attachments
+        hasPhoto = item.image != nil
+    }
+
+    var isVisible: Bool { hasPhoto || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty }
+    var hasMedia: Bool { hasPhoto || !attachments.isEmpty }
+}
+
+private struct MuseChatApprovalNotice: View {
+    var overlay = false
+    var body: some View {
+        Label {
+            Text(PalL10n.text("chat.approval_in_muse"))
+                .fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: "exclamationmark.shield")
+        }
+        .font(.caption)
+        .foregroundColor(overlay ? .white : .primary)
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(overlay ? Color.black.opacity(0.65) : Color.orange.opacity(0.13)))
+        .accessibilityIdentifier("chat.serverApprovalNotice")
+    }
+}
+
 /// The overlay is capped at 40 rows. Measure them together so a streaming
 /// bubble taller than the viewport always has a real bottom to scroll to.
 struct MuseOverlayTranscript: View {
     let items: [MuseChatItem]
+    var model: MuseAppModel? = nil
 
     var body: some View {
+        if let model {
+            transcript.modifier(MuseOverlayAttachmentPreview(store: model.chatAttachments))
+        } else {
+            transcript
+        }
+    }
+
+    private var transcript: some View {
         MuseChatScrollView(items: items) {
             VStack(alignment: .leading, spacing: 8) {
                 if items.isEmpty {
@@ -7924,25 +7984,35 @@ struct MuseOverlayTranscript: View {
                 } else {
                     ForEach(items) { item in
                         let isUser = (item.author == .user)
-                        let clean = MuseSandboxMarkup.parse(MuseWidgetMarkup.parse(item.text).text).text
-                        HStack {
-                            if isUser { Spacer(minLength: 28) }
-                            VStack(alignment: .leading, spacing: 4) {
-                                if let photo = item.image {
-                                    Image(uiImage: photo).resizable().scaledToFit()
-                                        .frame(maxWidth: 160, maxHeight: 120)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        let content = MuseOverlayMessageContent(item)
+                        if content.isVisible {
+                            HStack {
+                                if isUser { Spacer(minLength: 28) }
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if let photo = item.image {
+                                        Image(uiImage: photo).resizable().scaledToFit()
+                                            .frame(maxWidth: 160, maxHeight: 120)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    }
+                                    if !content.text.isEmpty { Text(content.text) }
+                                    ForEach(content.attachments) { attachment in
+                                        if let model {
+                                            MuseChatAttachmentView(attachment: attachment, model: model,
+                                                                   store: model.chatAttachments, compact: true)
+                                        } else {
+                                            Label(attachment.displayName, systemImage: attachment.isImage ? "photo" : "doc")
+                                        }
+                                    }
                                 }
-                                if !clean.isEmpty { Text(clean) }
+                                    .font(.subheadline)
+                                    .foregroundColor(.white)
+                                    .textSelection(.enabled)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 7)
+                                    .background(isUser ? MuseTheme.accent.opacity(0.85) : Color.black.opacity(0.42))
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                if !isUser { Spacer(minLength: 28) }
                             }
-                                .font(.subheadline)
-                                .foregroundColor(.white)
-                                .textSelection(.enabled)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 7)
-                                .background(isUser ? MuseTheme.accent.opacity(0.85) : Color.black.opacity(0.42))
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            if !isUser { Spacer(minLength: 28) }
                         }
                     }
                 }
@@ -7950,6 +8020,15 @@ struct MuseOverlayTranscript: View {
             }
             .padding(.horizontal, 12)
             .padding(.top, 12)
+        }
+    }
+}
+
+private struct MuseOverlayAttachmentPreview: ViewModifier {
+    @ObservedObject var store: MuseChatAttachmentStore
+    func body(content: Content) -> some View {
+        content.sheet(item: $store.activePreview) { item in
+            MuseQuickLook(url: item.url)
         }
     }
 }
@@ -8634,6 +8713,7 @@ private struct MuseMinimalStageView: View {
     @State private var showHUD = true
     @State private var isChatOverlayOpen = false
     @State private var isChatExpanded = false
+    @State private var isPinnedImageOpen = false
     @State private var chatDraft = ""
     @State private var floatingChatOffset: CGSize = .zero
 
@@ -8658,8 +8738,8 @@ private struct MuseMinimalStageView: View {
     }
 
     private var liveStatus: String? {
-        if model.needsApproval && call.phase.isActive {
-            return PalL10n.text("call.needs_approval")
+        if model.needsApproval {
+            return PalL10n.text(call.phase.isActive ? "call.needs_approval" : "chat.approval_pending")
         }
         switch call.phase {
         case .connecting:
@@ -8822,8 +8902,20 @@ private struct MuseMinimalStageView: View {
             .ignoresSafeArea(.keyboard)
             .allowsHitTesting(!isChatOverlayOpen)
         }
+        .accessibilityHidden(isPinnedImageOpen && model.drawnImage != nil)
+        .overlay {
+            if isPinnedImageOpen, let image = model.drawnImage {
+                pinnedImageViewer(image)
+            }
+        }
+        .onChange(of: model.drawnImage != nil) { exists in
+            if !exists { isPinnedImageOpen = false }
+        }
         .onChange(of: isChatOverlayOpen) { open in
-            if !open { isChatExpanded = false }
+            if !open {
+                isChatExpanded = false
+                model.chatAttachments.activePreview = nil
+            }
         }
         .onChange(of: model.isSettingsOpen) { open in
             if open, let step = clockDraft {
@@ -9105,8 +9197,21 @@ private struct MuseMinimalStageView: View {
                 .frame(width: controlDiameter, height: controlDiameter)
                 .background(isChatOverlayOpen ? MuseTheme.accent.opacity(0.90) : Color.white.opacity(0.16))
                 .clipShape(Circle())
+                .overlay(alignment: .topTrailing) {
+                    if model.drawnImage != nil || recentChatMedia {
+                        Image(systemName: model.drawnImage != nil ? "pin.fill" : "paperclip")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(.white)
+                            .frame(width: 19, height: 19)
+                            .background(MuseTheme.mint, in: Circle())
+                            .accessibilityHidden(true)
+                    }
+                }
         }
-        .accessibilityLabel("Чат")
+        .accessibilityLabel(PalL10n.text("Чат"))
+        .accessibilityValue(model.drawnImage != nil ? PalL10n.text("chat.pinned_image") :
+                            recentChatMedia ? PalL10n.text("chat.has_attachments") : "")
+        .accessibilityIdentifier("modern.chat")
 
         // 6. Настройки (перенесены из верхнего меню, которое убрано)
         Button {
@@ -9120,6 +9225,45 @@ private struct MuseMinimalStageView: View {
                 .clipShape(Circle())
         }
         .accessibilityLabel(PalL10n.text("Настройки"))
+    }
+
+    private var recentChatMedia: Bool {
+        model.visibleChatItems.suffix(40).contains {
+            $0.author == .muse && MuseOverlayMessageContent($0).hasMedia
+        }
+    }
+
+    private func pinnedImageViewer(_ image: UIImage) -> some View {
+        ZStack {
+            Color.black.opacity(0.87).ignoresSafeArea()
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .padding(18)
+                .padding(.vertical, 44)
+                .accessibilityLabel(PalL10n.text("chat.pinned_image"))
+            VStack {
+                HStack {
+                    Button {
+                        model.drawnImage = nil
+                        isPinnedImageOpen = false
+                    } label: {
+                        chatHeaderIcon("pin.slash")
+                    }
+                    .accessibilityLabel(PalL10n.text("chat.remove_pin"))
+                    Spacer()
+                    Button {
+                        isPinnedImageOpen = false
+                    } label: {
+                        chatHeaderIcon("xmark")
+                    }
+                    .accessibilityLabel(PalL10n.text("Закрыть"))
+                }
+                Spacer()
+            }
+            .padding(12)
+        }
+        .accessibilityIdentifier("modern.pinnedImage.viewer")
     }
 
     private func chatHeaderIcon(_ name: String) -> some View {
@@ -9136,7 +9280,7 @@ private struct MuseMinimalStageView: View {
     @ViewBuilder
     private func minimalChatOverlay(geo: GeometryProxy) -> some View {
         let items = model.visibleChatItems.lazy.reversed().filter {
-            $0.image != nil || !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            $0.image != nil || $0.hasRemoteImage || !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }.prefix(40).reversed()
 
         let header = HStack(spacing: 8) {
@@ -9148,6 +9292,27 @@ private struct MuseMinimalStageView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundColor(.white)
             Spacer()
+            if let image = model.drawnImage {
+                Button {
+                    isPinnedImageOpen = true
+                } label: {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 36, height: 30)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .overlay(alignment: .topTrailing) {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(2)
+                                .background(Color.black.opacity(0.65), in: Circle())
+                        }
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(PalL10n.text("chat.pinned_image"))
+                .accessibilityIdentifier("modern.pinnedImage.open")
+            }
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     isChatExpanded.toggle()
@@ -9174,7 +9339,10 @@ private struct MuseMinimalStageView: View {
             offset: $floatingChatOffset,
             header: header,
             content: VStack(spacing: 0) {
-                MuseOverlayTranscript(items: Array(items))
+                if model.needsApproval && !call.phase.isActive {
+                    MuseChatApprovalNotice(overlay: true)
+                }
+                MuseOverlayTranscript(items: Array(items), model: model)
                 MuseOverlayComposer(model: model, draft: $chatDraft)
                     .id(model.activeChatSessionID)
             }

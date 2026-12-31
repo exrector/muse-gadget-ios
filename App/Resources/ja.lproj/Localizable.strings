@@ -849,3 +849,10 @@
 "Make Old Devices Smart Again" = "古いデバイスを、再びスマートに";
 "Make Old Devices Smart Again." = "古いデバイスを、再びスマートに。";
 "call.needs_approval" = "承認が必要です — はい／いいえと言ってください";
+
+/* Modern chat media and server approval status. */
+"chat.pinned_image" = "固定された画像";
+"chat.remove_pin" = "画像の固定を解除";
+"chat.has_attachments" = "添付ファイルあり";
+"chat.approval_pending" = "承認が必要です";
+"chat.approval_in_muse" = "Muse で承認が必要です。このリクエストは Muse アプリで確認してください。通話中の承認には音声で回答してください。";

@@ -849,3 +849,10 @@
 "Make Old Devices Smart Again" = "讓舊裝置再次變聰明";
 "Make Old Devices Smart Again." = "讓舊裝置再次變聰明。";
 "call.needs_approval" = "需要授權 — 請說「是」或「否」";
+
+/* Modern chat media and server approval status. */
+"chat.pinned_image" = "已釘選的圖片";
+"chat.remove_pin" = "取消釘選圖片";
+"chat.has_attachments" = "包含附件";
+"chat.approval_pending" = "需要核准";
+"chat.approval_in_muse" = "需要在 Muse 中核准。請開啟 Muse 應用程式處理此要求。通話時請以語音回答核准要求。";

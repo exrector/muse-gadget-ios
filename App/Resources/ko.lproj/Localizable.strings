@@ -849,3 +849,10 @@
 "Make Old Devices Smart Again" = "오래된 기기를 다시 스마트하게";
 "Make Old Devices Smart Again." = "오래된 기기를 다시 스마트하게.";
 "call.needs_approval" = "승인 필요 — 예 또는 아니요라고 말하세요";
+
+/* Modern chat media and server approval status. */
+"chat.pinned_image" = "고정된 이미지";
+"chat.remove_pin" = "이미지 고정 해제";
+"chat.has_attachments" = "첨부 파일 있음";
+"chat.approval_pending" = "승인 필요";
+"chat.approval_in_muse" = "Muse에서 승인이 필요합니다. Muse 앱을 열어 이 요청을 처리하세요. 통화 중에는 승인 요청에 음성으로 답하세요.";

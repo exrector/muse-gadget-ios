@@ -849,3 +849,10 @@
 "Make Old Devices Smart Again" = "Старые устройства снова умные";
 "Make Old Devices Smart Again." = "Старые устройства снова умные.";
 "call.needs_approval" = "Нужно разрешение — скажи «да» или «нет»";
+
+/* Modern chat media and server approval status. */
+"chat.pinned_image" = "Закреплённое изображение";
+"chat.remove_pin" = "Открепить изображение";
+"chat.has_attachments" = "Есть вложения";
+"chat.approval_pending" = "Нужно разрешение";
+"chat.approval_in_muse" = "Требуется разрешение в Muse. Для этого запроса откройте приложение Muse. В звонке отвечайте на запрос разрешения голосом.";
