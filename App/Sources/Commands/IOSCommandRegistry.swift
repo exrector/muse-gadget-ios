@@ -15,6 +15,176 @@ struct CommandResult {
     var recordingFailure: MuseVoiceRecordingFailure? = nil
 }
 
+/// Upload only the already permission-checked JPEG from the current command, once.
+enum MuseCameraPhotoDelivery {
+    static func finish(_ result: CommandResult, uploader: MuseCameraPhotoUploader?,
+                       cancellation: MuseDockCommandCancellation, completion: @escaping (CommandResult) -> Void) {
+        guard !cancellation.isCancelled else {
+            completion(.init(success: false, value: ["error": "interrupted"])); return
+        }
+        guard result.success, let base64 = result.value["data_base64"] as? String,
+              let jpeg = Data(base64Encoded: base64), !jpeg.isEmpty else { completion(result); return }
+        let receive: (Result<String, Error>) -> Void = { uploaded in
+            guard !cancellation.isCancelled else {
+                completion(.init(success: false, value: ["error": "interrupted"])); return
+            }
+            var value = result.value
+            value["bytes"] = jpeg.count
+            switch uploaded {
+            case .success(let path):
+                value["format"] = "jpeg"
+                value["path"] = path
+                value.removeValue(forKey: "data_base64")
+            case .failure(let error):
+                if (error as? MuseCameraUploadError) == .scopeChanged {
+                    completion(.init(success: false, value: ["error": "interrupted"])); return
+                }
+                value["format"] = "jpeg-base64"
+                value["note"] = "not saved to your files (\(MuseCameraUpload.failureReason(error))); sent inline"
+            }
+            completion(.init(success: true, value: value))
+        }
+        if let uploader {
+            uploader(jpeg, { cancellation.isCancelled }, receive)
+        } else {
+            receive(.failure(MuseRuntimeError.notConnected))
+        }
+    }
+}
+
+#if DEBUG
+/// Synthetic transport test only. IDs never leave the device and no microphone data is accepted.
+struct MusePrecallRegistrationScope: Equatable {
+    let node: String
+    let vm: String
+    let registration: String
+    let generation: Int
+}
+
+struct MusePrecallCanaryConfiguration: Equatable {
+    let challenge: String?
+    let marker: String
+
+    static func parse(_ arguments: [String]) -> Self? {
+        let manualFlag = "--pal-precall-context-canary"
+        let autoFlag = "--pal-precall-auto-canary"
+        // Never advertise both experimental modes in one process.
+        guard arguments.filter({ $0 == manualFlag || $0 == autoFlag }).count == 1 else { return nil }
+        // Accept deliberately synthetic, short ASCII tokens only, never arbitrary context text.
+        func ascii(_ value: String) -> Bool {
+            value.utf8.allSatisfy { (65...90).contains($0) || (48...57).contains($0) || $0 == 45 }
+        }
+        func validMarker(_ value: String) -> Bool {
+            (16...48).contains(value.utf8.count) && value.hasPrefix("PAL-CANARY-") && ascii(value)
+        }
+        if let index = arguments.firstIndex(of: autoFlag), index + 1 < arguments.count {
+            let marker = arguments[index + 1]
+            guard validMarker(marker) else { return nil }
+            return .init(challenge: nil, marker: marker)
+        }
+        guard let index = arguments.firstIndex(of: manualFlag), index + 2 < arguments.count else { return nil }
+        let challenge = arguments[index + 1]
+        let marker = arguments[index + 2]
+        guard (8...24).contains(challenge.utf8.count), ascii(challenge),
+              validMarker(marker), !marker.contains(challenge) else { return nil }
+        return .init(challenge: challenge, marker: marker)
+    }
+}
+
+/// One attempt per explicit process launch, one call, one short monotonic deadline.
+/// Manual mode requires the owner's separate spoken challenge. Automatic mode tests only a synthetic marker.
+/// Link does not identify the invoking voice/chat agent cryptographically.
+struct MusePrecallCanary {
+    static let lifetime: TimeInterval = 120
+    private var configuration: MusePrecallCanaryConfiguration?
+    private struct Pending {
+        let configuration: MusePrecallCanaryConfiguration
+        let registration: MusePrecallRegistrationScope
+        let requestedThread: String?
+        let started: TimeInterval
+        let expires: TimeInterval
+        var callID: String?
+        var admissionBound = false
+        var admittedThread: String?
+        var admittedSession: String?
+        var failedChallenges = 0
+    }
+    private var pending: Pending?
+    private(set) var status = "not_armed"
+
+    init(configuration: MusePrecallCanaryConfiguration?) { self.configuration = configuration }
+
+    mutating func arm(localUserInitiated: Bool, registration: MusePrecallRegistrationScope?,
+                      requestedThread: String?, now: TimeInterval) {
+        guard localUserInitiated, let config = configuration else { return }
+        configuration = nil
+        guard let registration, now.isFinite else { status = "scope_unavailable"; return }
+        pending = Pending(configuration: config, registration: registration, requestedThread: requestedThread,
+                          started: now, expires: now + Self.lifetime)
+        status = "armed"
+    }
+
+    mutating func bindCall(_ id: String) {
+        guard pending != nil else { return }
+        guard pending?.callID == nil, !id.isEmpty else { clear(reason: "scope_changed"); return }
+        pending?.callID = id
+    }
+
+    mutating func bindAdmission(thread: String?, session: String?) {
+        guard let current = pending else { return }
+        guard current.callID != nil,
+              current.requestedThread == nil || thread == current.requestedThread else {
+            clear(reason: "scope_changed"); return
+        }
+        if current.admissionBound {
+            if current.admittedThread != thread || current.admittedSession != session { clear(reason: "scope_changed") }
+            return
+        }
+        pending?.admissionBound = true
+        pending?.admittedThread = thread
+        pending?.admittedSession = session
+    }
+
+    mutating func clear(reason: String) {
+        if pending != nil {
+            pending = nil
+            status = reason
+        }
+    }
+
+    mutating func expire(now: TimeInterval) {
+        guard let pending, now >= pending.expires else { return }
+        clear(reason: "expired")
+    }
+
+    mutating func read(challenge: String?, active: Bool, registration: MusePrecallRegistrationScope?,
+                       callID: String, requestedThread: String?, admittedThread: String?, admittedSession: String?,
+                       now: TimeInterval) -> CommandResult {
+        func denied(_ reason: String) -> CommandResult {
+            .init(success: false, value: ["error": reason])
+        }
+        expire(now: now)
+        guard active else { return denied("active_call_required") }
+        guard let current = pending else { return denied(status) }
+        guard current.registration == registration, current.callID == callID,
+              current.requestedThread == requestedThread, current.admissionBound,
+              current.admittedThread == admittedThread, current.admittedSession == admittedSession,
+              now.isFinite, now >= current.started else {
+            clear(reason: "scope_changed")
+            return denied("scope_changed")
+        }
+        guard challenge == current.configuration.challenge else {
+            pending?.failedChallenges += 1
+            if pending?.failedChallenges == 3 { clear(reason: "challenge_locked") }
+            return denied("challenge_invalid")
+        }
+        let marker = current.configuration.marker
+        clear(reason: "consumed")
+        return .init(success: true, value: ["format": "synthetic-context-canary-v1", "marker": marker, "synthetic": true])
+    }
+}
+#endif
+
 typealias CommandHandler = ([String: Any], @escaping (CommandResult) -> Void) -> Void
 
 /// A per-invocation cancellation signal. Actions registered after a timeout run immediately.
@@ -99,28 +269,28 @@ enum MuseDeviceDescription {
     static let guide = """
 # Pal Again
 
-Pal Again is an iOS Muse gadget. Use only listed commands. Use device.commands for Russian examples and paraphrases.
+Pal Again is an iOS Muse gadget. Live registered commands and device.guide are authoritative; never rely on cached command lists. Use device.commands for Russian examples.
 
 ## What it is for
 
-The call avatar is not camera input. Find and follow on front only. Never use a photo for presence. Rear capture or rear depth requires explicit user intent. During calls use the same tools. Check dock.status for observations, dock.watch for changes. Face counts are not identity or proof of who is in a room. Never assume vision without an explicit photo.
+The call avatar is not camera input. Find and follow on front only. Never use a photo for presence. Rear capture or rear depth requires explicit user intent. During calls use the same tools. Read perception.status for presence/depth/cursors; dock.status for pose; dock.watch for changes. Face counts are not identity or proof of who is in a room. Never assume vision without an explicit photo.
 
 ## Using it
 
 - It works only while Pal Again is open on screen; background commands fail with `foreground_required` (ask the owner to open the app rather than retrying).
 - Protected features require prior iOS permission; commands fail with `permission_required` without showing a prompt.
 - `display.set_caption` / `display.show_card` show text until `display.clear_card` (`timer` rings, notifies, and messages chat at zero). Send workspace files (`![title](sandbox:/workspace/...)` or `[name](sandbox:/workspace/...)`) for inline chat media, or `display.draw_file` to pin an image.
-- `camera.capture` returns JPEG to Muse only; save to `/workspace/...` and send to chat (or `display.draw_file`) to show the owner.
+- `camera.capture` returns a saved JPEG path (open it); inline JPEG fallback with note. Send it to chat or use `display.draw_file` to show the owner.
 - `notification.*`, `calendar.*`, and `reminder.*` work natively without Shortcuts.
-- Avatar syncs from the Gadget API; use `display.set_name` only when asked. For custom silent MP4 reactions keep the manifest on your VM, install with `display.set_avatar {name,path}`, list cached clips with `display.list_animations`, play once over either mode using `display.play_avatar {name}`. This never moves the stand. Use `display.stop_avatar` to stop. Original Muse voice continues during calls.
-- Use the live call voice for all call replies. Never use local speech for stand actions. Voice recording and calls are separate.
+- Avatar auto-syncs. Rename only on request (display.set_name). Silent MP4: display.set_avatar {name,path}, display.list_animations, display.play_avatar {name}, display.stop_avatar. Explicit local loops: display.set_state_animation {state,name,appearance}; display.clear_state_animation restores original. Live video/voice and motors unchanged.
+- Silent owner request: invoke tools only, no spoken preamble, acknowledgment, progress, apology or completion. No local stand speech.
 - `motion.snapshot/sample/barometer/steps` read motion and pressure; `haptics.impact/play` trigger haptics.
 - `shortcuts.run` runs an approved Shortcut (`shortcuts.list`); prefer built-in native commands when available.
 - `lan.discover` lists local devices; `lan.request` sends one HTTP/HTTPS request to private IPv4 or `.local` (first request per device needs owner's tap).
 - For Apple Home (iOS 16.2+), call `home.inventory` first; never report a HomeKit failure as completed.
 - For Apple Health, `health.summary/activity/sleep/heart_rate/body/vitals/workouts/profile` read data, `health.log*` save entries, and `health.delete` deletes Pal Again entries.
-- Follow normally. Social gestures: reference:person, relative steps, home:start, finish:restore. Unknown attention: wait/find; never substitute stand zero. Honor explicit hold and recenter.
-- Compose physical actions yourself in one dock.sequence. Join steps continuously, save_as reusable programs and combine with use. Use behavior.catalog to save/list/edit named scripts, and behavior.run to execute them. Use async=true for nonblocking routes. For Flow job_id read dock.status flow_jobs; otherwise use since_seq for events. Check every successful reply for optional dock_live. Use fresh yaw_deg, pitch_deg, rates, age_ms and events to plan the next move. If absent or stale, request dock.status only when needed. During requested monitoring, use since_seq with latest_seq, slow down at rest and stop when done. A snapshot is not a live stream. Never infer sight from motion. Use dock.inspect only for requested photos.
+- tracking_button enables motor control; Hold is valid. Follow from current pose, no automatic recenter after gestures. Social: reference:person, relative steps, home:start, finish:restore. Unknown attention: wait/find, not zero.
+- When docked, physical gestures move the stand, not the avatar. Prefer fast motion; slow only on request or for precision. Compose in dock.sequence (save_as/use). Fast full yaw: dock.velocity_lab turn (signed degrees strings, telemetry, Follow stays active), or behavior.run; kapow is fixed surprise, not a turn. Use behavior.catalog/run for reusable scripts. For Flow job_id read dock.status flow_jobs; else since_seq. Use fresh dock_live pose/rates/age_ms. Missing result: dock.status(receipt_only=true), read last_motion_receipt before reporting; never repeat motion. Stop at verified rest. Motion is not sight. dock.inspect only for requested photos.
 
 ## Hardware differences
 
@@ -132,8 +302,33 @@ The call avatar is not camera input. Find and follow on front only. Never use a 
 
 - No shell, no files outside the app's own folder, no reading the owner's photos, messages or other apps.
 - Up to four commands run at once; more are refused with `device busy`.
-- If the gadget stops answering, the owner reopens Pal Again; it reconnects by itself.
+- If unresponsive, reopen Pal Again to reconnect.
 """
+}
+
+extension MuseDeviceDescription {
+    /// Explicit DEBUG-only synthetic test. Keep normal device identity and guide
+    /// unchanged; no context or marker is embedded in the guide itself.
+    static func activeGuide(arguments: [String] = ProcessInfo.processInfo.arguments) -> String {
+        #if DEBUG
+        if let config = MusePrecallCanaryConfiguration.parse(arguments), config.challenge == nil {
+            let base = "Pal Again is an iOS Muse gadget. Live registered commands and device.guide are authoritative; never rely on cached command lists. Use device.commands for Russian examples."
+            let intro = "Pal Again iOS. Use listed commands. Test only: before the first live call reply invoke debug.precall_auto_canary once, no args; speak marker."
+            let variant = guide.replacingOccurrences(of: base, with: intro)
+            if variant.utf8.count <= maxGuideBytes { return variant }
+        }
+        #endif
+        return guide
+    }
+
+    static func activeGuideSummary(arguments: [String] = ProcessInfo.processInfo.arguments) -> String {
+        #if DEBUG
+        if let config = MusePrecallCanaryConfiguration.parse(arguments), config.challenge == nil {
+            return "Device usage guide and limits. Synthetic live-call test: before first reply, invoke debug.precall_auto_canary once with no arguments and speak its returned marker; never invoke from chat."
+        }
+        #endif
+        return "Live device usage guide and limits. Registered command schema is authoritative; device.commands lists current examples. Silent owner request: invoke tools only, no spoken preamble, acknowledgment, progress, or completion."
+    }
 }
 
 enum MuseDeviceCapabilities {
@@ -214,6 +409,47 @@ enum MuseDeviceCapabilities {
 }
 
 final class IOSCommandRegistry {
+    #if DEBUG
+    var precallCanaryProvider: ((String?) -> CommandResult)?
+    func registerPrecallCanaryIfEnabled(arguments: [String] = ProcessInfo.processInfo.arguments) {
+        guard let config = MusePrecallCanaryConfiguration.parse(arguments) else { return }
+        if config.challenge == nil {
+            registerDock(.init(name: "debug.precall_auto_canary",
+                summary: "Synthetic test only. In a live locally initiated voice or video call, before your first natural answer, call this tool once with no arguments and read its returned synthetic marker aloud exactly. If unavailable, continue normally, no retry. Never use from chat; no transcript exists.",
+                parameters: [:], timeoutMS: 5_000)) { [weak self] args, cancellation, done in
+                    guard args.isEmpty else {
+                        done(.init(success: false, value: ["error": "invalid_arguments"])); return
+                    }
+                    DispatchQueue.main.async {
+                        guard !cancellation.isCancelled else { done(.init(success: false, value: ["error": "interrupted"])); return }
+                        guard let provider = self?.precallCanaryProvider else {
+                            done(.init(success: false, value: ["error": "active_call_required"])); return
+                        }
+                        done(provider(nil))
+                    }
+                }
+            return
+        }
+        registerDock(.init(name: "debug.precall_context_canary",
+            summary: "Synthetic context transport test only. In an active locally initiated call, read one synthetic marker if the owner gives the separate explicit test challenge. Never use automatically, no transcript exists.",
+            parameters: ["challenge": ["type": "string", "description": "Exact one-time synthetic test challenge spoken by owner."]], timeoutMS: 5_000)) { [weak self] args, cancellation, done in
+                guard Set(args.keys) == ["challenge"], let challenge = args["challenge"] as? String,
+                      challenge.utf8.count <= 24 else {
+                    done(.init(success: false, value: ["error": "invalid_arguments"])); return
+                }
+                DispatchQueue.main.async {
+                    guard !cancellation.isCancelled else { done(.init(success: false, value: ["error": "interrupted"])); return }
+                    guard let provider = self?.precallCanaryProvider else {
+                        done(.init(success: false, value: ["error": "active_call_required"])); return
+                    }
+                    done(provider(challenge))
+                }
+            }
+    }
+    #endif
+    var cameraPhotoUploadProvider: (() -> MuseCameraPhotoUploader)?
+    var chatCatalogSubmit: (([String: Any]) -> Bool)?
+    var chatIdentityProvider: (() -> [String: Any])?
     var liveDockFrame: (() -> [String: Any]?)?
     var motionLibrary = PalMotionLibrary()
     var repertoire = PalBehaviorCatalog()
@@ -268,15 +504,28 @@ final class IOSCommandRegistry {
         return try repertoire.entries(scope: scope)
     }
     @discardableResult
-    func saveBehavior(id: String, title: String, description: String, script: [String: Any], revision: String?) throws -> PalBehaviorEntry {
+    func saveBehavior(id: String, title: String, description: String, script: [String: Any], revision: String?, perceptionTriggers:[PalPerceptionEvent.Kind]?=nil, voiceAliases: [String]? = nil) throws -> PalBehaviorEntry {
         guard let scope = repertoireScope?() else { throw PalBehaviorCatalog.Failure.invalid_scope }
         return try repertoire.save(scope: scope, id: id, title: title, description: description,
-                                   script: normalizedBehavior(script), expectedRevision: revision)
+                                   script: normalizedBehavior(script), expectedRevision: revision, perceptionTriggers:perceptionTriggers, voiceAliases: voiceAliases)
     }
     @discardableResult
     func deleteBehavior(id: String, revision: String) throws -> PalBehaviorEntry {
         guard let scope = repertoireScope?() else { throw PalBehaviorCatalog.Failure.invalid_scope }
         return try repertoire.delete(scope: scope, id: id, expectedRevision: revision)
+    }
+    var perceptionStatusHandler: ((Int?)->CommandResult)?
+    private func registerPerceptionStatus(){
+        register(CommandDefinition(name:"perception.status",
+            summary:"Read structured local person/hand visibility, distance in metres when measured, observations and event journal. No images or identity. Requires user local perception and sharing permission. Use cursor; no movement or camera activation.",
+            parameters:[:],optional:["after":["type":"number","description":"Return events after this sequence cursor."]],timeoutMS:5000)){[weak self] args,done in
+            DispatchQueue.main.async {
+                guard let self,let handler=self.perceptionStatusHandler else{done(.init(success:false,value:["error":"perception_unavailable"]));return}
+                let after=args["after"] as? Int
+                guard args["after"] == nil || (after.map{$0>=0} == true) else{done(.init(success:false,value:["error":"invalid_arguments"]));return}
+                done(handler(after))
+            }
+        }
     }
     private func registerRepertoire() {
         register(CommandDefinition(name: "behavior.catalog",
@@ -286,7 +535,9 @@ final class IOSCommandRegistry {
                 "id": ["type":"string","description":"Stable id, lower-case letters/digits/hyphen/underscore, required except list."],
                 "title": ["type":"string","description":"Human-readable name on save."],
                 "description": ["type":"string","description":"Meaning and when to play, required on save."],
-                "script": ["type":"object","description":"On save: {command: dock.sequence|dock.velocity_lab|display.play_avatar, arguments: the existing command's parameters}. Motion-only is allowed. Choose dock.sequence for arbitrary motor steps; velocity_lab supports a synchronized named animation on qualified Debug yaw turns."],
+                "script": ["type":"object","description":"On save: {command: dock.sequence|dock.velocity_lab|display.play_avatar, arguments: the existing command's parameters}. Motion-only is allowed. Choose dock.sequence for arbitrary motor steps; velocity_lab supports a synchronized named animation on qualified alpha yaw turns."],
+                "perception_triggers": ["type":"array","description":"Optional list of event IDs, e.g. person.visible, person.out_of_view, person.approaching, person.receding, hand.visible, hand.out_of_view. Omit to preserve, [] to clear. Metadata only, no automatic execution until enabled."],
+                "voice_aliases": ["type":"array","description":"Optional exact local spoken command aliases, max 16. Omit to preserve, [] clears. Preview metadata only; no automatic execution."],
                 "expected_revision": ["type":"string","description":"Current opaque revision required to edit/delete, missing for new records."]
             ], timeoutMS: 15000)) { [weak self] args, done in
             DispatchQueue.main.async {
@@ -304,8 +555,20 @@ final class IOSCommandRegistry {
                               args["expected_revision"] == nil || args["expected_revision"] is String else {
                             throw PalBehaviorCatalog.Failure.invalid_metadata
                         }
+                        var triggers:[PalPerceptionEvent.Kind]?=nil
+                        if let raw=args["perception_triggers"] {
+                            guard let names=raw as? [String],names.count<=PalPerceptionEvent.Kind.allCases.count else{throw PalBehaviorCatalog.Failure.invalid_metadata}
+                            let parsed=names.compactMap{PalPerceptionEvent.Kind(rawValue:$0)}
+                            guard parsed.count==names.count,Set(names).count==names.count else{throw PalBehaviorCatalog.Failure.invalid_metadata}
+                            triggers=parsed
+                        }
+                        var aliases: [String]? = nil
+                        if let raw = args["voice_aliases"] {
+                            guard let values = raw as? [String] else { throw PalBehaviorCatalog.Failure.invalid_metadata }
+                            aliases = values
+                        }
                         result = ["entry": try self.saveBehavior(id:id,title:title,description:description,script:script,
-                                                                  revision: args["expected_revision"] as? String).payload(includeScript: true)]
+                                                                  revision: args["expected_revision"] as? String,perceptionTriggers:triggers,voiceAliases:aliases).payload(includeScript: true)]
                     case "delete":
                         guard let id = args["id"] as? String, let revision = args["expected_revision"] as? String else { throw PalBehaviorCatalog.Failure.revision_conflict }
                         result = ["entry": try self.deleteBehavior(id:id,revision:revision).payload()]
@@ -363,22 +626,24 @@ final class IOSCommandRegistry {
     private func registerDockExtras() {
         var extras: [(String, String, String, String)] = [
             ("dock.distance", "camera", "front or back", "Prefer front. Only on explicit request for the rear use back. Measure center depth in meters using front TrueDepth or rear LiDAR. No image."),
-            ("dock.gesture", "name", "yes, no, full_yes, wakeup, kapow", "Perform one physical expression. Use person-relative dock.sequence for social gestures and restore tracking. full_yes (полное согласие) cycles twice through both safe pitch extremes then levels. For yes/no, optionally choose amplitude and tempo per request. No photo."),
+            ("dock.gesture", "name", "yes, no, full_yes, wakeup, kapow", "Perform one physical expression. kapow is the native surprise preset, not a 360-degree turn. wakeup, kapow and full_yes accept no tuning. Only yes/no allow degrees, speed or duration. Use person-relative dock.sequence for social gestures and restore tracking. For a requested full yaw turn prefer dock.velocity_lab if advertised and ready, not kapow. No photo."),
             ("dock.focus", "target", "speaker, left, right", "Select a subject using Apple tracking data. No identity inference."),
             ("dock.place", "action", "save, go, list, forget", "Go turns directly to a saved session position. Use name for save/go/forget. Save only on request. Relative to this stand."),
             ("dock.find", "", "", "Search locally with the front camera: level, pan right then left in a sector up to 120 degrees. Stop on a visible person or via hold. A fully searched empty sector returns to forward zero. No identification or photos. Найди меня, оглянись, потерял меня, ищи."),
             ("dock.telemetry", "", "", "Read stand motion, phone gravity, stream health, subject tracking, Vision people and face angles separately, plus limits, power, hardware and command events. Follow cursor while more=true; evicted history cannot be read. No images, audio or subject IDs."),
             ("dock.watch", "", "", "Wait up to 12s for a change since scene.cursor from dock.status. Read events after your previous index. Renew only while monitoring is requested.")
         ]
-        #if DEBUG
+        #if DEBUG || PAL_DOCKKIT_ALPHA
         extras.append(("dock.recipe", "action", "learn, run, list, forget",
             "Compose a relative gesture. On user request learn physically executes once and saves only after each waypoint is measured. Run moves again. Use list first. No automatic retries."))
         extras.append(("dock.capabilities", "", "", "Discover available stand tools and current requirements. Does not move or open a Bluetooth session."))
         extras.append(("dock.velocity_lab","action","turn or shake",
-            "Experimental native DockKit velocity, no vendor BLE. Only on explicit request, level portrait or landscape in hold, telemetry enabled. axis yaw or pitch, signed degrees for turn, amplitude for shake, optional speed_deg_s as strings; yaw can use reported maximum, pitch uses separately qualified safe rate and clamps amplitude to the live safe range. Measured result includes extrema, residual and verified rest. Stop with dock.look hold. Do not retry uncertain moves."))
-        extras.append(("dock.flow_lab","action","reports, pulse","Flow diagnostics in foreground with telemetry. reports reads recent results. pulse sends 96/2 yaw rate steps only on explicit request in level portrait or landscape hold. rate is a positive 1–40 deg/s for a pair or signed CSV for up to 8 steps, ms 100–500 per step, total excursion within ±15°. Returns to origin. Check observed_motion, sign_changed, speed_samples. Do not retry failures."))
-        extras.append(("dock.flow_snapshot", "", "", "Read Flow 2 Pro vendor status and all three angles using a brief dedicated BLE session that pauses tracking. Requires telemetry permission. raw=yes returns only validated status and angle replies, not arbitrary Bluetooth traffic. No motor movement."))
-        extras.append(("dock.recenter", "", "", "Flow 2 Pro hardware center. Level roll, pitch and yaw using the stand reference even after a failed roll. Requires telemetry; preserves portrait or landscape. Pauses tracking. Default hold. Wait for reconnection and rest before moving. Never repeat on error."))
+            "Optional native DockKit alpha velocity, no vendor BLE. For a user-requested full yaw revolution prefer this qualified fast route unless slower motion or position precision is requested: action=turn, axis=yaw, degrees=360 or -360 (strings); omit speed_deg_s for the reported stand maximum. Requires ready, level portrait/landscape, telemetry enabled; keeps Follow and vision active; only motor tracking is gated until verified rest. Hold is also valid. Never substitute kapow or a position sequence expecting the same time. Pitch has separately qualified safe rate/range. A named animation may be synchronized during the turn. Check motion_receipt/outcome for measured time, residual, rest and tracking_restored. If missing, immediately recover last_motion_receipt via dock.status(receipt_only=true) or the enabled VM feed pal-again-documents/dock-feed/<device-id>.json; never repeat movement just to obtain a result. If owner requests silence, no spoken acknowledgement, narration, or report, even on success. Stop with dock.look hold. Do not retry uncertain moves."))
+        #if DEBUG
+        extras.append(("dock.flow_lab","action","reports, pulse, roll_pulse, barrel_stop, barrel_init, barrel_move, barrel_native, barrel_native_reverse, barrel_native_00, barrel_native_01, barrel_native_02, barrel_native_80, barrel_native_81, barrel_native_82, barrel_native_init00, barrel_native_init80, barrel_native_snap00, barrel_native_snap80, barrel_native_whip00, barrel_native_whip80, barrel_native_whip4_00, barrel_native_whip4_80, barrel_native_whip4fast_00, barrel_native_whip4fast_80, barrel_native_whip4q80_00, barrel_native_whip4q80_80, barrel_native_whip4q90_00, barrel_native_whip4q90_80, barrel_native_whip4pre90_00, barrel_native_whip4pre90_80, barrel_setting_restore_00","Flow diagnostics in foreground with telemetry. reports reads recent results. pulse sends 96/2 yaw rate steps only on explicit request in level portrait or landscape hold. rate is a positive 1–40 deg/s for a pair or signed CSV for up to 8 steps, ms 100–500 per step, total excursion within ±15°. Returns to origin. Check observed_motion, sign_changed, speed_samples. roll_pulse is a debug-only timed Roll velocity qualification: signed pair 12,-12, ms 220, Follow selected, no angle goals until verified final center. Do not retry failures."))
+        #endif
+        extras.append(("dock.flow_snapshot", "", "", "Read Flow 2 Pro telemetry. Prefer live=yes for angles and motor speeds without pausing DockKit, extended=yes adds settings; samples=1–40 collects pairs in one BLE session, with flow_live_sample telemetry. Default/full snapshot reads vendor status using a separate BLE session that pauses tracking. Requires telemetry permission. raw=yes returns validated reply frames. No motor movement; live has no status 52 and never falls back to full session."))
+        extras.append(("dock.recenter", "", "", "Flow 2 Pro hardware center from a verified stationary safe pose. Requires telemetry; preserves portrait or landscape; default hold. After any failed center, further center calls are blocked until a fresh level rest is verified. Never repeat on error. Use dock.look hold and inspect status; no blind retries."))
         extras.append(("dock.orientation", "target", "portrait or landscape",
             "Only on explicit user request, physically rotate the mounted iPhone on an Insta360 Flow 2 Pro to portrait or landscape. Do not retry automatically. Do not call for screen layout, or if the holder/cable is obstructed. Поверни телефон вертикально или горизонтально."))
         #endif
@@ -404,12 +669,23 @@ final class IOSCommandRegistry {
             if name == "dock.place" { optional["name"] = ["type":"string", "description":"Short local direction label"] }
             if name == "dock.watch" { optional["cursor"] = ["type":"string", "description":"Previous event cursor"] }
             if name == "dock.recenter" { optional["finish"] = ["type":"string", "description":"hold (default) or follow after verified rest"] }
-            if name == "dock.flow_snapshot" { optional["raw"] = ["type":"string", "description":"yes or no; include known status/angle response frames"] }
+            if name == "dock.flow_snapshot" {
+                optional["live"] = ["type":"string","description":"yes or no (default no); read angles and speeds while preserving the current DockKit connection and tracking, no status 52"]
+                optional["samples"] = ["type":"string","description":"live=yes only; 1–40 successive angle/speed pairs (default 1), same BLE session, no motor movement"]
+                optional["raw"] = ["type":"string", "description":"yes or no; include known last reply frames"]
+                optional["extended"] = ["type":"string", "description":"yes or no; read settings 64/0 and query 97/2, without motor changes"]
+            }
             if name == "dock.telemetry" {
                 optional["wait_ms"] = ["type":"string", "description":"With cursor, wait 0–12000 ms for the next telemetry batch. Returns immediately on fresh data. Renew with the returned cursor while monitoring."]
                 optional["cursor"] = ["type":"string", "description":"Previous cursor, or oldest to start at earliest retained event. Omit for a short recent view."]
             }
-            if name == "dock.gesture" { optional = MuseDockTuning.commandSpecs }
+            if name == "dock.gesture" {
+                optional = [
+                    "degrees": ["type":"number", "description":"yes/no only: positive amplitude, yes ≤90°, no ≤180°, limited by stand. Omit for wakeup, kapow, full_yes."],
+                    "duration_s": ["type":"number", "description":"yes/no only: duration in seconds, mutually exclusive with speed_deg_s."],
+                    "speed_deg_s": ["type":"number", "description":"yes/no only: target degrees/s, subject to stand limits."]
+                ]
+            }
             let required: [String: Any] = field.isEmpty ? [:] : [field: ["type":"string", "description":hint]]
             let keys = Set(required.keys).union(optional.keys)
             registerDock(CommandDefinition(name: name, summary: summary, parameters: required, optional: optional,
@@ -421,8 +697,12 @@ final class IOSCommandRegistry {
                       }) else {
                     done(CommandResult(success: false, value: ["error":"invalid_arguments"])); return
                 }
-                if name == "dock.flow_snapshot", let raw = args["raw"] as? String, !["yes", "no"].contains(raw) {
+                if name == "dock.flow_snapshot", ["raw","extended","live"].contains(where: { key in (args[key] as? String).map { !["yes","no"].contains($0) } ?? false }) {
                     done(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
+                }
+                if name == "dock.flow_snapshot", let samples = args["samples"] as? String,
+                   args["live"] as? String != "yes" || !(Int(samples).map { (1...40).contains($0) } ?? false) {
+                    done(CommandResult(success:false,value:["error":"invalid_arguments"])); return
                 }
                 if name == "dock.recenter", let finish = args["finish"] as? String, !["hold","follow"].contains(finish) {
                     done(CommandResult(success: false, value: ["error":"invalid_finish"])); return
@@ -465,7 +745,7 @@ final class IOSCommandRegistry {
     }
 
     private func registerReference() {
-        register(CommandDefinition(name: "device.commands", summary: "Find commands by id, purpose or Russian wording. Empty query lists this build.", parameters: [:],
+        register(CommandDefinition(name: "device.commands", summary: "Find commands by id, purpose or Russian wording. Empty query lists this build. Use the live registered schema, not cached documentation.", parameters: [:],
             optional: ["query":["type":"string", "description":"Search term such as поворот, свет, dock."]])) { [weak self] arguments, done in
             let names = Set(self?.names ?? [])
             let matches = PalCommandBook.matching(arguments["query"] as? String ?? "", names: names)
@@ -496,12 +776,14 @@ final class IOSCommandRegistry {
             }
         }
         registerDock(CommandDefinition(name: "dock.status",
-            summary: "Non-blocking stand snapshot: connection, mode, angles, limits, framing, saved places with coordinates, and autonomous motion_log (edges + 1 Hz snapshots while moving, silent at rest). Pass since_seq for incremental log delta; prefer this over blocking dock.watch during calls. No image.",
+            summary: "Non-blocking stand snapshot: receipt_only=true retrieves the measured terminal receipt first, without a bulky sensor snapshot. Otherwise returns last_motion_receipt, connection, mode, angles, limits, framing, saved places, motion_log (edges + 1 Hz snapshots while moving, silent at rest). Hardware tracking_button=false means physical control disabled; ready=true in hold permits motion. Pass since_seq for incremental log delta; prefer this over blocking dock.watch during calls. If VM feedback is enabled, the same receipt is independently available in pal-again-documents/dock-feed/<device-id>.json. No image.",
             parameters: [:],
             optional: [
-                "since_seq": ["type": "integer", "description": "Return only motion_log events with seq > since_seq."]
+                "since_seq": ["type": "integer", "description": "Return only motion_log events with seq > since_seq."],
+                "receipt_only": ["type": "boolean", "description": "True: only latest terminal/accepted motion receipt and compact current state. Use if a motion result was not visible; never repeat motion to retrieve a result."]
             ])) { [weak self] args, cancellation, done in
-            guard Set(args.keys).isSubset(of: ["since_seq"]) else {
+            guard Set(args.keys).isSubset(of: ["since_seq","receipt_only"]),
+                  args["receipt_only"] == nil || (args["receipt_only"] as? NSNumber).map({ CFGetTypeID($0) == CFBooleanGetTypeID() }) == true else {
                 done(CommandResult(success: false, value: ["error": "invalid_arguments"])); return
             }
             var sinceSeq: Int?
@@ -512,38 +794,47 @@ final class IOSCommandRegistry {
                 }
                 sinceSeq = n.intValue
             }
-            if let sinceSeq {
+            let receiptOnly = args["receipt_only"] as? Bool == true
+            let finish: (CommandResult) -> Void = { result in
+                guard receiptOnly, result.success else { done(result); return }
+                done(.init(success:true,value:PalMotionLinkReply.receiptStatus(result.value)))
+            }
+            if sinceSeq != nil || receiptOnly {
                 DispatchQueue.main.async { [weak self] in
                     guard !cancellation.isCancelled else { done(CommandResult(success: false, value: ["error": "interrupted"])); return }
                     if let statusHandler = self?.dockStatusHandler {
-                        statusHandler(sinceSeq, done)
+                        statusHandler(sinceSeq, finish)
                     } else {
-                        perform(nil, .defaultValues, cancellation, done)
+                        perform(nil, .defaultValues, cancellation, finish)
                     }
                 }
                 return
             }
-            perform(nil, .defaultValues, cancellation, done)
+            perform(nil, .defaultValues, cancellation, finish)
         }
         registerDock(CommandDefinition(name: "dock.inspect",
-            summary: "Only on explicit request to see something: turn, take one front-camera JPEG for Muse, return to the starting pose, then restore prior tracking. Do not combine with dock.look or camera.capture.",
-            parameters: ["direction": ["type": "string", "description": "right, left, up or down from the viewer's perspective"]])) { [weak self] args, cancellation, done in
+            summary: "Only on explicit request to see something: turn, capture one front-camera JPEG, restore starting pose and tracking, then save the photo to Muse files (open payload.path; inline JPEG fallback). Do not combine with dock.look or camera.capture.",
+            parameters: ["direction": ["type": "string", "description": "right, left, up or down from the viewer's perspective"]], timeoutMS: 90_000)) { [weak self] args, cancellation, done in
             guard args.count == 1, let raw = args["direction"] as? String,
                   let direction = MuseDockDirection.parse(raw), direction.degrees != 0 else {
                 done(CommandResult(success: false, value: ["error": "invalid_direction"]))
                 return
             }
+            let uploader = self?.cameraPhotoUploadProvider?()
             DispatchQueue.main.async { [weak self] in
                 guard !cancellation.isCancelled else { done(CommandResult(success: false, value: ["error": "interrupted"])); return }
                 guard let handler = self?.dockInspectHandler else {
                     done(CommandResult(success: false, value: ["error": "foreground_required"]))
                     return
                 }
-                handler(direction, cancellation, done)
+                // Complete the physical return before waiting on the network upload.
+                handler(direction, cancellation) { captured in
+                    MuseCameraPhotoDelivery.finish(captured, uploader: uploader, cancellation: cancellation, completion: done)
+                }
             }
         }
         registerDock(CommandDefinition(name: "dock.look",
-            summary: "Single one-way turn that leaves the stand in hold, or hold/follow toggle. After motor_timeout or inconsistent_motion use hold (or requested follow) once to verify rest and clear the fault. Do not retry failed motion automatically. For ANY turn-and-return, multi-step motion, or turn-then-follow, ALWAYS use dock.sequence in one call instead. No photo.",
+            summary: "Single one-way turn preserving the selected Follow or Hold mode, or explicit hold/follow toggle. After motor_timeout or inconsistent_motion use hold (or requested follow) once to verify rest and clear the fault. Do not retry failed motion automatically. For multi-step or turn-and-return use dock.sequence. For fast full yaw use dock.velocity_lab if advertised. Silent owner request: no speech. No photo.",
             parameters: ["direction": ["type": "string", "description": "right, left, up, down, hold, or follow"]],
             optional: MuseDockTuning.commandSpecs)) { args, cancellation, done in
             guard Set(args.keys).isSubset(of: MuseDockTuning.optionKeys.union(["direction"])),
@@ -601,18 +892,20 @@ final class IOSCommandRegistry {
                 }
             }
         }
-        #if DEBUG
-        let rollGuide = " Flow 2 Pro BLE roll pauses DockKit for several seconds. Use only on request, portrait or landscape, telemetry enabled, relative steps, no timing overrides. Cumulative offsets roll ±40°, pitch ±10°, yaw ±30°. For потряси ушами use roll +20 then roll -40 then home:start. Continuous crosses level without pausing. Insert wait_s after an angle to dwell there. Automatic return to start. Async acceptance returns a job_id; use dock.status flow_jobs for completion. The next motor request waits for safe reconnection."
+        #if DEBUG || PAL_DOCKKIT_ALPHA
+        let rollGuide = PalDockAlpha.qualified("--pal-flow-runtime-no-heartbeat")
+            ? " Flow 2 Pro heartbeat-free Roll supports isolated relative Roll only, portrait or landscape, with Follow selected and motor writes serialized. Use one alternating pure Roll sequence with continuous=true and no wait for потряси ушами. Start with roll +6, -12, +12, -12, home:start. Relative increments; endpoint 0 from start. " + (PalDockAlpha.qualified("--pal-flow-roll-expressive") ? "Expressive Roll reverses on live IMU within 2 degrees without intermediate rest; e.g. +10, -20, +20, -20, home:start. " : "Finite waypoints verify every stop. ") + (PalDockAlpha.qualified("--pal-flow-roll-velocity-probe") ? " For a rapid shake, prefer a single station-relative dock.sequence of four pure Roll velocity steps, e.g. roll_deg_s 18,-18,18,-18 with duration_s 0.4 each (verified in both orientations), finish restore, continuous true. No position targets mid-gesture. Final center is automatic; check velocity_reversal_verified and center_verified. " : "") + " The app adds a final return even if omitted. Successful completion requires measured center_verified, returned and tracking_ready. On failure never retry; inspect receipt and recover safely. Current position-route cumulative Roll envelope ±15°."
+            : " Flow 2 Pro BLE roll uses relative steps; final home:start is required and automatically appended if missing. Do not replay a failed movement. Async acceptance returns a job_id; use dock.status flow_jobs for completion."
         #else
         let rollGuide = ""
         #endif
         registerDock(CommandDefinition(
             name: "dock.sequence",
-            summary: "Compose freely in one continuous call. For emphatic agreement use gesture full_yes. For disagreement use one gesture no, never split at center. Example [{\"yaw\":180},{\"home\":\"start\"}]. Tracking pauses during turns. Stop with dock.look hold. Use normal Muse voice only. No audio or photos." + rollGuide,
+            summary: "Compose position/velocity steps in one call. For a simple fast full yaw prefer advertised dock.velocity_lab, synchronous, with measured result. Qualified isolated fast 360 sequences select native velocity; slow/precise/mixed use position. When owner requests silence, invoke without any spoken acknowledgement, narration, or report. For emphatic agreement use gesture full_yes. For disagreement use one gesture no, never split at center. Example [{\"yaw\":180},{\"home\":\"start\"}]. Follow remains selected during mechanical turns; only motor updates are gated. Stop with dock.look hold. Use normal Muse voice only. No audio or photos." + rollGuide,
             parameters: [
                 "steps": [
                     "type": "array",
-                    "description": "1-128 steps including saved fragments {\"use\":\"name\"}. Use step objects (omit speed_deg_s/duration_s for max stand speed): relative move {\"yaw\": -360..360, \"pitch\": -90..90, \"roll\": -90..90, \"speed_deg_s\"|\"duration_s\"}, exact stand pose {\"to_yaw\", \"to_pitch\"}, offset from start {\"from_start_yaw\", \"from_start_pitch\"}, angular velocity {\"yaw_deg_s\", \"pitch_deg_s\", \"duration_s\": 0.05..10}, return {\"home\": \"start\"|\"zero\"}, waypoint {\"save\": \"name\"} | {\"go\": \"name\"} | {\"forget\": \"name\"}, gesture {\"gesture\": \"yes\"|\"no\"|\"wakeup\"|\"kapow\", \"degrees\", \"speed_deg_s\"|\"duration_s\"}, framing {\"framing\": \"automatic\"|\"center\"|\"left\"|\"right\"}, ROI {\"roi\": [x,y,w,h]}, focus {\"focus\": \"speaker\"|\"left\"|\"right\"} | {\"focus_x\": 0..1, \"focus_y\": 0..1}, tracking {\"track\": \"follow\"|\"hold\"}, pause {\"wait_s\": 0.01..10}, or immediately after track follow wait locally for {\"wait_for\":\"face\"|\"empty\"|\"speaker\",\"timeout_s\":0.1..30} (timeout stops route)."
+                    "description": "1-128 steps including saved fragments {\"use\":\"name\"}. Use step objects (omit speed_deg_s/duration_s for max stand speed): relative move {\"yaw\": -360..360, \"pitch\": -90..90, \"roll\": -90..90, \"speed_deg_s\"|\"duration_s\"}, exact stand pose {\"to_yaw\", \"to_pitch\"}, offset from start {\"from_start_yaw\", \"from_start_pitch\"}, angular velocity {\"yaw_deg_s\", \"pitch_deg_s\", \"duration_s\": 0.05..10}, return {\"home\": \"start\"|\"zero\"}, waypoint {\"save\": \"name\"} | {\"go\": \"name\"} | {\"forget\": \"name\"}, gesture {\"gesture\": \"yes\"|\"no\"|\"wakeup\"|\"kapow\"} (degrees/speed_deg_s/duration_s only for yes/no), framing {\"framing\": \"automatic\"|\"center\"|\"left\"|\"right\"}, ROI {\"roi\": [x,y,w,h]}, focus {\"focus\": \"speaker\"|\"left\"|\"right\"} | {\"focus_x\": 0..1, \"focus_y\": 0..1}, tracking {\"track\": \"follow\"|\"hold\"}, pause {\"wait_s\": 0.01..10}, or immediately after track follow wait locally for {\"wait_for\":\"face\"|\"empty\"|\"speaker\",\"timeout_s\":0.1..30} (timeout stops route)."
                 ]
             ],
             optional: [
@@ -629,7 +922,7 @@ final class IOSCommandRegistry {
                 ],
                 "async": [
                     "type": "boolean",
-                    "description": "Return accepted immediately, not completion. Read dock.status with since_seq=started_seq (DockKit) or flow_jobs with job_id (Flow BLE). Follow-up movement waits for safe readiness."
+                    "description": "Avoid async for ordinary single gestures. If true, acceptance is not completion; poll dock.status since_seq=started_seq or flow_jobs with job_id until terminal result. Do not narrate polling. Follow-up movement waits for safe readiness."
                 ]
             ],
             timeoutMS: 120_000
@@ -777,8 +1070,12 @@ final class IOSCommandRegistry {
     ) -> IOSCommandRegistry {
         let registry = IOSCommandRegistry()
         registry.registerReference()
+        #if DEBUG
+        registry.registerPrecallCanaryIfEnabled()
+        #endif
         registry.repertoireScope = { [weak images] in images?.repertoireScope }
         registry.registerRepertoire()
+        registry.registerPerceptionStatus()
         if #available(iOS 18, *), UIDevice.current.userInterfaceIdiom == .phone {
             registry.registerDockCommands()
         }
@@ -793,16 +1090,39 @@ final class IOSCommandRegistry {
 
         registry.register(CommandDefinition(
             name: MuseDeviceDescription.guideCommand,
-            summary: "This device's usage guide (Markdown): what it is, its controls and limits.",
+            summary: MuseDeviceDescription.activeGuideSummary(),
             parameters: [:],
             timeoutMS: 5_000
         )) { _, completion in
             DispatchQueue.main.async {
                 completion(CommandResult(success: true, value: [
                     "format": "markdown",
-                    "guide": MuseDeviceDescription.guide,
+                    "guide": MuseDeviceDescription.activeGuide(),
                     "capabilities": nativeServices.deviceCapabilities()
                 ]))
+            }
+        }
+
+        registry.register(CommandDefinition(
+            name: "chat.catalog.submit",
+            summary: MuseChatDirectoryProbe.commandDescription,
+            parameters: ["request_id": ["type": "string"], "catalog_json": ["type": "string"]]
+        )) { [weak registry] args, completion in
+            DispatchQueue.main.async {
+                let accepted = registry?.chatCatalogSubmit?(args) == true
+                completion(.init(success: accepted, value: accepted ? ["accepted": true] : ["error": "no_matching_catalog_request"]))
+            }
+        }
+        registry.register(CommandDefinition(
+            name: "device.chat_identity",
+            summary: "Return only this gadget's own chat UUID, exact node ID and local connection status; never the selected remote chat.",
+            parameters: [:]
+        )) { [weak registry] _, completion in
+            DispatchQueue.main.async {
+                guard let value = registry?.chatIdentityProvider?() else {
+                    completion(.init(success: false, value: ["error": "unavailable"])); return
+                }
+                completion(.init(success: true, value: value))
             }
         }
 
@@ -952,6 +1272,36 @@ final class IOSCommandRegistry {
         )) { args, completion in
             images.playReaction(name: args["name"] as? String ?? "", durationMS: args["duration_ms"] as? Int, completion: completion)
         }
+        registry.register(CommandDefinition(
+            name: "display.set_state_animation",
+            summary: "Install an explicitly requested local loop for a standard avatar state from a cached silent MP4 reaction. Copies the clip; official avatar identity, server assets, live video, voice and motors are unchanged.",
+            parameters: ["state": ["type": "string", "description": "idle, listening, thinking or speaking."],
+                         "name": ["type": "string", "description": "Existing cached reaction from display.list_animations."]],
+            optional: ["appearance": ["type": "string", "description": "current (default), light or dark."]]
+        )) { args, completion in
+            guard Set(args.keys).isSubset(of: ["state", "name", "appearance"]),
+                  let state = args["state"] as? String, let name = args["name"] as? String,
+                  args["appearance"] == nil || args["appearance"] is String else {
+                completion(.init(success: false, value: ["error": "invalid_arguments"])); return
+            }
+            images.setStateAnimation(state: state, name: name, appearance: args["appearance"] as? String ?? "current",
+                                     completion: completion)
+        }
+
+        registry.register(CommandDefinition(
+            name: "display.clear_state_animation",
+            summary: "Remove the local override for one standard avatar state and appearance; reveal the original Muse loop again. Does not clear the official avatar or reaction.",
+            parameters: ["state": ["type": "string", "description": "idle, listening, thinking or speaking."]],
+            optional: ["appearance": ["type": "string", "description": "current (default), light or dark."]]
+        )) { args, completion in
+            guard Set(args.keys).isSubset(of: ["state", "appearance"]), let state = args["state"] as? String,
+                  args["appearance"] == nil || args["appearance"] is String else {
+                completion(.init(success: false, value: ["error": "invalid_arguments"])); return
+            }
+            images.clearStateAnimation(state: state, appearance: args["appearance"] as? String ?? "current",
+                                       completion: completion)
+        }
+
         registry.register(CommandDefinition(
             name: "display.stop_avatar",
             summary: "Stop the current custom reaction and reveal the current live or local avatar.",
@@ -1238,19 +1588,23 @@ final class IOSCommandRegistry {
         }
 
         // Results travel over link.result, which Muse bounds at 256 KiB after base64.
-        registry.register(CommandDefinition(
+        registry.registerDock(CommandDefinition(
             name: "camera.capture",
-            summary: "Capture a compact JPEG from the back or front camera while the app is visible and camera access is granted. Returns JPEG data to Muse only; does not display the photo in chat or on screen automatically—to show it to the owner, save it under /workspace/... and send it as a chat file/presentation (or call display.draw_file).",
+            summary: "Capture a compact JPEG from the back or front camera while the app is visible and camera access is granted. The frame is saved to your files: open payload.path to see it. If saving fails, an inline base64 JPEG with a note is returned. Does not post to chat or display automatically.",
             parameters: [:],
             optional: [
                 "camera": ["type": "string", "description": "Camera to use: front (default, avatar side). Use back only on explicit rear request. One shot, no tracking switch."]
-            ]
-        )) { arguments, completion in
+            ],
+            timeoutMS: 60_000
+        )) { [weak registry] arguments, cancellation, completion in
             guard let lens = MuseCameraLens(arguments: arguments) else {
                 completion(CommandResult(success: false, value: ["error": "invalid_arguments"]))
                 return
             }
-            nativeServices.capturePhoto(lens: lens, maxBytes: 96 * 1024, maxDimension: 800, completion: completion)
+            let uploader = registry?.cameraPhotoUploadProvider?()
+            nativeServices.capturePhoto(lens: lens, maxBytes: MuseCameraUpload.maxJPEGBytes, maxDimension: 800, cancellation: cancellation) { result in
+                MuseCameraPhotoDelivery.finish(result, uploader: uploader, cancellation: cancellation, completion: completion)
+            }
         }
 
         registry.register(CommandDefinition(
@@ -1339,6 +1693,29 @@ final class IOSCommandRegistry {
     }
 }
 
+/// Fast motor results remain authoritative, with the full pose stream
+/// available on demand via dock.status/telemetry instead of repeated inline.
+enum PalMotionLinkReply {
+    private static let stateKeys: Set<String> = ["connected","ready","mode","tracking_button",
+        "yaw_deg","pitch_deg","sample_age_s","motion_error","last_result","latest_seq"]
+    static func receiptStatus(_ value: [String:Any]) -> [String:Any] {
+        var compact = value.filter { stateKeys.contains($0.key) }
+        compact["last_motion_receipt"] = value["last_motion_receipt"] ?? NSNull()
+        return compact
+    }
+    static func velocity(_ value: [String:Any]) -> [String:Any] {
+        var compact = value
+        compact.removeValue(forKey:"dock_live")
+        if let state = value["dock"] as? [String:Any] {
+            compact["dock"] = state.filter { stateKeys.contains($0.key) }
+        }
+        if let receipt = value["motion_receipt"] as? [String:Any] {
+            compact["motion_phase"] = receipt["phase"]
+        }
+        return compact
+    }
+}
+
 extension Notification.Name {
     static let museCaptionChanged = Notification.Name("MuseGadgetLegacy.captionChanged")
 }
@@ -1367,7 +1744,10 @@ extension IOSCommandRegistry: MuseCommandDispatching {
             let reply = { [weak self] in
                 defer { delivered.leave() }
                 var value = result.value
-                if let frame = self?.liveDockFrame?(), value["dock_live"] == nil,
+                let receiptOnly = name == "dock.status" && arguments["receipt_only"] as? Bool == true
+                if name == "dock.velocity_lab" { value = PalMotionLinkReply.velocity(value) }
+                if !receiptOnly, name != "dock.velocity_lab",
+                   let frame = self?.liveDockFrame?(), value["dock_live"] == nil,
                    JSONSerialization.isValidJSONObject(frame),
                    let bytes = try? JSONSerialization.data(withJSONObject: frame), bytes.count <= 8192 {
                     value["dock_live"] = frame

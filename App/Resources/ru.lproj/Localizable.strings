@@ -81,7 +81,7 @@
 "shortcut.approval_format" = "Muse просит запустить «%@». Если разрешить, дальше она будет запускаться без вопроса. Отозвать можно в настройках.";
 "lan.approval_format" = "Muse просит обратиться к %@ в вашей сети: %@. Если разрешить, дальше доступ к этому устройству будет без вопроса. Отозвать можно в настройках.";
 "ОТЧЁТЫ О СБОЯХ" = "ОТЧЁТЫ О СБОЯХ";
-"Muse отвечает на голосовые заметки коротко и простыми фразами, как на гаджетах с микрофоном. Выключите, чтобы получать полные ответы, как раньше" = "Muse отвечает на голосовые заметки коротко и простыми фразами, как на гаджетах с микрофоном. Выключите, чтобы получать полные ответы, как раньше";
+"Muse отвечает на голосовые заметки коротко и простыми фразами, как на гаджетах с микрофоном. Выключите, чтобы получать полные ответы, как раньше" = "Просит Muse отвечать кратко на голосовые заметки. Не влияет на аудио- и видеозвонки.";
 "Шаг 5" = "Шаг 5";
 "Возможности iPhone" = "Возможности iPhone";
 "Запуск только тех, что вы разрешили" = "Запуск только тех, что вы разрешили";
@@ -278,7 +278,7 @@
 "Свернуть карточку" = "Свернуть карточку";
 "Выбрать документ" = "Выбрать документ";
 "Подключение, чаты, сообщения, голос и разрешения" = "Подключение, чаты, сообщения, голос и разрешения";
-"Короткие ответы на голос" = "Короткие ответы на голос";
+"Короткие ответы на голос" = "Короткие ответы на голосовые заметки";
 "Ответ на весь экран" = "Ответ на весь экран";
 "side_chat.title_format" = "Чат %d";
 "Говорите, Muse слушает" = "Говорите, Muse слушает";
@@ -793,6 +793,7 @@
 
 "dock.follow" = "Следи за мной";
 "dock.hold" = "Зафиксировать";
+"dock.handoff" = "Follow временно приостановлен";
 
 "settings.dock_tracking.title" = "Включить DockKit";
 "settings.dock_tracking.absent" = "Установите iPhone на совместимую подставку DockKit. Переключатель станет доступен, когда iPhone её обнаружит.";
@@ -882,3 +883,54 @@
 "repertoire.name" = "Название";
 "repertoire.description" = "Описание";
 "repertoire.save" = "Сохранить";
+
+"Find existing chats" = "Найти существующие чаты";
+"Loading chats…" = "Загрузка чатов…";
+"Existing Muse chats" = "Существующие чаты Muse";
+"Muse supplies the chat names on request. Select one to connect it." = "Muse предоставит список чатов по запросу. Выберите чат, чтобы подключить его.";
+"Chat list unavailable. Try a link instead." = "Список чатов недоступен. Попробуйте подключить по ссылке.";
+"Connect by link or ID" = "Подключить по ссылке или ID";
+"Connect existing chat" = "Подключить существующий чат";
+
+"chat.presence.unknown" = "Неизвестно";
+"Device status (last snapshot)" = "Состояние устройств (последняя проверка)";
+
+/* Local pre-call context */
+"Local context: off" = "Локальный контекст: выключен";
+"Local context: model unavailable" = "Локальный контекст: модель недоступна";
+"Local context: paused" = "Локальный контекст: приостановлен";
+"Local context: loading model" = "Локальный контекст: загрузка модели";
+"Local context: listening locally" = "Локальный контекст: распознавание";
+"Local context: temporary snapshot (not sent)" = "Локальный контекст: временный снимок (не передан)";
+"Local context: processing gap" = "Локальный контекст: пропуск обработки";
+"Local context: model failed" = "Локальный контекст: ошибка модели";
+"Local context active" = "Локальный контекст активен";
+"Local pre-call context (experimental)" = "Контекст перед звонком (эксперимент)";
+"Optional on-device speech recognition on the Hey Muse listening screen. Only enable when everyone nearby agrees. Final text is kept in memory, never sent to Muse or written to a file. No raw recording. Muting, leaving the screen or turning this off clears it." = "Распознавание речи на устройстве, пока активен экран Hey Muse. Включайте только с согласия всех присутствующих. Готовый текст хранится в памяти, не отправляется Muse и не записывается в файл. Исходное аудио не сохраняется. При выключении микрофона, уходе с экрана или отключении функции контекст очищается.";
+"Requires the TinyASR-enabled build and local model files." = "Нужна сборка с TinyASR и локальными файлами модели.";
+"Context window" = "Окно контекста";
+"5 minutes" = "5 минут";
+"10 minutes" = "10 минут";
+"Recognition language" = "Язык распознавания";
+"Clear local context" = "Очистить контекст";
+"A purple document badge on the Hey Muse control indicates local transcription. Call-start snapshot is experimental and not transferred." = "Фиолетовый значок на кнопке Hey Muse означает локальное распознавание. Снимок контекста в начале звонка экспериментальный и пока не передаётся.";
+"Local context" = "Локальный контекст";
+"Words: %d" = "Слов: %d";
+
+"Local voice command preview" = "Проверка локальных голосовых команд";
+"Enable local command preview" = "Включить проверку локальных команд";
+"Type PAL locally followed by an exact saved voice alias. No microphone, calls or movement." = "Введите «PAL локально» и точную сохранённую команду. Без микрофона, звонка и движения.";
+"Synthetic command" = "Тестовая команда";
+"Check command" = "Проверить команду";
+"Ambiguous alias" = "Неоднозначная команда";
+"No exact command match" = "Точная команда не найдена";
+"Exact voice aliases" = "Точные голосовые команды";
+"One alias per line. These are preview metadata; they never activate movement." = "Одна фраза на строку. Только метаданные для проверки; движения не запускаются.";
+"chat.directory.devices" = "Чаты устройств";
+"chat.directory.conversations" = "Другие чаты";
+"chat.directory.configured" = "Локально настроенные устройства";
+"chat.directory.notLinked" = "Устройство не привязано";
+"chat.directory.notReported" = "Статус не получен";
+"chat.directory.lastChecked" = "Последняя проверка %@";
+
+// One-time automatic command-reference setup

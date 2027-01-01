@@ -8,6 +8,10 @@ What changed in each version of Pal Again.
 
 - **Six new UI languages.** Traditional Chinese (zh-Hant), Korean, German, French, Brazilian Portuguese, and Italian — all 814 UI keys, the Share Extension, and system permission prompts. The Mac language picker and the widget gallery inherit the same string tables. A new unit test enforces full key coverage, format-specifier parity, and no Cyrillic leakage across all 11 languages.
 
+### Changed
+
+- iOS/iPadOS `camera.capture` and `dock.inspect` save the JPEG to Muse files and return its path, with bounded inline fallback when upload is unavailable. Photos no longer need to be decoded from the model command result in the successful upload case.
+
 ## 2.2 / macOS 1.0 (Current)
 
 ### Added

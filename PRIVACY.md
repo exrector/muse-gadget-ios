@@ -18,6 +18,7 @@ Testing events are sent in small batches to a developer-operated Cloudflare Work
 - Chat history and selected preferences are stored on the device.
 - If you enable iCloud chat sync, chat text is stored in your private iCloud key-value store under your Apple ID.
 - Photos stay on the device where they were selected or captured unless you explicitly send them to Muse.
+- The front TrueDepth camera can measure distance to a surface in the center of the frame for a paired Muse request while using a compatible stand. Depth frames are processed on-device; the command returns numeric distance and measurement metadata, not a photo, depth map, or facial identity data. Optional local perception processes camera/depth frames on-device; only numeric observations can be shared when telemetry sharing is enabled.
 
 You can clear local chat history, disable synchronization, revoke permissions, replace your SDK Token or remove the saved Muse pairing from the app's Settings screen.
 
@@ -60,5 +61,7 @@ Pal Again — независимый клиент для iOS и iPadOS. Исхо
 События тестирования хранятся до 90 дней в размещённой в ЕС базе Cloudflare D1, а отчёты MetricKit — до 30 дней. Они используются только для анализа тестирования, воспроизведения проблем и улучшения приложения. Исходные IP-адреса не сохраняются; их односторонний хеш живёт не более 48 часов исключительно для защиты приёмника от злоупотреблений. Ежедневная автоматическая очистка обеспечивает эти сроки.
 
 SDK Token и данные пары хранятся в iOS Keychain. История чата и настройки остаются на устройстве; при включённой синхронизации текст чата хранится в вашем личном iCloud. Фото, голос, сообщения и запрошенные данные устройства передаются Muse только при использовании соответствующей функции. В живом разговоре ваш голос уходит Muse, пока открыто окно разговора; с настройкой «Видеозвонки с аватаром Muse» это видеозвонок, и зашифрованные звук и видео идут напрямую между устройством и медиасервером Meta для Muse, как в Muse Gadget SDK. Разрешения можно отозвать в настройках iOS, а историю, синхронизацию и пару — удалить в настройках Pal Again.
+
+TrueDepth используется для измерения расстояния до поверхности в центре кадра по запросу Muse при подключённой совместимой подставке. Кадры глубины обрабатываются локально, Muse получает числовое расстояние и параметры измерения без фото, карты глубины и идентификации лица. При включённом локальном восприятии кадры обрабатываются на устройстве; числовые наблюдения доступны Muse только при включённой передаче телеметрии.
 
 Вопросы и запросы можно отправить на support@exrector.com или оставить в [Issues репозитория](https://github.com/exrector/muse-gadget-ios/issues), не публикуя токены, данные пары, личные сообщения, фотографии и другие секреты.

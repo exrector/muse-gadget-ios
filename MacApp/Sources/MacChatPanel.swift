@@ -36,8 +36,25 @@ enum MacChatFontSize: String, CaseIterable, Identifiable {
 enum MacChatSessionMode: String, CaseIterable, Identifiable {
     case gadget
     case main
+    case connected
 
     var id: String { rawValue }
+}
+
+struct MacConnectedChat: Identifiable, Codable, Equatable {
+    let id: String
+    var title: String
+
+    static func sessionID(from reference: String) -> String? {
+        let clean = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let id = UUID(uuidString: clean) { return id.uuidString.lowercased() }
+        guard let url = URLComponents(string: clean), url.scheme == "https",
+              let host = url.host?.lowercased(), host == "muse.ai" || host == "www.muse.ai" else { return nil }
+        let keys = Set(["session_id", "sessionId", "chat_id", "chatId", "thread_id", "conversation_id"])
+        let reference = url.queryItems?.first(where: { keys.contains($0.name) })?.value
+            ?? url.path.split(separator: "/").last.map(String.init)
+        return reference.flatMap(UUID.init(uuidString:))?.uuidString.lowercased()
+    }
 }
 
 struct MacChatMessage: Identifiable, Codable, Equatable {
@@ -112,7 +129,7 @@ enum MacServerHistoryParser {
     static func parse(_ data: Data, fallbackSessionID: String?, now: Date = Date()) -> [MacChatMessage] {
         guard let root = try? JSONSerialization.jsonObject(with: data) else { return [] }
         var raw: [(author: MacChatAuthor, text: String, id: String, sessionID: String?, date: Date?)] = []
-        collect(root, into: &raw)
+        collect(root, inheritedSession: nil, into: &raw)
         var seen = Set<String>()
         let unique = raw.filter { seen.insert($0.id).inserted }
         return unique.enumerated().map { idx, item in
@@ -131,24 +148,32 @@ enum MacServerHistoryParser {
         }
     }
 
+    static func scoped(_ rows: [MacChatMessage], session: String, verifiedIDs: Set<String>) -> [MacChatMessage] {
+        let indices = MuseChatHistoryScope.indices(rows.map { .init(id: $0.museMessageID ?? $0.id, session: $0.sessionID) },
+                                                  session: session, verifiedIDs: verifiedIDs)
+        return indices.map { index in var row = rows[index]; row.sessionID = session; return row }
+    }
+
     private static func collect(
         _ value: Any,
+        inheritedSession: String?,
         into result: inout [(author: MacChatAuthor, text: String, id: String, sessionID: String?, date: Date?)]
     ) {
         if let object = value as? [String: Any] {
+            let scope = extractSessionID(from: object) ?? inheritedSession
             if let role = object["role"] as? String,
                let author = mapAuthor(role),
                let rawID = nonEmpty(object["id"]) ?? nonEmpty(object["message_id"]),
                let id = author == .muse ? MuseReplyText.id(rawID) : rawID,
                let text = extractText(from: object, assistantID: author == .muse ? id : nil), !text.isEmpty {
-                result.append((author, text, id, extractSessionID(from: object), extractDate(from: object)))
+                result.append((author, text, id, scope, extractDate(from: object)))
                 return
             }
             for key in ["chat_events", "messages", "history", "items", "results", "data", "result"] {
-                if let child = object[key] { collect(child, into: &result) }
+                if let child = object[key] { collect(child, inheritedSession: scope, into: &result) }
             }
         } else if let array = value as? [Any] {
-            for child in array { collect(child, into: &result) }
+            for child in array { collect(child, inheritedSession: inheritedSession, into: &result) }
         }
     }
 
@@ -167,7 +192,8 @@ enum MacServerHistoryParser {
     }
 
     private static func extractSessionID(from obj: [String: Any]) -> String? {
-        nonEmpty(obj["session_id"]) ?? nonEmpty(obj["chat_id"]) ?? nonEmpty(obj["thread_id"])
+        let value = nonEmpty(obj["session_id"]) ?? nonEmpty(obj["chat_id"]) ?? nonEmpty(obj["thread_id"])
+        return value.map { UUID(uuidString: $0)?.uuidString.lowercased() ?? $0 }
     }
 
     private static func extractDate(from obj: [String: Any]) -> Date? {
@@ -189,6 +215,48 @@ enum MacServerHistoryParser {
     }
 
     private static func extractText(from obj: [String: Any], assistantID: String?) -> String? {
+        let plain = extractPlainText(from: obj, assistantID: assistantID) ?? ""
+        let payload = obj["payload"] as? [String: Any]
+        var objects = [obj]
+        if let payload { objects.append(payload) }
+        for item in (obj["content"] as? [[String: Any]] ?? []) + (obj["presentations"] as? [[String: Any]] ?? []) {
+            guard !MuseReplyText.isCommentary(item) else { continue }
+            objects.append(item)
+        }
+        var links: [String] = []
+        for object in objects {
+            links.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: object))
+            if let data = object["data"] as? [String: Any] {
+                links.append(contentsOf: MuseChatTimeline.extractImageMarkdown(from: data))
+            }
+        }
+        let result = mergeMediaLinks(into: plain, links: links)
+        return result.isEmpty ? nil : result
+    }
+
+    static func mergeMediaLinks(into text: String, links: [String]) -> String {
+        var result = text
+        var seen = Set(MuseSandboxMarkup.parse(text).attachments.map(\.vmPath))
+        for link in links {
+            let parsed = MuseSandboxMarkup.parse(link)
+            let paths = parsed.attachments.map(\.vmPath)
+            guard !paths.isEmpty, paths.contains(where: { seen.insert($0).inserted }) else { continue }
+            result += (result.isEmpty ? "" : "\n") + link
+        }
+        return result
+    }
+
+    static func workspaceLinks(in text: String) -> [String] {
+        MuseSandboxMarkup.parse(text).attachments.map { attachment in
+            let encoded = attachment.vmPath.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? attachment.vmPath
+            // Encode brackets and parentheses in filenames so markdown cannot be injected.
+            let target = encoded.replacingOccurrences(of: "(", with: "%28").replacingOccurrences(of: ")", with: "%29")
+            let name = attachment.displayName.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: "")
+            return (attachment.isImage ? "!" : "") + "[\(name)](sandbox:/\(target))"
+        }
+    }
+
+    private static func extractPlainText(from obj: [String: Any], assistantID: String?) -> String? {
         if let assistantID, let text = MuseReplyText.publicText(obj, id: assistantID) { return text }
         for key in ["display_text", "text"] {
             if let s = nonEmpty(obj[key]) { return s }
@@ -387,6 +455,7 @@ struct MacChatPanelView: View {
     @State private var draftText: String = ""
     @State private var isDropTargeted: Bool = false
     @State private var copiedMessageID: String?
+    @State private var directoryClock = Date()
     @FocusState private var isComposerFocused: Bool
 
     private var syncedGlowColor: Color {
@@ -504,7 +573,9 @@ struct MacChatPanelView: View {
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             state.acceptDroppedProvidersForChat(providers)
         }
+        .onReceive(Timer.publish(every: 5, on: .main, in: .common).autoconnect()) { directoryClock = $0 }
         .onAppear {
+            directoryClock = Date()
             state.syncChatHistory()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 isComposerFocused = true
@@ -540,9 +611,7 @@ struct MacChatPanelView: View {
                             .foregroundColor(headerSecondary)
                             .lineLimit(1)
                     } else {
-                        Text(state.chatSessionMode == .main
-                             ? PalL10n.text("mac.chat.mode.main")
-                             : PalL10n.text("mac.chat.mode.gadget"))
+                        Text(state.activeChatTitle)
                             .font(.system(size: 10))
                             .foregroundColor(headerSecondary)
                             .lineLimit(1)
@@ -571,7 +640,7 @@ struct MacChatPanelView: View {
                             state.setChatSessionMode(.gadget)
                         } label: {
                             Label(
-                                PalL10n.text("mac.chat.mode.gadget"),
+                                state.chatDirectoryPresentation(state.gadgetChatSessionID, title: PalL10n.text("mac.chat.mode.gadget")).displayTitle + " · " + PalL10n.text("Это устройство"),
                                 systemImage: state.chatSessionMode == .gadget ? "checkmark" : "bubble.left"
                             )
                         }
@@ -583,6 +652,69 @@ struct MacChatPanelView: View {
                                 systemImage: state.chatSessionMode == .main ? "checkmark" : "globe"
                             )
                         }
+                    }
+                    Section {
+                        ForEach([MuseChatDirectoryPresentation.Kind.configured, .device, .conversation], id: \.rawValue) { kind in
+                            let rows = state.connectedChats.filter { state.chatDirectoryPresentation($0.id, title: $0.title).kind == kind }
+                            if !rows.isEmpty {
+                                Section(directoryGroupTitle(kind)) {
+                                    ForEach(rows) { chat in
+                                        let presentation = state.chatDirectoryPresentation(chat.id, title: chat.title)
+                                        Button { state.selectConnectedChat(chat.id) } label: {
+                                            Label(directoryRowText(presentation, now: max(directoryClock, Date())), systemImage: state.activeChatSessionID == chat.id ? "checkmark" : presentation.status(now: max(directoryClock, Date())).icon)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Menu {
+                            Button {
+                                state.refreshChatDirectory()
+                            } label: {
+                                Label(state.isDiscoveringChats ? PalL10n.text("Loading chats…") : PalL10n.text("Find existing chats"),
+                                      systemImage: "arrow.clockwise")
+                            }
+                            .disabled(!state.isOnline || state.isDiscoveringChats || state.chatIsThinking || state.isInCall)
+                            if let error = state.chatDirectoryError { Text(error) }
+                            ForEach([MuseChatDirectoryPresentation.Kind.current, .configured, .device, .conversation], id: \.rawValue) { kind in
+                                let rows = state.discoveredChatDirectory.filter { state.chatDirectoryPresentation($0.id, title: $0.title).kind == kind }
+                                if !rows.isEmpty {
+                                    Section(directoryGroupTitle(kind)) {
+                                        ForEach(rows) { chat in
+                                            let presentation = state.chatDirectoryPresentation(chat.id, title: chat.title)
+                                            Button { state.connectDiscoveredChat(chat) } label: {
+                                                Label(directoryRowText(presentation, now: max(directoryClock, Date())), systemImage: state.activeChatSessionID == chat.id ? "checkmark" : presentation.status(now: max(directoryClock, Date())).icon)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !state.discoveredChatDevices.isEmpty {
+                                Section(PalL10n.text("Device status (last snapshot)")) {
+                                    ForEach(state.discoveredChatDevices) { device in
+                                        Label(device.displayTitle + " · " + MuseChatDirectoryPresentation.status(for: device, now: max(directoryClock, Date())).localizedText, systemImage: MuseChatDirectoryPresentation.status(for: device, now: max(directoryClock, Date())).icon)
+                                    }
+                                }
+                            }
+                            Divider()
+                            Button {
+                                state.connectExistingChat()
+                            } label: {
+                                Label(PalL10n.text("Connect by link or ID"), systemImage: "link")
+                            }
+                        } label: {
+                            Label(PalL10n.text("Connect existing chat"), systemImage: "link.badge.plus")
+                        }
+#if DEBUG
+                        if !MacNativeCapabilities.isSandboxed, state.chatSessionMode == .connected, let id = state.activeChatSessionID {
+                            Button {
+                                state.toggleLocalControlForSelectedChat()
+                            } label: {
+                                Label(state.localDeviceChatIDs.contains(id) ? PalL10n.text("Disable local chat access") : PalL10n.text("Enable local chat access"),
+                                      systemImage: state.localDeviceChatIDs.contains(id) ? "lock.open.fill" : "lock")
+                            }
+                        }
+#endif
                     }
                     Divider()
                     Menu(PalL10n.text("mac.chat.font_size")) {
@@ -659,6 +791,7 @@ struct MacChatPanelView: View {
                         ForEach(state.visibleChatMessages) { message in
                             MacChatBubbleRow(
                                 message: message,
+                                state: state,
                                 fontSize: state.chatFontSize.pointSize,
                                 fontDesign: theme.fontDesign,
                                 accentColor: skinAccentColor,
@@ -852,41 +985,9 @@ struct MacChatPanelView: View {
     }
 }
 
-private enum MacChatTextSanitizer {
-    /// Убирает из текста чата сырые технические ссылки `sandbox:/workspace/...` (файлы и картинки всегда уходят в `~/Downloads`),
-    /// чтобы в компактном чате был только чистый текст.
-    static func clean(_ text: String) -> String {
-        var working = text
-        let mdPattern = #"!?\[([^\]]*)\]\((sandbox://?/?workspace/[^\s\)]+|/?workspace/[^\s\)]+)\)"#
-        if let regex = try? NSRegularExpression(pattern: mdPattern, options: [.caseInsensitive]) {
-            let ns = working as NSString
-            let matches = regex.matches(in: working, range: NSRange(location: 0, length: ns.length))
-            for m in matches.reversed() {
-                let rawTarget = ns.substring(with: m.range(at: 2))
-                let filename = (rawTarget as NSString).lastPathComponent
-                let replacement = filename.isEmpty ? "" : "[\(filename)]"
-                working = (working as NSString).replacingCharacters(in: m.range, with: replacement)
-            }
-        }
-        let barePattern = #"sandbox://?/?workspace/[^\s\)\]`"'>]+"#
-        if let regex = try? NSRegularExpression(pattern: barePattern, options: [.caseInsensitive]) {
-            let ns = working as NSString
-            let matches = regex.matches(in: working, range: NSRange(location: 0, length: ns.length))
-            for m in matches.reversed() {
-                let raw = ns.substring(with: m.range)
-                let filename = (raw as NSString).lastPathComponent
-                let replacement = filename.isEmpty ? "" : "[\(filename)]"
-                working = (working as NSString).replacingCharacters(in: m.range, with: replacement)
-            }
-        }
-        return working
-            .replacingOccurrences(of: "``", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-}
-
 private struct MacChatBubbleRow: View {
     let message: MacChatMessage
+    @ObservedObject var state: PalMacState
     let fontSize: CGFloat
     let fontDesign: Font.Design
     let accentColor: Color
@@ -898,13 +999,15 @@ private struct MacChatBubbleRow: View {
     private var isUser: Bool { message.author == .user }
 
     var body: some View {
-        let displayText = MacChatTextSanitizer.clean(message.text)
+        let markup = isUser ? MuseSandboxMarkup(text: message.text, attachments: []) : MuseSandboxMarkup.parse(message.text)
+        let displayText = markup.text
 
         HStack(alignment: .bottom, spacing: 6) {
             if isUser { Spacer(minLength: 28) }
 
             VStack(alignment: isUser ? .trailing : .leading, spacing: 3) {
-                renderedText(displayText.isEmpty ? message.text : displayText)
+                if !displayText.isEmpty {
+                renderedText(displayText)
                     .font(.system(size: fontSize, design: fontDesign))
                     .foregroundColor(isUser ? .white : .primary)
                     .textSelection(.enabled)
@@ -938,6 +1041,12 @@ private struct MacChatBubbleRow: View {
                             .offset(x: isUser ? -10 : 10, y: -8)
                         }
                     }
+                }
+
+                ForEach(markup.attachments) { attachment in
+                    MacChatAttachmentCard(attachment: attachment, state: state,
+                                          playbackID: message.id + ":" + attachment.vmPath)
+                }
 
                 HStack(spacing: 4) {
                     Text(Self.timeFormatter.string(from: message.timestamp))
@@ -985,4 +1094,92 @@ private struct MacChatBubbleRow: View {
         f.dateFormat = "HH:mm"
         return f
     }()
+}
+
+private struct MacChatAttachmentCard: View {
+    let attachment: MuseSandboxAttachment
+    @ObservedObject var state: PalMacState
+    let playbackID: String
+    @ObservedObject private var playback = MuseChatAudioPlayback.shared
+    @State private var loading = false
+    @State private var failed = false
+    @State private var fileURL: URL?
+    @State private var requestID = UUID()
+
+    private var playing: Bool { playback.activeID == playbackID && playback.isPlaying }
+    private var active: Bool { playback.activeID == playbackID }
+
+    var body: some View {
+        Button {
+            guard !loading else { return }
+            if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
+                open(fileURL); return
+            }
+            loading = true; failed = false
+            let id = UUID(); requestID = id
+            state.loadChatAttachment(attachment) { result in
+                guard requestID == id else { return }
+                loading = false
+                switch result {
+                case .success(let url): fileURL = url; open(url)
+                case .failure: failed = true
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if loading { ProgressView().controlSize(.small).frame(width: 22) }
+                else {
+                    Image(systemName: attachment.isAudio
+                          ? (playing ? "pause.circle.fill" : "play.circle.fill")
+                          : (attachment.isImage ? "photo" : "doc.fill"))
+                        .font(.system(size: 20))
+                        .foregroundColor(failed || playback.failedID == playbackID ? .orange : .accentColor)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(attachment.displayName).lineLimit(2).truncationMode(.middle)
+                        .font(.system(size: 12, weight: .medium))
+                    if failed || playback.failedID == playbackID {
+                        Text(PalL10n.text("Повторить")).font(.caption).foregroundColor(.orange)
+                    } else if active {
+                        Text(MuseChatAudioPlayback.clock(playback.elapsed) + " / " + MuseChatAudioPlayback.clock(playback.duration))
+                            .font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                    }
+                }
+                Spacer(minLength: 2)
+                if !attachment.isAudio { Image(systemName: "arrow.up.right.square").font(.caption) }
+            }
+            .padding(9)
+            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .disabled(loading || (attachment.isAudio && state.isInCall))
+        .accessibilityLabel(attachment.displayName)
+        .accessibilityIdentifier("chat.attachment." + attachment.vmPath)
+        .onDisappear {
+            requestID = UUID()
+            playback.stop(id: playbackID)
+        }
+    }
+
+    private func open(_ url: URL) {
+        if attachment.isAudio {
+            guard !state.isInCall else { return }
+            playback.toggle(id: playbackID, url: url)
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+}
+
+private func directoryGroupTitle(_ kind: MuseChatDirectoryPresentation.Kind) -> String {
+    switch kind {
+    case .current: return PalL10n.text("Это устройство")
+    case .configured: return PalL10n.text("chat.directory.configured")
+    case .device: return PalL10n.text("chat.directory.devices")
+    case .conversation: return PalL10n.text("chat.directory.conversations")
+    }
+}
+
+private func directoryRowText(_ presentation: MuseChatDirectoryPresentation, now: Date) -> String {
+    presentation.displayTitle + " · " + presentation.status(now: now).localizedText
 }

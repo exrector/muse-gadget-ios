@@ -81,7 +81,7 @@
 "shortcut.approval_format" = "Muse 想要執行「%@」。若您允許，此捷徑之後執行時將不再詢問。您可在「設定」中撤銷存取權限。";
 "lan.approval_format" = "Muse 想要聯絡您網路上的 %@：%@。若您允許，之後存取此裝置時將不再詢問。您可在「設定」中撤銷存取權限。";
 "ОТЧЁТЫ О СБОЯХ" = "當機報告";
-"Muse отвечает на голосовые заметки коротко и простыми фразами, как на гаджетах с микрофоном. Выключите, чтобы получать полные ответы, как раньше" = "Muse 會像在配備麥克風的裝置上一樣，以簡短白話的句子回覆語音備忘錄。關閉此選項即可像以前一樣收到完整回覆";
+"Muse отвечает на голосовые заметки коротко и простыми фразами, как на гаджетах с микрофоном. Выключите, чтобы получать полные ответы, как раньше" = "僅要求對語音留言作出簡短回覆，不影響語音或視訊通話。";
 "Шаг 5" = "步驟 5";
 "Возможности iPhone" = "iPhone 功能";
 "Запуск только тех, что вы разрешили" = "僅執行您核准的捷徑";
@@ -278,7 +278,7 @@
 "Свернуть карточку" = "收合卡片";
 "Выбрать документ" = "選擇文件";
 "Подключение, чаты, сообщения, голос и разрешения" = "連線、聊天、訊息、語音與權限";
-"Короткие ответы на голос" = "簡短語音回覆";
+"Короткие ответы на голос" = "語音留言的簡短回覆";
 "Ответ на весь экран" = "全螢幕回覆";
 "side_chat.title_format" = "聊天 %d";
 "Говорите, Muse слушает" = "請說話，Muse 聆聽中";
@@ -793,6 +793,7 @@
 
 "dock.follow" = "跟隨我";
 "dock.hold" = "固定位置";
+"dock.handoff" = "跟隨暫時暫停";
 
 "settings.dock_tracking.title" = "啟用 DockKit";
 "settings.dock_tracking.absent" = "請將 iPhone 安裝到相容的 DockKit 支架上。iPhone 偵測到支架後，即可使用此開關。";
@@ -882,3 +883,55 @@
 "repertoire.name" = "名稱";
 "repertoire.description" = "描述";
 "repertoire.save" = "儲存";
+
+"Find existing chats" = "尋找現有聊天";
+"Loading chats…" = "正在載入聊天…";
+"Existing Muse chats" = "現有 Muse 聊天";
+"Muse supplies the chat names on request. Select one to connect it." = "Muse 會依要求提供聊天名稱。選擇一個聊天進行連接。";
+"Chat list unavailable. Try a link instead." = "無法取得聊天清單。請嘗試使用連結。";
+"Connect by link or ID" = "透過連結或 ID 連接";
+"Connect existing chat" = "連接現有聊天";
+
+"chat.presence.unknown" = "未知";
+"Device status (last snapshot)" = "裝置狀態（上次查詢）";
+
+/* Local pre-call context */
+"Local context: off" = "本機上下文：關閉";
+"Local context: model unavailable" = "本機上下文：模型無法使用";
+"Local context: paused" = "本機上下文：已暫停";
+"Local context: loading model" = "本機上下文：正在載入模型";
+"Local context: listening locally" = "本機上下文：正在本機辨識";
+"Local context: temporary snapshot (not sent)" = "本機上下文：暫時快照（未傳送）";
+"Local context: processing gap" = "本機上下文：處理中斷";
+"Local context: model failed" = "本機上下文：模型錯誤";
+"Local context active" = "本機上下文已啟用";
+"Local pre-call context (experimental)" = "通話前上下文（實驗功能）";
+"Optional on-device speech recognition on the Hey Muse listening screen. Only enable when everyone nearby agrees. Final text is kept in memory, never sent to Muse or written to a file. No raw recording. Muting, leaving the screen or turning this off clears it." = "Hey Muse 等待喚醒時，可選擇在裝置上辨識語音。請僅在周圍所有人同意時啟用。最終文字僅保留在記憶體中，不會傳送給 Muse，也不會寫入檔案。不會儲存原始音訊。將麥克風靜音、離開畫面或停用此功能都會清除上下文。";
+"Requires the TinyASR-enabled build and local model files." = "需要支援 TinyASR 的版本和本機模型檔案。";
+"Context window" = "上下文時間範圍";
+"5 minutes" = "5 分鐘";
+"10 minutes" = "10 分鐘";
+"Recognition language" = "辨識語言";
+"Clear local context" = "清除本機上下文";
+"A purple document badge on the Hey Muse control indicates local transcription. Call-start snapshot is experimental and not transferred." = "Hey Muse 控制項上的紫色文件圖示表示正在本機轉錄。通話開始時的快照屬於實驗功能，不會傳輸。";
+"Local context" = "本機上下文";
+"Words: %d" = "詞數：%d";
+
+/* Local voice command preview */
+"Local voice command preview" = "本機語音指令預覽";
+"Enable local command preview" = "啟用本機指令預覽";
+"Type PAL locally followed by an exact saved voice alias. No microphone, calls or movement." = "輸入 PAL locally，後接完全符合的已儲存語音別名。不使用麥克風、通話或動作。";
+"Synthetic command" = "合成測試指令";
+"Check command" = "檢查指令";
+"Ambiguous alias" = "別名不明確";
+"No exact command match" = "沒有完全符合的指令";
+"Exact voice aliases" = "精確語音別名";
+"One alias per line. These are preview metadata; they never activate movement." = "每行一個別名。這些僅供預覽，絕不會觸發動作。";
+"chat.directory.devices" = "裝置聊天";
+"chat.directory.conversations" = "其他對話";
+"chat.directory.configured" = "本地設定的裝置";
+"chat.directory.notLinked" = "未連結裝置";
+"chat.directory.notReported" = "未回報狀態";
+"chat.directory.lastChecked" = "上次查詢 %@";
+
+// One-time automatic command-reference setup

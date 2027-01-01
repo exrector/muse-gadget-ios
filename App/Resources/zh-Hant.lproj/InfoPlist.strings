@@ -1,6 +1,6 @@
 "CFBundleDisplayName" = "Pal Again";
 "NSBluetoothAlwaysUsageDescription" = "Bluetooth 僅用於將此裝置配對為 Muse 社群裝置。";
-"NSCameraUsageDescription" = "相機存取讓您可以傳送照片、讓已配對的 Muse 在 App 顯示於螢幕時拍照；iPhone 放在電動支架上時，僅透過裝置端臉部偵測讓您保持在畫面中。";
+"NSCameraUsageDescription" = "相機存取讓您可以傳送照片、讓已配對的 Muse 在 App 顯示於螢幕時拍照；iPhone 放在電動支架上時，僅透過裝置端臉部偵測讓您保持在畫面中。 相機也用於透過 TrueDepth 在裝置本機測量距離。";
 "NSLocalNetworkUsageDescription" = "區域網路存取讓此裝置探索並與 Muse 裝置和附近的配套服務通訊。";
 "NSLocationWhenInUseUsageDescription" = "位置用於配對時識別目前的 Wi-Fi 網路，並讓已配對的 Muse 在 App 顯示於螢幕時讀取此裝置的位置。";
 "NSMicrophoneUsageDescription" = "麥克風存取讓您錄製語音訊息和即時通話。若啟用 Hey Muse，App 在前景時會於本機分析音訊以偵測喚醒詞；偵測到之前不會將音訊傳送給 Muse。";

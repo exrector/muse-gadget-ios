@@ -138,6 +138,16 @@ enum MuseChatMarkdown {
     }
 }
 
+/// Explicit plain text copy for Universal Clipboard. SwiftUI's selectable attributed
+/// Text can offer richer pasteboard representations; never offer a file for this action.
+enum MuseChatPlainTextClipboard {
+    static func copy(_ text: String, markdown: Bool = false, to pasteboard: UIPasteboard = .general) {
+        let plain = markdown ? String(MuseChatMarkdown.attributed(text).characters) : text
+        guard !plain.isEmpty else { return }
+        pasteboard.setItems([[UTType.utf8PlainText.identifier: plain]], options: [.localOnly: false])
+    }
+}
+
 struct MuseWidgetMarkup: Equatable {
     let text: String
     let widgetIDs: [String]
@@ -166,101 +176,6 @@ struct MuseWidgetMarkup: Equatable {
     }
 }
 
-struct MuseSandboxAttachment: Equatable, Identifiable {
-    let vmPath: String
-    let displayName: String
-    let isImage: Bool
-
-    var id: String { vmPath }
-}
-
-struct MuseSandboxMarkup: Equatable {
-    let text: String
-    let attachments: [MuseSandboxAttachment]
-
-    private static let imageExtensions: Set<String> = [
-        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "tiff", "tif"
-    ]
-
-    static func vmPath(from rawURLString: String) -> String? {
-        var raw = rawURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = raw.lowercased()
-        if lower.hasPrefix("sandbox:") {
-            raw.removeFirst("sandbox:".count)
-            while raw.hasPrefix("/") { raw.removeFirst() }
-        } else if lower.hasPrefix("/workspace/") || lower.hasPrefix("workspace/") {
-            while raw.hasPrefix("/") { raw.removeFirst() }
-        } else {
-            return nil
-        }
-        if let queryIndex = raw.firstIndex(where: { $0 == "?" || $0 == "#" }) {
-            raw = String(raw[..<queryIndex])
-        }
-        let decoded = raw.removingPercentEncoding ?? raw
-        var cleaned = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
-        while cleaned.hasPrefix("/") { cleaned.removeFirst() }
-
-        // Strip common container home prefixes such as home/<user>/workspace/... -> workspace/...
-        let parts = cleaned.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
-        if parts.count >= 3, parts[0] == "home" {
-            cleaned = parts.dropFirst(2).joined(separator: "/")
-        } else if parts.count >= 2, parts[0] == "root" {
-            cleaned = parts.dropFirst(1).joined(separator: "/")
-        }
-        guard MuseVMImageService.isValidVMPath(cleaned) else { return nil }
-        return cleaned
-    }
-
-    static func parse(_ source: String) -> MuseSandboxMarkup {
-        guard (source.range(of: "sandbox:", options: .caseInsensitive) != nil
-               || source.range(of: "/workspace/", options: .caseInsensitive) != nil),
-              let regex = try? NSRegularExpression(pattern: #"(!?)\[([^\]]*)\]\(((?:sandbox:|/workspace/)[^)\s]+)\)"#, options: [.caseInsensitive]) else {
-            return MuseSandboxMarkup(text: source, attachments: [])
-        }
-        let fullRange = NSRange(source.startIndex..., in: source)
-        let matches = regex.matches(in: source, range: fullRange)
-        guard !matches.isEmpty else { return MuseSandboxMarkup(text: source, attachments: []) }
-
-        var attachments: [MuseSandboxAttachment] = []
-        var seen = Set<String>()
-        var rewritten = source
-
-        for match in matches.reversed() {
-            guard let wholeRange = Range(match.range, in: rewritten),
-                  let bangRange = Range(match.range(at: 1), in: rewritten),
-                  let labelRange = Range(match.range(at: 2), in: rewritten),
-                  let urlRange = Range(match.range(at: 3), in: rewritten) else { continue }
-            let isBang = !rewritten[bangRange].isEmpty
-            let label = String(rewritten[labelRange]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let urlText = String(rewritten[urlRange])
-            guard let vmPath = vmPath(from: urlText) else { continue }
-
-            let fileName = (vmPath as NSString).lastPathComponent
-            let ext = (fileName as NSString).pathExtension.lowercased()
-            let isImage = isBang || imageExtensions.contains(ext)
-            let displayName = (!isImage && !label.isEmpty && label.count <= 80) ? label : fileName
-
-            if seen.insert(vmPath).inserted {
-                attachments.append(MuseSandboxAttachment(vmPath: vmPath, displayName: displayName, isImage: isImage))
-            }
-
-            if isBang {
-                rewritten.replaceSubrange(wholeRange, with: "")
-            } else {
-                // Keep inline prose readable without leaving a broken sandbox:// URL in the text.
-                let replacement = label.isEmpty ? fileName : label
-                rewritten.replaceSubrange(wholeRange, with: replacement)
-            }
-        }
-
-        attachments.reverse()
-        let compact = rewritten
-            .replacingOccurrences(of: #"\n[ \t]*\n[ \t]*\n+"#, with: "\n\n", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return MuseSandboxMarkup(text: compact, attachments: attachments)
-    }
-}
-
 final class MuseChatAttachmentStore: ObservableObject {
     enum EntryState {
         case loading
@@ -280,7 +195,9 @@ final class MuseChatAttachmentStore: ObservableObject {
     }
 
     func clear() {
+        MuseChatAudioPlayback.shared.stop()
         states.removeAll()
+        pendingOpenPaths.removeAll()
         activePreview = nil
         try? FileManager.default.removeItem(at: directory)
     }
@@ -384,7 +301,7 @@ final class MuseAppModel: ObservableObject {
     @Published var runtimeState: MuseRuntimeState
     @Published var isPaired: Bool {
         didSet {
-            if !isPaired { localPixelAvatar = nil; cancelAutomaticSpeech(); clearModernChatSubtitle(); stopReaction() }
+            if !isPaired { cancelStartupWake(); voiceCall.invalidateWakePhrase(); heyMuseService.clearPrecallContext(); localPixelAvatar = nil; cancelAutomaticSpeech(); clearModernChatSubtitle(); stopReaction() }
         }
     }
     @Published var permissionStates: [AppPermission: PermissionState] = [:]
@@ -483,6 +400,17 @@ final class MuseAppModel: ObservableObject {
         }
     }
     @Published var chatSessions: [MuseChatSession] = []
+    @Published private(set) var discoveredChatDirectory: [MuseChatDirectoryEntry] = MuseChatDirectorySnapshot.load()
+    @Published private(set) var discoveredChatDevices: [MuseChatDirectoryDevice] = MuseChatDirectorySnapshot.loadDevices()
+    func chatDirectoryPresentation(_ chatID: String, title: String) -> MuseChatDirectoryPresentation {
+        .init(chatID: chatID, title: title, directory: discoveredChatDirectory, devices: discoveredChatDevices,
+              currentChatID: UserDefaults.standard.string(forKey: Self.gadgetChatKey),
+              currentDeviceID: environment.identity.nodeID,
+              currentTitle: environment.identity.displayName)
+    }
+    @Published private(set) var isDiscoveringChats = false
+    @Published private(set) var chatDirectoryError: String?
+    private var chatDirectoryProbe: MuseChatDirectoryProbe?
     @Published var activeChatSessionID: String?
     @Published private(set) var experimentalReplyQuestion: MuseReplyQuestion?
     private var experimentalOptionGate: MuseReplySelectionGate?
@@ -585,11 +513,53 @@ final class MuseAppModel: ObservableObject {
     @Published var heyMuseEnabled = UserDefaults.standard.object(forKey: "heyMuseEnabled") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(heyMuseEnabled, forKey: "heyMuseEnabled")
+            if !heyMuseEnabled { voiceCall.invalidateWakePhrase() }
             syncHeyMuse()
         }
     }
     @Published private(set) var heyMuseStatus = PalL10n.text("Hey Muse выключен")
     @Published private(set) var heyMuseListening = false
+    @Published var precallContextEnabled = UserDefaults.standard.bool(forKey: "PalAgain.precallContextEnabled.v1") {
+        didSet {
+            UserDefaults.standard.set(precallContextEnabled, forKey: "PalAgain.precallContextEnabled.v1")
+            syncHeyMuse()
+        }
+    }
+    @Published var precallContextMinutes = UserDefaults.standard.integer(forKey: "PalAgain.precallContextMinutes.v1") == 10 ? 10 : 5 {
+        didSet {
+            UserDefaults.standard.set(precallContextMinutes, forKey: "PalAgain.precallContextMinutes.v1")
+            syncHeyMuse()
+        }
+    }
+    @Published var precallContextLanguage = UserDefaults.standard.string(forKey: "PalAgain.precallContextLanguage.v1") == "en" ? "en" : "ru" {
+        didSet {
+            UserDefaults.standard.set(precallContextLanguage, forKey: "PalAgain.precallContextLanguage.v1")
+            syncHeyMuse()
+        }
+    }
+    @Published private(set) var precallContextStatus = MusePrecallLocalWorker.Status(state: .off, words: 0)
+    var precallContextCollecting: Bool {
+        precallContextStatus.state == .collecting || precallContextStatus.state == .overloaded
+    }
+    var precallContextAvailable: Bool { MusePrecallLocalWorker.modelPaths != nil }
+    var precallContextLabel: String {
+        switch precallContextStatus.state {
+        case .off: return PalL10n.text("Local context: off")
+        case .unavailable: return PalL10n.text("Local context: model unavailable")
+        case .paused: return PalL10n.text("Local context: paused")
+        case .loading: return PalL10n.text("Local context: loading model")
+        case .collecting: return PalL10n.text("Local context: listening locally")
+        case .frozen: return PalL10n.text("Local context: temporary snapshot (not sent)")
+        case .overloaded: return PalL10n.text("Local context: processing gap")
+        case .failed: return PalL10n.text("Local context: model failed")
+        }
+    }
+
+    func clearPrecallContext() {
+        heyMuseService.clearPrecallContext()
+        syncHeyMuse()
+    }
+
     /// Independent of live voice-only calls: enables video calls with Muse's avatar.
     @Published var videoCallsWithAvatar = UserDefaults.standard.object(forKey: MuseVoiceCall.videoCallsKey) as? Bool ?? true {
         didSet {
@@ -638,20 +608,25 @@ final class MuseAppModel: ObservableObject {
         }
     }
     @Published var isVoiceCallOpen = false {
-        didSet { if isVoiceCallOpen { cancelAutomaticSpeech() } }
+        didSet { if isVoiceCallOpen { cancelAutomaticSpeech() };refreshLocalPerception() }
     }
     @Published var isUserEndingCall = false {
         didSet { syncHeyMuse() }
     }
     /// True when the chat has room to show a call beside it (an iPad), so no card is presented.
     @Published var callIsInline = UIDevice.current.userInterfaceIdiom == .pad
-    /// The call button wakes up 2 s after Muse is connected, so a tap right after launch or a
-    /// reconnect never lands on a connection that is still settling.
+    /// Acknowledged link.register opens the call path immediately; a confirmed local
+    /// wake can be held during the initial registration attempt.
     @Published private(set) var isCallReady = false
-    private var callReadiness: DispatchWorkItem?
+    @Published private(set) var pendingStartupWake: MuseStartupWakeIntent?
     lazy var voiceCall: MuseVoiceCall = {
         let call = MuseVoiceCall(runtime: environment.runtime)
         call.onTrace = { [weak self] step in self?.environment.diagnostics.record("call", detail: step) }
+        #if canImport(DockKit)
+        call.onAcceptedVoiceInterruption = { [weak self] in
+            if #available(iOS 17.0, *) { (self?.dockController as? MuseDockController)?.interruptConversationMotion() }
+        }
+        #endif
         call.onTranscript = { [weak self] fromUser, text in
             DispatchQueue.main.async { self?.addLiveCallLine(fromUser: fromUser, text: text) }
         }
@@ -772,6 +747,15 @@ final class MuseAppModel: ObservableObject {
     }
     /// DockKit stand controller, alive only while the app is active on iOS 17+; nil elsewhere.
     private var dockController: AnyObject?
+    private var startupManifestTask: Task<Void, Never>?
+    #if DEBUG
+    private var dockVMFeedTask: Task<Void, Never>?
+    @Published var dockVMFeedEnabled = ProcessInfo.processInfo.arguments.contains("--pal-dock-vm-feed")
+    @Published private(set) var dockVMFeedSummary = "Paused"
+    #endif
+    #if DEBUG
+    private var wifiCoexistenceProbe: PalWiFiCoexistenceProbe?
+    #endif
     private static let dockAutoKey = "palDockAutomaticReplies.v1"
     @Published var dockAutoReplies = UserDefaults.standard.bool(forKey: MuseAppModel.dockAutoKey) {
         didSet { UserDefaults.standard.set(dockAutoReplies, forKey: Self.dockAutoKey) }
@@ -792,6 +776,22 @@ final class MuseAppModel: ObservableObject {
         }
     }
 
+    @Published var dockLocalPerceptionEnabled = UserDefaults.standard.bool(forKey:"palLocalPerceptionEnabled.v1") {
+        didSet{
+            UserDefaults.standard.set(dockLocalPerceptionEnabled,forKey:"palLocalPerceptionEnabled.v1")
+            refreshLocalPerception()
+        }
+    }
+    @Published private(set) var dockLocalPerceptionSummary="Paused"
+    private func refreshLocalPerception(){
+        #if canImport(DockKit)
+        if #available(iOS 17.0,*),let dock=dockController as? MuseDockController{
+            let allow=dockLocalPerceptionEnabled && dockTrackingEnabled && UIApplication.shared.applicationState == .active &&
+                !voiceCall.phase.isActive && !isVoiceCallOpen && !isRecordingVoice
+            dock.setLocalPerceptionEnabled(allow)
+        }
+        #endif
+    }
     @Published var dockTrackingEnabled = UserDefaults.standard.bool(forKey: "dockTrackingEnabled") {
         didSet {
             guard oldValue != dockTrackingEnabled else { return }
@@ -836,6 +836,7 @@ final class MuseAppModel: ObservableObject {
 
     @Published private(set) var dockReady = false
     @Published private(set) var dockFixed = false
+    @Published private(set) var dockOrientationHandoff = false
     func recenterFlow() {
         environment.commands.invoke(name: "dock.recenter", arguments: ["finish":"hold"]) { [weak self] result in
             if !result.success {
@@ -844,6 +845,17 @@ final class MuseAppModel: ObservableObject {
         }
     }
     func toggleDockFollow() {
+        #if canImport(DockKit)
+        if #available(iOS 17.0, *), let dock = dockController as? MuseDockController {
+            // A direct user-selected Hold is intentional, not a conversation handoff.
+            dock.clearConversationMotion()
+            voiceCall.clearMotionVoiceTurn()
+            dock.look(dockFixed ? .follow : .hold) { [weak self] result in
+                if !result.success { self?.alertMessage = "DockKit · " + (result.value["error"] as? String ?? "unavailable") }
+            }
+            return
+        }
+        #endif
         environment.commands.invoke(name: "dock.look", arguments: ["direction": dockFixed ? "follow" : "hold"]) { [weak self] result in
             if !result.success {
                 self?.alertMessage = "DockKit · " + (result.value["error"] as? String ?? "unavailable")
@@ -865,7 +877,8 @@ final class MuseAppModel: ObservableObject {
     @Published var approvedDevices: [MuseLANGrant] = []
     @Published var isRecordingVoice = false {
         didSet {
-            if isRecordingVoice { cancelAutomaticSpeech() }
+            refreshLocalPerception()
+            if isRecordingVoice { MuseChatAudioPlayback.shared.stop(); cancelAutomaticSpeech() }
             syncHeyMuse()
         }
     }
@@ -960,9 +973,29 @@ final class MuseAppModel: ObservableObject {
         refreshPermissions()
         refreshVoiceOutbox()
         bindServices()
+        heyMuseService.onWakeCandidate = { [weak self] in
+            guard let self, self.heyMuseEnabled, !self.voiceCall.isMuted,
+                  self.runtimeState == .registered, self.isCallReady, !self.isSettingsOpen,
+                  !self.isRecordingVoice else { return }
+            self.voiceCall.warmVideoEndpointForWake()
+        }
+        voiceCall.finishWakeCapture = { [weak self] in self?.heyMuseService.finishWakeHandoff() ?? Data() }
+        voiceCall.waitForWakeSpeechPause = { [weak self] completion in
+            guard let self else { completion(); return }
+            self.heyMuseService.waitForWakeSpeechPause(completion)
+        }
+        voiceCall.cancelWakeCapture = { [weak self] in self?.heyMuseService.cancelWakeHandoff() }
         heyMuseService.onWakeWord = { [weak self] in
-            guard let self, self.heyMuseEnabled, !self.voiceCall.isMuted else { return }
-            self.openVoiceCall()
+            guard let self else { return }
+            guard self.heyMuseEnabled, !self.voiceCall.isMuted else {
+                self.heyMuseService.cancelWakeHandoff(); return
+            }
+            if self.isCallReady {
+                self.openVoiceCall(wakeActivated: true)
+                if !self.voiceCall.phase.isActive { self.heyMuseService.cancelWakeHandoff(); self.syncHeyMuse() }
+            } else {
+                self.queueStartupWake()
+            }
         }
         heyMuseService.onDiagnostic = { [weak self] detail in
             self?.environment.diagnostics.record("wake_word", detail: detail)
@@ -974,6 +1007,10 @@ final class MuseAppModel: ObservableObject {
         heyMuseService.$isListening
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.heyMuseListening = $0 }
+            .store(in: &heyMuseSubscriptions)
+        heyMuseService.$precallStatus
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.precallContextStatus = $0 }
             .store(in: &heyMuseSubscriptions)
         chatAttachments.objectWillChange
             .receive(on: DispatchQueue.main)
@@ -994,7 +1031,22 @@ final class MuseAppModel: ObservableObject {
             .store(in: &heyMuseSubscriptions)
         voiceCall.$phase
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] phase in self?.handleVoiceCallPhaseChange(phase) }
+            .sink { [weak self] phase in
+                if phase.isActive {
+                    MuseChatAudioPlayback.shared.stop()
+                    self?.environment.nativeServices.cancelMuseVoiceForCall()
+                    #if DEBUG
+                    Task { @MainActor [weak self] in self?.stopStandaloneBodyMonitor(reason: .call) }
+                    #endif
+                }
+                #if canImport(DockKit)
+                if !phase.isActive, #available(iOS 17.0, *) {
+                    (self?.dockController as? MuseDockController)?.clearConversationMotion()
+                }
+                #endif
+                self?.handleVoiceCallPhaseChange(phase)
+                self?.refreshLocalPerception()
+            }
             .store(in: &heyMuseSubscriptions)
         syncHeyMuse()
         startDockIfAvailable()
@@ -1058,7 +1110,8 @@ final class MuseAppModel: ObservableObject {
                   UserDefaults.standard.bool(forKey: Self.gadgetGreetingKey) else { return }
             UserDefaults.standard.set(false, forKey: Self.gadgetGreetingKey)
             self.environment.diagnostics.record("gadget_chat", detail: "greeting")
-            self.sendChat(PalL10n.format("gadget_chat.greeting_format", self.environment.identity.displayName))
+            let greeting = PalL10n.format("gadget_chat.greeting_format", self.environment.identity.displayName)
+            self.sendChat(greeting)
         }
     }
 
@@ -1080,6 +1133,7 @@ final class MuseAppModel: ObservableObject {
 
     func selectChat(_ sessionID: String?) {
         guard !isSendingChat, !isAwaitingReply, activeChatSessionID != sessionID else { return }
+        cancelStartupWake()
         clearExperimentalOptions()
         cancelAutomaticSpeech()
         clearModernChatSubtitle()
@@ -1223,6 +1277,17 @@ final class MuseAppModel: ObservableObject {
     }
 
     func bindServices() {
+        #if DEBUG
+        environment.commands.precallCanaryProvider = { [weak self] challenge in
+            guard let self else { return .init(success: false, value: ["error": "active_call_required"]) }
+            return self.voiceCall.readPrecallCanary(challenge: challenge)
+        }
+        #endif
+        environment.commands.chatCatalogSubmit = { [weak self] arguments in self?.acceptChatDirectorySubmission(arguments) ?? false }
+        environment.commands.chatIdentityProvider = { [weak self] in
+            guard let self, let id = UserDefaults.standard.string(forKey: Self.gadgetChatKey) else { return [:] }
+            return ["session_id": id, "device_id": self.environment.identity.nodeID, "online": self.runtimeState == .registered]
+        }
         MuseSystemCommandBridge.shared.onStartCall = { [weak self] in
             self?.startCallInOpenChat()
         }
@@ -1301,6 +1366,9 @@ final class MuseAppModel: ObservableObject {
         }
         environment.pairing.onNewPairing = { [weak self] in
             guard let self else { return }
+            self.cancelStartupWake()
+            self.voiceCall.invalidateWakePhrase()
+            self.heyMuseService.clearPrecallContext()
             self.localPixelAvatar = nil
             self.cancelAutomaticSpeech()
             do {
@@ -1310,6 +1378,7 @@ final class MuseAppModel: ObservableObject {
                 self.environment.diagnostics.record("voice_outbox", detail: "failure:clear_on_pair")
             }
             self.ensureGadgetChat()
+            if self.runtimeState == .registered { self.syncStartupManifest() }
         }
         environment.pairing.onLog = { [weak self] message in
             guard let self else { return }
@@ -1320,6 +1389,8 @@ final class MuseAppModel: ObservableObject {
             guard let self else { return }
             self.runtimeState = state
             if state != .registered {
+                self.startupManifestTask?.cancel()
+                self.startupManifestTask = nil
                 self.cancelAutomaticSpeech()
                 self.clearModernChatSubtitle()
             }
@@ -1330,7 +1401,9 @@ final class MuseAppModel: ObservableObject {
             default:
                 self.environment.diagnostics.record("runtime_state", detail: MuseDiagnostics.label(state))
             }
+            self.updateCallReadiness(state)
             if state == .registered {
+                self.syncStartupManifest()
                 self.sendGadgetGreetingIfNeeded()
                 self.pruneDeletedChats()
                 self.syncServerHistory()
@@ -1340,7 +1413,6 @@ final class MuseAppModel: ObservableObject {
                     if let allowed { self?.vmFilesAllowed = allowed }
                 }
             }
-            self.updateCallReadiness(state)
         }
         environment.runtime.onDiagnosticFailure = { [weak self] reason, willRetry in
             self?.environment.diagnostics.record(
@@ -1502,6 +1574,9 @@ final class MuseAppModel: ObservableObject {
                 self?.environment.chatStore.flush()
                 self?.environment.chatCloud.flush()
                 self?.environment.chatPeers.stop()
+                #if DEBUG
+                self?.wifiCoexistenceProbe?.stop()
+                #endif
             }
         }
         environment.chatPeers.onHistory = { [weak self] history in self?.applyRemoteHistory(history) }
@@ -1513,6 +1588,23 @@ final class MuseAppModel: ObservableObject {
         }
         environment.chatPeers.publish(chatItems, clearedBefore: environment.chatCloud.clearedBefore)
         startPeerSyncIfAllowed()
+        #if DEBUG
+        wifiCoexistenceProbe = PalWiFiCoexistenceProbe { [weak self] in
+            guard let self, self.dockTelemetryShareEnabled,
+                  UIApplication.shared.applicationState == .active else { return nil }
+            var result: [String: Any] = ["connected": self.dockConnected, "ready": self.dockReady, "fixed":self.dockFixed]
+            #if canImport(DockKit)
+            if #available(iOS 17.0, *), let dock = self.dockController as? MuseDockController {
+                let state = dock.status()
+                for key in ["connected","ready","mode","tracking_button","flow_reconnecting","motion_error"] {
+                    result[key] = state[key]
+                }
+            }
+            #endif
+            return result
+        }
+        wifiCoexistenceProbe?.start()
+        #endif
         environment.chatCloud.onRemoteChange = { [weak self] in self?.applyCloudHistory() }
         environment.chatCloud.start()
         applyCloudHistory()
@@ -1529,6 +1621,10 @@ final class MuseAppModel: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
+            #if DEBUG
+            MainActor.assumeIsolated { self?.stopStandaloneBodyMonitor(reason: .background) }
+            #endif
+            self?.cancelStartupWake()
             self?.stopDock()
         }
         NotificationCenter.default.addObserver(
@@ -1538,6 +1634,7 @@ final class MuseAppModel: ObservableObject {
         ) { [weak self] _ in
             guard let self else { return }
             self.environment.runtime.resumeIfNeeded()
+            if self.runtimeState == .registered && self.startupManifestTask == nil { self.syncStartupManifest() }
             self.startDockIfAvailable()
             if self.voiceCall.phase.isActive {
                 if self.callIsInline, !self.isVoiceCallOpen {
@@ -2510,6 +2607,51 @@ final class MuseAppModel: ObservableObject {
         syncServerHistory()
     }
 
+    func refreshChatDirectory() {
+        guard canSendToMuse, !isAwaitingReply, !isVoiceCallOpen, !voiceCall.phase.isActive,
+              !isRecordingVoice, !isDiscoveringChats else { return }
+        let probe = MuseChatDirectoryProbe(sessionID: activeChatSessionID)
+        chatDirectoryProbe = probe
+        isDiscoveringChats = true
+        chatDirectoryError = nil
+        sendChat(probe.prompt(deviceID: environment.identity.nodeID))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
+            guard let self, self.chatDirectoryProbe?.nonce == probe.nonce else { return }
+            self.chatDirectoryProbe = nil
+            self.isDiscoveringChats = false
+            self.chatDirectoryError = PalL10n.text("Chat list unavailable. Try a link instead.")
+        }
+    }
+
+    private func acceptChatDirectorySubmission(_ arguments: [String: Any]) -> Bool {
+        guard let probe = chatDirectoryProbe,
+              let result = probe.parseSubmission(arguments, sessionID: activeChatSessionID) else { return false }
+        chatDirectoryProbe = nil
+        isDiscoveringChats = false
+        switch result {
+        case .directory(let rows, let devices):
+            discoveredChatDirectory = rows
+            discoveredChatDevices = devices
+            MuseChatDirectorySnapshot.save(rows, devices: devices)
+            chatDirectoryError = nil
+        case .unavailable: chatDirectoryError = PalL10n.text("Chat list unavailable. Try a link instead.")
+        }
+        return true
+    }
+
+    func connectDiscoveredChat(_ entry: MuseChatDirectoryEntry) {
+        guard discoveredChatDirectory.contains(entry), !isSendingChat, !isAwaitingReply,
+              !isVoiceCallOpen, !voiceCall.phase.isActive else { return }
+        if chatSessions.contains(where: { $0.id == entry.id }) {
+            isConnectChatOpen = false
+            selectChat(entry.id)
+            return
+        }
+        connectChatReference = entry.id
+        connectChatName = entry.title
+        connectExistingChat()
+    }
+
     func beginConnectingChat() {
         connectChatReference = UIPasteboard.general.string ?? ""
         connectChatName = ""
@@ -2549,19 +2691,66 @@ final class MuseAppModel: ObservableObject {
         MuseWidgetPublisher.publish(name: agentIdentity?.name, card: card)
     }
 
+    private var canAwaitStartupRegistration: Bool {
+        guard isPaired, hasStoredPairing, MuseVoiceCall.usesMedia else { return false }
+        switch runtimeState {
+        case .fetchingVM, .connecting, .handshaking, .registering: return true
+        default: return false
+        }
+    }
+
+    private func cancelStartupWake() {
+        guard pendingStartupWake != nil else { return }
+        pendingStartupWake = nil
+        heyMuseService.cancelWakeHandoff()
+    }
+
+    private func queueStartupWake() {
+        guard canAwaitStartupRegistration, heyMuseEnabled, !voiceCall.isMuted,
+              !voiceCall.phase.isActive, !isSettingsOpen, !isRecordingVoice,
+              UIApplication.shared.applicationState == .active,
+              let generation = environment.runtime.startupWakeGeneration() else {
+            heyMuseService.cancelWakeHandoff(); syncHeyMuse(); return
+        }
+        let intent = MuseStartupWakeIntent(generation: generation, chat: activeChatSessionID,
+            expires: ProcessInfo.processInfo.systemUptime + MuseStartupWakeIntent.lifetime)
+        pendingStartupWake = intent
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        environment.diagnostics.record("wake_word", detail: "queued_registration")
+        syncHeyMuse()
+        DispatchQueue.main.asyncAfter(deadline: .now() + MuseStartupWakeIntent.lifetime) { [weak self] in
+            guard let self, self.pendingStartupWake == intent else { return }
+            self.cancelStartupWake()
+            self.syncHeyMuse()
+        }
+    }
+
     private func updateCallReadiness(_ state: MuseRuntimeState) {
-        callReadiness?.cancel()
-        guard state == .registered else {
-            isCallReady = false
+        isCallReady = state == .registered
+        guard isCallReady else {
+            voiceCall.invalidateWakePhrase()
+            if !canAwaitStartupRegistration { cancelStartupWake() }
             syncHeyMuse()
             return
         }
-        let work = DispatchWorkItem { [weak self] in
-            self?.isCallReady = true
-            self?.syncHeyMuse()
+        // link.register was acknowledged. There is no protocol reason for a second
+        // two-second timer; connectMedia has its own readiness/error handling.
+        if let intent = pendingStartupWake {
+            if intent.matches(generation: environment.runtime.startupWakeGeneration(),
+                              chat: activeChatSessionID, now: ProcessInfo.processInfo.systemUptime),
+               UIApplication.shared.applicationState == .active, heyMuseEnabled, !voiceCall.isMuted,
+               !isSettingsOpen, !isRecordingVoice, !voiceCall.phase.isActive {
+                // Keep the wake lease until the confirmed call's normal handoff.
+                syncHeyMuse()
+                pendingStartupWake = nil
+                environment.diagnostics.record("wake_word", detail: "queued_registration_admitted")
+                // The confirmed call itself immediately starts the read-only endpoint GET.
+                // No duplicate speculative lookup during registration.
+                openVoiceCall(wakeActivated: true, coldStartupWake: true)
+                if !voiceCall.phase.isActive { heyMuseService.cancelWakeHandoff() }
+            } else { cancelStartupWake() }
         }
-        callReadiness = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+        syncHeyMuse()
     }
 
     private func handleVoiceCallPhaseChange(_ phase: MuseVoiceCall.Phase) {
@@ -2660,13 +2849,24 @@ final class MuseAppModel: ObservableObject {
     }
 
     private func syncHeyMuse(microphoneMuted: Bool? = nil) {
+        if !heyMuseEnabled || (microphoneMuted ?? voiceCall.isMuted) || runtimeState != .registered ||
+            isSettingsOpen || isRecordingVoice || !anyLiveCallEnabled {
+            voiceCall.discardUnconfirmedWakeEndpoint()
+        }
+        if !heyMuseEnabled || (microphoneMuted ?? voiceCall.isMuted) || !isPaired ||
+            isSettingsOpen || isRecordingVoice || !anyLiveCallEnabled {
+            cancelStartupWake()
+        }
         heyMuseService.configure(
             enabled: heyMuseEnabled,
             runtimeReady: isCallReady && runtimeState == .registered,
             voiceCallsEnabled: anyLiveCallEnabled,
-            callActive: voiceCall.phase.isActive || (isVoiceCallOpen && voiceCall.phase == .idle) || isRecordingVoice,
+            callActive: voiceCall.phase.isActive || (isVoiceCallOpen && voiceCall.phase == .idle) || isRecordingVoice || pendingStartupWake != nil,
             mainScreenVisible: !isSettingsOpen,
-            microphoneMuted: microphoneMuted ?? voiceCall.isMuted
+            microphoneMuted: microphoneMuted ?? voiceCall.isMuted,
+            localStartupAllowed: canAwaitStartupRegistration,
+            precallEnabled: precallContextEnabled, precallMinutes: precallContextMinutes,
+            precallLanguage: precallContextLanguage, precallPaired: isPaired && hasStoredPairing
         )
     }
 
@@ -2701,11 +2901,117 @@ final class MuseAppModel: ObservableObject {
         return nil
     }
 
+    #if DEBUG
+    @MainActor private var standaloneBodyMonitorStorage: PalLocalBodyMonitor?
+    @MainActor fileprivate var standaloneBodyMonitor: PalLocalBodyMonitor {
+        if let existing = standaloneBodyMonitorStorage { return existing }
+        let monitor = PalLocalBodyMonitor()
+        standaloneBodyMonitorStorage = monitor
+        return monitor
+    }
+    @MainActor fileprivate func stopStandaloneBodyMonitor(reason: PalLocalBodyMonitor.StopReason) {
+        standaloneBodyMonitorStorage?.stop(reason: reason)
+    }
+
+    fileprivate var standaloneInteractionAllowed: Bool {
+        PalStandaloneGate.permits(foreground: UIApplication.shared.applicationState == .active,
+                                  callActive: voiceCall.phase.isActive, callUIOpen: isVoiceCallOpen,
+                                  recording: isRecordingVoice)
+    }
+
+    fileprivate func standaloneDriveContext() -> PalLocalDriveState {
+        #if canImport(DockKit)
+        if #available(iOS 17.0, *), UIDevice.current.userInterfaceIdiom == .phone {
+            return (dockController as? MuseDockController)?.localDriveContext() ?? .unknown
+        }
+        #endif
+        return .noObservedDock
+    }
+    #endif
+
     private var currentDockStatus: [String: Any] {
         #if canImport(DockKit)
         if #available(iOS 17.0, *), let dock = dockController as? MuseDockController { return dock.status() }
         #endif
         return ["enabled":dockTrackingEnabled, "mode":dockTrackingEnabled ? "inactive" : "off"]
+    }
+
+    /// A fresh self-describing catalog is sent to the paired VM without
+    /// waking Muse or adding a conversation item. No private data is sent.
+    private func syncStartupManifest() {
+        guard startupManifestTask == nil, isPaired, runtimeState == .registered,
+              let scope = environment.runtime.wakePhraseRegistration(),
+              let path = PalStartupManifest.path(node: scope.node) else { return }
+        startupManifestTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer { if self.environment.runtime.wakePhraseRegistration() == scope { self.startupManifestTask = nil } }
+            let specs = self.environment.commands.commandSpecs
+            let examples = PalCommandBook.matching("", names: Set(specs.keys)).map {
+                ["id":$0.id, "example":$0.first, "alternative":$0.second, "purpose":$0.purpose]
+            }
+            let chatID = UserDefaults.standard.string(forKey: Self.gadgetChatKey)
+            var initialization: [String: Any] = [
+                "platform": "ios", "model_id": MuseDeviceDescription.modelID(isPad: UIDevice.current.userInterfaceIdiom == .pad),
+                "capabilities": self.environment.nativeServices.deviceCapabilities(),
+                "chat_state": chatID.map { self.chatExistsOnServer($0) ? "confirmed" : "pending_confirmation" } ?? "unassigned",
+                "chat_bootstrap": "existing_gadget_pairing_fallback",
+                "avatar_source": "gadget_identity_api", "do_not_create_duplicate_chat": true
+            ]
+            if let chatID { initialization["gadget_chat_id"] = chatID }
+            guard let document = PalStartupManifest.make(node: scope.node, version: MuseAppVersion.current,
+                build: Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "0",
+                guide: MuseDeviceDescription.activeGuide(), specs: specs, examples: examples,
+                initialization: initialization) else { return }
+            // This is reconciliation of app-owned data. No model turn or hook is needed.
+            var failures = 0
+            while !Task.isCancelled, self.isPaired, self.environment.runtime.wakePhraseRegistration() == scope {
+                let existing: Result<Data, Error> = await withCheckedContinuation { continuation in
+                    self.environment.runtime.readVMDocument(path: path, expectedScope: scope) { continuation.resume(returning:$0) }
+                }
+                guard !Task.isCancelled, self.isPaired, self.environment.runtime.wakePhraseRegistration() == scope else { return }
+                let decision = PalStartupManifest.reconcile(existing, desired: document.data)
+                if decision == .unchanged {
+                    self.environment.diagnostics.record("startup_manifest", detail:"unchanged \(document.revision.prefix(12))")
+                    PalDockUSBTrace.record("startup_manifest",["state":"unchanged","revision":String(document.revision.prefix(12))])
+                    return
+                }
+                if decision == .stop {
+                    self.environment.diagnostics.record("startup_manifest", detail:"read unavailable")
+                    PalDockUSBTrace.record("startup_manifest",["state":"read_unavailable"])
+                    return
+                }
+                if decision == .write {
+                    let written: Result<Void, Error> = await withCheckedContinuation { continuation in
+                        self.environment.runtime.writeVMDocument(path:path, data:document.data, expectedScope:scope) {
+                            continuation.resume(returning:$0)
+                        }
+                    }
+                    guard !Task.isCancelled, self.environment.runtime.wakePhraseRegistration() == scope else { return }
+                    switch written {
+                    case .success:
+                        let verified: Result<Data, Error> = await withCheckedContinuation { continuation in
+                            self.environment.runtime.readVMDocument(path:path,expectedScope:scope) { continuation.resume(returning:$0) }
+                        }
+                        guard !Task.isCancelled, self.environment.runtime.wakePhraseRegistration() == scope else { return }
+                        if case .success(let data) = verified, data == document.data {
+                            self.environment.diagnostics.record("startup_manifest",detail:"verified \(document.revision.prefix(12))")
+                            PalDockUSBTrace.record("startup_manifest",["state":"verified","revision":String(document.revision.prefix(12)),"bytes":document.data.count])
+                            return
+                        }
+                        if case .failure(let error) = verified, !PalStartupManifest.retryable(error) { return }
+                    case .failure(let error):
+                        if !PalStartupManifest.retryable(error) {
+                            self.environment.diagnostics.record("startup_manifest",detail:"write unavailable")
+                            return
+                        }
+                    }
+                }
+                // Only transport failure triggers backoff. Successful revisions never wait.
+                failures += 1
+                guard UIApplication.shared.applicationState == .active else { return }
+                try? await Task.sleep(nanoseconds: PalStartupManifest.retryDelay(failures: failures))
+            }
+        }
     }
 
     private func startDockIfAvailable() {
@@ -2719,7 +3025,54 @@ final class MuseAppModel: ObservableObject {
         #endif
         guard dockTrackingEnabled else { setDockOff(); return }
         let dock = MuseDockController()
+        // DockKit async sequences can invoke callbacks on cooperative worker threads.
+        // SwiftUI/Combine must never publish this model from such a thread: a worker
+        // can hold the ObservableObject lock while SwiftUI synchronizes back to main.
+        // Always enqueue, never synchronously wait. Drop stale events after teardown.
+        let deliverDockUI: (@escaping (MuseAppModel) -> Void) -> Void = { [weak self, weak dock] update in
+            DispatchQueue.main.async { [weak self, weak dock] in
+                guard let self, let dock, self.dockController === dock else { return }
+                update(self)
+            }
+        }
         dock.setLiveTelemetryEnabled(dockTelemetryShareEnabled)
+        environment.nativeServices.prepareLocalPhotoCapture={ [weak dock] proceed in
+            if let dock{dock.prepareLocalPhotoCapture(proceed)}else{proceed({})}
+        }
+        dock.onLocalPerception={ state in
+            let src=state["source"] as? String ?? "paused"
+            let observation=state["observation"] as? [String:Any]
+            let distance=(observation?["distance_m"] as? Double).map{String(format:"%.2f m",$0)} ?? "—"
+            let faces=(observation?["faces"] as? Int).map(String.init) ?? "—"
+            let latest=(state["events"] as? [[String:Any]])?.last?["kind"] as? String
+            let summary=src+" · faces "+faces+" · "+distance+(latest.map{" · "+$0} ?? "")
+            deliverDockUI { model in
+                if model.dockLocalPerceptionSummary != summary { model.dockLocalPerceptionSummary=summary }
+            }
+        }
+        environment.commands.perceptionStatusHandler={ [weak self,weak dock] after in
+            guard let self,let dock,self.dockLocalPerceptionEnabled,self.dockTelemetryShareEnabled,
+                  UIApplication.shared.applicationState == .active,self.isPaired else{
+                return .init(success:false,value:["error":"permission_required"])
+            }
+            var snapshot=dock.localPerceptionStatus(after:after)
+            if let entries=try? self.environment.commands.repertoireEntries(),let events=snapshot["events"] as? [[String:Any]]{
+                snapshot["events"]=events.map{ event in
+                    var row=event
+                    if let name=event["kind"] as? String,let kind=PalPerceptionEvent.Kind(rawValue:name){
+                        let route=PalLocalTriggerRouter.perceptionEvent(kind,entries:entries,bindings:[])
+                        switch route{
+                        case .matched(let ref):row["candidate_behavior"]=["id":ref.id,"revision":ref.revision]
+                        case .ambiguous:row["candidate_error"]="ambiguous"
+                        case .staleRevision:row["candidate_error"]="stale_revision"
+                        case .noMatch:break
+                        }
+                    }
+                    return row
+                }
+            }
+            return .init(success:true,value:snapshot)
+        }
         environment.commands.liveDockFrame = { [weak self, weak dock] in
             guard let self, self.dockAutoReplies, self.dockTelemetryShareEnabled,
                   self.dockTrackingEnabled, self.isPaired, UIApplication.shared.applicationState == .active else { return nil }
@@ -2727,60 +3080,73 @@ final class MuseAppModel: ObservableObject {
         }
         // Stand movement remains autonomous. Keep the existing avatar reaction
         // path scoped to the same mode as before.
-        dock.onPresence = { [weak self] count, light in
-            guard let self else { return }
-            guard self.heyMuseEnabled else { self.dockWaiting.reset(); return }
-            self.handleDockPresence(count, light: light)
+        dock.onPresence = { count, light in
+            deliverDockUI { model in
+                guard model.heyMuseEnabled else { model.dockWaiting.reset(); return }
+                model.handleDockPresence(count, light: light)
+            }
         }
-        dock.onExpression = { [weak self] name in
-            guard let self, self.heyMuseEnabled, self.avatarFiles[name] != nil,
-                  !self.voiceCall.hasVideo else { return }
-            self.environment.vmImages.playAvatar(name: name) { _ in }
+        dock.onExpression = { name in
+            deliverDockUI { model in
+                guard model.heyMuseEnabled, model.avatarFiles[name] != nil,
+                      !model.voiceCall.hasVideo else { return }
+                model.environment.vmImages.playAvatar(name: name) { _ in }
+            }
         }
         #if DEBUG
         var ranOrientationRouteCheck = false
         #endif
-        dock.onConnection = { [weak self, weak dock] connected in
-            guard let self, let dock, self.dockController === dock else { return }
-            if connected { self.rememberDock() }
-            self.dockConnected = connected
-        }
-        dock.onMode = { [weak self] ready, fixed in
-            #if DEBUG
-            let launch = ProcessInfo.processInfo.arguments
-            if ready, fixed, !ranOrientationRouteCheck, launch.contains("--pal-dock-usb-trace"),
-               let flag = launch.first(where: { $0.hasPrefix("--turn-lab=") }), #available(iOS 18, *) {
-                ranOrientationRouteCheck = true
-                Task { @MainActor [weak self] in
-                    guard let self, let dock = self.dockController as? MuseDockController else { return }
-                    guard !MuseAppModel.benchOnce else { return }
-                    MuseAppModel.benchOnce = true
-                    await self.runTurnLab(dock,String(flag.dropFirst(11)))
-                }
+        dock.onConnection = { connected in
+            deliverDockUI { model in
+                if connected { model.rememberDock() }
+                if model.dockConnected != connected { model.dockConnected = connected }
             }
-            if ready, !ranOrientationRouteCheck, launch.contains("--pal-flow-check-command-route"),
-               launch.contains("--pal-flow-orientation-check-only") {
-                ranOrientationRouteCheck = true
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    self.environment.commands.invoke(name: "dock.orientation", arguments: ["target": "portrait"]) { result in
-                        PalDockUSBTrace.record("flow_muse_route_result", [
-                            "ok": result.success, "orientation": result.value["orientation"] ?? NSNull(),
-                            "changed": result.value["changed"] ?? NSNull(),
-                            "physical_confirmation": result.value["physical_confirmation"] ?? NSNull(),
-                            "tracking_ready": result.value["tracking_ready"] ?? NSNull(),
-                            "error": result.value["error"] ?? NSNull()
-                        ])
+        }
+        dock.onOrientationHandoff = { active in
+            deliverDockUI { model in
+                if model.dockOrientationHandoff != active { model.dockOrientationHandoff=active }
+                PalDockUSBTrace.record("flow_orientation_hud",["handoff":active,"ready":model.dockReady,
+                    "fixed":model.dockFixed,"visible":model.dockReady || active])
+            }
+        }
+        dock.onMode = { ready, fixed in
+            deliverDockUI { model in
+                #if DEBUG
+                let launch = ProcessInfo.processInfo.arguments
+                if ready, fixed, !ranOrientationRouteCheck, launch.contains("--pal-dock-usb-trace"),
+                   let flag = launch.first(where: { $0.hasPrefix("--turn-lab=") }), #available(iOS 18, *) {
+                    ranOrientationRouteCheck = true
+                    Task { @MainActor [weak model] in
+                        guard let model, let dock = model.dockController as? MuseDockController else { return }
+                        guard !MuseAppModel.benchOnce else { return }
+                        MuseAppModel.benchOnce = true
+                        await model.runTurnLab(dock,String(flag.dropFirst(11)))
                     }
                 }
-            }
-            #endif
-            if #available(iOS 18, *) {
-                self?.dockReady = ready
-                self?.dockFixed = fixed
+                if ready, !ranOrientationRouteCheck, launch.contains("--pal-flow-check-command-route"),
+                   launch.contains("--pal-flow-orientation-check-only") {
+                    ranOrientationRouteCheck = true
+                    DispatchQueue.main.async { [weak model] in
+                        guard let model else { return }
+                        model.environment.commands.invoke(name: "dock.orientation", arguments: ["target": "portrait"]) { result in
+                            PalDockUSBTrace.record("flow_muse_route_result", [
+                                "ok": result.success, "orientation": result.value["orientation"] ?? NSNull(),
+                                "changed": result.value["changed"] ?? NSNull(),
+                                "physical_confirmation": result.value["physical_confirmation"] ?? NSNull(),
+                                "tracking_ready": result.value["tracking_ready"] ?? NSNull(),
+                                "error": result.value["error"] ?? NSNull()
+                            ])
+                        }
+                    }
+                }
+                #endif
+                if #available(iOS 18, *) {
+                    if model.dockReady != ready { model.dockReady = ready }
+                    if model.dockFixed != fixed { model.dockFixed = fixed }
+                }
             }
         }
-        dock.onDisconnect = { [weak self] in self?.dockWaiting.reset() }
+        dock.onDisconnect = { deliverDockUI { $0.dockWaiting.reset() } }
         environment.commands.dockStatusHandler = { [weak self, weak dock] sinceSeq, done in
             guard let self, let dock, UIApplication.shared.applicationState == .active else {
                 done(CommandResult(success: false, value: ["error": "foreground_required"]))
@@ -2800,10 +3166,15 @@ final class MuseAppModel: ObservableObject {
                 if let degrees = tuning.degrees { requested["degrees"] = degrees }
                 if let duration = tuning.duration { requested["duration_s"] = duration }
                 if let speed = tuning.speed { requested["speed_deg_s"] = speed }
+                if self.voiceCall.isVideoCall && self.voiceCall.phase.isActive {
+                    dock.noteConversationMotion(direction: direction)
+                    if direction == .follow { self.voiceCall.clearMotionVoiceTurn() }
+                    else if direction != .hold { self.voiceCall.armMotionForCurrentVoiceTurn() }
+                }
                 dock.noteMuseDockCommand("dock.look", request: requested)
                 dock.look(direction, tuning: tuning, cancellation: cancellation) { [weak dock] result in
-                    dock?.noteMuseDockResult("dock.look", result: result)
                     var value = result.value
+                    value["motion_receipt"] = dock?.noteMuseDockResult("dock.look", result: result)
                     value["dock"] = dock?.status()
                     done(CommandResult(success: result.success, value: value))
                 }
@@ -2821,17 +3192,24 @@ final class MuseAppModel: ObservableObject {
                 }
                 let motion = (name == "dock.recipe" && ["learn", "run"].contains(args["action"] as? String ?? "")) || name == "dock.gesture" || name == "dock.find" || name == "dock.place" || name == "dock.recenter" || name == "dock.orientation" || name == "dock.sequence" || name == "dock.velocity_lab"
                 func run(_ edge: (@Sendable (Bool) -> Void)? = nil, final: (() -> [String: Any])? = nil) {
-                    if motion { dock.noteMuseDockCommand(name, request: args) }
+                    if motion {
+                        if self.voiceCall.isVideoCall && self.voiceCall.phase.isActive {
+                            dock.noteConversationMotion()
+                            self.voiceCall.armMotionForCurrentVoiceTurn()
+                        }
+                        dock.noteMuseDockCommand(name, request: args)
+                    }
                     dock.extra(name, args, cancellation: cancellation, motionEdge: edge) { [weak dock] result in
                         let playback = final?() ?? [:]
-                        if motion { dock?.noteMuseDockResult(name, result: result) }
                         var value = result.value
+                        if motion { value["motion_receipt"] = dock?.noteMuseDockResult(name, result: result) }
                         value.merge(playback) { original, _ in original }
-                        if !["dock.watch", "dock.telemetry", "dock.flow_snapshot", "dock.capabilities"].contains(name) { value["dock"] = dock?.status() }
+                        if name == "dock.velocity_lab" { value["dock"] = dock?.compactCommandDockSnapshot() }
+                        else if !["dock.watch", "dock.telemetry", "dock.flow_snapshot", "dock.capabilities"].contains(name) { value["dock"] = dock?.status() }
                         done(CommandResult(success: result.success, value: value))
                     }
                 }
-                #if DEBUG
+                #if DEBUG || PAL_DOCKKIT_ALPHA
                 if name == "dock.velocity_lab", let animation = args["animation"] as? String {
                     guard args["action"] as? String == "turn", (args["axis"] as? String ?? "yaw") == "yaw",
                           args["animation_duration_ms"] == nil || Int(args["animation_duration_ms"] as? String ?? "") != nil else {
@@ -2916,23 +3294,88 @@ final class MuseAppModel: ObservableObject {
                 })
             }
         }
-        dock.onButton = { [weak self] in
-            guard let self else { return }
-            if self.voiceCall.phase.isActive { self.endCall() } else { self.openVoiceCall() }
+        dock.onButton = {
+            deliverDockUI { model in
+                if model.voiceCall.phase.isActive { model.endCall() } else { model.openVoiceCall() }
+            }
         }
         dockController = dock
         dock.start()
+        refreshLocalPerception()
+        #if DEBUG
+        startDockVMFeed(dock)
+        #endif
         #endif
     }
 
+    #if DEBUG && canImport(DockKit)
+    @available(iOS 17.0, *)
+    private func startDockVMFeed(_ dock: MuseDockController) {
+        dockVMFeedTask?.cancel()
+        dockVMFeedTask = Task { @MainActor [weak self, weak dock] in
+            var gate = PalDockVMFeedGate()
+            var lastScope: MuseWakePhraseRegistrationScope?
+            var sequence = 0
+            var feedID = UUID().uuidString
+            while !Task.isCancelled {
+                guard let self, let dock, self.dockController === dock else { return }
+                if self.dockVMFeedEnabled, self.dockTelemetryShareEnabled, self.dockTrackingEnabled,
+                   self.isPaired, self.runtimeState == .registered,
+                   UIApplication.shared.applicationState == .active,
+                   let scope = self.environment.runtime.wakePhraseRegistration(),
+                   let path = PalDockVMSnapshot.path(node: scope.node),
+                   var packet = dock.vmFeedbackSnapshot(sequence: sequence + 1),
+                   let state = packet["state"] as? [String: Any] {
+                    if lastScope != scope { lastScope = scope; gate = PalDockVMFeedGate(); sequence = 0; feedID = UUID().uuidString }
+                    packet["sequence"] = sequence + 1
+                    packet["feed_id"] = feedID
+                    let mode = state["mode"] as? String ?? "unknown"
+                    let moving = ["yaw_deg_s","pitch_deg_s","roll_deg_s"].contains {
+                        abs((state[$0] as? Double) ?? 0) > 2
+                    }
+                    let cadence = moving ? mode + "_moving" : mode
+                    let receipt = (packet["receipts"] as? [[String: Any]])?.last?["receipt_id"] as? String ?? ""
+                    if gate.shouldSend(mode: cadence, receipt: receipt, now: ProcessInfo.processInfo.systemUptime),
+                       let data = try? JSONSerialization.data(withJSONObject: packet), data.count <= 12_288 {
+                        sequence += 1
+                        let result: Result<Void, Error> = await withCheckedContinuation { continuation in
+                            self.environment.runtime.writeVMDocument(path: path, data: data, expectedScope: scope) {
+                                continuation.resume(returning: $0)
+                            }
+                        }
+                        if Task.isCancelled { return }
+                        let success = (try? result.get()) != nil
+                        gate.finish(success: success, now: ProcessInfo.processInfo.systemUptime)
+                        self.dockVMFeedSummary = success ? "VM feed · #\(sequence) · \(mode)" : "VM feed · retry after backoff"
+                        PalDockUSBTrace.record("vm_dock_feed", ["ok":success, "sequence":sequence, "bytes":data.count, "mode":mode])
+                    }
+                } else {
+                    lastScope = nil
+                    self.dockVMFeedSummary = "Paused"
+                }
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
+    }
+    #endif
+
     private func stopDock() {
+        #if DEBUG
+        dockVMFeedTask?.cancel(); dockVMFeedTask = nil
+        dockVMFeedSummary = "Paused"
+        #endif
         dockConnected = false
+        dockOrientationHandoff = false
         #if canImport(DockKit)
         guard #available(iOS 17.0, *) else { return }
         guard let dock = dockController as? MuseDockController else {
             if !dockTrackingEnabled { setDockOff() }
             return
         }
+        environment.commands.perceptionStatusHandler = nil
+        environment.nativeServices.prepareLocalPhotoCapture=nil
+        dock.setLocalPerceptionEnabled(false)
+        dockLocalPerceptionSummary="Paused"
         environment.commands.dockExtra = nil
         environment.commands.dockHandler = nil
         environment.commands.liveDockFrame = nil
@@ -2955,7 +3398,9 @@ final class MuseAppModel: ObservableObject {
         environment.vmImages.playAvatar(name: reaction) { _ in }
     }
 
-    func openVoiceCall() {
+    func openVoiceCall() { openVoiceCall(wakeActivated: false) }
+
+    private func openVoiceCall(wakeActivated: Bool, coldStartupWake: Bool = false) {
         // Re-present the call UI if a call is already active (e.g. after dismissing the sheet),
         // keeping the single active MuseVoiceCall and callID intact.
         if voiceCall.phase.isActive {
@@ -2967,35 +3412,38 @@ final class MuseAppModel: ObservableObject {
         }
         // The call still waits up to 15 s for Muse if the connection drops just before a tap.
         // Allow re-opening directly over an already ended call card so "Hey Muse" works hands-free.
-        guard isCallReady, !isRecordingVoice else { return }
+        guard isCallReady, !isRecordingVoice else { heyMuseService.clearPrecallContext(); return }
+        heyMuseService.freezePrecallContextForUserCall()
         callAutoDismissWork?.cancel()
         callAutoDismissWork = nil
         isVoiceCallOpen = true
         UIApplication.shared.isIdleTimerDisabled = true
-        _ = startCallInOpenChat()
+        _ = startCallInOpenChat(wakeActivated: wakeActivated, coldStartupWake: coldStartupWake)
     }
 
     /// Starts a call for the remote `call.start` command using exactly the same
     /// readiness and presentation path as the visible call button.
     private func startRemoteCall() -> Bool {
         guard isCallReady, !isRecordingVoice, !voiceCall.phase.isActive else { return false }
+        heyMuseService.clearPrecallContext()
         callAutoDismissWork?.cancel()
         callAutoDismissWork = nil
         isVoiceCallOpen = true
         UIApplication.shared.isIdleTimerDisabled = true
-        return startCallInOpenChat()
+        return startCallInOpenChat(userInitiated: false)
     }
 
     /// A side chat Muse has not created yet has no server thread to call. Never silently move that
     /// call to MAIN: the owner must create the selected thread with its first message.
     @discardableResult
-    func startCallInOpenChat() -> Bool {
+    func startCallInOpenChat(userInitiated: Bool = true, wakeActivated: Bool = false, coldStartupWake: Bool = false) -> Bool {
         isUserEndingCall = false
         let route = MuseChatCallRoute.resolve(
             activeSessionID: activeChatSessionID,
             existsInMuse: openChatExistsInMuse
         )
         guard route != .unavailable else {
+            heyMuseService.clearPrecallContext()
             alertMessage = PalL10n.text("Сначала отправьте сообщение в выбранный чат, затем начните звонок.")
             isVoiceCallOpen = false
             UIApplication.shared.isIdleTimerDisabled = keepScreenAwake
@@ -3008,8 +3456,10 @@ final class MuseAppModel: ObservableObject {
         case .thread(let id): thread = id
         case .unavailable: return false
         }
+        if userInitiated && !voiceCall.phase.isActive { heyMuseService.freezePrecallContextForUserCall() }
+        else if !userInitiated { heyMuseService.clearPrecallContext() }
         environment.diagnostics.record("call", detail: thread == nil ? "thread=main" : "thread=side")
-        voiceCall.start(threadID: thread)
+        voiceCall.start(threadID: thread, userInitiated: userInitiated, wakeActivated: wakeActivated, coldStartupWake: coldStartupWake)
         return true
     }
 
@@ -3094,10 +3544,17 @@ final class MuseAppModel: ObservableObject {
     }
 
     func forgetPairing() {
+        heyMuseService.clearPrecallContext()
         environment.forgetPairing()
     }
 
     private func didRemovePairing() {
+        discoveredChatDirectory = []
+        discoveredChatDevices = []
+        MuseChatDirectorySnapshot.clear()
+        chatDirectoryProbe = nil
+        isDiscoveringChats = false
+        chatDirectoryError = nil
         dockTelemetryShareEnabled = false
         UserDefaults.standard.removeObject(forKey: "PalVerifiedStandRecipes.v1")
         UserDefaults.standard.removeObject(forKey: Self.dockTelemetryPermissionKey)
@@ -3261,6 +3718,57 @@ struct MuseAppView: View {
         .sheet(isPresented: $model.isConnectChatOpen) {
             NavigationView {
                 Form {
+                    Section {
+                        Button(action: model.refreshChatDirectory) {
+                            HStack {
+                                Text(PalL10n.text("Find existing chats"))
+                                Spacer()
+                                if model.isDiscoveringChats { ProgressView() }
+                            }
+                        }
+                        .disabled(!model.canSendToMuse || model.isDiscoveringChats || model.isAwaitingReply)
+                        if let error = model.chatDirectoryError { Text(error).font(.footnote).foregroundColor(.secondary) }
+                    } header: {
+                        Text(PalL10n.text("Existing Muse chats"))
+                    } footer: {
+                        Text(PalL10n.text("Muse supplies the chat names on request. Select one to connect it."))
+                    }
+                    ForEach([true, false], id: \.self) { bound in
+                        let rows = model.discoveredChatDirectory.filter {
+                            (model.chatDirectoryPresentation($0.id, title: $0.title).kind != .conversation) == bound
+                        }
+                        if !rows.isEmpty {
+                            Section(PalL10n.text(bound ? "chat.directory.devices" : "chat.directory.conversations")) {
+                                ForEach(rows) { chat in
+                                    let presentation = model.chatDirectoryPresentation(chat.id, title: chat.title)
+                                    Button { model.connectDiscoveredChat(chat) } label: {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(presentation.displayTitle)
+                                            if presentation.kind == .current {
+                                                Text(PalL10n.text("Это устройство")).font(.caption).foregroundColor(MuseTheme.accent)
+                                            }
+                                            TimelineView(.periodic(from: Date(), by: 10)) { context in
+                                                MuseChatPresenceLabel(status: presentation.status(now: max(context.date, Date())))
+                                            }
+                                        }
+                                    }.disabled(model.isSendingChat || model.isAwaitingReply)
+                                }
+                            }
+                        }
+                    }
+                    if !model.discoveredChatDevices.isEmpty {
+                        Section(PalL10n.text("Device status (last snapshot)")) {
+                            ForEach(model.discoveredChatDevices) { device in
+                                HStack {
+                                    Text(device.displayTitle)
+                                    Spacer()
+                                    TimelineView(.periodic(from: Date(), by: 10)) { context in
+                                        MuseChatPresenceLabel(status: MuseChatDirectoryPresentation.status(for: device, now: max(context.date, Date())))
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Section {
                         TextField(PalL10n.text("Ссылка или ID чата"), text: $model.connectChatReference)
                             .textInputAutocapitalization(.never)
@@ -3971,7 +4479,7 @@ private struct PairingStep: View {
                 Button("Остановить поиск") { model.stopPairing() }
                     .buttonStyle(MuseSecondaryButtonStyle())
             } else {
-                Button("Начать создание пары") { model.startPairing() }
+                Button(PalL10n.text("Подключить")) { model.startPairing() }
                     .buttonStyle(MusePrimaryButtonStyle())
             }
         }
@@ -4903,7 +5411,13 @@ private struct MuseCompactChatTools: View {
                              color: model.heyMuseAvailable ? MuseTheme.mint : .red)
                 }
             }
-            .accessibilityLabel(model.heyMuseLabel)
+            .overlay(alignment: .topTrailing) {
+                if model.precallContextCollecting {
+                    Image(systemName: "doc.text.fill").font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(.white).padding(3).background(Color.purple, in: Circle())
+                }
+            }
+            .accessibilityLabel(model.heyMuseLabel + (model.precallContextCollecting ? ". " + PalL10n.text("Local context active") : ""))
 
             Button {
                 call.isSpeakerMuted.toggle()
@@ -4978,6 +5492,19 @@ private struct MuseCompactChatTools: View {
 }
 
 /// What Muse puts on the screen beside the chat: its card, its picture and its caption.
+private struct MuseChatPresenceLabel: View {
+    let status: MuseChatDirectoryPresentation.Status
+    var body: some View {
+        HStack(spacing: 4) {
+            if status != .unlinked {
+                Circle().fill(status == .online ? Color.green : status == .offline ? Color.red : Color.gray).frame(width: 7, height: 7)
+            }
+            Text(status.localizedText).font(.caption2).foregroundColor(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 private struct MuseChatSwitcherPopover: View {
     @ObservedObject var model: MuseAppModel
     @Binding var isPresented: Bool
@@ -4988,7 +5515,9 @@ private struct MuseChatSwitcherPopover: View {
     }
 
     private var otherSessions: [MuseChatSession] {
-        model.chatSessions.filter { !model.isGadgetChat($0.id) }
+        model.chatSessions.filter { !model.isGadgetChat($0.id) }.sorted {
+            model.chatDirectoryPresentation($0.id, title: $0.title).kind.rawValue < model.chatDirectoryPresentation($1.id, title: $1.title).kind.rawValue
+        }
     }
 
     var body: some View {
@@ -5021,23 +5550,28 @@ private struct MuseChatSwitcherPopover: View {
 
                     ForEach(boundSessions) { session in
                         chatRow(
-                            title: session.title,
+                            title: model.chatDirectoryPresentation(session.id, title: session.title).displayTitle,
                             icon: isPad ? "ipad" : "iphone",
                             isActive: model.activeChatSessionID == session.id,
-                            isGadget: true
+                            isGadget: true, directoryPresentation: model.chatDirectoryPresentation(session.id, title: session.title)
                         ) {
                             model.selectChat(session.id)
                             isPresented = false
                         }
                     }
 
-                    ForEach(otherSessions) { session in
+                    ForEach([true, false], id: \.self) { bound in
+                        let rows = otherSessions.filter { (model.chatDirectoryPresentation($0.id, title: $0.title).kind != .conversation) == bound }
+                        if !rows.isEmpty {
+                            Text(PalL10n.text(bound ? "chat.directory.devices" : "chat.directory.conversations")).font(.caption).foregroundColor(.secondary)
+                        }
+                        ForEach(rows) { session in
                         HStack(spacing: 6) {
                             chatRow(
-                                title: session.title,
-                                icon: "bubble.left.and.bubble.right",
+                                title: model.chatDirectoryPresentation(session.id, title: session.title).displayTitle,
+                                icon: bound ? "iphone" : "bubble.left.and.bubble.right",
                                 isActive: model.activeChatSessionID == session.id,
-                                isGadget: false
+                                isGadget: false, directoryPresentation: model.chatDirectoryPresentation(session.id, title: session.title)
                             ) {
                                 model.selectChat(session.id)
                                 isPresented = false
@@ -5059,6 +5593,7 @@ private struct MuseChatSwitcherPopover: View {
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel(PalL10n.text("Удалить чат"))
+                        }
                         }
                     }
                 }
@@ -5104,6 +5639,7 @@ private struct MuseChatSwitcherPopover: View {
         icon: String,
         isActive: Bool,
         isGadget: Bool,
+        directoryPresentation: MuseChatDirectoryPresentation? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -5113,11 +5649,17 @@ private struct MuseChatSwitcherPopover: View {
                     .foregroundColor(isGadget ? MuseTheme.accent : (isActive ? MuseTheme.blue : MuseTheme.secondary))
                     .frame(width: 22)
 
-                Text(title)
-                    .font(isGadget ? .subheadline.weight(.semibold) : .subheadline)
-                    .foregroundColor(isGadget ? MuseTheme.accent : .primary)
-                    .lineLimit(1)
-
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(isGadget ? .subheadline.weight(.semibold) : .subheadline)
+                        .foregroundColor(isGadget ? MuseTheme.accent : .primary)
+                        .lineLimit(2)
+                    if let directoryPresentation {
+                        TimelineView(.periodic(from: Date(), by: 10)) { context in
+                            MuseChatPresenceLabel(status: directoryPresentation.status(now: max(context.date, Date())))
+                        }
+                    }
+                }
                 Spacer(minLength: 4)
 
                 if isGadget {
@@ -5379,9 +5921,10 @@ private struct MuseFullScreenReply: View {
 
     var body: some View {
         let cleanedText = MuseSandboxMarkup.parse(MuseWidgetMarkup.parse(item.text).text).text
+        let displayedText = cleanedText.isEmpty ? item.text : cleanedText
         NavigationView {
             ScrollView {
-                Text(MuseChatMarkdown.attributed(cleanedText.isEmpty ? item.text : cleanedText))
+                Text(MuseChatMarkdown.attributed(displayedText))
                     .font(.system(size: textSize, weight: .regular, design: .rounded))
                     .frame(maxWidth: 760, alignment: .leading)
                     .padding(28)
@@ -5399,7 +5942,13 @@ private struct MuseFullScreenReply: View {
                         Image(systemName: "textformat.size.larger")
                     }
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button {
+                        MuseChatPlainTextClipboard.copy(displayedText, markdown: true)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                    }
+                    .accessibilityLabel(PalL10n.text("mac.chat.copy"))
                     Button(PalL10n.text("Закрыть"), action: close)
                 }
             }
@@ -6044,9 +6593,9 @@ private struct MuseVoiceCallView: View {
                 roundButton(call.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                             label: call.isSpeakerMuted ? "Включить динамик" : "Выключить динамик",
                             color: call.isSpeakerMuted ? .red : MuseTheme.elevated) { call.isSpeakerMuted.toggle() }
-                if !MuseVoiceCall.fullDuplex {
+                if !model.fullDuplexCalls {
                     roundButton("hand.raised.fill", label: "Перебить", color: MuseTheme.elevated,
-                                enabled: call.phase == .speaking) { call.interrupt() }
+                                enabled: call.canInterruptOrTestInput) { call.interrupt() }
                 }
                 roundButton("phone.down.fill", label: "Завершить разговор", color: .red) { model.endCall() }
             } else if !model.isUserEndingCall {
@@ -6499,6 +7048,13 @@ private struct ChatBubble: View {
                             }
                             .font(.body)
                             .textSelection(.enabled)
+                            .contextMenu {
+                                Button {
+                                    MuseChatPlainTextClipboard.copy(parsed.text, markdown: isMuse)
+                                } label: {
+                                    Label(PalL10n.text("mac.chat.copy"), systemImage: "doc.on.doc")
+                                }
+                            }
                         }
                         if let model, !parsed.attachments.isEmpty {
                             ForEach(parsed.attachments) { attachment in
@@ -6522,11 +7078,20 @@ private struct MuseChatAttachmentView: View {
     let model: MuseAppModel
     @ObservedObject var store: MuseChatAttachmentStore
     var compact = false
+    @ObservedObject private var playback = MuseChatAudioPlayback.shared
+    @State private var pendingPlayback = false
+    @State private var audioID = UUID().uuidString
+
+    private var canPlayAudio: Bool {
+        !model.voiceCall.phase.isActive && !model.isVoiceCallOpen && !model.isRecordingVoice
+    }
 
     var body: some View {
         let state = store.states[attachment.vmPath]
         Group {
-            if attachment.isImage {
+            if attachment.isAudio {
+                audioButton(state: state)
+            } else if attachment.isImage {
                 switch state {
                 case .ready(let url, let loadedImage):
                     if let loadedImage {
@@ -6562,6 +7127,85 @@ private struct MuseChatAttachmentView: View {
         .onAppear {
             if attachment.isImage, store.states[attachment.vmPath] == nil {
                 model.loadChatAttachment(attachment, openWhenReady: false)
+            }
+        }
+        .onReceive(store.$states) { states in
+            guard pendingPlayback else { return }
+            switch states[attachment.vmPath] {
+            case .ready(let url, _):
+                pendingPlayback = false
+                if canPlayAudio { playback.toggle(id: audioID, url: url) }
+            case .failed:
+                pendingPlayback = false
+            default: break
+            }
+        }
+        .onChange(of: canPlayAudio) { enabled in
+            if !enabled { pendingPlayback = false; playback.stop(id: audioID) }
+        }
+        .onDisappear {
+            pendingPlayback = false
+            playback.stop(id: audioID)
+        }
+    }
+
+    private func audioButton(state: MuseChatAttachmentStore.EntryState?) -> some View {
+        let active = playback.activeID == audioID
+        let playing = active && playback.isPlaying
+        let decodeFailed = playback.failedID == audioID
+        let timing = "\(MuseChatAudioPlayback.clock(playback.elapsed)) / \(MuseChatAudioPlayback.clock(playback.duration))"
+        let timeColor: Color = compact ? .white : MuseTheme.secondary
+        let iconColor: Color = decodeFailed ? .orange : (compact ? MuseTheme.mint : MuseTheme.accent)
+        return Button {
+            guard canPlayAudio else { return }
+            if case .ready(let url, _) = state {
+                playback.toggle(id: audioID, url: url)
+            } else {
+                pendingPlayback = true
+                model.loadChatAttachment(attachment, openWhenReady: false)
+            }
+        } label: {
+            HStack(spacing: 10) {
+                if case .loading = state {
+                    ProgressView().scaleEffect(0.85).frame(width: 26)
+                } else {
+                    Image(systemName: playing ? "pause.circle.fill" : "play.circle.fill")
+                        .font(.system(size: 26, weight: .medium))
+                        .foregroundColor(iconColor)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(attachment.displayName)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(2).truncationMode(.middle)
+                        .foregroundColor(compact ? .white : .primary)
+                    if decodeFailed {
+                        Text(PalL10n.text("Повторить")).font(.caption).foregroundColor(.orange)
+                    } else if active {
+                        Text(verbatim: timing)
+                            .font(Font.caption.monospacedDigit())
+                            .foregroundColor(timeColor)
+                    } else if case .failed = state {
+                        Text(PalL10n.text("Повторить")).font(.caption).foregroundColor(.orange)
+                    }
+                }
+                Spacer(minLength: 2)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background {
+                if compact { Color.black.opacity(0.55) }
+                else { MuseTheme.background.opacity(0.65) }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(!canPlayAudio || pendingPlayback)
+        .accessibilityLabel(attachment.displayName)
+        .accessibilityIdentifier("chat.attachment." + attachment.vmPath)
+        .contextMenu {
+            Button {
+                model.loadChatAttachment(attachment, openWhenReady: true)
+            } label: {
+                Label(PalL10n.text("Открыть"), systemImage: "arrow.up.right.square")
             }
         }
     }
@@ -6647,14 +7291,14 @@ private struct MuseDockFollowButton: View {
     @ObservedObject var model: MuseAppModel
     var body: some View {
         Button(action: model.toggleDockFollow) {
-            Label(PalL10n.text(model.dockFixed ? "dock.follow" : "dock.hold"),
-                  systemImage: model.dockFixed ? "viewfinder" : "pause.circle")
+            Label(PalL10n.text(model.dockOrientationHandoff ? "dock.handoff" : model.dockFixed ? "dock.follow" : "dock.hold"),
+                  systemImage: model.dockOrientationHandoff ? "eye.slash" : model.dockFixed ? "viewfinder" : "pause.circle")
                 .font(.subheadline.weight(.semibold))
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundColor(model.dockFixed ? .orange : MuseTheme.mint)
+        .foregroundColor(model.dockOrientationHandoff ? .yellow : model.dockFixed ? .orange : MuseTheme.mint)
     }
 }
 
@@ -6701,17 +7345,17 @@ private struct MuseConnectionDockHUD: View {
     var body: some View {
         HStack(spacing: 8) {
             if UIDevice.current.userInterfaceIdiom == .phone { PalOrientationButton() }
-            if model.dockReady {
+            if model.dockReady || model.dockOrientationHandoff {
                 Button(action: model.toggleDockFollow) {
-                    Image(systemName: model.dockFixed ? "viewfinder" : "pause.circle")
+                    Image(systemName: model.dockOrientationHandoff ? "eye.slash" : model.dockFixed ? "viewfinder" : "pause.circle")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundColor(model.dockFixed ? .orange : MuseTheme.mint)
+                        .foregroundColor(model.dockOrientationHandoff ? .yellow : model.dockFixed ? .orange : MuseTheme.mint)
                         .frame(width: controlHeight, height: controlHeight)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .modifier(MuseStageCapsule())
-                .accessibilityLabel(PalL10n.text(model.dockFixed ? "dock.follow" : "dock.hold"))
+                .accessibilityLabel(PalL10n.text(model.dockOrientationHandoff ? "dock.handoff" : model.dockFixed ? "dock.follow" : "dock.hold"))
                 .accessibilityIdentifier(dockButtonID)
             }
 
@@ -6917,10 +7561,18 @@ private struct DockSettingsSection: View {
                         .foregroundColor(MuseTheme.secondary)
                     if model.dockTelemetryShareEnabled {
                         Toggle(PalL10n.text("settings.dock_telemetry.auto"), isOn: $model.dockAutoReplies)
+                        #if DEBUG
+                        Toggle("VM technical feedback", isOn: $model.dockVMFeedEnabled)
+                        if model.dockVMFeedEnabled { Text(model.dockVMFeedSummary).font(.caption.monospaced()) }
+                        #endif
                     }
                 }
-                if model.dockReady { MuseDockFollowButton(model: model) }
-                #if DEBUG
+                Toggle("Local perception",isOn:$model.dockLocalPerceptionEnabled)
+                Text("Local camera observations in Hold and Follow. Muse reads numeric events only with telemetry sharing enabled. No automatic movement.")
+                    .font(.caption).foregroundColor(MuseTheme.secondary)
+                if model.dockLocalPerceptionEnabled {Text(model.dockLocalPerceptionSummary).font(.caption.monospaced())}
+                if model.dockReady || model.dockOrientationHandoff { MuseDockFollowButton(model: model) }
+                #if DEBUG || PAL_DOCKKIT_ALPHA
                 if model.dockReady && model.dockTelemetryShareEnabled {
                     Button(action: model.recenterFlow) {
                         Label(PalL10n.text("settings.dock.center"), systemImage: "scope")
@@ -6953,6 +7605,9 @@ private struct PalRepertoireView: View {
     @State private var pendingDelete: PalBehaviorEntry?
     @State private var confirmRun = false
     @State private var confirmDelete = false
+    @State private var voicePreviewEnabled = false
+    @State private var voicePreviewText = ""
+    @State private var voicePreviewResult: String?
 
     private struct Draft: Identifiable {
         let id = UUID()
@@ -6966,6 +7621,28 @@ private struct PalRepertoireView: View {
     var body: some View {
         NavigationView {
             List {
+                Section(header: Text(PalL10n.text("Local voice command preview"))) {
+                    Toggle(PalL10n.text("Enable local command preview"), isOn: $voicePreviewEnabled)
+                    if voicePreviewEnabled {
+                        Text(PalL10n.text("Type PAL locally followed by an exact saved voice alias. No microphone, calls or movement."))
+                            .font(.caption).foregroundColor(.secondary)
+                        TextField(PalL10n.text("Synthetic command"), text: $voicePreviewText)
+                        Button(PalL10n.text("Check command")) {
+                            guard model.isPaired, scope != nil, !model.voiceCall.phase.isActive, !model.isVoiceCallOpen,
+                                  let current = try? registry.repertoireEntries() else { voicePreviewResult = nil; return }
+                            let result = PalLocalVoicePreview.resolve(voicePreviewText, entries: current,
+                                enabled: voicePreviewEnabled, explicitlyArmed: true, finalUtterance: true, callActive: false)
+                            switch result {
+                            case .matched(let ref):
+                                voicePreviewResult = current.first(where: { $0.id == ref.id && $0.revision == ref.revision })?.title
+                            case .ambiguous: voicePreviewResult = PalL10n.text("Ambiguous alias")
+                            case .noMatch, .staleRevision: voicePreviewResult = PalL10n.text("No exact command match")
+                            }
+                            voicePreviewText = ""
+                        }.disabled(!model.isPaired || scope == nil || model.voiceCall.phase.isActive || model.isVoiceCallOpen)
+                        if let voicePreviewResult { Text(voicePreviewResult).font(.caption) }
+                    }
+                }
                 Section {
                     if !model.isPaired || scope == nil {
                         Text(PalL10n.text("repertoire.unpaired")).foregroundColor(.secondary)
@@ -7032,7 +7709,14 @@ private struct PalRepertoireView: View {
                 }
             }
             .onAppear(perform: refresh)
-            .onReceive(NotificationCenter.default.publisher(for: .palRepertoireChanged)) { _ in refresh() }
+            .onChange(of: voicePreviewEnabled) { _ in clearVoicePreview() }
+            .onChange(of: model.isVoiceCallOpen) { _ in voicePreviewEnabled = false; clearVoicePreview() }
+            .onChange(of: model.isPaired) { _ in voicePreviewEnabled = false; clearVoicePreview() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                voicePreviewEnabled = false; clearVoicePreview()
+            }
+            .onDisappear { voicePreviewEnabled = false; clearVoicePreview() }
+            .onReceive(NotificationCenter.default.publisher(for: .palRepertoireChanged)) { _ in clearVoicePreview(); refresh() }
             .onReceive(NotificationCenter.default.publisher(for: .museAvatarChanged)) { _ in refresh() }
             .sheet(item: $editor, onDismiss: refresh) { draft in
                 PalRepertoireEditor(registry: registry, scope: draft.scope, entry: draft.entry)
@@ -7067,6 +7751,10 @@ private struct PalRepertoireView: View {
         }
         .navigationViewStyle(.stack)
     }
+    private func clearVoicePreview() {
+        voicePreviewText = ""
+        voicePreviewResult = nil
+    }
     private func refresh() {
         guard model.isPaired, scope != nil else { entries = []; availableClips = []; return }
         do { entries = try registry.repertoireEntries().filter { !$0.deleted }; error = nil }
@@ -7087,6 +7775,8 @@ private struct PalRepertoireEditor: View {
     @State private var title: String
     @State private var description: String
     @State private var script: String
+    @State private var triggers:[PalPerceptionEvent.Kind]
+    @State private var voiceAliases: String
     @State private var error: String?
 
     init(registry: IOSCommandRegistry, scope: String, entry: PalBehaviorEntry?) {
@@ -7094,6 +7784,8 @@ private struct PalRepertoireEditor: View {
         _id = State(initialValue: entry?.id ?? "")
         _title = State(initialValue: entry?.title ?? "")
         _description = State(initialValue: entry?.description ?? "")
+        _triggers = State(initialValue:entry?.perceptionTriggers ?? [])
+        _voiceAliases = State(initialValue: (entry?.voiceAliases ?? []).joined(separator: "\n"))
         let data = entry?.program.flatMap { try? JSONSerialization.data(withJSONObject: $0, options: [.prettyPrinted, .sortedKeys]) }
         _script = State(initialValue: data.flatMap { String(data: $0, encoding: .utf8) } ?? "")
     }
@@ -7105,6 +7797,16 @@ private struct PalRepertoireEditor: View {
                     TextField("ID", text: $id).autocapitalization(.none).disableAutocorrection(true).disabled(entry != nil)
                     TextField(PalL10n.text("repertoire.name"), text: $title)
                     TextField(PalL10n.text("repertoire.description"), text: $description)
+                }
+                Section(header:Text("Perception events"),footer:Text("Bindings are metadata. Automatic execution is not enabled.")) {
+                    ForEach(PalPerceptionEvent.Kind.allCases,id:\.rawValue){event in
+                        Toggle(event.rawValue,isOn:Binding(
+                            get:{triggers.contains(event)},
+                            set:{enabled in if enabled && !triggers.contains(event){triggers.append(event)}else if !enabled{triggers.removeAll{$0==event}}}))
+                    }
+                }
+                Section(header: Text(PalL10n.text("Exact voice aliases")), footer: Text(PalL10n.text("One alias per line. These are preview metadata; they never activate movement."))) {
+                    TextEditor(text: $voiceAliases).frame(minHeight: 64)
                 }
                 Section(header: Text("JSON")) {
                     TextEditor(text: $script).font(.system(.footnote, design: .monospaced)).frame(minHeight: 190)
@@ -7124,7 +7826,7 @@ private struct PalRepertoireEditor: View {
                                   let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                                 throw PalBehaviorCatalog.Failure.invalid_script
                             }
-                            _ = try registry.saveBehavior(id: id, title: title, description: description, script: json, revision: entry?.revision)
+                            _ = try registry.saveBehavior(id: id, title: title, description: description, script: json, revision: entry?.revision, perceptionTriggers:triggers, voiceAliases: voiceAliases.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty })
                             dismiss()
                         } catch { self.error = String(describing: error) }
                     }
@@ -7134,6 +7836,126 @@ private struct PalRepertoireEditor: View {
         .navigationViewStyle(.stack)
     }
 }
+
+#if DEBUG
+/// Initial autonomous-runtime diagnostic. No automatic motion, no cloud model,
+/// no microphone streaming. The same local trigger resolver will accept final
+/// on-device recognition results when the speech adapter is added.
+@MainActor
+private struct PalStandaloneLabView: View {
+    @ObservedObject var model: MuseAppModel
+    @ObservedObject private var bodyMonitor: PalLocalBodyMonitor
+    @Environment(\.dismiss) private var dismiss
+    @State private var phrase = ""
+    @State private var outcome: PalLocalTriggerResolution?
+    @State private var proposal: PalBehaviorEntry?
+    @State private var expectedScope: String?
+    @State private var runConfirmation = false
+    @State private var stopConfirmation = false
+    @State private var error: String?
+
+    init(model: MuseAppModel) {
+        self.model = model
+        self.bodyMonitor = model.standaloneBodyMonitor
+    }
+
+    private var registry: IOSCommandRegistry { model.environment.commands }
+    var body: some View {
+        NavigationView {
+            List {
+                Section(header: Text("Local body perception")) {
+                    Text("Local-only five-minute diagnostic. Closing this screen keeps recording until the deadline, explicit Stop, a call or background. No microphone, cloud or automatic motor commands.")
+                        .font(.caption).foregroundColor(.secondary)
+                    if model.permissionStates[.motion] != .granted {
+                        Button("Allow motion access") { model.request(.motion) }
+                    }
+                    Button("Start sensors") {
+                        bodyMonitor.start(allowed: { [weak model] in model?.standaloneInteractionAllowed == true },
+                            drive: { [weak model] in model?.standaloneDriveContext() ?? .unknown })
+                    }.disabled(bodyMonitor.active || !model.standaloneInteractionAllowed || model.permissionStates[.motion] != .granted)
+                    Button("Stop sensors", role: .destructive) { stopConfirmation = true }
+                        .disabled(!bodyMonitor.active)
+                    Text(bodyMonitor.active
+                         ? "Recording · \(bodyMonitor.elapsedSeconds) / 300 s"
+                         : bodyMonitor.lastStopReason.map { "Stopped · \($0.rawValue) · \(bodyMonitor.elapsedSeconds) s" } ?? "Not recording")
+                        .font(.caption.monospacedDigit())
+                    Text("State: \(bodyMonitor.state.rawValue)").font(.headline)
+                    if let sample = bodyMonitor.sample {
+                        Text(String(format:"Acceleration %.3f g · Rotation %.3f rad/s", sample.accelerationG, sample.rotationRadiansPerSecond))
+                            .font(.caption.monospacedDigit())
+                        Text("Drive: \(sample.drive.rawValue)").font(.caption)
+                    }
+                    if let message = bodyMonitor.error { Text(message).foregroundColor(.red) }
+                    ForEach(Array(bodyMonitor.events.enumerated()).reversed(), id: \.offset) { _, event in
+                        Text("\(event.kind.rawValue) · \(event.drive.rawValue)").font(.caption.monospaced())
+                    }
+                }
+                Section(header: Text("Local command routing")) {
+                    Text("Enter the exact title or ID of a saved behavior. This simulates final on-device speech recognition; it does not send anything to Muse.")
+                        .font(.caption).foregroundColor(.secondary)
+                    TextField("Behavior title or ID", text: $phrase)
+                        .onChange(of: phrase) { _ in self.outcome = nil; self.proposal = nil; self.error = nil }
+                    Button("Resolve locally") { resolve() }
+                        .disabled(!model.standaloneInteractionAllowed || phrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if let result = outcome {
+                        switch result {
+                        case .matched:
+                            if let proposal {
+                                Text(proposal.title).font(.headline)
+                                Button("Run selected behavior") { runConfirmation = true }
+                                    .disabled(!model.standaloneInteractionAllowed)
+                            }
+                        case .noMatch: Text("No exact match. Nothing executed.")
+                        case .ambiguous: Text("Ambiguous match. Nothing executed.")
+                        case .staleRevision: Text("Catalog changed. Resolve again.")
+                        }
+                    }
+                    if let error { Text(error).foregroundColor(.red).font(.caption) }
+                }
+            }
+            .navigationTitle("Standalone lab")
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(bodyMonitor.active ? "Hide" : "Close") { dismiss() } } }
+            .onAppear { model.refreshPermissions() }
+            // The model owns the explicit, time-limited session: SwiftUI may recreate a
+            // settings sheet during portrait/landscape transitions. Do not drop its events.
+            .confirmationDialog("Stop sensor recording?", isPresented: $stopConfirmation, titleVisibility: .visible) {
+                Button("Stop", role: .destructive) { bodyMonitor.stop(reason: .stopButton) }
+                Button("Keep recording", role: .cancel) {}
+            } message: { Text("The recorded measurements will be retained.") }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in bodyMonitor.stop(reason: .background); proposal = nil; outcome = nil }
+            .onReceive(model.voiceCall.$phase) { phase in if phase.isActive { bodyMonitor.stop(reason: .call); proposal = nil; outcome = nil } }
+            .onReceive(NotificationCenter.default.publisher(for: .palRepertoireChanged)) { _ in outcome = nil; proposal = nil }
+            .alert("Run local behavior?", isPresented: $runConfirmation) {
+                Button("Run") { run() }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text(proposal?.title ?? "") }
+        }.navigationViewStyle(.stack)
+    }
+
+    private func resolve() {
+        outcome = nil; proposal = nil; error = nil; expectedScope = registry.repertoireScope?()
+        guard model.standaloneInteractionAllowed else { return }
+        do {
+            let entries = try registry.repertoireEntries()
+            outcome = PalLocalTriggerRouter.phrase(phrase, entries: entries)
+            if case let .matched(reference) = outcome {
+                proposal = entries.first { $0.id == reference.id && $0.revision == reference.revision && !$0.deleted }
+            }
+        } catch { self.error = "No available local repertoire" }
+    }
+
+    private func run() {
+        guard let proposal, let expectedScope, expectedScope == registry.repertoireScope?(), model.standaloneInteractionAllowed else { return }
+        bodyMonitor.stop(reason: .behaviorRun); dismiss(); model.isSettingsOpen = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            guard model.standaloneInteractionAllowed, expectedScope == registry.repertoireScope?() else { return }
+            registry.invoke(name: "behavior.run", arguments: ["id":proposal.id,"revision":proposal.revision]) { result in
+                if !result.success { DispatchQueue.main.async { model.alertMessage = result.value["error"] as? String ?? "behavior_failed" } }
+            }
+        }
+    }
+}
+#endif
 
 private struct MuseSettingsView: View {
     @ObservedObject var model: MuseAppModel
@@ -7150,6 +7972,9 @@ private struct MuseSettingsView: View {
     @State private var showLocalDevices = false
     @State private var showCommandBook = false
     @State private var showRepertoire = false
+    #if DEBUG
+    @State private var showStandaloneLab = false
+    #endif
 
     @State private var importsPixelAvatar = false
 
@@ -7503,6 +8328,34 @@ private struct MuseSettingsView: View {
                                 isOn: $model.heyMuseEnabled
                             )
                             Divider().overlay(MuseTheme.stroke)
+                            if model.precallContextAvailable {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Toggle(isOn: $model.precallContextEnabled) {
+                                        Text(PalL10n.text("Local pre-call context (experimental)")).font(.subheadline.weight(.semibold))
+                                    }
+                                    .tint(.purple)
+                                    .disabled(!model.precallContextAvailable && !model.precallContextEnabled)
+                                    Text(PalL10n.text("Optional on-device speech recognition on the Hey Muse listening screen. Only enable when everyone nearby agrees. Final text is kept in memory, never sent to Muse or written to a file. No raw recording. Muting, leaving the screen or turning this off clears it."))
+                                        .font(.caption).foregroundColor(MuseTheme.secondary)
+                                    if model.precallContextEnabled {
+                                        Picker(PalL10n.text("Context window"), selection: $model.precallContextMinutes) {
+                                            Text(PalL10n.text("5 minutes")).tag(5)
+                                            Text(PalL10n.text("10 minutes")).tag(10)
+                                        }.pickerStyle(.segmented)
+                                        Picker(PalL10n.text("Recognition language"), selection: $model.precallContextLanguage) {
+                                            Text("Русский").tag("ru")
+                                            Text("English").tag("en")
+                                        }.pickerStyle(.segmented)
+                                        Text(model.precallContextLabel + " • " + PalL10n.format("Words: %d", model.precallContextStatus.words))
+                                            .font(.caption).foregroundColor(MuseTheme.secondary)
+                                        Button(PalL10n.text("Clear local context"), role: .destructive) { model.clearPrecallContext() }
+                                            .font(.subheadline)
+                                        Text(PalL10n.text("A purple document badge on the Hey Muse control indicates local transcription. Call-start snapshot is experimental and not transferred."))
+                                            .font(.caption).foregroundColor(MuseTheme.secondary)
+                                    }
+                                }
+                                Divider().overlay(MuseTheme.stroke)
+                            }
                             SettingsToggleRow(
                                 title: "Muse здоровается первым",
                                 detail: PalL10n.text("В начале разговора Muse сам здоровается, и слышно, что связь установлена. Работает и с видео, и без него"),
@@ -7584,6 +8437,12 @@ private struct MuseSettingsView: View {
                     .buttonStyle(.plain)
                     .museCard()
                 }
+
+                #if DEBUG
+                Button { showStandaloneLab = true } label: {
+                    SettingsNavigationRow(icon: "sensor.tag.radiowaves.forward", title: "Standalone lab", detail: "Local body and command routing (Debug)")
+                }.buttonStyle(.plain).museCard()
+                #endif
 
                 Button { showHelp = true } label: {
                     SettingsNavigationRow(
@@ -7692,6 +8551,11 @@ private struct MuseSettingsView: View {
         .sheet(isPresented: $showRepertoire) {
             PalRepertoireView(model: model)
         }
+        #if DEBUG
+        .sheet(isPresented: $showStandaloneLab) {
+            PalStandaloneLabView(model: model)
+        }
+        #endif
         // An alert rather than a confirmation dialog: on iPad the dialog becomes a popover
         // anchored to this whole screen and may never appear.
         .alert(
@@ -8453,7 +9317,16 @@ struct MuseOverlayTranscript: View {
                                             .frame(maxWidth: 160, maxHeight: 120)
                                             .clipShape(RoundedRectangle(cornerRadius: 8))
                                     }
-                                    if !content.text.isEmpty { Text(content.text) }
+                                    if !content.text.isEmpty {
+                                        Text(content.text)
+                                            .contextMenu {
+                                                Button {
+                                                    MuseChatPlainTextClipboard.copy(content.text)
+                                                } label: {
+                                                    Label(PalL10n.text("mac.chat.copy"), systemImage: "doc.on.doc")
+                                                }
+                                            }
+                                    }
                                     ForEach(content.attachments) { attachment in
                                         if let model {
                                             MuseChatAttachmentView(attachment: attachment, model: model,
@@ -9201,6 +10074,7 @@ private struct MuseMinimalStageView: View {
     @State private var showHUD = true
     @State private var isChatOverlayOpen = false
     @State private var isChatExpanded = false
+    @State private var isModernChatSwitcherOpen = false
     @State private var isPinnedImageOpen = false
     @State private var chatDraft = ""
     @State private var floatingChatOffset: CGSize = .zero
@@ -9246,8 +10120,10 @@ private struct MuseMinimalStageView: View {
         if model.showsThinkingBubble {
             return PalL10n.text("Muse думает…")
         }
-        if isOnline && model.heyMuseEnabled && model.heyMuseListening {
-            return PalL10n.text("Слушает «Hey Muse»")
+        if model.pendingStartupWake != nil { return PalL10n.text("Соединяю с Muse…") }
+        if model.heyMuseEnabled && model.heyMuseListening {
+            if !isOnline { return PalL10n.text("Hey Muse слушает локально") }
+            return PalL10n.text("Слушает «Hey Muse»") + (model.precallContextCollecting ? " • " + PalL10n.text("Local context") : "")
         }
         return nil
     }
@@ -9258,7 +10134,7 @@ private struct MuseMinimalStageView: View {
         case .listening, .speaking: return false
         case .idle, .ended: break
         }
-        return model.showsThinkingBubble
+        return model.showsThinkingBubble || model.pendingStartupWake != nil
     }
 
     private var statusSymbol: String? {
@@ -9269,7 +10145,7 @@ private struct MuseMinimalStageView: View {
             default: return nil
             }
         }
-        if isOnline && model.heyMuseEnabled && model.heyMuseListening {
+        if model.heyMuseEnabled && model.heyMuseListening && model.pendingStartupWake == nil {
             return "waveform"
         }
         return nil
@@ -9324,7 +10200,9 @@ private struct MuseMinimalStageView: View {
                         Spacer(minLength: 0)
                         if call.phase.isActive {
                             HStack(spacing: 8) {
-                                interruptButton
+                                if MuseManualInterruptPolicy.permits(isVideo: call.isVideoCall, fullDuplex: model.fullDuplexCalls) {
+                                    interruptButton
+                                }
                                 if showsMicrophoneMode { microphoneModeButton }
                                 subtitlesButton
                             }
@@ -9574,7 +10452,7 @@ private struct MuseMinimalStageView: View {
     }
 
     private var interruptButton: some View {
-        let canInterrupt = call.phase == .speaking
+        let canInterrupt = call.canInterruptOrTestInput
         return Button(action: call.interrupt) {
             Image(systemName: "hand.raised.fill")
                 .font(.system(size: 18, weight: .semibold))
@@ -9658,7 +10536,13 @@ private struct MuseMinimalStageView: View {
                 .background((model.heyMuseAvailable ? MuseTheme.mint : Color.red).opacity(0.85))
                 .clipShape(Circle())
         }
-        .accessibilityLabel(model.heyMuseLabel)
+        .overlay(alignment: .topTrailing) {
+            if model.precallContextCollecting {
+                Image(systemName: "doc.text.fill").font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(.white).padding(3).background(Color.purple, in: Circle())
+            }
+        }
+        .accessibilityLabel(model.heyMuseLabel + (model.precallContextCollecting ? ". " + PalL10n.text("Local context active") : ""))
 
         // 4. Динамик (всегда видим, как на macOS; вне звонка задаёт состояние следующего звонка)
         Button {
@@ -9775,10 +10659,25 @@ private struct MuseMinimalStageView: View {
             Circle()
                 .fill(isOnline ? MuseTheme.mint : Color.orange)
                 .frame(width: 8, height: 8)
-            Text(model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse")
-                .lineLimit(1)
-                .font(.subheadline.weight(.semibold))
-                .foregroundColor(.white)
+            Button {
+                isModernChatSwitcherOpen = true
+            } label: {
+                HStack(spacing: 4) {
+                    Text(model.activeChatTitle)
+                        .lineLimit(1)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(.white)
+                    Image(systemName: "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundColor(.white.opacity(0.7))
+                }
+            }
+            .disabled(call.phase.isActive || model.isSendingChat || model.isAwaitingReply || !chatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityLabel(model.activeChatTitle)
+            .accessibilityIdentifier("modern.chat.switcher")
+            .popover(isPresented: $isModernChatSwitcherOpen, arrowEdge: .top) {
+                MuseChatSwitcherPopover(model: model, isPresented: $isModernChatSwitcherOpen)
+            }
             Spacer()
             if let image = model.drawnImage {
                 Button {

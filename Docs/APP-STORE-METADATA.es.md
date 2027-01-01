@@ -34,6 +34,7 @@ QUÉ HACE
 • Comandos que Muse puede usar: cámara, ubicación, sensores de movimiento, vibración, linterna, brillo de pantalla y estado del dispositivo
 • Atajos de Apple y dispositivos de la red local, cada uno permitido con un toque en el dispositivo
 • Una lista explícita de comandos. iOS no tiene consola, así que Muse no puede ejecutar código arbitrario ni leer archivos arbitrarios
+• Control DockKit opcional con un soporte motorizado compatible. En iPhone compatibles, Muse puede medir bajo petición la distancia a una superficie frontal mediante TrueDepth.
 
 Las llamadas requieren una cuenta de Muse con esta función habilitada. Si la app Muse no muestra el botón de llamada, aquí tampoco funcionarán. Las demás funciones siguen disponibles.
 

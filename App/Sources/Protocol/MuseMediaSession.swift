@@ -165,9 +165,9 @@ final class MuseMediaSession {
     }
 
     /// Sends 20 ms of mono 48 kHz PCM16 as one Opus packet.
-    func sendAudio(_ pcm: Data) {
+    func sendAudio(_ pcm: Data, authorize: (() -> Bool)? = nil) {
         queue.async {
-            guard !self.closed, let path = self.selected else { return }
+            guard !self.closed, let path = self.selected, authorize?() != false else { return }
             self.stats.audioAttempted += 1
             guard let encoder = self.encoder,
                   let opus = try? encoder.encode(pcm) else {

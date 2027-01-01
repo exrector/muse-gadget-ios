@@ -692,9 +692,41 @@ final class MuseChatTimeline {
 
 }
 
+/// A server-accepted, fresh user turn is the primary evidence. For video
+/// events lacking a call tag, require the active chat scope plus local speech
+/// AFTER admission. A microphone level by itself never interrupts anything.
+struct PalVoiceMotionTurnGate {
+    private(set) var latestUser: String?
+    private var armedUser: String?
+    private var armedAt: TimeInterval?
+    mutating func reset() { latestUser = nil; disarm() }
+    mutating func disarm() { armedUser = nil; armedAt = nil }
+    mutating func arm(now: TimeInterval) {
+        guard let current = latestUser, !current.isEmpty, now.isFinite else { return }
+        // Subsequent motor actions in the same turn must not move the
+        // admission timestamp past speech that arrived during the first one.
+        if armedUser == current, armedAt != nil { return }
+        armedUser = current; armedAt = now
+    }
+    mutating func acceptUser(_ id: String, explicitCallTag: Bool, lastLocalSpeech: TimeInterval) -> Bool {
+        guard !id.isEmpty, id != latestUser else { return false }
+        latestUser = id
+        guard let armedUser, let armedAt, id != armedUser,
+              explicitCallTag || (lastLocalSpeech.isFinite && lastLocalSpeech > armedAt) else { return false }
+        disarm()
+        return true
+    }
+}
+
 /// Mirror a live timeline update, never history. Without a call tag this is a
 /// same-chat user line, not proof of who spoke into the local microphone.
 enum MuseVideoCallerLine {
+    static func hasExactCallTag(_ event: [String:Any], call: String) -> Bool {
+        let payload = event["payload"] as? [String:Any] ?? [:]
+        let tags = [event["call_id"],payload["call_id"],event["voice_call_id"],payload["voice_call_id"]].compactMap { $0 }
+        return !call.isEmpty && !tags.isEmpty && tags.allSatisfy { $0 as? String == call }
+    }
+
     static func accepts(_ event: [String: Any], thread: String?, call: String, id: String) -> Bool {
         guard let thread, !thread.isEmpty, !call.isEmpty, !id.isEmpty,
               event["type"] as? String == "event", event["event"] as? String == "message.user",
@@ -804,5 +836,223 @@ struct MuseServerCallCaptionGate {
             completedAt = nil
         }
         return bound.contains(messageID)
+    }
+}
+
+/// Some side-chat history responses omit session IDs from every row. Only a
+/// positive, previously verified server message ID can establish the selected
+/// scope across that page; never infer scope from a title or matching prose.
+enum MuseChatHistoryScope {
+    struct Row: Equatable {
+        let id: String
+        let session: String?
+    }
+    static func indices(_ rows: [Row], session: String, verifiedIDs: Set<String>) -> [Int] {
+        let exact = rows.indices.filter { rows[$0].session == session }
+        let conflict = rows.contains { $0.session != nil && $0.session != session }
+        let anchor = rows.contains { $0.session == nil && verifiedIDs.contains($0.id) }
+        return anchor && !conflict ? Array(rows.indices) : exact
+    }
+}
+
+/// Device presence is distinct from chat activity. Remote values are a short-lived
+/// report from Muse, not an independently measured network connection.
+struct MuseChatDirectoryDevice: Identifiable, Equatable, Codable {
+    let id: String
+    let title: String
+    let online: Bool?
+    let observed: Date
+    let lastSeen: String?
+    var model: String? = nil
+
+    var displayTitle: String {
+        guard let model, model != title else { return title }
+        return title + " · " + model
+    }
+
+    func presence(now: Date = Date()) -> Bool? {
+        guard now.timeIntervalSince(observed) >= 0, now.timeIntervalSince(observed) < 120 else { return nil }
+        return online
+    }
+}
+
+struct MuseChatDirectoryEntry: Identifiable, Equatable, Codable {
+    let id: String
+    let title: String
+    var device: MuseChatDirectoryDevice? = nil
+}
+
+struct MuseChatDirectoryProbe {
+    let nonce: String
+    let sessionID: String?
+    let expires: Date
+
+    init(sessionID: String?, now: Date = Date(), nonce: String = UUID().uuidString.lowercased()) {
+        self.sessionID = sessionID
+        self.nonce = "PAL_CHAT_DIRECTORY_" + nonce
+        self.expires = now.addingTimeInterval(90)
+    }
+
+    static let commandName = "chat.catalog.submit"
+    static let commandDescription = """
+    Reply to a user-initiated Pal Again catalog refresh. From your authorized chat.list and device.list tools, send only metadata using this command on the named requesting gadget, not as chat text. request_id is the exact pending ID. catalog_json is a JSON string: {"chats":[{"title":"name","session_id":"UUID","archived":false}],"devices":[{"id":"exact device ID","title":"name","model":"optional explicit model","online":true,"last_seen_at":"optional timestamp"}],"bindings":[{"session_id":"UUID","device_id":"exact device ID","source":"device.chat_identity"}]}. Only use a binding returned explicitly by a live device.chat_identity call, never guess from title. Omit unknown online or binding. If unavailable, send {"error":"unavailable"}. Up to 100 chats and 100 devices. Never read chat contents or modify chats. After command succeeds, reply briefly; do not print the catalog.
+    """
+
+    func prompt(deviceID: String) -> String {
+        "Refresh Pal Again chats and device status via chat.catalog.submit on gadget \(deviceID), request_id \(nonce). Metadata only; no catalog in chat."
+    }
+
+    enum Result: Equatable {
+        case directory([MuseChatDirectoryEntry], devices: [MuseChatDirectoryDevice])
+        case unavailable
+    }
+
+    /// The Link invocation is accepted only for a currently pending, unexpired request,
+    /// still in its originating selected chat. It cannot initiate a new request.
+    func parseSubmission(_ arguments: [String: Any], sessionID: String?, now: Date = Date()) -> Result? {
+        guard arguments["request_id"] as? String == nonce,
+              let text = arguments["catalog_json"] as? String,
+              sessionID == self.sessionID, now <= expires, text.utf8.count <= 100_000,
+              let data = text.data(using: .utf8),
+              let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return parsePayload(result, now: now)
+    }
+
+    private func cleanTitle(_ raw: String) -> String? {
+        let title = raw.components(separatedBy: .controlCharacters).joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return !title.isEmpty && title.count <= 250 ? title : nil
+    }
+
+    private func cleanDeviceID(_ raw: String) -> String? {
+        guard !raw.isEmpty, raw.utf8.count <= 160, !raw.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return nil }
+        return raw
+    }
+
+    private func parsePayload(_ result: [String: Any], now: Date) -> Result? {
+        if result["error"] is String { return .unavailable }
+        guard let rows = result["chats"] as? [[String: Any]], rows.count <= 100 else { return nil }
+        let rawDevices = result["devices"] as? [[String: Any]] ?? []
+        let rawBindings = result["bindings"] as? [[String: Any]] ?? []
+        guard rawDevices.count <= 100, rawBindings.count <= 100 else { return nil }
+        var devices: [String: MuseChatDirectoryDevice] = [:]
+        for row in rawDevices {
+            guard let rawID = row["id"] as? String, let id = cleanDeviceID(rawID),
+                  let rawTitle = row["title"] as? String, let title = cleanTitle(rawTitle) else { continue }
+            guard devices[id] == nil else { continue }
+            devices[id] = .init(id: id, title: title, online: row["online"] as? Bool, observed: now,
+                                lastSeen: (row["last_seen_at"] as? String).map { String($0.prefix(100)) },
+                                model: (row["model"] as? String).flatMap(cleanTitle))
+        }
+        var bindings: [String: Set<String>] = [:]
+        for row in rawBindings {
+            guard row["source"] as? String == "device.chat_identity",
+                  let rawSession = row["session_id"] as? String, let uuid = UUID(uuidString: rawSession),
+                  let deviceID = row["device_id"] as? String, devices[deviceID] != nil else { continue }
+            bindings[uuid.uuidString.lowercased(), default: []].insert(deviceID)
+        }
+        var ids = Set<String>()
+        var entries: [MuseChatDirectoryEntry] = []
+        for row in rows {
+            guard let rawID = row["session_id"] as? String, let uuid = UUID(uuidString: rawID),
+                  let rawTitle = row["title"] as? String, let title = cleanTitle(rawTitle) else { return nil }
+            let id = uuid.uuidString.lowercased()
+            if row["archived"] as? Bool == true { continue }
+            let linked = bindings[id].flatMap { $0.count == 1 ? $0.first : nil }.flatMap { devices[$0] }
+            if ids.insert(id).inserted { entries.append(.init(id: id, title: title, device: linked)) }
+        }
+        return .directory(entries, devices: devices.values.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending })
+    }
+}
+
+/// Short-lived local address book, cleared with pairing. No automation permission.
+struct MuseChatDirectorySnapshot: Codable {
+    static let key = "PalAgain.discoveredMuseChatDirectory.v1"
+    let updated: Date
+    let entries: [MuseChatDirectoryEntry]
+    var devices: [MuseChatDirectoryDevice]? = nil
+
+    private static func read(defaults: UserDefaults, now: Date) -> Self? {
+        guard let data = defaults.data(forKey: key),
+              let snapshot = try? JSONDecoder().decode(Self.self, from: data),
+              now.timeIntervalSince(snapshot.updated) >= 0,
+              now.timeIntervalSince(snapshot.updated) < 24 * 60 * 60 else { return nil }
+        return snapshot
+    }
+
+    static func load(defaults: UserDefaults = .standard, now: Date = Date()) -> [MuseChatDirectoryEntry] {
+        read(defaults: defaults, now: now)?.entries ?? []
+    }
+
+    static func loadDevices(defaults: UserDefaults = .standard, now: Date = Date()) -> [MuseChatDirectoryDevice] {
+        read(defaults: defaults, now: now)?.devices ?? []
+    }
+
+    static func save(_ rows: [MuseChatDirectoryEntry], devices: [MuseChatDirectoryDevice] = [], defaults: UserDefaults = .standard) {
+        if let data = try? JSONEncoder().encode(Self(updated: Date(), entries: rows, devices: devices)) {
+            defaults.set(data, forKey: key)
+        }
+    }
+
+    static func clear(defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: key)
+    }
+}
+
+/// Presentation never treats an arbitrary conversation as a device. Local aliases
+/// are explicit per-launch labels, not proof of remote presence.
+struct MuseChatDirectoryPresentation: Equatable {
+    enum Kind: Int { case current, configured, device, conversation }
+    enum Status: Equatable {
+        case online, offline, stale(Date), notReported, unlinked
+    }
+    let kind: Kind
+    let title: String
+    let conversationTitle: String
+    let device: MuseChatDirectoryDevice?
+
+    init(chatID: String, title: String, directory: [MuseChatDirectoryEntry],
+         devices: [MuseChatDirectoryDevice], currentChatID: String?, currentDeviceID: String?,
+         currentTitle: String, localAlias: String? = nil) {
+        conversationTitle = title
+        let binding = directory.first(where: { $0.id == chatID })?.device
+        if chatID == currentChatID {
+            kind = .current
+            self.title = currentTitle
+            device = devices.first(where: { $0.id == currentDeviceID })
+                ?? (binding?.id == currentDeviceID ? binding : nil)
+        } else if let localAlias {
+            kind = .configured
+            self.title = binding.map { $0.displayTitle == localAlias ? localAlias : localAlias + " · " + $0.displayTitle } ?? localAlias
+            device = binding
+        } else if let binding {
+            kind = .device
+            self.title = binding.displayTitle
+            device = binding
+        } else {
+            kind = .conversation
+            self.title = title
+            device = nil
+        }
+    }
+
+    var displayTitle: String {
+        guard title != conversationTitle else { return title }
+        return title + " · " + conversationTitle
+    }
+
+    func status(now: Date = Date()) -> Status {
+        guard let device else { return kind == .conversation ? .unlinked : .notReported }
+        let age = now.timeIntervalSince(device.observed)
+        guard age >= 0, age < 120 else { return .stale(device.observed) }
+        guard let online = device.presence(now: now) else { return .notReported }
+        return online ? .online : .offline
+    }
+
+    static func status(for device: MuseChatDirectoryDevice, now: Date = Date()) -> Status {
+        let age = now.timeIntervalSince(device.observed)
+        guard age >= 0, age < 120 else { return .stale(device.observed) }
+        guard let online = device.presence(now: now) else { return .notReported }
+        return online ? .online : .offline
     }
 }

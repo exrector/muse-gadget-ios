@@ -1014,6 +1014,68 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertTrue(parsed.text.contains("pal-again-test.txt"))
     }
 
+    func testSharedChatAttachmentMarkupFindsPlayableFilesAndKeepsGenericFiles() {
+        let message = """
+        [Test WAV](sandbox:/workspace/audio/sample%20file.WAV)
+        [MP3](/workspace/audio/other.mp3?download=1)
+        sandbox:/workspace/audio/voice.m4a
+        [same again](sandbox:/workspace/audio/voice.m4a)
+        [Document](workspace/report.txt)
+        ![Photo](sandbox:/workspace/photo.png)
+        [Unsafe](sandbox:/workspace/../escape.wav)
+        [Remote](https://example.invalid/workspace/speech.wav)
+        """
+        let parsed = MuseSandboxMarkup.parse(message)
+        XCTAssertEqual(parsed.attachments.map(\.vmPath), [
+            "workspace/audio/sample file.WAV", "workspace/audio/other.mp3",
+            "workspace/audio/voice.m4a", "workspace/report.txt", "workspace/photo.png"
+        ])
+        XCTAssertEqual(parsed.attachments.map(\.isAudio), [true, true, true, false, false])
+        XCTAssertEqual(parsed.attachments.map(\.isImage), [false, false, false, false, true])
+        XCTAssertEqual(parsed.attachments.first?.displayName, "Test WAV")
+        XCTAssertEqual(parsed.attachments[3].displayName, "Document")
+        XCTAssertFalse(parsed.text.contains("Test WAV"))
+        XCTAssertFalse(parsed.text.contains("Document"))
+        XCTAssertTrue(parsed.text.contains("https://example.invalid/workspace/speech.wav"))
+        XCTAssertFalse(parsed.text.contains("sandbox:/workspace/audio/voice.m4a"))
+        XCTAssertEqual(MuseChatAudioPlayback.clock(65.9), "1:05")
+    }
+
+    func testExplicitChatCopyUsesOnlyPlainTextPasteboardRepresentation() throws {
+        let name = UIPasteboard.Name("pal-chat-copy-test-" + UUID().uuidString)
+        let pasteboard = try XCTUnwrap(UIPasteboard(name: name, create: true))
+        defer { UIPasteboard.remove(withName: name) }
+        MuseChatPlainTextClipboard.copy("**Проверка**\nEnglish", markdown: true, to: pasteboard)
+        XCTAssertEqual(pasteboard.string, "Проверка\nEnglish")
+        XCTAssertEqual(Set(pasteboard.items.flatMap(\.keys)), ["public.utf8-plain-text"])
+        MuseChatPlainTextClipboard.copy("Raw **text**", to: pasteboard)
+        XCTAssertEqual(pasteboard.string, "Raw **text**")
+        XCTAssertEqual(Set(pasteboard.items.flatMap(\.keys)), ["public.utf8-plain-text"])
+    }
+
+    func testStandaloneAttachmentLabelDoesNotDuplicateCard() {
+        let only = MuseSandboxMarkup.parse("[test.wav](sandbox:/workspace/test.wav)")
+        XCTAssertEqual(only.text, "")
+        XCTAssertEqual(only.attachments.first?.displayName, "test.wav")
+        let withProse = MuseSandboxMarkup.parse("Here is the file.\n[Report](sandbox:/workspace/report.md)")
+        XCTAssertEqual(withProse.text, "Here is the file.")
+        XCTAssertEqual(withProse.attachments.first?.displayName, "Report")
+        let inline = MuseSandboxMarkup.parse("Open [Report](sandbox:/workspace/report.md) now.")
+        XCTAssertEqual(inline.text, "Open Report now.")
+    }
+
+    func testHistoryAudioPresentationPreservesCardWhenProseMentionsPath() throws {
+        let json: [String: Any] = ["chat_events": [[
+            "role": "assistant", "message_id": "audio-synthetic-1",
+            "display_text": "Saved to workspace/test.wav",
+            "payload": ["data": ["audio": ["path": "workspace/test.wav"]]]
+        ]]]
+        let messages = MuseServerHistory.parse(try JSONSerialization.data(withJSONObject: json))
+        let markup = MuseSandboxMarkup.parse(try XCTUnwrap(messages.first?.text))
+        XCTAssertEqual(markup.attachments.map(\.vmPath), ["workspace/test.wav"])
+        XCTAssertEqual(markup.attachments.first?.isAudio, true)
+    }
+
     func testCallHangupCommandAndIdleTimeoutOptions() {
         XCTAssertEqual(MuseCallIdleTimeout.allCases.map(\.rawValue), [30, 45, 60, 120, 300, 900, 1_800, 3_600])
         let permissions = PermissionCenter()
@@ -2419,6 +2481,16 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertNil(MuseAPIClient.parseRotatedTokens(Data(#"{"access_token":"a"}"#.utf8)))
     }
 
+    func testEarlyWebSocketRetryOnlyDuringSameUnregisteredUpgrade() {
+        XCTAssertTrue(MuseRuntime.mayFastRetryUpgrade(sameSocket: true, sameGeneration: true, sameCredentials: true, state: .connecting))
+        for state in [MuseRuntimeState.handshaking, .registering, .registered, .idle, .failed("error")] {
+            XCTAssertFalse(MuseRuntime.mayFastRetryUpgrade(sameSocket: true, sameGeneration: true, sameCredentials: true, state: state))
+        }
+        XCTAssertFalse(MuseRuntime.mayFastRetryUpgrade(sameSocket: false, sameGeneration: true, sameCredentials: true, state: .connecting))
+        XCTAssertFalse(MuseRuntime.mayFastRetryUpgrade(sameSocket: true, sameGeneration: false, sameCredentials: true, state: .connecting))
+        XCTAssertFalse(MuseRuntime.mayFastRetryUpgrade(sameSocket: true, sameGeneration: true, sameCredentials: false, state: .connecting))
+    }
+
     func testReconnectDelayMatchesSDKBackoff() {
         XCTAssertEqual(MuseRuntime.reconnectDelay(failures: 0), 2)
         XCTAssertEqual(MuseRuntime.reconnectDelay(failures: 1), 4)
@@ -3068,6 +3140,59 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertNil(MuseAgentIdentity.parse(Data("route not allowed".utf8)))
     }
 
+    func testNativeGadgetRouteScopesAndEncoding() {
+        XCTAssertEqual(MuseNativeGadgetAPI.mainHistory(limit: 80), "/api/gadget/chat/history?limit=50")
+        XCTAssertEqual(MuseNativeGadgetAPI.filePath("workspace/a+b &c.jpg"),
+                       "/api/gadget/files?path=workspace/a%2Bb%20%26c.jpg")
+        XCTAssertNil(MuseNativeGadgetAPI.filePath("/absolute/path"))
+        XCTAssertNil(MuseNativeGadgetAPI.filePath("workspace/../file"))
+        XCTAssertNil(MuseNativeGadgetAPI.filePath(".ssh/key"))
+        XCTAssertNil(MuseNativeGadgetAPI.filePath("workspace//a"))
+        XCTAssertNil(MuseNativeGadgetAPI.filePath("https://example.com/x"))
+        XCTAssertNil(MuseNativeGadgetAPI.documentWritePath("workspace/a"))
+        XCTAssertEqual(MuseNativeGadgetAPI.documentWritePath("pal-again-documents/a.txt"),
+                       "/api/gadget/files?path=pal-again-documents/a.txt&overwrite=true&create_parent=true")
+        for status in [401, 403, 404, 409, 429, 500, 503] {
+            XCTAssertFalse(MuseNativeGadgetAPI.routeUnavailable(status))
+        }
+        XCTAssertTrue(MuseNativeGadgetAPI.routeUnavailable(405))
+        XCTAssertTrue(MuseNativeGadgetAPI.routeUnavailable(501))
+    }
+
+    func testNativeGadgetRangeValidation() {
+        let good = MuseNativeGadgetAPI.rangeEnd("bytes 4-7/8", offset: 4, byteCount: 4)
+        XCTAssertEqual(good?.end, 7)
+        XCTAssertEqual(good?.total, 8)
+        XCTAssertNil(MuseNativeGadgetAPI.rangeEnd("bytes 0-3/8", offset: 4, byteCount: 4))
+        XCTAssertNil(MuseNativeGadgetAPI.rangeEnd("bytes 4-7/8", offset: 4, byteCount: 3))
+        XCTAssertNil(MuseNativeGadgetAPI.rangeEnd("bytes 4-8/8", offset: 4, byteCount: 5))
+        XCTAssertNil(MuseNativeGadgetAPI.rangeEnd(nil, offset: 0, byteCount: 1))
+    }
+
+    func testNativeMuseMP3ContractForPlayback() throws {
+        let body = try XCTUnwrap(MuseNativeGadgetAPI.speechBody("Hello", format: .mp3))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(json["format"] as? String, "mp3")
+        XCTAssertTrue(MuseNativeGadgetAPI.validSpeechMP3(contentType: "audio/mpeg", bytes: Data([0x49, 0x44, 0x33, 0])))
+        XCTAssertTrue(MuseNativeGadgetAPI.validSpeechMP3(contentType: "audio/mpeg", bytes: Data([0xff, 0xfb, 0x90, 0])))
+        XCTAssertFalse(MuseNativeGadgetAPI.validSpeechMP3(contentType: "application/json", bytes: Data([0x49, 0x44, 0x33, 0])))
+        XCTAssertFalse(MuseNativeGadgetAPI.validSpeechMP3(contentType: "audio/mpeg", bytes: Data([1, 2, 3])))
+    }
+
+    func testNativeGadgetSpeechRequiresPCMAndBoundedText() throws {
+        let body = try XCTUnwrap(MuseNativeGadgetAPI.speechBody(" Hello "))
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual(object["text"] as? String, "Hello")
+        XCTAssertEqual(object["format"] as? String, "pcm16")
+        XCTAssertEqual(object["stream"] as? Bool, true)
+        XCTAssertNil(MuseNativeGadgetAPI.speechBody(" "))
+        XCTAssertNil(MuseNativeGadgetAPI.speechBody(String(repeating: "a", count: 1001)))
+        XCTAssertTrue(MuseNativeGadgetAPI.validSpeechPCM(contentType: "audio/L16;rate=24000;channels=1", bytes: Data([1,0])))
+        XCTAssertFalse(MuseNativeGadgetAPI.validSpeechPCM(contentType: "application/json", bytes: Data([1,0])))
+        XCTAssertFalse(MuseNativeGadgetAPI.validSpeechPCM(contentType: "audio/L16;rate=16000;channels=1", bytes: Data([1,0])))
+        XCTAssertFalse(MuseNativeGadgetAPI.validSpeechPCM(contentType: "audio/L16;rate=24000;channels=1", bytes: Data([1])))
+    }
+
     func testGadgetRequestsAreLimitedToDocumentedRoutes() throws {
         XCTAssertNoThrow(try MuseGadgetRequest(method: "GET", path: MuseGadgetRoute.me))
         XCTAssertNoThrow(try MuseGadgetRequest(method: "GET", path: MuseGadgetRoute.identity))
@@ -3319,6 +3444,128 @@ final class MuseGadgetLegacyTests: XCTestCase {
         wait(for: [restored], timeout: 5)
     }
 
+    func testExplicitStateAnimationOverridesOnlyTheSelectedPairingVMAndAppearance() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey: "avatarSyncOff")
+        defer { defaults.set(previous, forKey: "avatarSyncOff") }
+        defaults.removeObject(forKey: "avatarSyncOff")
+        let source = directory.appendingPathComponent("long.gif")
+        let movie = directory.appendingPathComponent("long.mp4")
+        try sampleGIF(frames: 40).write(to: source)
+        try MuseAvatarVideoBuilder.build(source: source, destination: movie)
+        let longClip = try Data(contentsOf: movie)
+        let info = try XCTUnwrap(MuseAvatarAnimationInfo(videoAt: movie))
+        XCTAssertEqual(info.duration, 20, accuracy: 0.1)
+        let store = MuseAvatarStore(directory: directory)
+        let service = MuseVMImageService(store: store)
+        service.selectVM(nodeID: "node", vmID: "first")
+        service.setPreferredAppearance(dark: false)
+        let initial: MuseWakePhraseRegistrationScope = .init(node: "node", vm: "first", registration: "first-session", generation: 1)
+        var registration: MuseWakePhraseRegistrationScope? = initial
+        let identity = MuseVMImageService.avatarPairingFingerprint(username: "one", apiURL: "api",
+            apiURLV2: "v2", noiseHost: "host", preferredVMID: "first")
+        var fingerprint: String? = identity
+        service.stateAnimationRegistration = { registration }
+        service.stateAnimationPairingFingerprint = { fingerprint }
+        let official = MuseAvatarStore(directory: directory.appendingPathComponent("light", isDirectory: true))
+        _ = try official.saveAnimation(longClip, name: "idle")
+        let original = try XCTUnwrap(service.avatarVideoFiles()["idle"])
+        let still = official.load()
+        service.readVMFile = { _, _, done in done(.success(longClip)) }
+        let cached = expectation(description: "named reaction installed")
+        service.installReaction(name: "extended_idle", path: "workspace/long.mp4") {
+            XCTAssertTrue($0.success); cached.fulfill()
+        }
+        wait(for: [cached], timeout: 8)
+        XCTAssertEqual(service.avatarVideoFiles()["idle"], original)
+
+        let set = expectation(description: "explicit state override installed")
+        service.setStateAnimation(state: "idle", name: "extended_idle") {
+            XCTAssertTrue($0.success)
+            XCTAssertEqual($0.value["duration_ms"] as? Int, 20_000)
+            XCTAssertEqual($0.value["appearance"] as? String, "light")
+            set.fulfill()
+        }
+        wait(for: [set], timeout: 8)
+        let override = try XCTUnwrap(service.avatarVideoFiles()["idle"])
+        XCTAssertNotEqual(override, original)
+        XCTAssertEqual(try Data(contentsOf: override), longClip)
+        XCTAssertEqual(official.videoFiles()["idle"], original)
+        XCTAssertEqual(official.load(), still)
+
+        let invalid = expectation(description: "unknown reaction not installed")
+        service.setStateAnimation(state: "idle", name: "missing") {
+            XCTAssertFalse($0.success); invalid.fulfill()
+        }
+        wait(for: [invalid], timeout: 5)
+        XCTAssertEqual(service.avatarVideoFiles()["idle"], override)
+        let wrongState = expectation(description: "nonstandard state rejected")
+        service.setStateAnimation(state: "call_speaking", name: "extended_idle") {
+            XCTAssertFalse($0.success); wrongState.fulfill()
+        }
+        wait(for: [wrongState], timeout: 5)
+        let wrongAppearance = expectation(description: "invalid appearance rejected")
+        service.clearStateAnimation(state: "idle", appearance: "../../") {
+            XCTAssertFalse($0.success); wrongAppearance.fulfill()
+        }
+        wait(for: [wrongAppearance], timeout: 5)
+        XCTAssertEqual(service.avatarVideoFiles()["idle"], override)
+
+        // Official sync may replace the server asset independently; the local clip is a separate snapshot.
+        _ = try official.saveAnimation(longClip, name: "idle")
+        XCTAssertEqual(service.avatarVideoFiles()["idle"], override)
+        service.setPreferredAppearance(dark: true)
+        XCTAssertNil(service.avatarVideoFiles()["idle"])
+        service.setPreferredAppearance(dark: false)
+        XCTAssertEqual(service.avatarVideoFiles()["idle"], override)
+        fingerprint = nil
+        XCTAssertEqual(service.avatarVideoFiles()["idle"], original)
+        fingerprint = MuseVMImageService.avatarPairingFingerprint(username: "different", apiURL: "api",
+            apiURLV2: "v2", noiseHost: "host", preferredVMID: "first")
+        XCTAssertEqual(service.avatarVideoFiles()["idle"], original)
+        fingerprint = identity
+        registration = nil
+        XCTAssertEqual(service.avatarVideoFiles()["idle"], override, "cached local loop usable while offline")
+        var offline: CommandResult?
+        service.clearStateAnimation(state: "idle") { offline = $0 }
+        XCTAssertEqual(offline?.value["error"] as? String, "not_connected")
+        XCTAssertEqual(service.avatarVideoFiles()["idle"], override)
+
+        let reopened = MuseVMImageService(store: store)
+        reopened.stateAnimationPairingFingerprint = { fingerprint }
+        reopened.stateAnimationRegistration = { registration }
+        reopened.setPreferredAppearance(dark: false)
+        XCTAssertEqual(reopened.avatarVideoFiles()["idle"], override)
+        reopened.selectVM(nodeID: "node", vmID: "second")
+        XCTAssertNil(reopened.avatarVideoFiles()["idle"])
+        reopened.selectVM(nodeID: "node", vmID: "first")
+        XCTAssertEqual(reopened.avatarVideoFiles()["idle"], override)
+
+        registration = .init(node: "node", vm: "second", registration: "other", generation: 2)
+        var stale: CommandResult?
+        reopened.clearStateAnimation(state: "idle") { stale = $0 }
+        XCTAssertEqual(stale?.value["error"] as? String, "not_connected")
+        XCTAssertEqual(reopened.avatarVideoFiles()["idle"], override)
+        registration = initial
+
+        let cleared = expectation(description: "explicit clear restores server state")
+        reopened.clearStateAnimation(state: "idle") {
+            XCTAssertTrue($0.success); cleared.fulfill()
+        }
+        wait(for: [cleared], timeout: 5)
+        XCTAssertEqual(reopened.avatarVideoFiles()["idle"], original)
+        XCTAssertEqual(official.videoFiles()["idle"], original)
+        XCTAssertEqual(official.load(), still)
+        let listed = expectation(description: "reaction remains independent after clear")
+        reopened.listReactions {
+            XCTAssertEqual($0.value["available"] as? [String], ["extended_idle"]); listed.fulfill()
+        }
+        wait(for: [listed], timeout: 5)
+    }
+
     func testPlayingAMovementStillBeingBuiltSaysItIsNotReady() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -3396,6 +3643,32 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertEqual(results[2].value["http_status"] as? Int, 403)
         XCTAssertEqual(results[3].value["error"] as? String, "file_too_large")
         XCTAssertEqual(results[4].value["error"] as? String, "invalid_path")
+    }
+
+    func testParkedMuseVoiceFailsClosedWithoutInvokingProvider() {
+        let services = NativeCommandServices(permissions: PermissionCenter())
+        XCTAssertFalse(NativeCommandServices.nativeMuseVoiceEnabled)
+        var providerCalls = 0
+        var progressCalls = 0
+        services.museSpeechProvider = { _, completion in
+            providerCalls += 1
+            completion(.failure(MuseRuntimeError.notConnected))
+        }
+        let one = expectation(description: "single voice stub")
+        let multiple = expectation(description: "segmented voice stub")
+        services.playMuseVoice(text: "Hello", id: UUID(), progress: { _ in progressCalls += 1 }) { result in
+            XCTAssertFalse(result.success)
+            XCTAssertEqual(result.value["error"] as? String, "muse_voice_unavailable")
+            one.fulfill()
+        }
+        services.playMuseVoice(parts: ["Hello", "there"], id: UUID(), progress: { _ in progressCalls += 1 }) { result in
+            XCTAssertFalse(result.success)
+            XCTAssertEqual(result.value["error"] as? String, "muse_voice_unavailable")
+            multiple.fulfill()
+        }
+        wait(for: [one, multiple], timeout: 1)
+        XCTAssertEqual(providerCalls, 0)
+        XCTAssertEqual(progressCalls, 0)
     }
 
     func testVoiceConfigureKeepsVolumeInRangeAndReportsIt() {
@@ -3732,6 +4005,9 @@ final class MuseGadgetLegacyTests: XCTestCase {
         let guideBytes = MuseDeviceDescription.guide.utf8.count
         XCTAssertTrue((1...MuseDeviceDescription.maxGuideBytes).contains(guideBytes))
         XCTAssertTrue(MuseDeviceDescription.guide.hasPrefix("# Pal Again\n"))
+        XCTAssertTrue(MuseDeviceDescription.guide.contains("Live registered commands and device.guide are authoritative"))
+        XCTAssertTrue(MuseDeviceDescription.guide.contains("no spoken preamble, acknowledgment, progress, apology or completion"))
+        XCTAssertTrue(MuseDeviceDescription.activeGuideSummary(arguments: []).contains("Silent owner request"))
         for isPad in [true, false] {
             let id = MuseDeviceDescription.modelID(isPad: isPad)
             XCTAssertNotNil(id.range(of: "^[a-z0-9-]{1,64}$", options: .regularExpression))
@@ -3742,6 +4018,21 @@ final class MuseGadgetLegacyTests: XCTestCase {
         let unknown = MuseDeviceDescription.modelName(machine: "iPhone99,9\"\\", isPad: false)
         XCTAssertEqual(unknown, "iPhone (iPhone99,9)")
         XCTAssertTrue(unknown.unicodeScalars.allSatisfy { (0x20...0x7e).contains($0.value) })
+    }
+
+    func testAutomaticSyntheticGuideStaysWithinBudgetAndDoesNotRevealMarker() {
+        let marker = "PAL-CANARY-SYNTHETIC-22"
+        let normal = MuseDeviceDescription.activeGuide(arguments: [])
+        XCTAssertEqual(normal, MuseDeviceDescription.guide)
+        #if DEBUG
+        let automatic = ["--pal-precall-auto-canary", marker]
+        let guide = MuseDeviceDescription.activeGuide(arguments: automatic)
+        XCTAssertTrue(guide.contains("before the first live call reply invoke debug.precall_auto_canary"))
+        XCTAssertTrue(MuseDeviceDescription.activeGuideSummary(arguments: automatic).contains("debug.precall_auto_canary"))
+        XCTAssertLessThanOrEqual(guide.utf8.count, MuseDeviceDescription.maxGuideBytes)
+        XCTAssertFalse(guide.contains(marker))
+        XCTAssertEqual(MuseDeviceDescription.activeGuide(arguments: ["--pal-precall-context-canary", "TEST2468", marker]), normal)
+        #endif
     }
 
     func testDeviceGuideIsAnOrdinaryCommand() {
@@ -3921,6 +4212,73 @@ final class MuseGadgetLegacyTests: XCTestCase {
         XCTAssertGreaterThan(wav.count, 44 + 44_100)
         let player = try AVAudioPlayer(data: wav)
         XCTAssertGreaterThan(player.duration, 1.5)
+    }
+
+    func testCallEndpointPrefetchRespectsAdmissionScopeAndExpiry() {
+        let endpoint = MuseVideoMediaEndpoint(host: "example.invalid", port: 443, vipCode: 2, cosmos: false)
+        var prefetch = MuseVideoEndpointPrefetch()
+        prefetch.begin(callID: "one")
+        // Fast result alone cannot advance JOIN until select is called after admission.
+        XCTAssertFalse(prefetch.complete(callID: "one", endpoint: endpoint, now: 1))
+        XCTAssertEqual(prefetch.select(callID: "other", now: 2), .fetch)
+        XCTAssertEqual(prefetch.select(callID: "one", now: 2), .use(endpoint))
+        XCTAssertEqual(prefetch.select(callID: "one", now: 2), .fetch)
+
+        prefetch.begin(callID: "two")
+        XCTAssertEqual(prefetch.select(callID: "two", now: 2), .wait)
+        XCTAssertFalse(prefetch.complete(callID: "one", endpoint: endpoint, now: 2))
+        XCTAssertTrue(prefetch.complete(callID: "two", endpoint: endpoint, now: 2))
+        XCTAssertEqual(prefetch.select(callID: "two", now: 2), .use(endpoint))
+
+        prefetch.begin(callID: "three")
+        XCTAssertFalse(prefetch.complete(callID: "three", endpoint: endpoint, now: 1))
+        XCTAssertEqual(prefetch.select(callID: "three", now: 10), .fetch)
+        prefetch.begin(callID: "four")
+        XCTAssertEqual(prefetch.select(callID: "four", now: 1), .wait)
+        XCTAssertTrue(prefetch.complete(callID: "four", endpoint: nil, now: 2))
+        XCTAssertEqual(prefetch.select(callID: "four", now: 2), .fetch)
+        XCTAssertFalse(prefetch.complete(callID: "four", endpoint: endpoint, now: 3))
+
+        prefetch.begin(callID: "five")
+        prefetch.cancel()
+        XCTAssertFalse(prefetch.complete(callID: "five", endpoint: endpoint, now: 2))
+        XCTAssertEqual(prefetch.select(callID: "five", now: 2), .fetch)
+    }
+
+    func testWakeWarmEndpointIdentityExpiryAndSingleUse() throws {
+        let scope = MuseWakePhraseRegistrationScope(node: "n", vm: "v", registration: "r", generation: 1)
+        let other = MuseWakePhraseRegistrationScope(node: "n", vm: "v", registration: "r", generation: 2)
+        let endpoint = MuseVideoMediaEndpoint(host: "example.invalid", port: 443, vipCode: 2, cosmos: false)
+        var warm = MuseWakeEndpointWarmup()
+        let first = try XCTUnwrap(warm.begin(scope: scope, now: 0))
+        XCTAssertNil(warm.begin(scope: scope, now: 0.3))
+        XCTAssertEqual(warm.adopt(scope: scope, now: 0.4), .waiting(first))
+        XCTAssertFalse(warm.complete(endpoint, for: first, scope: other, now: 0.5))
+        XCTAssertTrue(warm.complete(endpoint, for: first, scope: scope, now: 0.6))
+        XCTAssertFalse(warm.complete(endpoint, for: first, scope: scope, now: 0.7))
+        XCTAssertEqual(warm.adopt(scope: scope, now: 0.7), .ready(endpoint))
+        XCTAssertEqual(warm.adopt(scope: scope, now: 0.8), .none)
+        let second = try XCTUnwrap(warm.begin(scope: scope, now: 1))
+        XCTAssertFalse(warm.complete(endpoint, for: second, scope: scope, now: 3))
+        XCTAssertEqual(warm.adopt(scope: scope, now: 4), .none)
+        let third = try XCTUnwrap(warm.begin(scope: scope, now: 5))
+        XCTAssertTrue(warm.complete(endpoint, for: third, scope: scope, now: 5.2))
+        XCTAssertEqual(warm.adopt(scope: other, now: 5.3), .none)
+        let fourth = try XCTUnwrap(warm.begin(scope: scope, now: 6))
+        warm.clear()
+        XCTAssertFalse(warm.complete(endpoint, for: fourth, scope: scope, now: 6.2))
+    }
+
+    func testCallEndpointParsingRejectsMalformedAndFailedResults() throws {
+        func body(_ result: [String: Any]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["ok": true, "result": result])
+        }
+        let valid = try body(["host":"example.invalid", "port":443, "vip_type":"META_AI", "enable_media_to_cosmos":true])
+        XCTAssertEqual(MuseVideoMediaEndpoint.parse(status: 200, body: valid),
+                       .init(host:"example.invalid", port:443, vipCode:2, cosmos:true))
+        XCTAssertNil(MuseVideoMediaEndpoint.parse(status: 403, body: valid))
+        XCTAssertNil(MuseVideoMediaEndpoint.parse(status: 200, body: try body(["host":"", "port":0, "vip_type":"HATCH"])))
+        XCTAssertNil(MuseVideoMediaEndpoint.parse(status: 200, body: try body(["host":"example.invalid", "port":443, "vip_type":"unknown"])))
     }
 
     func testCallKitProviderConfigurationKeepsRecentsCleanAndSupportsVideo() {
@@ -4417,3 +4775,919 @@ private extension Data {
     var hex: String { map { String(format: "%02x", $0) }.joined() }
 }
 
+
+final class MuseChatDirectoryProbeTests: XCTestCase {
+    func testDirectoryCacheExpiresAndClears() {
+        let suite = "MuseChatDirectoryTests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let rows = [MuseChatDirectoryEntry(id: "5fa3eeb2-7e15-4c5b-bf0c-b48e6ecf2ab5", title: "Device")]
+        MuseChatDirectorySnapshot.save(rows, defaults: defaults)
+        XCTAssertEqual(MuseChatDirectorySnapshot.load(defaults: defaults), rows)
+        XCTAssertTrue(MuseChatDirectorySnapshot.load(defaults: defaults, now: Date().addingTimeInterval(86_401)).isEmpty)
+        MuseChatDirectorySnapshot.clear(defaults: defaults)
+        XCTAssertTrue(MuseChatDirectorySnapshot.load(defaults: defaults).isEmpty)
+    }
+
+    func testDirectoryRequiresNonceSessionAndUnexpiredRequest() {
+        let now = Date(timeIntervalSince1970: 100)
+        let probe = MuseChatDirectoryProbe(sessionID: "current", now: now, nonce: "test")
+        let uuid = "5fa3eeb2-7e15-4c5b-bf0c-b48e6ecf2ab5"
+        let text = "{\"chats\":[{\"title\":\"Device\",\"session_id\":\"\(uuid)\",\"archived\":false}]}"
+        let args = ["request_id": probe.nonce, "catalog_json": text]
+        XCTAssertEqual(probe.parseSubmission(args, sessionID: "current", now: now), .directory([.init(id: uuid, title: "Device")], devices: []))
+        XCTAssertNil(probe.parseSubmission(args, sessionID: "other", now: now))
+        XCTAssertNil(probe.parseSubmission(args, sessionID: "current", now: now.addingTimeInterval(91)))
+        XCTAssertNil(probe.parseSubmission(["request_id": "old", "catalog_json": text], sessionID: "current", now: now))
+        XCTAssertNil(probe.parseSubmission(["request_id": probe.nonce, "catalog_json": text.replacingOccurrences(of: uuid, with: "not-a-uuid")], sessionID: "current", now: now))
+    }
+
+    func testDirectoryDeduplicatesAndOmitsArchivedChats() {
+        let now = Date()
+        let probe = MuseChatDirectoryProbe(sessionID: nil, now: now, nonce: "test")
+        let entry = #"{"title":"A","session_id":"5fa3eeb2-7e15-4c5b-bf0c-b48e6ecf2ab5"}"#
+        let archived = #"{"title":"B","session_id":"4fa3eeb2-7e15-4c5b-bf0c-b48e6ecf2ab5","archived":true}"#
+        let text = "{\"chats\":[\(entry),\(entry),\(archived)]}"
+        XCTAssertEqual(probe.parseSubmission(["request_id": probe.nonce, "catalog_json": text], sessionID: nil, now: now), .directory([.init(id: "5fa3eeb2-7e15-4c5b-bf0c-b48e6ecf2ab5", title: "A")], devices: []))
+        XCTAssertEqual(probe.parseSubmission(["request_id": probe.nonce, "catalog_json": #"{"error":"unavailable"}"#], sessionID: nil, now: now), .unavailable)
+    }
+
+    func testStatusOnlyBindsByExplicitIdentityAndExpires() {
+        let now = Date()
+        let probe = MuseChatDirectoryProbe(sessionID: nil, now: now, nonce: "test")
+        let a = "5fa3eeb2-7e15-4c5b-bf0c-b48e6ecf2ab5"
+        let b = "4fa3eeb2-7e15-4c5b-bf0c-b48e6ecf2ab5"
+        let payload: [String: Any] = [
+            "chats": [["title":"Same", "session_id":a], ["title":"Same", "session_id":b]],
+            "devices": [["id":"gadget-1", "title":"Same", "online":true]],
+            "bindings": [["source":"title", "device_id":"gadget-1","session_id":b],
+                         ["source":"device.chat_identity","device_id":"gadget-1","session_id":a]]
+        ]
+        let raw = String(data: try! JSONSerialization.data(withJSONObject: payload), encoding: .utf8)!
+        guard case .directory(let chats, let devices) = probe.parseSubmission(["request_id":probe.nonce,"catalog_json":raw], sessionID:nil, now:now)
+        else { return XCTFail("Expected catalog") }
+        XCTAssertEqual(devices.count, 1)
+        XCTAssertEqual(chats[0].device?.presence(now:now), true)
+        XCTAssertNil(chats[1].device)
+        XCTAssertNil(chats[0].device?.presence(now:now.addingTimeInterval(121)))
+    }
+}
+
+// Synthetic bytes/metadata only; no physical camera access or network connection.
+final class MuseCameraUploadTests: XCTestCase {
+    private let jpeg = Data([0xff, 0xd8, 0, 0x0d, 0x0a, 0xff, 0xd9])
+
+    func testCameraMultipartContractAndFilenameSanitization() {
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let path = MuseCameraUpload.path(gadget: "PAL/Б\r\n", date: date)
+        XCTAssertEqual(path, "workspace/devices/camera/PAL------20231114-221320Z.jpg")
+        XCTAssertEqual(MuseCameraUpload.path(gadget: "PAL", date: .distantPast, uptime: 3.141),
+                       "workspace/devices/camera/PAL-boot3141.jpg")
+        let body = MuseCameraUpload.multipart(path: path, jpeg: jpeg, boundary: "test-boundary")
+        let expectedHeader = Data(("--test-boundary\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\n"
+            + path + "\r\n--test-boundary\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n"
+            + "--test-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"PAL------20231114-221320Z.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").utf8)
+        XCTAssertEqual(body, expectedHeader + jpeg + Data("\r\n--test-boundary--\r\n".utf8))
+    }
+
+    func testCameraUploadHTTPMapping() throws {
+        let original = "workspace/devices/camera/one.jpg"
+        XCTAssertEqual(try MuseCameraUpload.savedPath(status: 201,
+            response: Data("{\"path\":\"workspace/devices/camera/saved.jpg\"}".utf8),
+            requested: original).get(), "workspace/devices/camera/saved.jpg")
+        XCTAssertEqual(try MuseCameraUpload.savedPath(status: 204, response: Data(), requested: original).get(), original)
+        XCTAssertEqual(try MuseCameraUpload.savedPath(status: 200, response: Data("{}".utf8), requested: original).get(), original)
+        for status in [400, 403, 404, 500, 501] {
+            XCTAssertThrowsError(try MuseCameraUpload.savedPath(status: status, response: Data(), requested: original).get()) {
+                XCTAssertEqual(MuseCameraUpload.failureReason($0), "HTTP \(status)")
+            }
+        }
+    }
+
+    func testCameraPhotoPathResultAndInlineFallback() {
+        let raw = CommandResult(success: true, value: ["data_base64": jpeg.base64EncodedString(),
+            "byte_count": jpeg.count, "mime_type": "image/jpeg", "width": 640, "height": 480,
+            "camera": "front", "returned": true, "mode": "follow"])
+        let path = "workspace/devices/camera/PAL.jpg"
+        MuseCameraPhotoDelivery.finish(raw, uploader: { data, cancelled, reply in
+            XCTAssertEqual(data, self.jpeg)
+            XCTAssertFalse(cancelled())
+            reply(.success(path))
+        }, cancellation: .init()) { result in
+            XCTAssertTrue(result.success)
+            XCTAssertEqual(result.value["format"] as? String, "jpeg")
+            XCTAssertEqual(result.value["path"] as? String, path)
+            XCTAssertEqual(result.value["bytes"] as? Int, self.jpeg.count)
+            XCTAssertEqual(result.value["width"] as? Int, 640)
+            XCTAssertEqual(result.value["camera"] as? String, "front")
+            XCTAssertEqual(result.value["returned"] as? Bool, true)
+            XCTAssertNil(result.value["data_base64"])
+        }
+        let errors: [Error] = [MuseRuntimeError.requestFailed(403), MuseRuntimeError.requestFailed(404),
+                               MuseRuntimeError.requestFailed(500), MuseRuntimeError.requestTimedOut,
+                               MuseRuntimeError.notConnected, MuseCameraUploadError.busy]
+        for error in errors {
+            MuseCameraPhotoDelivery.finish(raw, uploader: { _, _, reply in reply(.failure(error)) },
+                                           cancellation: .init()) { result in
+                XCTAssertTrue(result.success)
+                XCTAssertEqual(result.value["format"] as? String, "jpeg-base64")
+                XCTAssertEqual(result.value["data_base64"] as? String, self.jpeg.base64EncodedString())
+                XCTAssertEqual(result.value["note"] as? String,
+                               "not saved to your files (\(MuseCameraUpload.failureReason(error))); sent inline")
+                XCTAssertNil(result.value["path"])
+            }
+        }
+    }
+
+    func testCameraCancelledOrChangedRegistrationDoesNotReturnPhoto() {
+        let raw = CommandResult(success: true, value: ["data_base64": jpeg.base64EncodedString()])
+        let cancellation = MuseDockCommandCancellation()
+        MuseCameraPhotoDelivery.finish(raw, uploader: { _, cancelled, reply in
+            cancellation.cancel()
+            XCTAssertTrue(cancelled())
+            reply(.success("workspace/devices/camera/PAL.jpg"))
+        }, cancellation: cancellation) { result in
+            XCTAssertFalse(result.success)
+            XCTAssertEqual(result.value["error"] as? String, "interrupted")
+            XCTAssertNil(result.value["data_base64"])
+            XCTAssertNil(result.value["path"])
+        }
+        MuseCameraPhotoDelivery.finish(raw, uploader: { _, _, reply in reply(.failure(MuseCameraUploadError.scopeChanged)) },
+                                       cancellation: .init()) { result in
+            XCTAssertFalse(result.success)
+            XCTAssertNil(result.value["data_base64"])
+        }
+    }
+
+    func testCameraUploadRunsOnlyAfterSuccessfulCapture() {
+        for raw in [CommandResult(success: false, value: ["error": "permission_required"]),
+                    CommandResult(success: false, value: ["error": "return_unconfirmed"])] {
+            MuseCameraPhotoDelivery.finish(raw, uploader: { _, _, _ in XCTFail("should not upload") },
+                                           cancellation: .init()) { result in
+                XCTAssertFalse(result.success)
+                XCTAssertEqual(result.value["error"] as? String, raw.value["error"] as? String)
+            }
+        }
+    }
+}
+
+#if DEBUG
+final class MusePrecallCanaryTests: XCTestCase {
+    private let flag = "--pal-precall-context-canary"
+    private let challenge = "TEST2468"
+    private let marker = "PAL-CANARY-LIME-42"
+    private let scope = MusePrecallRegistrationScope(node: "node1", vm: "vm1", registration: "r1", generation: 1)
+
+    private var config: MusePrecallCanaryConfiguration {
+        .init(challenge: challenge, marker: marker)
+    }
+
+    private func armed(thread: String? = "thread1", session: String? = "session1") -> MusePrecallCanary {
+        var canary = MusePrecallCanary(configuration: config)
+        canary.arm(localUserInitiated: true, registration: scope, requestedThread: thread, now: 100)
+        canary.bindCall("call1")
+        canary.bindAdmission(thread: thread, session: session)
+        return canary
+    }
+
+    private func read(_ canary: inout MusePrecallCanary, challenge: String? = nil, active: Bool = true,
+                      registration: MusePrecallRegistrationScope? = nil, call: String = "call1",
+                      requested: String? = "thread1", admitted: String? = "thread1",
+                      session: String? = "session1", now: TimeInterval = 110) -> CommandResult {
+        canary.read(challenge: challenge ?? self.challenge, active: active, registration: registration ?? scope,
+                    callID: call, requestedThread: requested, admittedThread: admitted,
+                    admittedSession: session, now: now)
+    }
+
+    func testCanaryFlagStrictlySyntheticAndExplicit() {
+        XCTAssertNil(MusePrecallCanaryConfiguration.parse([]))
+        XCTAssertNil(MusePrecallCanaryConfiguration.parse([flag]))
+        XCTAssertNil(MusePrecallCanaryConfiguration.parse([flag, "123", marker]))
+        XCTAssertNil(MusePrecallCanaryConfiguration.parse([flag, challenge, "real private conversation"]))
+        XCTAssertNil(MusePrecallCanaryConfiguration.parse([flag, challenge, "PAL-CANARY-TEST2468"]))
+        XCTAssertNil(MusePrecallCanaryConfiguration.parse([flag, challenge, marker, flag]))
+        XCTAssertEqual(MusePrecallCanaryConfiguration.parse([flag, challenge, marker]), config)
+        let absent = IOSCommandRegistry()
+        absent.registerPrecallCanaryIfEnabled(arguments: [])
+        XCTAssertFalse(absent.names.contains("debug.precall_context_canary"))
+        let present = IOSCommandRegistry()
+        present.registerPrecallCanaryIfEnabled(arguments: [flag, challenge, marker])
+        XCTAssertTrue(present.names.contains("debug.precall_context_canary"))
+    }
+
+    func testAutomaticCanaryRegistrationIsExplicitExclusiveAndArgumentFree() throws {
+        let automatic = "--pal-precall-auto-canary"
+        let command = "debug.precall_auto_canary"
+        XCTAssertNil(MusePrecallCanaryConfiguration.parse([automatic]))
+        XCTAssertNil(MusePrecallCanaryConfiguration.parse([automatic, "private speech"]))
+        XCTAssertNil(MusePrecallCanaryConfiguration.parse([automatic, marker, automatic]))
+        XCTAssertNil(MusePrecallCanaryConfiguration.parse([automatic, marker, flag, challenge, marker]))
+        XCTAssertEqual(MusePrecallCanaryConfiguration.parse([automatic, marker]), .init(challenge: nil, marker: marker))
+        let registry = IOSCommandRegistry()
+        registry.registerPrecallCanaryIfEnabled(arguments: [automatic, marker])
+        XCTAssertEqual(registry.names, [command])
+        let spec = try XCTUnwrap(registry.commandSpecs[command] as? [String: Any])
+        XCTAssertEqual((spec["required"] as? [String: [String: String]])?.count, 0)
+        XCTAssertEqual((spec["optional"] as? [String: [String: String]])?.count, 0)
+        let description = try XCTUnwrap(spec["description"] as? String)
+        XCTAssertTrue(description.contains("before your first natural answer"))
+        XCTAssertFalse(description.contains(marker))
+        XCTAssertFalse(MuseDeviceDescription.guide.contains(marker))
+        XCTAssertLessThanOrEqual(MuseDeviceDescription.guide.utf8.count, MuseDeviceDescription.maxGuideBytes)
+        var received = 0
+        registry.precallCanaryProvider = { challenge in
+            XCTAssertNil(challenge)
+            received += 1
+            return .init(success: false, value: ["error": "active_call_required"])
+        }
+        let rejected = expectation(description: "unexpected parameter")
+        registry.invoke(name: command, arguments: ["challenge": challenge]) { result in
+            XCTAssertEqual(result.value["error"] as? String, "invalid_arguments")
+            rejected.fulfill()
+        }
+        let accepted = expectation(description: "no parameter")
+        registry.invoke(name: command, arguments: [:]) { result in
+            XCTAssertEqual(result.value["error"] as? String, "active_call_required")
+            accepted.fulfill()
+        }
+        wait(for: [rejected, accepted], timeout: 2)
+        XCTAssertEqual(received, 1)
+    }
+
+    func testAutomaticCanaryOneShotAndScopeChecks() {
+        func make(_ local: Bool = true) -> MusePrecallCanary {
+            var canary = MusePrecallCanary(configuration: .init(challenge: nil, marker: marker))
+            canary.arm(localUserInitiated: local, registration: scope, requestedThread: "thread1", now: 100)
+            canary.bindCall("call1")
+            canary.bindAdmission(thread: "thread1", session: "session1")
+            return canary
+        }
+        func autoRead(_ canary: inout MusePrecallCanary, active: Bool = true,
+                      registration: MusePrecallRegistrationScope? = nil, now: TimeInterval = 110) -> CommandResult {
+            canary.read(challenge: nil, active: active, registration: registration ?? scope,
+                callID: "call1", requestedThread: "thread1", admittedThread: "thread1",
+                admittedSession: "session1", now: now)
+        }
+        var remote = make(false)
+        XCTAssertFalse(autoRead(&remote).success)
+        var valid = make()
+        XCTAssertFalse(autoRead(&valid, active: false).success)
+        XCTAssertEqual(autoRead(&valid).value["marker"] as? String, marker)
+        XCTAssertEqual(autoRead(&valid).value["error"] as? String, "consumed")
+        var expired = make()
+        XCTAssertEqual(autoRead(&expired, now: 220).value["error"] as? String, "expired")
+        var scopeChanged = make()
+        let changed = MusePrecallRegistrationScope(node: "node1", vm: "vm1", registration: "r2", generation: 2)
+        XCTAssertEqual(autoRead(&scopeChanged, registration: changed).value["error"] as? String, "scope_changed")
+        for reason in ["muted", "call_ended", "call_ending", "background"] {
+            var cleared = make()
+            cleared.clear(reason: reason)
+            XCTAssertNil(autoRead(&cleared).value["marker"])
+        }
+        var manual = armed()
+        XCTAssertEqual(autoRead(&manual).value["error"] as? String, "challenge_invalid")
+        var automatic = make()
+        XCTAssertEqual(read(&automatic).value["error"] as? String, "challenge_invalid")
+    }
+
+    func testCanaryAbsentOutsideUserCallAndBeforeAdmission() {
+        var remote = MusePrecallCanary(configuration: config)
+        remote.arm(localUserInitiated: false, registration: scope, requestedThread: "thread1", now: 100)
+        remote.bindCall("remote")
+        remote.bindAdmission(thread: "thread1", session: "session1")
+        XCTAssertFalse(read(&remote, call: "remote").success)
+        var local = armed()
+        XCTAssertEqual(read(&local, active: false).value["error"] as? String, "active_call_required")
+        var notAdmitted = MusePrecallCanary(configuration: config)
+        notAdmitted.arm(localUserInitiated: true, registration: scope, requestedThread: "thread1", now: 100)
+        notAdmitted.bindCall("call1")
+        XCTAssertFalse(read(&notAdmitted, active: true).success)
+    }
+
+    func testCanarySingleReadAfterAdmissionAndNeverRearm() {
+        var canary = armed()
+        let response = read(&canary)
+        XCTAssertTrue(response.success)
+        XCTAssertEqual(response.value.keys.sorted(), ["format", "marker", "synthetic"])
+        XCTAssertEqual(response.value["marker"] as? String, marker)
+        let replay = read(&canary)
+        XCTAssertFalse(replay.success)
+        XCTAssertNil(replay.value["marker"])
+        XCTAssertEqual(replay.value["error"] as? String, "consumed")
+        canary.arm(localUserInitiated: true, registration: scope, requestedThread: "thread1", now: 200)
+        canary.bindCall("call2")
+        XCTAssertFalse(read(&canary, call: "call2", now: 201).success)
+    }
+
+    func testCanaryExpiresAndClearsAfterMuteOrHangup() {
+        var canary = armed()
+        XCTAssertEqual(read(&canary, now: 220).value["error"] as? String, "expired")
+        XCTAssertNil(read(&canary, now: 221).value["marker"])
+        for reason in ["muted", "call_ended", "call_ending", "background"] {
+            var cleared = armed()
+            cleared.clear(reason: reason)
+            XCTAssertFalse(read(&cleared).success)
+            XCTAssertEqual(cleared.status, reason)
+        }
+    }
+
+    func testCanaryExactCallThreadSessionAndRegistration() {
+        var wrongRegistration = armed()
+        let scope2 = MusePrecallRegistrationScope(node: scope.node, vm: scope.vm, registration: "r2", generation: scope.generation)
+        XCTAssertEqual(read(&wrongRegistration, registration: scope2).value["error"] as? String, "scope_changed")
+        XCTAssertFalse(read(&wrongRegistration).success)
+        var wrongCall = armed()
+        XCTAssertEqual(read(&wrongCall, call: "call2").value["error"] as? String, "scope_changed")
+        var wrongThread = armed()
+        XCTAssertFalse(read(&wrongThread, requested: "thread2").success)
+        var wrongAdmitted = armed()
+        XCTAssertFalse(read(&wrongAdmitted, admitted: "thread2").success)
+        var wrongSession = armed()
+        XCTAssertFalse(read(&wrongSession, session: "session2").success)
+        var main = armed(thread: nil, session: nil)
+        XCTAssertTrue(read(&main, requested: nil, admitted: nil, session: nil).success)
+    }
+
+    func testCanaryChallengeFailureLockoutWithoutMarker() {
+        var canary = armed()
+        for _ in 0..<3 {
+            let response = read(&canary, challenge: "bad")
+            XCTAssertFalse(response.success)
+            XCTAssertNil(response.value["marker"])
+        }
+        XCTAssertEqual(read(&canary).value["error"] as? String, "challenge_locked")
+    }
+}
+#endif
+
+final class MusePrecallLocalContextTests: XCTestCase {
+    private let first = UUID()
+    private let second = UUID()
+
+    private func word(_ text: String, _ at: TimeInterval, session: UUID? = nil) -> MusePrecallTextRing.Word {
+        .init(session: session ?? first, start: at, end: at + 0.15, text: text, join: false)
+    }
+
+    func testLocalContextFiveAndTenMinuteMonotonicWindow() {
+        var short = MusePrecallTextRing(minutes: 5)
+        var long = MusePrecallTextRing(minutes: 10)
+        let words = [word("old", 100), word("recent", 401), word("future", 1000)]
+        short.update(session: first, words: words, replace: false, now: 500)
+        long.update(session: first, words: words, replace: false, now: 500)
+        XCTAssertEqual(short.words.map(\.text), ["recent"])
+        XCTAssertEqual(long.words.map(\.text), ["old", "recent"])
+        short.trim(now: 702)
+        XCTAssertTrue(short.words.isEmpty)
+        long.trim(now: 702)
+        XCTAssertEqual(long.words.map(\.text), ["recent"])
+        long.clear()
+        XCTAssertEqual(long.byteCount, 0)
+    }
+
+    func testLocalContextRepeatedWordsAtDifferentTimesAndReplaceOnlyCurrentSession() {
+        var ring = MusePrecallTextRing()
+        let a = word("hello", 10)
+        let b = word("hello", 11)
+        let other = word("world", 12, session: second)
+        ring.update(session: first, words: [a,b,a], replace: false, now: 20)
+        ring.update(session: second, words: [other], replace: false, now: 20)
+        XCTAssertEqual(ring.words.map(\.text), ["hello","hello","world"])
+        ring.update(session: first, words: [word("corrected", 10)], replace: false, now: 20)
+        XCTAssertEqual(ring.words.map(\.text), ["corrected","hello","world"])
+        ring.update(session: first, words: [word("new", 11)], replace: true, now: 20)
+        XCTAssertEqual(ring.words.map(\.text), ["new","world"])
+        ring.update(session: first, words: [other], replace: false, now: 20)
+        XCTAssertEqual(ring.words.count, 2)
+    }
+
+    func testLocalContextWordAndUTF8ByteCaps() {
+        var ring = MusePrecallTextRing(maxBytes: 11, maxWords: 2)
+        ring.update(session: first, words: [word("one", 1),word("two", 2),word("три", 3)], replace: false, now: 4)
+        XCTAssertEqual(ring.words.map(\.text), ["two","три"])
+        XCTAssertLessThanOrEqual(ring.byteCount, 11)
+        ring.update(session: first, words: [word(String(repeating: "x", count: 600), 4)], replace: false, now: 5)
+        XCTAssertEqual(ring.words.count, 2)
+        ring.update(session: first, words: [word("next", 5)], replace: false, now: 6)
+        XCTAssertEqual(ring.words.map(\.text), ["next"])
+        XCTAssertLessThanOrEqual(ring.byteCount, 11)
+    }
+
+    func testLocalContextDiscardsInvalidAndStaleTime() {
+        var ring = MusePrecallTextRing()
+        let invalid = MusePrecallTextRing.Word(session: first, start: .nan, end: 10, text: "invalid", join: false)
+        ring.update(session: first, words: [invalid, word("old", 1), word("good", 350)], replace: false, now: 400)
+        XCTAssertEqual(ring.words.map(\.text), ["good"])
+        ring.trim(now: .nan)
+        XCTAssertTrue(ring.words.isEmpty)
+    }
+
+    func testLocalContextHardGatesAndSharedTapOnly() {
+        func gate(enabled: Bool = true, paired: Bool = true, foreground: Bool = true,
+                  permitted: Bool = true, muted: Bool = false, heyMuseEnabled: Bool = true,
+                  runtimeReady: Bool = true, callsEnabled: Bool = true, interrupted: Bool = false) -> MusePrecallLocalGate {
+            .init(enabled: enabled, paired: paired, foreground: foreground, permitted: permitted, muted: muted,
+                  heyMuseEnabled: heyMuseEnabled, runtimeReady: runtimeReady, callsEnabled: callsEnabled,
+                  interrupted: interrupted)
+        }
+        let good = gate()
+        XCTAssertTrue(good.mayCollect(mainScreenVisible: true, callActive: false, sharedTapActive: true))
+        XCTAssertFalse(good.mayCollect(mainScreenVisible: false, callActive: false, sharedTapActive: true))
+        XCTAssertFalse(good.mayCollect(mainScreenVisible: true, callActive: true, sharedTapActive: true))
+        XCTAssertFalse(good.mayCollect(mainScreenVisible: true, callActive: false, sharedTapActive: false))
+        for bad in [gate(enabled: false), gate(paired: false), gate(foreground: false),
+                    gate(permitted: false), gate(muted: true), gate(heyMuseEnabled: false),
+                    gate(runtimeReady: false), gate(callsEnabled: false), gate(interrupted: true)] {
+            XCTAssertFalse(bad.hardAllowed)
+            XCTAssertFalse(bad.mayCollect(mainScreenVisible: true, callActive: false, sharedTapActive: true))
+        }
+    }
+}
+
+private final class MuseHangingLookupProtocol: URLProtocol {
+    static var onStop: (() -> Void)?
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {} // deliberately never respond
+    override func stopLoading() { Self.onStop?() }
+}
+
+final class MuseVMLookupDeadlineTests: XCTestCase {
+    func testHungLookupCancelsAndCompletesOnce() {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MuseHangingLookupProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel(); MuseHangingLookupProtocol.onStop = nil }
+        let deadline = expectation(description: "wall clock timeout")
+        deadline.assertForOverFulfill = true
+        let stopped = expectation(description: "underlying read-only task cancelled")
+        stopped.assertForOverFulfill = true
+        MuseHangingLookupProtocol.onStop = { stopped.fulfill() }
+        let credentials = DeviceCredentials(accessToken: "test", refreshToken: "test", username: "test",
+            apiURL: "https://example.invalid", apiURLV2: "https://example.invalid",
+            noiseHost: "", savedAt: Date())
+        let client = MuseAPIClient(session: session, lookupDeadline: 0.1)
+        client.fetchVMs(credentials: credentials) { result in
+            switch result {
+            case .failure(let error): XCTAssertEqual((error as? URLError)?.code, .timedOut)
+            case .success: XCTFail("hung lookup succeeded")
+            }
+            deadline.fulfill()
+        }
+        wait(for: [deadline, stopped], timeout: 2)
+    }
+}
+
+final class MuseStartupWakeIntentTests: XCTestCase {
+    func testOnlySameConnectionAndChatBeforeExpiry() {
+        let wake = MuseStartupWakeIntent(generation: 7, chat: "chat", expires: 6)
+        XCTAssertTrue(wake.matches(generation: 7, chat: "chat", now: 5.9))
+        XCTAssertFalse(wake.matches(generation: 8, chat: "chat", now: 5.9))
+        XCTAssertFalse(wake.matches(generation: nil, chat: "chat", now: 5.9))
+        XCTAssertFalse(wake.matches(generation: 7, chat: nil, now: 5.9))
+        XCTAssertFalse(wake.matches(generation: 7, chat: "chat", now: 6))
+    }
+}
+
+final class MuseEchoCorrelationProbeTests: XCTestCase {
+    func testDelayedScaledEchoMatchesButSilenceDoesNot() {
+        var state: UInt32 = 23
+        let reference = (0..<1200).map { _ -> Float in
+            state = state &* 1664525 &+ 1013904223
+            return Float(Int32(bitPattern: state)) / Float(Int32.max) * 0.4
+        }
+        let mic = reference[612..<772].map { $0 * 0.2 }
+        let match = MuseEchoCorrelationProbe.correlate(reference: reference, mic: mic)
+        XCTAssertGreaterThan(match?.correlation ?? 0, 0.98)
+        XCTAssertEqual(match?.lagMS, (1200-772)/4)
+        XCTAssertNil(MuseEchoCorrelationProbe.correlate(reference: reference, mic: Array(repeating: 0, count: 160)))
+        let unrelated = (0..<160).map { _ -> Float in
+            state = state &* 1664525 &+ 1013904223
+            return Float(Int32(bitPattern: state)) / Float(Int32.max) * 0.2
+        }
+        XCTAssertLessThan(MuseEchoCorrelationProbe.correlate(reference: reference, mic: unrelated)?.correlation ?? 0, 0.5)
+    }
+}
+
+final class MuseWakeCandidatePhraseTests: XCTestCase {
+    func testRequiresInvocationAtBeginning() {
+        XCTAssertTrue(MuseWakeCandidatePhrase.matches("Hey Muse, look left"))
+        XCTAssertTrue(MuseWakeCandidatePhrase.matches("Хей Мьюз, скажи"))
+        XCTAssertTrue(MuseWakeCandidatePhrase.matches("Hey Mews"))
+        XCTAssertFalse(MuseWakeCandidatePhrase.matches("Hey, music is playing"))
+        XCTAssertFalse(MuseWakeCandidatePhrase.matches("I told you to say Hey Muse"))
+        XCTAssertFalse(MuseWakeCandidatePhrase.matches("Muse, say hello"))
+        XCTAssertFalse(MuseWakeCandidatePhrase.matches("Hey, what is this?"))
+    }
+}
+
+final class MusePostWakeCaptureTests: XCTestCase {
+    func testConfirmedOnlyOrderedSingleUse() {
+        let capture = MusePostWakeCapture()
+        capture.append([99], now: 0)
+        capture.begin(now: 1)
+        capture.append([1, 2], now: 1.1)
+        capture.append([3], now: 1.2)
+        XCTAssertEqual(capture.take(now: 1.3), [1, 2, 3])
+        capture.append([4], now: 1.4)
+        XCTAssertTrue(capture.take(now: 1.5).isEmpty)
+    }
+
+    func testPrerollOnlyReleasedAfterConfirmedWakeAndNeverAcrossCancellation() {
+        let capture = MusePostWakeCapture()
+        capture.appendPreroll([99])
+        XCTAssertTrue(capture.take(now: 0).isEmpty)
+        capture.appendPreroll(Array(repeating: 7, count: MusePostWakeCapture.prerollSamples + 10))
+        capture.appendPreroll([8, 9])
+        capture.begin(now: 1)
+        capture.append([10], now: 1.1)
+        let samples = capture.take(now: 1.2)
+        XCTAssertEqual(samples.count, MusePostWakeCapture.prerollSamples + 1)
+        XCTAssertEqual(Array(samples.suffix(3)), [8, 9, 10])
+        capture.appendPreroll([99])
+        capture.clear()
+        capture.begin(now: 2)
+        XCTAssertTrue(capture.take(now: 2.1).isEmpty)
+    }
+
+    func testSpeechPauseSchedulesButDoesNotRemoveAudio() {
+        let capture = MusePostWakeCapture()
+        capture.begin(now: 1)
+        let speech = Array(repeating: Int16(800), count: 1_600)
+        let shortPause = Array(repeating: Int16(20), count: 3_200)
+        XCTAssertFalse(capture.append(speech, now: 1.1))
+        XCTAssertFalse(capture.append(shortPause, now: 1.3))
+        XCTAssertFalse(capture.hasSpeechPause)
+        XCTAssertFalse(capture.append(speech, now: 1.4))
+        XCTAssertFalse(capture.append(shortPause, now: 1.6))
+        XCTAssertTrue(capture.append(Array(repeating: 20, count: 1_600), now: 1.7))
+        XCTAssertTrue(capture.hasSpeechPause)
+        XCTAssertEqual(capture.take(now: 1.8), speech + shortPause + speech + shortPause + Array(repeating: 20, count: 1_600))
+    }
+
+    func testColdStartupHandoffSurvivesRegistrationWait() {
+        let capture = MusePostWakeCapture()
+        capture.begin(now: 1)
+        capture.append([1, 2], now: 1.1)
+        capture.append([3, 4], now: 4.4)
+        XCTAssertEqual(capture.take(now: 5), [1, 2, 3, 4])
+        XCTAssertTrue(capture.take(now: 5.1).isEmpty)
+    }
+
+    func testCancellationExpiryAndOverflowCannotReplay() {
+        let capture = MusePostWakeCapture()
+        capture.begin(now: 0)
+        capture.append([1], now: 1)
+        capture.clear()
+        capture.append([2], now: 2)
+        XCTAssertTrue(capture.take(now: 2.1).isEmpty)
+        capture.begin(now: 3)
+        capture.append([3], now: 3.1)
+        XCTAssertTrue(capture.take(now: 3 + MusePostWakeCapture.lifetime).isEmpty)
+        capture.begin(now: 7)
+        capture.append(Array(repeating: 8, count: MusePostWakeCapture.maxSamples), now: 8)
+        capture.append([9], now: 8.1)
+        XCTAssertTrue(capture.take(now: 8.2).isEmpty)
+    }
+}
+
+final class MuseWakePhraseBufferTests: XCTestCase {
+    private let scope = MuseWakePhraseRegistrationScope(node: "n", vm: "v", registration: "r", generation: 1)
+
+    func testPostActivationOnlyAndNoReplay() {
+        var b = MuseWakePhraseBuffer()
+        let pcm = Data(repeating: 7, count: 1920)
+        XCTAssertFalse(b.append(pcm, now: 0))
+        XCTAssertNil(b.take(now: 0))
+        b.arm(scope: scope, now: 1)
+        XCTAssertTrue(b.append(pcm, now: 1.1))
+        XCTAssertNil(b.take(now: 1.2)) // never release before current media admission
+        XCTAssertTrue(b.admit(scope: scope, now: 1.3))
+        XCTAssertEqual(b.take(now: 1.4)?.packet, pcm)
+        XCTAssertNil(b.take(now: 1.5))
+        XCTAssertFalse(b.append(pcm, now: 1.6))
+        XCTAssertFalse(b.admit(scope: scope, now: 1.7))
+    }
+
+    func testMonotonicFIFOWithConcurrentLiveBlocksAndFinalPadding() {
+        var b = MuseWakePhraseBuffer()
+        b.arm(scope: scope, now: 1)
+        let initial = Data(repeating: 1, count: 2500)
+        let live = Data(repeating: 2, count: 2000)
+        XCTAssertTrue(b.append(initial, now: 1.1))
+        XCTAssertTrue(b.admit(scope: scope, now: 1.2))
+        XCTAssertTrue(b.append(live, now: 1.21))
+        var output = Data()
+        while let next = b.take(now: 1.3) { output.append(next.packet) }
+        XCTAssertEqual(output.prefix(initial.count + live.count), initial + live)
+        XCTAssertEqual(output.count, 3 * MuseWakePhraseBuffer.packetBytes)
+        XCTAssertTrue(output.dropFirst(initial.count + live.count).allSatisfy { $0 == 0 })
+        XCTAssertFalse(b.draining)
+        XCTAssertEqual(b.bufferedBytes, 0)
+        XCTAssertLessThan(MuseWakePhraseBuffer.catchUpIntervalMS, MuseWakePhraseBuffer.normalIntervalMS)
+    }
+
+    func testPacedCatchUpConvergesWithoutSampleLossOrBurst() {
+        var b = MuseWakePhraseBuffer()
+        b.arm(scope: scope, now: 0)
+        let initial = Data(repeating: 0x41, count: MuseWakePhraseBuffer.maximumBytes)
+        XCTAssertTrue(b.append(initial, now: 1))
+        XCTAssertTrue(b.admit(scope: scope, now: 1.1))
+        var expected = initial
+        var observed = Data()
+        var nextCapture = 20
+        var nextSend = 20
+        while b.draining && nextSend < 11000 {
+            if nextCapture <= nextSend {
+                let frame = Data(repeating: UInt8(truncatingIfNeeded: nextCapture / 20), count: 1920)
+                XCTAssertTrue(b.append(frame, now: 1.1 + Double(nextCapture) / 1000))
+                expected.append(frame)
+                nextCapture += 20
+            } else {
+                guard let frame = b.take(now: 1.1 + Double(nextSend) / 1000) else {
+                    XCTFail("startup FIFO expired or was dropped")
+                    return
+                }
+                observed.append(frame.packet)
+                nextSend += MuseWakePhraseBuffer.catchUpIntervalMS
+            }
+        }
+        XCTAssertFalse(b.draining)
+        XCTAssertLessThan(nextSend, 11000)
+        XCTAssertEqual(observed, expected)
+    }
+
+    func testColdStartupPreservesLongerFIFOWithoutChangingNormalBudget() {
+        var b = MuseWakePhraseBuffer()
+        b.arm(scope: scope, now: 0, coldStartup: true)
+        let initial = Data(repeating: 7, count: 672_000) // seven seconds
+        XCTAssertTrue(b.append(initial, now: 2))
+        XCTAssertTrue(b.admit(scope: scope, now: 3))
+        var expected = initial
+        var observed = Data()
+        var nextCapture = 20
+        var nextSend = 20
+        while b.draining && nextSend < 14_000 {
+            if nextCapture <= nextSend {
+                let frame = Data(repeating: UInt8(truncatingIfNeeded: nextCapture / 20), count: 1920)
+                XCTAssertTrue(b.append(frame, now: 3 + Double(nextCapture) / 1000))
+                expected.append(frame)
+                nextCapture += 20
+            } else {
+                guard let packet = b.take(now: 3 + Double(nextSend) / 1000) else {
+                    XCTFail("cold FIFO expired during paced drain"); return
+                }
+                observed.append(packet.packet)
+                nextSend += MuseWakePhraseBuffer.catchUpIntervalMS
+            }
+        }
+        XCTAssertFalse(b.draining)
+        XCTAssertLessThan(nextSend, 14_000)
+        XCTAssertEqual(observed, expected)
+        b.arm(scope: scope, now: 20)
+        XCTAssertFalse(b.append(initial, now: 21))
+    }
+
+    func testScopeExpiryOverflowAndExplicitCancellationFailClosed() {
+        var b = MuseWakePhraseBuffer()
+        let pcm = Data(count: 1920)
+        let different = MuseWakePhraseRegistrationScope(node: "n", vm: "v", registration: "r", generation: 2)
+        b.arm(scope: scope, now: 1)
+        XCTAssertTrue(b.append(pcm, now: 2))
+        XCTAssertFalse(b.admit(scope: different, now: 3))
+        XCTAssertEqual(b.bufferedBytes, 0)
+        b.arm(scope: scope, now: 1)
+        XCTAssertTrue(b.append(pcm, now: 2))
+        XCTAssertFalse(b.admit(scope: scope, now: 7))
+        XCTAssertEqual(b.bufferedBytes, 0)
+        b.arm(scope: scope, now: 1)
+        XCTAssertTrue(b.append(Data(count: MuseWakePhraseBuffer.maximumBytes), now: 2))
+        XCTAssertFalse(b.append(pcm, now: 2.1))
+        XCTAssertEqual(b.bufferedBytes, 0)
+        b.arm(scope: scope, now: 1)
+        XCTAssertTrue(b.append(pcm, now: 2))
+        XCTAssertTrue(b.admit(scope: scope, now: 3))
+        XCTAssertNil(b.take(now: 3 + MuseWakePhraseBuffer.drainSeconds))
+        b.arm(scope: scope, now: 1)
+        XCTAssertTrue(b.append(pcm, now: 2))
+        b.clear()
+        XCTAssertNil(b.take(now: 3))
+        XCTAssertFalse(b.admit(scope: scope, now: 3))
+    }
+}
+
+final class PalLocalVoicePreviewTests: XCTestCase {
+    private func entry(_ id: String = "fixture", aliases: [String]? = ["проверь клип"], deleted: Bool = false) -> PalBehaviorEntry {
+        .init(id: id, title: "Fixture title", description: "Synthetic fixture", revision: "r1", modifiedMS: 0,
+              deleted: deleted, script: Data(#"{"command":"display.play_avatar","arguments":{"name":"fixture"}}"#.utf8),
+              voiceAliases: aliases)
+    }
+
+    func testExplicitExactAliasesOnly() {
+        let value = entry()
+        func match(_ text: String) -> PalLocalTriggerResolution {
+            PalLocalVoicePreview.resolve(text, entries: [value], enabled: true, explicitlyArmed: true, finalUtterance: true, callActive: false)
+        }
+        XCTAssertEqual(match("PAL локально проверь клип!"), .matched(.init(value)))
+        for rejected in ["проверь клип", "PAL locally fixture", "PAL locally Fixture title",
+                         "PAL локально не проверь клип", "я сказал PAL локально проверь клип",
+                         "PAL локально проверь клип позже", "Hey Muse проверь клип"] {
+            XCTAssertEqual(match(rejected), .noMatch)
+        }
+    }
+
+    func testDisabledPartialNotArmedAndCallReject() {
+        let text = "PAL локально проверь клип"
+        for (enabled,armed,final,call) in [(false,true,true,false),(true,false,true,false),(true,true,false,false),(true,true,true,true)] {
+            XCTAssertEqual(PalLocalVoicePreview.resolve(text, entries: [entry()], enabled: enabled, explicitlyArmed: armed,
+                                                       finalUtterance: final, callActive: call), .noMatch)
+        }
+    }
+
+    func testAmbiguousDeletedAndUnconfigured() {
+        let text = "PAL локально проверь клип"
+        func match(_ entries: [PalBehaviorEntry]) -> PalLocalTriggerResolution {
+            PalLocalVoicePreview.resolve(text, entries: entries, enabled: true, explicitlyArmed: true, finalUtterance: true, callActive: false)
+        }
+        XCTAssertEqual(match([entry(), entry("second")]), .ambiguous)
+        XCTAssertEqual(match([entry(deleted: true), entry("second", aliases: nil)]), .noMatch)
+    }
+
+    func testSharedWorkerFinalWordFixture() {
+        let session = UUID()
+        let values = ["PAL", "локально", "проверь", "клип", "!"].enumerated().map { index, text in
+            MusePrecallTextRing.Word(session: session, start: Double(index), end: Double(index)+0.5,
+                                   text: text, join: index == 4)
+        }
+        func match(_ words: [MusePrecallTextRing.Word], final: Bool = true) -> PalLocalTriggerResolution {
+            PalLocalVoicePreview.resolveFinalWords(words, entries: [entry()], enabled: true, explicitlyArmed: true,
+                                                  finalUtterance: final, callActive: false)
+        }
+        XCTAssertEqual(match(values), .matched(.init(entry())))
+        XCTAssertEqual(match(values, final: false), .noMatch)
+        XCTAssertEqual(match(Array(values.dropFirst())), .noMatch)
+        XCTAssertEqual(match(Array(values.reversed())), .noMatch)
+        let extra = MusePrecallTextRing.Word(session: UUID(), start: 5, end: 5.1, text: ".", join: true)
+        XCTAssertEqual(match(values + [extra]), .noMatch)
+    }
+
+    func testAliasValidationAndCatalogRevisionPersistence() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let catalog = PalBehaviorCatalog(root: root)
+        let scope = String(repeating: "a", count: 64)
+        let script = ["command": "display.play_avatar"] as [String: Any]
+        let first = try catalog.save(scope: scope, id: "fixture", title: "Fixture", description: "Fixture", script: script,
+                                     expectedRevision: nil, voiceAliases: [" test "])
+        XCTAssertEqual(first.voiceAliases, ["test"])
+        let updated = try catalog.save(scope: scope, id: first.id, title: first.title, description: first.description,
+                                       script: script, expectedRevision: first.revision)
+        XCTAssertEqual(updated.voiceAliases, ["test"])
+        XCTAssertNotEqual(updated.revision, first.revision)
+        XCTAssertThrowsError(try catalog.save(scope: scope, id: first.id, title: first.title, description: first.description,
+                                              script: script, expectedRevision: first.revision, voiceAliases: []))
+        XCTAssertEqual(try catalog.delete(scope: scope, id: updated.id, expectedRevision: updated.revision).voiceAliases, [])
+        for invalid in [["."], ["HEY MUSE"], ["PAL locally test"], ["test", "TEST!"], ["multi\nline"]] {
+            XCTAssertThrowsError(try PalLocalVoicePreview.validatedAliases(invalid))
+        }
+    }
+}
+
+final class MuseChatDirectoryPresentationTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1000)
+    func testExplicitBindingAndPresenceExpiry() {
+        let device = MuseChatDirectoryDevice(id: "one", title: "Device", online: true, observed: now, lastSeen: nil, model: "iPhone")
+        let directory = [MuseChatDirectoryEntry(id: "a", title: "Same title", device: device), .init(id: "b", title: "Device")]
+        func row(_ id: String, title: String) -> MuseChatDirectoryPresentation {
+            .init(chatID: id, title: title, directory: directory, devices: [device], currentChatID: nil, currentDeviceID: nil, currentTitle: "")
+        }
+        XCTAssertEqual(row("a", title: "Same title").kind, .device)
+        XCTAssertEqual(row("a", title: "Same title").displayTitle, "Device · iPhone · Same title")
+        XCTAssertEqual(row("a", title: "Same title").status(now: now.addingTimeInterval(119)), .online)
+        XCTAssertEqual(row("a", title: "Same title").status(now: now.addingTimeInterval(120)), .stale(now))
+        XCTAssertEqual(row("b", title: "Device").kind, .conversation)
+        XCTAssertEqual(row("b", title: "Device").status(now: now), .unlinked)
+    }
+
+    func testLocalAliasAndCurrentDeviceDoNotInventPresence() {
+        let other = MuseChatDirectoryDevice(id: "other", title: "Other", online: true, observed: now, lastSeen: nil)
+        let directory = [MuseChatDirectoryEntry(id: "self", title: "Self", device: other)]
+        let current = MuseChatDirectoryPresentation(chatID: "self", title: "Self", directory: directory, devices: [other],
+            currentChatID: "self", currentDeviceID: "mine", currentTitle: "My Mac")
+        XCTAssertEqual(current.kind, .current)
+        XCTAssertEqual(current.status(now: now), .notReported)
+        let alias = MuseChatDirectoryPresentation(chatID: "explicit", title: "Chat", directory: directory, devices: [other],
+            currentChatID: "self", currentDeviceID: "mine", currentTitle: "My Mac", localAlias: "iPhone test")
+        XCTAssertEqual(alias.kind, .configured)
+        XCTAssertEqual(alias.displayTitle, "iPhone test · Chat")
+        XCTAssertEqual(alias.status(now: now), .notReported)
+    }
+
+    func testOfflineAndUnreportedAreDistinct() {
+        let offline = MuseChatDirectoryDevice(id: "off", title: "Off", online: false, observed: now, lastSeen: nil)
+        let missing = MuseChatDirectoryDevice(id: "miss", title: "Missing", online: nil, observed: now, lastSeen: nil)
+        XCTAssertEqual(MuseChatDirectoryPresentation.status(for: offline, now: now), .offline)
+        XCTAssertEqual(MuseChatDirectoryPresentation.status(for: missing, now: now), .notReported)
+        XCTAssertEqual(MuseChatDirectoryPresentation.status(for: offline, now: now.addingTimeInterval(120)), .stale(now))
+        XCTAssertEqual(MuseChatDirectoryPresentation.status(for: missing, now: now.addingTimeInterval(-1)), .stale(now))
+    }
+}
+
+
+final class MuseChatHistoryScopeTests: XCTestCase {
+    func testUnscopedPageRequiresVerifiedMessageIDAndNoConflict() {
+        let a = MuseChatHistoryScope.Row(id: "known", session: nil)
+        let b = MuseChatHistoryScope.Row(id: "reply", session: nil)
+        let c = MuseChatHistoryScope.Row(id: "other", session: "different")
+        let d = MuseChatHistoryScope.Row(id: "explicit", session: "selected")
+        XCTAssertEqual(MuseChatHistoryScope.indices([a,b], session:"selected", verifiedIDs:[]), [])
+        XCTAssertEqual(MuseChatHistoryScope.indices([a,b], session:"selected", verifiedIDs:["known"]), [0,1])
+        XCTAssertEqual(MuseChatHistoryScope.indices([a,b,c,d], session:"selected", verifiedIDs:["known"]), [3])
+        XCTAssertEqual(MuseChatHistoryScope.indices([a,d], session:"selected", verifiedIDs:[]), [1])
+    }
+}
+
+#if DEBUG
+final class DebugInputMediaCanaryTests: XCTestCase {
+    private let scope = MuseWakePhraseRegistrationScope(node: "n", vm: "v", registration: "r", generation: 1)
+
+    func testFixtureIsBoundedNonEmptySpeechAndExact48kPCM() throws {
+        let pcm = try XCTUnwrap(DebugSyntheticInputFixture.pcm48k())
+        XCTAssertEqual(pcm.count, DebugSyntheticInputFixture.sampleCount16k * 6)
+        XCTAssertLessThan(pcm.count, DebugInputMediaCanary.maxBytes)
+        XCTAssertTrue(pcm.contains { $0 != 0 })
+        XCTAssertEqual(pcm.count % 2, 0)
+    }
+
+    func testManualFlagRequiresExplicitArmAndRejectsMixedFlags() {
+        var manual = DebugInputMediaCanary(arguments: [DebugInputMediaCanary.manualFlag])
+        XCTAssertTrue(manual.manualMode)
+        XCTAssertTrue(manual.wantsActivation)
+        XCTAssertEqual(manual.status, "disabled")
+        XCTAssertFalse(manual.begin(pcm: Data(repeating: 0, count: 1920), scope: scope, eligible: true, now: 1))
+        manual.arm(localVideo: true, scope: scope, now: 2)
+        XCTAssertEqual(manual.status, "armed")
+        XCTAssertFalse(manual.wantsActivation)
+        let mixed = DebugInputMediaCanary(arguments: [DebugInputMediaCanary.flag, DebugInputMediaCanary.manualFlag])
+        XCTAssertFalse(mixed.wantsActivation)
+    }
+
+    func testExplicitActivationOneShotAndOrderedPaddedFrames() throws {
+        let fixture = Data(repeating: 0x13, count: 4000)
+        var absent = DebugInputMediaCanary(arguments: [])
+        absent.arm(localVideo: true, scope: scope, now: 0)
+        XCTAssertFalse(absent.begin(pcm: fixture, scope: scope, eligible: true, now: 1))
+        var both = DebugInputMediaCanary(arguments: [DebugInputMediaCanary.flag, "--pal-precall-auto-canary"])
+        both.arm(localVideo: true, scope: scope, now: 0)
+        XCTAssertFalse(both.begin(pcm: fixture, scope: scope, eligible: true, now: 1))
+        var canary = DebugInputMediaCanary(arguments: [DebugInputMediaCanary.flag])
+        canary.arm(localVideo: false, scope: scope, now: 0)
+        XCTAssertFalse(canary.begin(pcm: fixture, scope: scope, eligible: true, now: 1))
+        canary.arm(localVideo: true, scope: scope, now: 2)
+        XCTAssertFalse(canary.begin(pcm: fixture, scope: scope, eligible: false, now: 2.1))
+        XCTAssertNil(canary.next(eligible: true, quiet: true, now: 2.2))
+        XCTAssertTrue(canary.begin(pcm: fixture, scope: scope, eligible: true, now: 2.3))
+        var output = Data()
+        var last = false
+        while let frame = canary.next(eligible: true, quiet: true, now: 2.4) {
+            XCTAssertFalse(last)
+            XCTAssertEqual(frame.pcm.count, 1920)
+            XCTAssertEqual(frame.scope, scope)
+            output.append(frame.pcm)
+            last = frame.last
+        }
+        XCTAssertTrue(last)
+        XCTAssertEqual(output.prefix(fixture.count), fixture)
+        XCTAssertTrue(output.dropFirst(fixture.count).allSatisfy { $0 == 0 })
+        XCTAssertTrue(canary.permits(scope: scope, eligible: true, quiet: true, now: 2.4))
+        canary.clear(reason: "hangup")
+        XCTAssertFalse(canary.permits(scope: scope, eligible: true, quiet: true, now: 2.5))
+        canary.arm(localVideo: true, scope: scope, now: 3)
+        XCTAssertFalse(canary.begin(pcm: fixture, scope: scope, eligible: true, now: 3.1))
+    }
+
+    func testScopeExpiryMuteAndSpeechPreemption() {
+        let fixture = Data(count: 4000)
+        let other = MuseWakePhraseRegistrationScope(node: "n", vm: "v", registration: "r2", generation: 2)
+        func armed() -> DebugInputMediaCanary {
+            var canary = DebugInputMediaCanary(arguments: [DebugInputMediaCanary.flag])
+            canary.arm(localVideo: true, scope: scope, now: 0)
+            return canary
+        }
+        var wrong = armed()
+        XCTAssertFalse(wrong.begin(pcm: fixture, scope: other, eligible: true, now: 1))
+        XCTAssertEqual(wrong.status, "scope_changed")
+        var expired = armed()
+        XCTAssertFalse(expired.begin(pcm: fixture, scope: scope, eligible: true, now: 30))
+        for (eligible, quiet) in [(false, true), (true, false)] {
+            var c = armed()
+            XCTAssertTrue(c.begin(pcm: fixture, scope: scope, eligible: true, now: 1))
+            XCTAssertNil(c.next(eligible: eligible, quiet: quiet, now: 1.1))
+            XCTAssertFalse(c.permits(scope: scope, eligible: true, quiet: true, now: 1.2))
+        }
+        var c = armed()
+        XCTAssertTrue(c.begin(pcm: fixture, scope: scope, eligible: true, now: 1))
+        XCTAssertFalse(c.permits(scope: other, eligible: true, quiet: true, now: 1.1))
+        XCTAssertFalse(c.permits(scope: scope, eligible: true, quiet: true, now: 4))
+    }
+}
+#endif

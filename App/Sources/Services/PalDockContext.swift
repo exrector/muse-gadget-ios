@@ -1,5 +1,8 @@
 import AVFoundation
+import CryptoKit
+#if DEBUG
 import ARKit
+#endif
 import CoreMotion
 import CoreLocation
 import UIKit
@@ -155,6 +158,140 @@ enum PalStandHealth {
     }
 }
 
+/// Bounded, non-image receipt journal. The terminal motor outcome remains
+/// readable after voice/tool output is lost or after tracking changes pose.
+struct PalDockMotionReceipts {
+    private(set) var rows: [[String: Any]] = []
+    private var sequence = 0
+    private var session = UUID().uuidString
+    var latest: [String: Any]? { rows.last }
+    mutating func reset() { self = Self() }
+
+    static let outcomeKeys: Set<String> = [
+        "error", "result", "observed", "delta_deg", "requested_offsets_deg",
+        "measured_offsets_deg", "applied_leg_seconds", "stopping", "orientation", "changed",
+        "physical_confirmation", "tracking_ready", "completed_legs", "elapsed_ms",
+        "failed_step", "mode", "axis", "target_deg", "requested_deg_s", "peak_deg_s",
+        "measured_deg", "absolute_error_deg", "motion_ms", "braking_ms", "rest_verified",
+        "command_sent", "stop_sent", "tracking_was_following", "tracking_restored",
+        "controller", "started_seq", "latest_seq", "job_id", "start_pose", "end_pose",
+        "face_return_handoff","route_cancelled_for_follow","completion_reason","face_return_ms",
+        "control_handed_to_follow","rest_verification","measurement_phase"
+    ]
+
+    mutating func record(command: String, result: CommandResult, now: Double) -> [String: Any] {
+        sequence += 1
+        var outcome = result.value.filter { Self.outcomeKeys.contains($0.key) }
+        if !JSONSerialization.isValidJSONObject(outcome) ||
+            ((try? JSONSerialization.data(withJSONObject: outcome).count) ?? Int.max) > 1536 {
+            outcome = ["error": "receipt_metrics_unavailable"]
+        }
+        let accepted = result.success && result.value["accepted"] as? Bool == true
+        let receipt: [String: Any] = [
+            "receipt_id": "\(session):\(sequence)", "command": command,
+            "phase": accepted ? "accepted" : result.success ? ((result.value["control_handed_to_follow"] as? Bool == true || result.value["route_cancelled_for_follow"] as? Bool == true) ? "handed_to_follow" : "finished") : "failed",
+            "ok": result.success, "uptime_s": now, "outcome": outcome
+        ]
+        rows.append(receipt)
+        if rows.count > 6 { rows.removeFirst(rows.count - 6) }
+        return receipt
+    }
+}
+
+/// Latest-state export, no camera/voice/chat payload, never a control channel.
+/// A bounded recent receipt list survives lost intermediate snapshots.
+enum PalDockVMSnapshot {
+    static func path(node: String) -> String? {
+        guard !node.isEmpty, node.utf8.count <= 80,
+              node.unicodeScalars.allSatisfy({ CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_").contains($0) }) else { return nil }
+        return "pal-again-documents/dock-feed/\(node).json"
+    }
+    static let keys: Set<String> = [
+        "mode","ready","following","tracking_button","latest_seq","last_result","fault",
+        "age_ms","yaw_deg","pitch_deg","roll_deg","yaw_deg_s","pitch_deg_s","roll_deg_s",
+        "pose_unavailable","battery","charge","model","firmware","cursor","uptime_s","step"
+    ]
+    static func packet(frame: [String: Any], receipts: [[String: Any]], unix: Double, sequence: Int) -> [String: Any] {
+        ["schema": 1, "sequence": sequence, "captured_utc_s": unix, "freshness_s": 25,
+         "state": frame.filter { keys.contains($0.key) }, "receipts": Array(receipts.suffix(4))]
+    }
+}
+
+/// Reconcile app-owned command metadata, never user content or executable
+/// instructions. The revision identifies the actual live catalog, not merely
+/// the App Store version. The app writes the authoritative snapshot itself.
+enum PalStartupManifest {
+    static func path(node: String) -> String? {
+        guard PalDockVMSnapshot.path(node: node) != nil else { return nil }
+        return "pal-again-documents/device-manifests/\(node).json"
+    }
+
+    enum Reconciliation: Equatable { case unchanged, write, retry, stop }
+
+    static func reconcile(_ existing: Result<Data, Error>, desired: Data) -> Reconciliation {
+        switch existing {
+        case .success(let data): return data == desired ? .unchanged : .write
+        case .failure(MuseVMFileError.status(404)), .failure(MuseRuntimeError.requestFailed(404)): return .write
+        case .failure(let error): return retryable(error) ? .retry : .stop
+        }
+    }
+
+    static func retryable(_ error: Error) -> Bool {
+        switch error {
+        case MuseRuntimeError.requestTimedOut, MuseRuntimeError.connectionEnded, MuseRuntimeError.notConnected: return true
+        case MuseRuntimeError.requestFailed(let code), MuseVMFileError.status(let code):
+            return code == 0 || code == 408 || code == 429 || (500...599).contains(code)
+        default: return false
+        }
+    }
+
+    static func retryDelay(failures: Int) -> UInt64 {
+        UInt64(min(30, 1 << min(5, max(0, failures - 1)))) * 1_000_000_000
+    }
+
+    struct Document {
+        let revision: String
+        let data: Data
+    }
+
+    static func make(node: String, version: String, build: String, guide: String,
+                     specs: [String: Any], examples: [[String: String]], initialization: [String: Any] = [:]) -> Document? {
+        guard path(node: node) != nil, !specs.isEmpty else { return nil }
+        let catalog: [String: Any] = ["device_guide": guide, "commands_v2": specs,
+                                     "command_examples": examples.sorted { ($0["id"] ?? "") < ($1["id"] ?? "") }]
+        guard let canonical = try? JSONSerialization.data(withJSONObject: catalog, options: [.sortedKeys]) else { return nil }
+        let revision = SHA256.hash(data: canonical).map { String(format: "%02x", Int($0)) }.joined()
+        let envelope: [String: Any] = ["schema": 1, "device_id": node, "version": version, "build": build,
+            "revision": revision, "catalog": catalog, "initialization": initialization,
+            "sync": ["operation":"catalog_snapshot",
+                "revision":revision, "execution":"data_only", "requires_agent_turn":false]]
+        guard let data = try? JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys]),
+              data.count <= 256 * 1024 else { return nil }
+        return .init(revision: revision, data: data)
+    }
+}
+
+struct PalDockVMFeedGate {
+    private var lastAt = -Double.infinity
+    private var lastState = ""
+    private var lastReceipt = ""
+    private var nextAttempt = -Double.infinity
+    private var failures = 0
+    mutating func shouldSend(mode: String, receipt: String, now: Double) -> Bool {
+        guard now >= nextAttempt else { return false }
+        let changed = mode != lastState || receipt != lastReceipt
+        let interval = mode.contains("moving") ? 1.0 : 10.0
+        guard changed || now - lastAt >= interval else { return false }
+        lastAt = now; lastState = mode; lastReceipt = receipt
+        return true
+    }
+    mutating func finish(success: Bool, now: Double) {
+        failures = success ? 0 : min(4, failures + 1)
+        nextAttempt = success ? now : now + min(30, pow(2.0, Double(failures)) * 2)
+        if !success { lastState = ""; lastReceipt = "" }
+    }
+}
+
 struct PalDockLiveTelemetry {
     private struct Event {
         let sequence: Int
@@ -183,6 +320,16 @@ struct PalDockLiveTelemetry {
             out[kind] = data
         }
         return out
+    }
+
+    func recentMotorSamples(now: Double) -> [[String: Any]] {
+        guard enabled else { return [] }
+        return events.filter { $0.kind == "motion" && (0...3).contains(now - $0.uptime) }.suffix(16).map {
+            var row = $0.data.filter { ["positions_rad","velocities_rad_s","sdk_utc_epoch_s"].contains($0.key) }
+            row["seq"] = $0.sequence
+            row["uptime_s"] = $0.uptime
+            return row
+        }
     }
 
     mutating func clearFrame() { latest.removeAll() }
@@ -343,8 +490,16 @@ enum PalDockUSBTrace {
         "dock_velocity_start", "dock_velocity_sample", "dock_velocity_reverse",
         "dock_velocity_refresh", "dock_velocity_stop", "dock_velocity_neutral_repeat",
         "dock_velocity_sensor_error", "dock_velocity_result", "dock_pitch_envelope_stop",
+        "velocity_tracking_gate", "velocity_tracking_vision_live",
+        "velocity_empty_track_probe", "velocity_empty_track_probe_reply",
+        "velocity_empty_track_probe_brake", "velocity_empty_track_probe_continued",
+        "velocity_track_brake_request","velocity_track_brake_accepted","velocity_track_brake_face","velocity_track_brake_fallback",
+        "velocity_natural_gate_open","velocity_natural_frame","velocity_natural_frame_reply","velocity_natural_gate_safety_stop",
+        "velocity_cruise_detected","velocity_face_return_cancel","velocity_immediate_follow_handoff","velocity_phase_frame_gate","velocity_phase_acceleration_conflict",
+        "native_metadata_capabilities","velocity_native_presence","velocity_first_face_forward",
         "pitch_velocity_trim_failed", "yaw_velocity_trim_failed",
-        "flow_roll", "flow_command", "flow_dwell", "flow_result", "flow_speed_sample", "flow_early_write", "roll_status", "roll_origin", "flow_center"
+        "flow_roll", "flow_command", "flow_dwell", "flow_result", "flow_speed_sample", "flow_early_write", "roll_status", "roll_origin", "flow_center",
+        "body_lab_start", "body_lab_sample", "body_lab_event", "body_lab_stop"
     ]
     private static let numericMotorFields: Set<String> = [
         "in_call", "start", "seq", "ms", "t_ms", "step", "age_ms", "yaw_deg", "pitch_deg", "yaw_deg_s", "pitch_deg_s",
@@ -360,7 +515,13 @@ enum PalDockUSBTrace {
         "amplitude_deg", "minimum_deg", "maximum_deg", "reversals_sent", "motion_ms", "braking_ms",
         "roll_deg", "roll_deg_s", "flow_setpoint_deg", "phone_deg", "pitch_delta_deg", "yaw_delta_deg",
         "target_roll_deg", "requested_dwell_s", "verified_dwell_s", "returned", "peak_roll_deg_s",
-        "motor_ms", "sign_changed", "observed_motion", "travel_deg", "landscape", "time", "angle", "gravity", "horizon_error_deg"
+        "motor_ms", "sign_changed", "observed_motion", "travel_deg", "landscape", "time", "angle", "gravity", "horizon_error_deg",
+        "acceleration_g", "rotation_rad_s", "sample_uptime_s", "window_s", "duration_s",
+        "gated", "follow_selected", "motor_tracking_allowed", "frame_uptime_s", "face_count",
+        "tracking_was_following", "tracking_restored", "control_handed_to_follow", "ok", "elapsed_ms",
+        "track_brake_sent","track_face_sent","track_brake_fallback","natural_frame_sent","cruise_stable","route_cancelled_for_follow","face_return_handoff","face_return_ms","phase_id","phase_acceleration_conflict",
+        "face_supported","body_supported","full_body_supported","salient_supported","face_body_grouped",
+        "body_count","full_body_count","salient_count"
     ]
     static func motorProjection(_ kind: String, _ fields: [String: Any]) -> [String: Any]? {
         guard motorKinds.contains(kind) else { return nil }
@@ -371,9 +532,24 @@ enum PalDockUSBTrace {
             "begin","correcting","pitch_trim","yaw_velocity_trim","yaw_velocity_trimmed",
             "pitch_velocity_trim","pitch_velocity_trimmed","finished","hold","rest_verified",
             "not_settled","inconsistent_motion","motor_timeout","interrupted","at_limit","motor_error",
-            "roll_sample","speed_sample"]
+            "roll_sample","speed_sample","tracking_range_paused","tracking_range_resumed"]
         if let state = fields["state"] as? String, states.contains(state) { result["state"] = state }
         if let axis = fields["axis"] as? String, ["yaw","pitch"].contains(axis) { result["axis"] = axis }
+        if kind.hasPrefix("body_lab_") {
+            if let drive = fields["drive"] as? String, ["commanded","tracking","holdNoCommand","noObservedDock","unknown"].contains(drive) { result["drive"] = drive }
+            if let state = fields["state"] as? String, ["unknown","stationary","moving"].contains(state) { result["state"] = state }
+            if let event = fields["event"] as? String, ["motionStarted","motionStopped","impact"].contains(event) { result["event"] = event }
+            if let reason = fields["reason"] as? String, ["user","restarted","stop_button","behavior_run","gate_closed","motion_unavailable","deadline","background","call"].contains(reason) { result["reason"] = reason }
+            if kind == "body_lab_sample" {
+                for (key, components) in [("attitude_q", ["x","y","z","w"]),
+                                          ("gravity_g", ["x","y","z"]),
+                                          ("rotation_xyz_rad_s", ["x","y","z"])] {
+                    guard let raw = fields[key] as? [String: Any] else { continue }
+                    let valid = raw.filter { components.contains($0.key) && ($0.value as? NSNumber)?.doubleValue.isFinite == true }
+                    if valid.count == components.count { result[key] = valid }
+                }
+            }
+        }
         for key in ["positions_rad","velocities_rad_s"] {
             if let raw = fields[key] as? [String:Any] {
                 result[key] = raw.filter { ["x","y","z"].contains($0.key) && $0.value is NSNumber }
@@ -439,11 +615,15 @@ enum PalDockUSBTrace {
     }()
 
     private final class Recorder: @unchecked Sendable {
-        let deadline = ProcessInfo.processInfo.systemUptime + 120
+        private static var traceWindow: Double {
+            if ProcessInfo.processInfo.arguments.contains("--pal-flow-barrel-matrix-trace") { return 900 }
+            return ProcessInfo.processInfo.arguments.contains("--pal-flow-hardware-event-test") ? 350 : 120
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + traceWindow
         private let queue = DispatchQueue(label: "PalAgain.DockKit.USBTrace", qos: .utility)
         private var file: FileHandle?
         private var sequence = 0
-        private let limit = 16_000
+        private let limit = ProcessInfo.processInfo.arguments.contains("--pal-flow-barrel-matrix-trace") ? 80_000 : 16_000
 
         init?() {
             guard let directory = try? FileManager.default.url(for: .cachesDirectory,
@@ -452,10 +632,10 @@ enum PalDockUSBTrace {
             guard (try? Data().write(to: url, options: .atomic)) != nil,
                   let handle = try? FileHandle(forWritingTo: url) else { return nil }
             file = handle
-            append("trace_start", ["schema": 1, "window_s": 120, "max_records": limit,
+            append("trace_start", ["schema": 1, "window_s": Self.traceWindow, "max_records": limit,
                                   "os": ProcessInfo.processInfo.operatingSystemVersionString,
                                   "app_build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"])
-            queue.asyncAfter(deadline: .now() + 120) { [self] in
+            queue.asyncAfter(deadline: .now() + Self.traceWindow) { [self] in
                 finish(reason: "time_limit")
             }
         }
@@ -630,28 +810,32 @@ enum PalCommandBook {
     }
 
     static let entries: [Entry] = """
+debug.precall_context_canary|Проверь тестовый маркер|Прочитай синтетический контекст в звонке|Только Debug с явным запуском; один синтетический маркер после challenge владельца, без аудио и без истории чата.
 device.guide|Что ты умеешь?|Покажи возможности гаджета|Объясняет модели доступные функции и ограничения.
 device.health|Как себя чувствует телефон?|Проверь заряд и нагрев|Показывает батарею, память, доступы, сеть и статус звонка.
+device.chat_identity|Какой чат принадлежит устройству?|Сообщи собственный ID чата|Возвращает точную привязку своего гаджета к чату без содержимого переписки.
+chat.catalog.submit|Обнови каталог чатов|Передай список чатов приложению|Принимает только ответ на активный запрос владельца, без публикации JSON в чат.
 dock.distance|Как далеко предмет перед тобой?|Измерь расстояние по центру|Однократное измерение глубины по центру через TrueDepth спереди или LiDAR сзади. Фото не создаётся.
 device.sensors|Какие датчики доступны?|Проверь сенсоры и систему|Показывает возможности этого iPhone и состояние системы без запроса новых разрешений.
 device.commands|Как попросить тебя повернуться?|Найди команду по слову|Ищет по русским примерам, названиям и назначению доступных команд.
-dock.status|Куда ты смотришь?|Сколько лиц видно и светло ли там?|Считывает режим, реальные углы, события и доступные наблюдения. Людей по имени не узнаёт.
+dock.status|Куда ты смотришь?|Сколько лиц видно и светло ли там?|Режим, углы, события и последняя квитанция last_motion_receipt. Если ответа движения не видно, читать квитанцию, не повторять движение.
 dock.capabilities|Какие команды есть у подставки?|Что умеет эта подставка?|Доступные операции и условия, без движения.
-dock.flow_snapshot|Прочитай сырые данные Insta360|Какие три угла и режим у Flow?|Снимок прямого BLE, raw=yes для проверенных сырых ответов; временно приостанавливает слежение, не двигает мотор.
-dock.velocity_lab|Повернись резко через DockKit|Резко мотни головой|Debug: прямые скорости yaw/pitch в hold, измеренный угол и остановка; не повторять ошибку.
+dock.flow_snapshot|Прочитай сырые данные Insta360|Какие три угла и режим у Flow?|live=yes: углы и скорости без паузы DockKit; extended=yes добавляет настройки. Без live — полный снимок статуса с паузой слежения. raw=yes: проверенные сырые ответы. Не двигает мотор.
+dock.velocity_lab|Повернись резко через DockKit|Резко мотни головой|Debug: быстрый yaw 360° turn, Follow остаётся активным; управление моторами трекинга возобновляется после покоя. Один вызов, измеренный угол и покой. При просьбе молчать — без реплик.
 dock.flow_lab|Покажи результаты испытаний Flow|Проверь отклик двигателя Flow|Debug: reports читает замеры; pulse только по явному запросу в hold, с ограничениями и возвратом.
-dock.recenter|Выровняй горизонт|Верни подставку в центр|Штатное центрирование Flow по трём осям. По умолчанию hold. Для слежения после проверки покоя укажи finish=follow.
+dock.recenter|Выровняй горизонт|Верни подставку в центр|Центрирование Flow только из подтверждённой неподвижной безопасной позы. По умолчанию hold. Ошибка блокирует повтор до проверки покоя; не повторять вслепую.
 dock.orientation|Поверни телефон в портрет|Переключи держатель в альбом|Физический поворот Flow 2 Pro, target=portrait или landscape. Только по явной просьбе.
 dock.recipe|Придумай и запомни новый кивок|Повтори сохранённый жест|Научиться означает реально выполнить движение и проверить углы. Можно повторить, перечислить или забыть жесты.
 dock.telemetry|Прочитай сырые показания подставки|Какие углы и скорость были только что?|Читает ограниченную историю датчиков подставки, только если разрешено в настройках.
 dock.watch|Сообщи, если кто-то появится|Подожди, изменилось ли что-нибудь|Ждёт изменения до 12 секунд. Для непрерывного наблюдения нужен новый запрос после ответа.
 dock.look|Посмотри вправо|Поверни голову налево|Поворачивает без фотографии и удерживает положение. Вверх, вниз, замри и следи за мной управляют этой же командой.
 dock.library|Покажи мои движения|Сохрани новый маршрут|Хранит составленные Muse движения на iPhone. Для запуска вставь шаг use в dock.sequence.
+perception.status|Кого ты видишь?|Есть ли рядом человек или рука?|Локальная видимость, расстояние и журнал событий при разрешённом наблюдении; без фото, личности и движения.
 behavior.catalog|Покажи мой репертуар|Сохрани или отредактируй поведение|Версионный каталог сценариев. Не двигает робота.
 behavior.run|Запусти сохранённое поведение|Исполни наш сценарий|Выполняет ровно одну сохранённую программу со всеми заданными параметрами.
-dock.sequence|Оглянись по точкам и вернись|Повернись вправо, кивни и снова следи|Выполняет цепочку поворотов, меток, пауз и жестов одним быстрым запросом без лишних задержек.
+dock.sequence|Оглянись по точкам и вернись|Повернись вправо, кивни и снова следи|Цепочка поворотов, меток, пауз и жестов. Быстрый одиночный yaw 360° выбирает проверенный velocity-контроллер при допустимых условиях; медленные/точные движения — позиционные. Для простого жеста async=false.
 dock.inspect|Что справа от меня?|Посмотри влево, сфотографируй и вернись|Делает один кадр при явной просьбе, возвращает его Muse и восстанавливает прежний режим.
-dock.gesture|Кивни мне|Покачай головой|Выполняет один жест подставки. Доступны да, нет, проснись и удивись.
+dock.gesture|Кивни мне|Покачай головой|Один жест. Kapow — удивление без настройки, не полный оборот. Амплитуда/темп только для да/нет.
 dock.place|Запомни, где дверь|Посмотри на дверь|Запоминает текущее направление под именем, показывает список, возвращается или забывает. Метки действуют до отключения.
 dock.find|Найди меня|Оглянись, кто рядом|Ищет лицо только фронтальной камерой в ограниченном секторе, отдаёт результат и углы без снимка. Не определяет личность.
 dock.focus|Следи за говорящим|Переведи взгляд на человека слева|Выбирает наблюдаемого человека по положению или признаку речи Apple, когда он доступен.
@@ -664,6 +848,8 @@ display.set_avatar|Добавь ролик поворота|Сохрани св�
 display.list_animations|Какие реакции готовы|Покажи установленные клипы|Список локально закэшированных пользовательских роликов.
 display.play_avatar|Проиграй анимацию поворота|Покажи свою реакцию|Один ролик поверх обычного аватара или живого видео; без движения и без звука.
 display.stop_avatar|Останови анимацию|Верни живой аватар|Убирает пользовательский ролик.
+display.set_state_animation|Установи длинную петлю бездействия|Замени локальную анимацию состояния|Явно привязывает копию готовой реакции к idle/listening/thinking/speaking и выбранной теме; официальный аватар и звонок не меняются.
+display.clear_state_animation|Верни штатную анимацию состояния|Сними локальную замену|Удаляет только локальную петлю данного состояния и темы; возвращает оригинальную анимацию.
 display.draw_file|Покажи картинку из файла|Выведи схему на дисплей|Показывает изображение из рабочего пространства.
 display.clear_image|Спрячь картинку|Убери изображение|Снимает показанное изображение.
 audio.speak|Прочитай вслух|Озвучь этот текст|Использует локальный синтез речи.
@@ -920,6 +1106,8 @@ enum PalPhoneSensors {
         ]
         value["camera_access"] = AVCaptureDevice.authorizationStatus(for: .video).rawValue
         value["multi_camera_supported"] = AVCaptureMultiCamSession.isMultiCamSupported
+        // Research-only capability inventory; no ARKit session is shipped.
+        #if DEBUG
         value["ar_supported"] = [
             "face_tracking": ARFaceTrackingConfiguration.isSupported,
             "body_tracking": ARBodyTrackingConfiguration.isSupported,
@@ -929,6 +1117,7 @@ enum PalPhoneSensors {
             "people_depth": ARWorldTrackingConfiguration.supportsFrameSemantics(.personSegmentationWithDepth),
             "mesh": ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh)
         ]
+        #endif
         value["motion_access"] = CMMotionActivityManager.authorizationStatus().rawValue
         value["pedometer_access"] = CMPedometer.authorizationStatus().rawValue
         value["altimeter_access"] = CMAltimeter.authorizationStatus().rawValue
@@ -1091,6 +1280,10 @@ struct PalBehaviorEntry: Codable, Identifiable {
     var modifiedMS: Int64
     var deleted: Bool
     var script: Data?
+    /// Optional for backward-compatible decoding of existing catalogs.
+    /// Metadata only: target behavior is never executed just because it is saved.
+    var perceptionTriggers:[PalPerceptionEvent.Kind]? = nil
+    var voiceAliases: [String]? = nil
 
     var program: [String: Any]? {
         guard let script else { return nil }
@@ -1100,7 +1293,9 @@ struct PalBehaviorEntry: Codable, Identifiable {
     func payload(includeScript: Bool = false) -> [String: Any] {
         var row: [String: Any] = [
             "id": id, "title": title, "description": description, "revision": revision,
-            "modified_ms": modifiedMS, "deleted": deleted
+            "modified_ms": modifiedMS, "deleted": deleted,
+            "perception_triggers": (perceptionTriggers ?? []).map(\.rawValue),
+            "voice_aliases": voiceAliases ?? []
         ]
         if let program {
             row["command"] = program["command"]
@@ -1162,7 +1357,7 @@ final class PalBehaviorCatalog {
     // Main-thread caller serializes changes from settings and gadget commands.
     @discardableResult
     func save(scope: String, id: String, title: String, description: String,
-              script: [String: Any], expectedRevision: String?) throws -> PalBehaviorEntry {
+              script: [String: Any], expectedRevision: String?, perceptionTriggers:[PalPerceptionEvent.Kind]?=nil, voiceAliases: [String]? = nil) throws -> PalBehaviorEntry {
         guard Self.validID(id) else { throw Failure.invalid_id }
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1179,9 +1374,12 @@ final class PalBehaviorCatalog {
             guard expectedRevision == nil else { throw Failure.revision_conflict }
             guard rows.count < 256 else { throw Failure.catalog_full }
         }
+        let triggers = perceptionTriggers ?? index.flatMap { rows[$0].perceptionTriggers } ?? []
+        guard Set(triggers.map(\.rawValue)).count == triggers.count else { throw Failure.invalid_metadata }
+        let aliases = try PalLocalVoicePreview.validatedAliases(voiceAliases ?? index.flatMap { rows[$0].voiceAliases } ?? [])
         let value = PalBehaviorEntry(id: id, title: trimmedTitle, description: trimmedDescription,
                     revision: UUID().uuidString, modifiedMS: Int64(Date().timeIntervalSince1970 * 1000),
-                    deleted: false, script: data)
+                    deleted: false, script: data, perceptionTriggers:triggers, voiceAliases: aliases)
         if let index { rows[index] = value } else { rows.append(value) }
         try publish(rows, scope: scope)
         return value
@@ -1195,6 +1393,8 @@ final class PalBehaviorCatalog {
         rows[i].modifiedMS = Int64(Date().timeIntervalSince1970 * 1000)
         rows[i].deleted = true
         rows[i].script = nil
+        rows[i].perceptionTriggers = []
+        rows[i].voiceAliases = []
         try publish(rows, scope: scope)
         return rows[i]
     }
@@ -1202,4 +1402,444 @@ final class PalBehaviorCatalog {
 
 extension Notification.Name {
     static let palRepertoireChanged = Notification.Name("PalAgain.repertoireChanged")
+}
+
+// MARK: - Standalone robot: local perception, no network or model dependency
+
+/// This describes the state of the drive, not a claim about who touched the phone.
+/// Tracking can move without a command, so it must remain ambiguous.
+enum PalLocalDriveState: String, Codable, Equatable {
+    case commanded, tracking, holdNoCommand, noObservedDock, unknown
+}
+
+struct PalLocalBodySample: Equatable {
+    let uptime: TimeInterval
+    let accelerationG: Double
+    let rotationRadiansPerSecond: Double
+    let drive: PalLocalDriveState
+}
+
+struct PalLocalBodyEvent: Equatable, Codable {
+    enum Kind: String, Codable, CaseIterable { case motionStarted, motionStopped, impact }
+    let kind: Kind
+    let uptime: TimeInterval
+    let drive: PalLocalDriveState
+}
+
+/// A deterministic, orientation-independent first-stage proprioception detector.
+/// Thresholds are hypotheses to calibrate on hardware, not servo constraints.
+/// Never commands a motor or uploads sensor data. A hold with no commanded movement allows us to
+/// consider unexpected movement; tracking/unknown do not prove an external touch.
+struct PalLocalBodyPolicy {
+    enum State: String, Equatable { case unknown, stationary, moving }
+    private(set) var state: State = .unknown
+    private var previousTime: TimeInterval?
+    private var movingSince: TimeInterval?
+    private var quietSince: TimeInterval?
+    private var lastImpact = -Double.infinity
+
+    mutating func reset() { self = Self() }
+
+    mutating func observe(_ sample: PalLocalBodySample) -> [PalLocalBodyEvent] {
+        let t = sample.uptime
+        guard t.isFinite, t >= 0, sample.accelerationG.isFinite,
+              sample.accelerationG >= 0, sample.rotationRadiansPerSecond.isFinite,
+              sample.rotationRadiansPerSecond >= 0 else { reset(); return [] }
+        if let previousTime {
+            guard t > previousTime else { return [] }
+            if t - previousTime > 0.35 { reset() }
+        }
+        let hasPrevious = previousTime != nil
+        previousTime = t
+        var events: [PalLocalBodyEvent] = []
+        func event(_ kind: PalLocalBodyEvent.Kind) -> PalLocalBodyEvent {
+            .init(kind: kind, uptime: t, drive: sample.drive)
+        }
+        if hasPrevious, sample.accelerationG >= 0.8, t - lastImpact >= 0.8 {
+            events.append(event(.impact)); lastImpact = t
+        }
+        let moving = sample.accelerationG >= 0.16 || sample.rotationRadiansPerSecond >= 0.35
+        let quiet = sample.accelerationG <= 0.06 && sample.rotationRadiansPerSecond <= 0.12
+        if moving {
+            quietSince = nil
+            if movingSince == nil { movingSince = t }
+            if state != .moving, t - (movingSince ?? t) >= 0.15 {
+                state = .moving
+                events.append(event(.motionStarted))
+            }
+        } else if quiet {
+            movingSince = nil
+            if quietSince == nil { quietSince = t }
+            if t - (quietSince ?? t) >= 0.65, state != .stationary {
+                let wasMoving = state == .moving
+                state = .stationary
+                if wasMoving { events.append(event(.motionStopped)) }
+            }
+        } else {
+            // Hysteresis band: preserve the state; require continuous evidence for a transition.
+            movingSince = nil; quietSince = nil
+        }
+        return events
+    }
+}
+
+// BEGIN PURE PAL PERCEPTION POLICY
+/// Sensor events are observations, not automatic movement or claims about a person's identity.
+struct PalPerceptionEvent: Codable, Equatable {
+    enum Kind: String, Codable, CaseIterable {
+        case personVisible = "person.visible"
+        case personOutOfView = "person.out_of_view"
+        case personApproaching = "person.approaching"
+        case personReceding = "person.receding"
+        case handVisible = "hand.visible"
+        case handOutOfView = "hand.out_of_view"
+    }
+    let kind:Kind
+    let uptime:Double
+    let distanceMeters:Double?
+}
+
+struct PalPerceptionObservation {
+    let uptime:Double
+    /// nil is unobserved (not a negative detection).
+    let faces:Int?
+    let bodies:Int?
+    let hands:Int?
+    /// Only a valid absolute, aligned, fresh depth for a single detected face.
+    let faceDistanceMeters:Double?
+}
+
+struct PalPerceptionPolicy {
+    struct Config: Codable, Equatable {
+        var acquireSeconds=0.4
+        var loseSeconds=0.8
+        var maxSampleGapSeconds=1.8
+        var trendDeltaMeters=0.12
+        var stableDeltaMeters=0.035
+        var stableSeconds=1.5
+        var trendConfirmationSamples=2
+    }
+    enum Visibility:String,Codable { case unknown, visible, outOfView }
+    private struct VisibilityState {
+        var state:Visibility = .unknown
+        var candidate:Bool?
+        var since:Double?
+        var count=0
+        var lastEvidence:Double?
+        mutating func observe(_ value:Bool?,_ now:Double,config:Config)->Visibility?{
+            if let lastEvidence,now-lastEvidence>config.maxSampleGapSeconds {self=Self()}
+            guard let value else{return nil}
+            lastEvidence=now
+            let desired:Visibility=value ? .visible:.outOfView
+            if state == desired {candidate=nil;since=nil;count=0;return nil}
+            if candidate != value {candidate=value;since=now;count=1;return nil}
+            count+=1
+            let required=value ? config.acquireSeconds:config.loseSeconds
+            guard count>=2,now-(since ?? now)>=required else{return nil}
+            let before=state;state=desired;candidate=nil;since=nil;count=0
+            // Baseline absence is not a departure event.
+            return before == .unknown && desired == .outOfView ? nil:desired
+        }
+    }
+    private enum Trend {case approaching,receding}
+    let config:Config
+    private var person=VisibilityState(),hand=VisibilityState()
+    private var lastTime:Double?
+    private var lastRangeTime:Double?
+    private var distances=[Double]()
+    private var anchor:Double?
+    private var latest:Double?
+    private var stableAnchor:Double?
+    private var stableSince:Double?
+    private var trend:Trend?
+    private var candidateTrend:Trend?
+    private var candidateCount=0
+    var personVisibility:Visibility {person.state}
+    var handVisibility:Visibility {hand.state}
+    var rangeMeters:Double? {latest}
+    init(config:Config=Config()){self.config=config}
+    mutating func reset(){self=Self(config:config)}
+    private mutating func resetRange(){
+        lastRangeTime=nil;distances=[];anchor=nil;latest=nil;stableAnchor=nil;stableSince=nil;trend=nil;candidateTrend=nil;candidateCount=0
+    }
+    mutating func observe(_ o:PalPerceptionObservation)->[PalPerceptionEvent]{
+        let t=o.uptime
+        guard t.isFinite,t>=0 else{return []}
+        if let lastTime{
+            guard t>lastTime else{return []}
+            if t-lastTime>config.maxSampleGapSeconds {reset()}
+        }
+        lastTime=t
+        var events=[PalPerceptionEvent]()
+        func event(_ k:PalPerceptionEvent.Kind,_ distance:Double?=nil)->PalPerceptionEvent{.init(kind:k,uptime:t,distanceMeters:distance)}
+        let personEvidence:Bool?
+        if (o.faces ?? 0)>0 || (o.bodies ?? 0)>0 {personEvidence=true}
+        else if o.faces==0 && o.bodies==0 {personEvidence=false}
+        else{personEvidence=nil}
+        if let transition=person.observe(personEvidence,t,config:config){
+            events.append(event(transition == .visible ? .personVisible:.personOutOfView))
+        }
+        if let transition=hand.observe(o.hands.map{$0>0},t,config:config){
+            events.append(event(transition == .visible ? .handVisible:.handOutOfView))
+        }
+        guard o.faces==1,let distance=o.faceDistanceMeters,distance.isFinite,distance>0 else{
+            // Lost/multiple faces invalidate continuity. Never infer departure from a missing range.
+            resetRange();return events
+        }
+        if let previous=lastRangeTime,t-previous>config.maxSampleGapSeconds{resetRange()}
+        lastRangeTime=t
+        distances.append(distance);if distances.count>3{distances.removeFirst()}
+        let sorted=distances.sorted()
+        let filtered=sorted.count==2 ? (sorted[0]+sorted[1])/2:sorted[sorted.count/2]
+        latest=filtered
+        if anchor==nil{anchor=filtered;stableAnchor=filtered;stableSince=t;return events}
+        guard let a=anchor else{return events}
+        if let stableAnchor,abs(filtered-stableAnchor)<=config.stableDeltaMeters{
+            if trend != nil,let stableSince,t-stableSince>=config.stableSeconds{
+                // Do not erase the baseline before a first trend: slow cumulative approach is real.
+                trend=nil;anchor=filtered;candidateTrend=nil;candidateCount=0;self.stableSince=t
+            }
+        }else{stableAnchor=filtered;stableSince=t}
+        guard let ref=anchor else{return events}
+        let delta=filtered-ref
+        let proposed:Trend?=delta <= -config.trendDeltaMeters ? .approaching:delta >= config.trendDeltaMeters ? .receding:nil
+        if let proposed,proposed != trend{
+            if candidateTrend==proposed{candidateCount+=1}else{candidateTrend=proposed;candidateCount=1}
+            if candidateCount>=max(2,config.trendConfirmationSamples),person.state == .visible{
+                trend=proposed;anchor=filtered;candidateTrend=nil;candidateCount=0
+                events.append(event(proposed == .approaching ? .personApproaching:.personReceding,filtered))
+            }
+        }else{
+            candidateTrend=nil;candidateCount=0
+            if trend == .approaching && filtered<a{anchor=filtered}
+            else if trend == .receding && filtered>a{anchor=filtered}
+        }
+        return events
+    }
+}
+// END PURE PAL PERCEPTION POLICY
+
+/// All future autonomous and spoken triggers reference the same Muse-authored
+/// repertoire. A trigger is data, not an implementation of a named gesture.
+struct PalLocalBehaviorReference: Codable, Equatable, Hashable {
+    let id: String
+    let revision: String
+    init(id: String, revision: String) { self.id = id; self.revision = revision }
+    init(_ entry: PalBehaviorEntry) { self.init(id: entry.id, revision: entry.revision) }
+}
+
+struct PalLocalTriggerBinding: Codable, Equatable {
+    enum Trigger: Codable, Equatable {
+        case spokenPhrase(String)
+        case bodyEvent(PalLocalBodyEvent.Kind)
+        case perceptionEvent(PalPerceptionEvent.Kind)
+    }
+    let trigger: Trigger
+    let behavior: PalLocalBehaviorReference
+}
+
+enum PalLocalTriggerResolution: Equatable {
+    case matched(PalLocalBehaviorReference)
+    case noMatch, ambiguous, staleRevision
+}
+
+/// No AI, no substring matching ("don't spin" must never match "spin").
+/// Accept the exact entry title/ID or a user-selected phrase, never an invented action.
+enum PalLocalTriggerRouter {
+    static func phrase(_ text: String, entries: [PalBehaviorEntry], bindings: [PalLocalTriggerBinding] = []) -> PalLocalTriggerResolution {
+        let key = normalized(text)
+        guard !key.isEmpty, text.utf8.count <= 512 else { return .noMatch }
+        let direct = entries.filter { !$0.deleted && $0.program != nil &&
+            (normalized($0.title) == key || normalized($0.id) == key) }.map(PalLocalBehaviorReference.init)
+        let bound = bindings.compactMap { binding -> PalLocalBehaviorReference? in
+            guard case let .spokenPhrase(value) = binding.trigger, normalized(value) == key else { return nil }
+            return binding.behavior
+        }
+        return resolve(direct + bound, entries: entries)
+    }
+
+    static func bodyEvent(_ event: PalLocalBodyEvent.Kind, entries: [PalBehaviorEntry], bindings: [PalLocalTriggerBinding]) -> PalLocalTriggerResolution {
+        resolve(bindings.filter { $0.trigger == .bodyEvent(event) }.map(\.behavior), entries: entries)
+    }
+
+    static func perceptionEvent(_ event:PalPerceptionEvent.Kind,entries:[PalBehaviorEntry],bindings:[PalLocalTriggerBinding])->PalLocalTriggerResolution {
+        let catalog=entries.filter{!$0.deleted && $0.program != nil && ($0.perceptionTriggers ?? []).contains(event)}.map(PalLocalBehaviorReference.init)
+        return resolve(catalog+bindings.filter{$0.trigger == .perceptionEvent(event)}.map(\.behavior),entries:entries)
+    }
+
+    private static func resolve(_ references: [PalLocalBehaviorReference], entries: [PalBehaviorEntry]) -> PalLocalTriggerResolution {
+        let unique = Set(references)
+        guard !unique.isEmpty else { return .noMatch }
+        guard unique.count == 1, let reference = unique.first else { return .ambiguous }
+        guard let entry = entries.first(where: { $0.id == reference.id && !$0.deleted && $0.program != nil }),
+              entry.revision == reference.revision else { return .staleRevision }
+        return .matched(reference)
+    }
+
+    static func normalized(_ text: String) -> String {
+        text.precomposedStringWithCanonicalMapping
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ".!?…"))
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            .folding(options: [.caseInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+}
+
+/// Shared precondition for local standalone interactions. It deliberately does
+/// not consult Hey Muse, network reachability or the telemetry-sharing toggle.
+enum PalStandaloneGate {
+    static func permits(foreground: Bool, callActive: Bool, callUIOpen: Bool, recording: Bool) -> Bool {
+        foreground && !callActive && !callUIOpen && !recording
+    }
+}
+
+#if DEBUG
+/// Opt-in local diagnostic owned by the app model rather than its changing UI.
+/// A separate CoreMotion consumer is bounded to 20 Hz / 300 seconds, stops on
+/// lifecycle/permission changes, and emits only bounded local numeric events.
+@MainActor
+final class PalLocalBodyMonitor: ObservableObject {
+    @Published private(set) var state: PalLocalBodyPolicy.State = .unknown
+    @Published private(set) var sample: PalLocalBodySample?
+    @Published private(set) var events: [PalLocalBodyEvent] = []
+    @Published private(set) var active = false
+    @Published private(set) var error: String?
+    private let motion = CMMotionManager()
+    private var detector = PalLocalBodyPolicy()
+    private var generation = UUID()
+    private var lastPublish = -Double.infinity
+    private var startedAt = 0.0
+    static let maximumWindow: TimeInterval = 300
+    @Published private(set) var lastStopReason: StopReason?
+    var elapsedSeconds: Int {
+        guard startedAt > 0 else { return 0 }
+        let last = active ? ProcessInfo.processInfo.systemUptime : (stoppedAt ?? startedAt)
+        return max(0, Int(min(Self.maximumWindow, last - startedAt)))
+    }
+    private var stoppedAt: Double?
+
+    enum StopReason: String { case stopButton = "stop_button", behaviorRun = "behavior_run", gateClosed = "gate_closed", motionUnavailable = "motion_unavailable", deadline, background, call }
+
+    func start(allowed: @escaping @MainActor () -> Bool, drive: @escaping @MainActor () -> PalLocalDriveState) {
+        // The Start button is idempotent, including repeated activations during re-render.
+        guard !active else { return }
+        error = nil; sample = nil; events = []; state = .unknown
+        lastStopReason = nil; stoppedAt = nil; startedAt = 0
+        guard allowed(), CMMotionActivityManager.authorizationStatus() == .authorized else {
+            error = "Motion permission or standalone mode unavailable"; return
+        }
+        guard motion.isDeviceMotionAvailable else { error = "Device motion unavailable"; return }
+        let run = UUID(); generation = run
+        active = true; lastPublish = -.infinity; startedAt = ProcessInfo.processInfo.systemUptime
+        PalDockUSBTrace.record("body_lab_start", ["window_s":Self.maximumWindow,"drive":drive().rawValue])
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.maximumWindow) { [weak self] in
+            guard let self, self.active, self.generation == run else { return }
+            self.stop(reason: .deadline)
+        }
+        motion.deviceMotionUpdateInterval = 0.05
+        // An inertial reference fixed to gravity, independent of the dock radio.
+        motion.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: .main) { [weak self] motion, error in
+            // OperationQueue.main makes ordering and detector state deterministic.
+            MainActor.assumeIsolated {
+                guard let self, self.active, self.generation == run else { return }
+                guard allowed(), CMMotionActivityManager.authorizationStatus() == .authorized else { self.stop(reason: .gateClosed); return }
+                guard error == nil, let motion else { self.stop(reason: .motionUnavailable); self.error = "Device motion unavailable"; return }
+                let now = ProcessInfo.processInfo.systemUptime
+                guard (0...0.3).contains(now - motion.timestamp) else { self.detector.reset(); self.state = .unknown; self.sample = nil; return }
+                let a = motion.userAcceleration, r = motion.rotationRate
+                let fresh = PalLocalBodySample(uptime: motion.timestamp,
+                    accelerationG: hypot(hypot(a.x,a.y),a.z),
+                    rotationRadiansPerSecond: hypot(hypot(r.x,r.y),r.z), drive: drive())
+                let incoming = self.detector.observe(fresh)
+                if !incoming.isEmpty {
+                    self.events = Array((self.events + incoming).suffix(20))
+                    for event in incoming {
+                        PalDockUSBTrace.record("body_lab_event", [
+                            "event":event.kind.rawValue,"drive":event.drive.rawValue,"state":self.detector.state.rawValue,
+                            "sample_uptime_s":event.uptime,"acceleration_g":fresh.accelerationG,
+                            "rotation_rad_s":fresh.rotationRadiansPerSecond])
+                    }
+                }
+                if !incoming.isEmpty || now - self.lastPublish >= 0.2 {
+                    self.sample = fresh; self.state = self.detector.state; self.lastPublish = now
+                    let q = motion.attitude.quaternion, g = motion.gravity
+                    PalDockUSBTrace.record("body_lab_sample", [
+                        "drive":fresh.drive.rawValue,"state":self.state.rawValue,"sample_uptime_s":fresh.uptime,
+                        "acceleration_g":fresh.accelerationG,"rotation_rad_s":fresh.rotationRadiansPerSecond,
+                        "attitude_q":["x":q.x,"y":q.y,"z":q.z,"w":q.w],
+                        "gravity_g":["x":g.x,"y":g.y,"z":g.z],
+                        "rotation_xyz_rad_s":["x":r.x,"y":r.y,"z":r.z]])
+                }
+            }
+        }
+    }
+
+    func stop(reason: StopReason) {
+        guard active else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        stoppedAt = now
+        lastStopReason = reason
+        PalDockUSBTrace.record("body_lab_stop", ["state": state.rawValue,
+            "reason":reason.rawValue,"duration_s":max(0,now-startedAt)])
+        generation = UUID(); motion.stopDeviceMotionUpdates(); detector.reset()
+        // Preserve the last measured state and sample for reviewing the completed test.
+        active = false
+    }
+
+    deinit { motion.stopDeviceMotionUpdates() }
+}
+#endif
+
+
+/// Preview-only policy. A complete, explicitly addressed utterance may resolve a
+/// catalog revision, never invoke it. Titles/IDs are NOT implicit spoken aliases.
+enum PalLocalVoicePreview {
+    static let prefixes = ["pal locally ", "pal локально ", "пал локально "]
+
+    static func validatedAliases(_ aliases: [String]) throws -> [String] {
+        guard aliases.count <= 16 else { throw PalBehaviorCatalog.Failure.invalid_metadata }
+        let clean = aliases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let keys = clean.map(PalLocalTriggerRouter.normalized)
+        guard clean.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 160 && !$0.contains(where: { $0.isNewline }) }),
+              keys.allSatisfy({ key in !key.isEmpty && !key.contains(where: { $0.isNewline }) &&
+                  !key.contains("hey muse") && !prefixes.contains(where: key.hasPrefix) }),
+              Set(keys).count == keys.count else { throw PalBehaviorCatalog.Failure.invalid_metadata }
+        return clean
+    }
+
+    /// Caller must supply a complete utterance, not a partial TinyASR commit.
+    static func resolve(_ text: String, entries: [PalBehaviorEntry], enabled: Bool,
+                        explicitlyArmed: Bool, finalUtterance: Bool, callActive: Bool) -> PalLocalTriggerResolution {
+        guard enabled, explicitlyArmed, finalUtterance, !callActive, text.utf8.count <= 512 else { return .noMatch }
+        let normalized = PalLocalTriggerRouter.normalized(text)
+        guard let prefix = prefixes.first(where: normalized.hasPrefix) else { return .noMatch }
+        let alias = String(normalized.dropFirst(prefix.count))
+        guard !alias.isEmpty else { return .noMatch }
+        let matches = entries.filter { !$0.deleted && $0.program != nil &&
+            ($0.voiceAliases ?? []).contains { PalLocalTriggerRouter.normalized($0) == alias }
+        }
+        guard matches.count == 1 else { return matches.isEmpty ? .noMatch : .ambiguous }
+        return .matched(.init(matches[0]))
+    }
+
+    /// Adapter for synthetic or explicitly bounded final words from shared TinyASR.
+    /// Mixed sessions, invalid timing/order, or partial events fail closed.
+    static func resolveFinalWords(_ words: [MusePrecallTextRing.Word], entries: [PalBehaviorEntry],
+                                  enabled: Bool, explicitlyArmed: Bool, finalUtterance: Bool,
+                                  callActive: Bool) -> PalLocalTriggerResolution {
+        guard let first = words.first, words.count <= 40 else { return .noMatch }
+        var previousEnd = first.start
+        var text = ""
+        for word in words {
+            guard word.session == first.session, word.start.isFinite, word.end.isFinite,
+                  word.start >= previousEnd, word.end >= word.start,
+                  word.start - previousEnd <= 2, word.end - first.start <= 12,
+                  !word.text.isEmpty, word.text.utf8.count <= 160 else { return .noMatch }
+            if !text.isEmpty && !word.join { text += " " }
+            text += word.text
+            previousEnd = word.end
+        }
+        return resolve(text, entries: entries, enabled: enabled, explicitlyArmed: explicitlyArmed,
+                       finalUtterance: finalUtterance, callActive: callActive)
+    }
 }

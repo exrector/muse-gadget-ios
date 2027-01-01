@@ -123,7 +123,21 @@ final class AppEnvironment {
         healthKit.register(in: commands)
         let pairing = PairingCoordinator(identity: identity, credentials: credentialStore)
         let runtime = MuseRuntime(identity: identity, commands: commands, credentialStore: credentialStore)
+        runtime.onCameraDelivery = { [weak diagnostics] detail in
+            diagnostics?.record("camera_delivery", detail: detail)
+        }
+        commands.cameraPhotoUploadProvider = { [weak runtime] in
+            runtime?.scopedCameraPhotoUploader() ?? { _, _, completion in
+                completion(.failure(MuseRuntimeError.notConnected))
+            }
+        }
         runtime.onVMSelected = { [weak vmImages] node, vm in vmImages?.selectVM(nodeID: node, vmID: vm) }
+        vmImages.stateAnimationRegistration = { [weak runtime] in runtime?.wakePhraseRegistration() }
+        vmImages.stateAnimationPairingFingerprint = { [weak credentialStore] in
+            guard let pair = credentialStore?.loadDeviceCredentials() else { return nil }
+            return MuseVMImageService.avatarPairingFingerprint(username: pair.username, apiURL: pair.apiURL,
+                apiURLV2: pair.apiURLV2, noiseHost: pair.noiseHost, preferredVMID: pair.preferredVMID)
+        }
         vmImages.readVMFile = { [weak runtime] path, maxBytes, completion in
             guard let runtime else {
                 completion(.failure(MuseRuntimeError.notConnected))
@@ -164,6 +178,12 @@ final class AppEnvironment {
         vmImages.buildAvatarVideos()
         runtime.onRegistered = { vmImages.syncFromVM() }
         nativeServices.connectivityEvents = { [weak runtime] in runtime?.connectivity.recent() ?? [] }
+        if NativeCommandServices.nativeMuseVoiceEnabled {
+            nativeServices.museSpeechProvider = { [weak runtime] text, completion in
+                guard let runtime else { completion(.failure(MuseRuntimeError.notConnected)); return }
+                runtime.synthesizeMuseSpeech(text: text, format: .mp3, completion: completion)
+            }
+        }
         runtime.connectivity.onEvent = { [weak diagnostics] code in
             DispatchQueue.main.async { diagnostics?.record("link", detail: code) }
         }
@@ -178,7 +198,10 @@ final class AppEnvironment {
             if self?.runtime.state == .registered { vmImages.syncFromVM() }
         }
 
-        pairing.onCredentialsStored = { credentials in runtime.start(credentials: credentials) }
+        pairing.onCredentialsStored = { credentials in
+            NotificationCenter.default.post(name: .museAvatarChanged, object: nil)
+            runtime.start(credentials: credentials)
+        }
         runtime.onUnpaired = { [weak self] in self?.forgetPairing() }
         if let credentials = credentialStore.loadDeviceCredentials() {
             runtime.start(credentials: credentials)
@@ -188,6 +211,7 @@ final class AppEnvironment {
     func forgetPairing() {
         do {
             try pairingLifecycle.forget()
+            NotificationCenter.default.post(name: .museAvatarChanged, object: nil)
             onPairingRemoved?()
         } catch {
             diagnostics.record("voice_outbox", detail: "pairing_removal_failed")

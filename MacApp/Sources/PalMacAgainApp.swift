@@ -23,11 +23,24 @@ final class MacCommandRegistry: MuseCommandDispatching {
     var onCaptionChanged: ((_ text: String) -> Void)?
     var callStatusProvider: (() -> [String: Any])?
     var deviceHealthProvider: (() -> [String: Any])?
+    var chatCatalogSubmit: (([String: Any]) -> Bool)?
+    var chatIdentityProvider: (() -> [String: Any])?
 
     private let speechSynthesizer = AVSpeechSynthesizer()
 
     var commandSpecs: [String: Any] {
         var specs: [String: Any] = [
+            "chat.catalog.submit": [
+                "description": MuseChatDirectoryProbe.commandDescription,
+                "params": [
+                    "request_id": ["type": "string", "required": true],
+                    "catalog_json": ["type": "string", "required": true]
+                ]
+            ],
+            "device.chat_identity": [
+                "description": "Return only this gadget's own chat UUID, exact node ID and local connection status, not the currently selected external chat. Use it to bind device presence to a chat.",
+                "params": [:]
+            ],
             "device.health": [
                 "description": "Return macOS gadget health and connection status.",
                 "params": [:],
@@ -389,6 +402,16 @@ final class MacCommandRegistry: MuseCommandDispatching {
             onWorkerFinished()
         }
         switch name {
+        case "chat.catalog.submit":
+            DispatchQueue.main.async { [weak self] in
+                let accepted = self?.chatCatalogSubmit?(arguments) == true
+                finish(accepted, accepted ? ["accepted": true] : ["error": "no_matching_catalog_request"])
+            }
+        case "device.chat_identity":
+            DispatchQueue.main.async { [weak self] in
+                guard let value = self?.chatIdentityProvider?() else { finish(false, ["error": "unavailable"]); return }
+                finish(true, value)
+            }
         case "device.health":
             DispatchQueue.main.async { [weak self] in
                 let health = self?.deviceHealthProvider?() ?? ["status": "ok", "platform": "macos"]
@@ -1108,7 +1131,9 @@ final class PalMacState: ObservableObject {
     @Published var callCaptionsEnabled = UserDefaults.standard.bool(forKey: "PalMacAgain.callCaptions") {
         didSet { UserDefaults.standard.set(callCaptionsEnabled, forKey: "PalMacAgain.callCaptions") }
     }
-    @Published var isInCall = false
+    @Published var isInCall = false {
+        didSet { if isInCall { MuseChatAudioPlayback.shared.stop() } }
+    }
     @Published var isMuted = false
     @Published var isCallVideoVisible = false
     @Published var isMinimizedToEdge = false {
@@ -1192,7 +1217,9 @@ final class PalMacState: ObservableObject {
     @Published var micLevel: Double = 0
     @Published var speakerLevel: Double = 0
     @Published var recentChatMessages: [GadgetChatEntry] = []
-    @Published var isChatOpen = false
+    @Published var isChatOpen = false {
+        didSet { if oldValue != isChatOpen { updateChatHistoryPolling() } }
+    }
     @Published var chatMessages: [MacChatMessage] = []
     @Published var pendingChatAttachments: [URL] = []
     @Published var chatActivity: String? = nil
@@ -1202,11 +1229,45 @@ final class PalMacState: ObservableObject {
     @Published var chatFontSize: MacChatFontSize {
         didSet { UserDefaults.standard.set(chatFontSize.rawValue, forKey: Self.chatFontSizeKey) }
     }
+    @Published var connectedChats: [MacConnectedChat] = []
+    @Published private(set) var discoveredChatDirectory: [MuseChatDirectoryEntry] = MuseChatDirectorySnapshot.load()
+    @Published private(set) var discoveredChatDevices: [MuseChatDirectoryDevice] = MuseChatDirectorySnapshot.loadDevices()
+    func chatDirectoryPresentation(_ chatID: String, title: String) -> MuseChatDirectoryPresentation {
+        #if DEBUG
+        let alias = localChatAliases[chatID]
+        #else
+        let alias: String? = nil
+        #endif
+        return .init(chatID: chatID, title: title, directory: discoveredChatDirectory, devices: discoveredChatDevices,
+            currentChatID: gadgetChatSessionID, currentDeviceID: identity.nodeID,
+            currentTitle: identity.displayName, localAlias: alias)
+    }
+    @Published private(set) var isDiscoveringChats = false
+    @Published private(set) var chatDirectoryError: String?
+    private var chatDirectoryProbe: MuseChatDirectoryProbe?
+#if DEBUG
+    private var lastCatalogSubmissionID: String?
+#endif
+#if DEBUG
+    @Published private(set) var localDeviceChatIDs = Set<String>()
+    @Published private(set) var localChatAliases: [String: String] = [:]
+    func toggleLocalControlForSelectedChat() {
+        guard !MacNativeCapabilities.isSandboxed, chatSessionMode == .connected, let id = selectedConnectedChatID else { return }
+        if localDeviceChatIDs.contains(id) { localDeviceChatIDs.remove(id) }
+        else { localDeviceChatIDs.insert(id) }
+    }
+#endif
+    @Published private(set) var selectedConnectedChatID: String?
+    private static let connectedChatsKey = "PalMacAgain.connectedChats"
+    private static let selectedConnectedChatKey = "PalMacAgain.selectedConnectedChat"
     @Published var chatSessionMode: MacChatSessionMode {
         didSet { UserDefaults.standard.set(chatSessionMode.rawValue, forKey: Self.chatSessionModeKey) }
     }
     @Published var chatAutoSync: Bool {
-        didSet { UserDefaults.standard.set(chatAutoSync, forKey: Self.chatAutoSyncKey) }
+        didSet {
+            UserDefaults.standard.set(chatAutoSync, forKey: Self.chatAutoSyncKey)
+            updateChatHistoryPolling()
+        }
     }
     @Published var chatAlwaysOnTop: Bool {
         didSet {
@@ -1216,11 +1277,30 @@ final class PalMacState: ObservableObject {
     }
     private var chatClearedBefore: Date?
     private var chatHistorySyncInFlight = false
+    private var chatHistorySyncPending = false
+    private var chatHistoryTimer: Timer?
+    private var acceptedHistoryAnchors: [String: Set<String>] = [:]
 
     var agentName: String { MuseAgentName.saved ?? "Muse" }
 
     var activeChatSessionID: String? {
-        chatSessionMode == .main ? nil : gadgetChatSessionID
+        switch chatSessionMode {
+        case .main: return nil
+        case .gadget: return gadgetChatSessionID
+        case .connected: return selectedConnectedChatID ?? gadgetChatSessionID
+        }
+    }
+
+    var activeChatTitle: String {
+        switch chatSessionMode {
+        case .main: return PalL10n.text("mac.chat.mode.main")
+        case .gadget: return PalL10n.text("mac.chat.mode.gadget")
+        case .connected:
+            guard let id = selectedConnectedChatID, let chat = connectedChats.first(where: { $0.id == id }) else {
+                return PalL10n.text("mac.chat.mode.gadget")
+            }
+            return chatDirectoryPresentation(id, title: chat.title).displayTitle
+        }
     }
 
     var visibleChatMessages: [MacChatMessage] {
@@ -1231,7 +1311,7 @@ final class PalMacState: ObservableObject {
             if targetSession == nil {
                 return msg.sessionID == nil || msg.sessionID?.isEmpty == true
             }
-            return msg.sessionID == targetSession || msg.sessionID == nil
+            return msg.sessionID == targetSession || (chatSessionMode == .gadget && msg.sessionID == nil)
         }
     }
     @Published var allowsKeyboardInput = false {
@@ -1609,7 +1689,11 @@ final class PalMacState: ObservableObject {
             defaults.set(true, forKey: Self.gadgetGreetingKey)
         }
         self.gadgetChatSessionID = initialChatID
-        createdRuntime.setChatSession(initialChatID)
+        if let data = defaults.data(forKey: Self.connectedChatsKey),
+           let chats = try? JSONDecoder().decode([MacConnectedChat].self, from: data) {
+            self.connectedChats = chats
+        }
+        self.selectedConnectedChatID = defaults.string(forKey: Self.selectedConnectedChatKey)
         self.pairingState = pairing.state
         self.wifiSSIDInput = CurrentWiFi.pairingSSID()
 
@@ -1619,6 +1703,10 @@ final class PalMacState: ObservableObject {
         self.isPaired = (savedCreds != nil)
         self.pairedUsername = savedCreds?.username
         self.statusBadge = Self.badgeText(pairing: pairing.state, runtime: .idle, callPhase: .idle, isPaired: savedCreds != nil, hasToken: savedToken?.isEmpty == false)
+        if chatSessionMode == .connected && !connectedChats.contains(where: { $0.id == selectedConnectedChatID }) {
+            chatSessionMode = .gadget
+        }
+        createdRuntime.setChatSession(activeChatSessionID)
         refreshPermissionStatuses()
 
         pairing.onStateChange = { [weak self] newState in
@@ -1659,8 +1747,8 @@ final class PalMacState: ObservableObject {
         }
         runtime.connectivity.onEvent = { [weak self] line in
             self?.appendLog("[Net] " + line)
-            if line == "chat_http_404" {
-                self?.handleMissingGadgetChat()
+            if line == "chat_http_404", let self, self.activeChatSessionID == self.gadgetChatSessionID {
+                self.handleMissingGadgetChat()
             }
         }
         runtime.onUnpaired = { [weak self] in
@@ -1677,6 +1765,11 @@ final class PalMacState: ObservableObject {
         commands.callStatusProvider = { [weak self] in
             self?.currentCallStatusPayload() ?? ["in_call": false, "call_phase": "idle"]
         }
+        commands.chatIdentityProvider = { [weak self] in
+            guard let self else { return [:] }
+            return ["session_id": self.gadgetChatSessionID, "device_id": self.identity.nodeID, "online": self.isOnline]
+        }
+        commands.chatCatalogSubmit = { [weak self] arguments in self?.acceptChatDirectorySubmission(arguments) ?? false }
         commands.deviceHealthProvider = { [weak self] in
             self?.currentDeviceHealthPayload() ?? ["status": "ok", "platform": "macos"]
         }
@@ -1698,7 +1791,7 @@ final class PalMacState: ObservableObject {
                 data: jpeg,
                 filename: "mac-screen.jpg",
                 mimeType: "image/jpeg",
-                sessionID: self.activeChatSessionID ?? self.gadgetChatSessionID
+                sessionID: self.chatSessionMode == .connected ? self.gadgetChatSessionID : (self.activeChatSessionID ?? self.gadgetChatSessionID)
             ) { result in
                 switch result {
                 case .success:
@@ -1715,7 +1808,7 @@ final class PalMacState: ObservableObject {
                 data: jpeg,
                 filename: "mac-camera.jpg",
                 mimeType: "image/jpeg",
-                sessionID: self.activeChatSessionID ?? self.gadgetChatSessionID
+                sessionID: self.chatSessionMode == .connected ? self.gadgetChatSessionID : (self.activeChatSessionID ?? self.gadgetChatSessionID)
             ) { result in
                 switch result {
                 case .success:
@@ -1734,7 +1827,7 @@ final class PalMacState: ObservableObject {
         }
         MacTimerManager.shared.onTimerFired = { [weak self] label in
             guard let self, self.isOnline else { return }
-            self.runtime.sendChat("⏰ Таймер «\(label)» завершён.", sessionID: self.activeChatSessionID ?? self.gadgetChatSessionID) { _ in }
+            self.runtime.sendChat("⏰ Таймер «\(label)» завершён.", sessionID: self.chatSessionMode == .connected ? self.gadgetChatSessionID : (self.activeChatSessionID ?? self.gadgetChatSessionID)) { _ in }
         }
 
         let wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -1762,6 +1855,13 @@ final class PalMacState: ObservableObject {
                 guard let self else { done(false, "app_deallocated"); return }
                 guard self.isOnline else { done(false, "offline"); return }
                 let sid = self.activeChatSessionID ?? self.gadgetChatSessionID
+                if self.chatSessionMode == .connected {
+#if DEBUG
+                    guard self.localDeviceChatIDs.contains(sid) else { done(false, "target_not_authorized"); return }
+#else
+                    done(false, "device_chat_unavailable"); return
+#endif
+                }
                 self.runtime.sendChat(text, sessionID: sid) { result in
                     switch result {
                     case .success: done(true, "sent")
@@ -1787,6 +1887,132 @@ final class PalMacState: ObservableObject {
                 guard let self else { done(["ok": false]); return }
                 self.collectDoctorPayload(completion: done)
             }
+#if DEBUG
+            // Explicit per-launch allowlist for private device-chat automation.
+            // These requests do not switch the ordinary Mac chat or change voice routing.
+            let args = ProcessInfo.processInfo.arguments
+            var targets: [String: String] = [:]
+            for index in args.indices where args[index] == "--local-chat-target" {
+                guard args.indices.contains(index + 1) else { continue }
+                let parts = args[index + 1].split(separator: "=", maxSplits: 1).map(String.init)
+                guard parts.count == 2, !parts[0].isEmpty, parts[0].utf8.count <= 128,
+                      let session = UUID(uuidString: parts[1]), targets.count < 32 else { continue }
+                targets[parts[0]] = session.uuidString.lowercased()
+            }
+            for (title, id) in targets where !connectedChats.contains(where: { $0.id == id }) {
+                connectedChats.append(MacConnectedChat(id: id, title: title))
+            }
+            for (title, id) in targets.sorted(by: { $0.key < $1.key }) where localChatAliases[id] == nil { localChatAliases[id] = title }
+            localDeviceChatIDs.formUnion(targets.values)
+            // A debug operator may supply a server ID independently verified on
+            // a physically owned device; accept only for an explicitly allowed chat.
+            for index in args.indices where args[index] == "--local-chat-anchor" {
+                guard args.indices.contains(index + 1) else { continue }
+                let parts = args[index + 1].split(separator: "=", maxSplits: 1).map(String.init)
+                guard parts.count == 2, let sid = UUID(uuidString: parts[0])?.uuidString.lowercased(),
+                      localDeviceChatIDs.contains(sid), let anchor = UUID(uuidString: parts[1])?.uuidString.lowercased() else { continue }
+                acceptedHistoryAnchors[sid, default: []].insert(anchor)
+            }
+            if !targets.isEmpty, let data = try? JSONEncoder().encode(connectedChats) {
+                UserDefaults.standard.set(data, forKey: Self.connectedChatsKey)
+            }
+            MacLocalIPCServer.shared.onDeviceChatRequest = { [weak self] request, done in
+                guard let self else { done(["ok": false, "error": "app_deallocated"]); return }
+                let action = request["action"] as? String
+                let allowed = self.connectedChats.filter { self.localDeviceChatIDs.contains($0.id) }
+                if action == "chat.list" {
+                    done(["ok": true, "online": self.isOnline, "targets": allowed.map {
+                        ["name": $0.title, "session": $0.id]
+                    }])
+                    return
+                }
+                guard let name = request["target"] as? String else {
+                    done(["ok": false, "error": "target_not_authorized"]); return
+                }
+                let matches = allowed.filter { $0.id == name.lowercased() || $0.title == name }
+                guard matches.count == 1, let session = matches.first?.id else {
+                    done(["ok": false, "error": "target_not_authorized_or_ambiguous"]); return
+                }
+                guard self.isOnline else { done(["ok": false, "error": "offline"]); return }
+                if action == "chat.directory.refresh" || action == "chat.directory.read" {
+                    guard self.activeChatSessionID == session else {
+                        done(["ok": false, "error": "select_target_first"]); return
+                    }
+                    if action == "chat.directory.refresh" {
+                        guard !self.voiceCall.phase.isActive, !self.chatIsThinking, !self.isDiscoveringChats else {
+                            done(["ok": false, "error": "busy"]); return
+                        }
+                        self.refreshChatDirectory()
+                    }
+                    done(["ok": true, "loading": self.isDiscoveringChats,
+                          "entries": self.discoveredChatDirectory.map { ["title": $0.title, "session_id": $0.id] },
+                          "device_count": self.discoveredChatDevices.count,
+                          "bound_count": self.discoveredChatDirectory.filter { $0.device != nil }.count,
+                          "submission_id": self.lastCatalogSubmissionID ?? "",
+                          "error": self.chatDirectoryError ?? ""])
+                    return
+                }
+                if action == "chat.select" {
+                    guard self.selectConnectedChat(session) else {
+                        done(["ok": false, "error": "chat_busy_or_missing"]); return
+                    }
+                    done(["ok": true, "session": session, "status": "selected"])
+                    return
+                }
+                if action == "chat.read" {
+                    let limit = min(max(request["limit"] as? Int ?? 20, 1), 50)
+                    let messages: [[String: Any]] = self.chatMessages.filter {
+                        $0.sessionID?.lowercased() == session && !$0.text.isEmpty
+                    }.suffix(limit).map {
+                        ["id": $0.id, "role": $0.author.rawValue, "text": $0.text,
+                         "timestamp": $0.timestamp.timeIntervalSince1970, "session": session,
+                         "streaming": $0.isStreaming]
+                    }
+                    done(["ok": true, "session": session, "messages": messages, "source": "local_chat_cache"])
+                    return
+                }
+                if action == "chat.history" {
+                    let limit = min(max(request["limit"] as? Int ?? 20, 1), 50)
+                    self.runtime.fetchChatHistory(limit: limit, sessionID: session) { result in
+                        switch result {
+                        case .failure(let error): done(["ok": false, "error": error.localizedDescription])
+                        case .success(let data):
+                            let messages = MacServerHistoryParser.parse(data, fallbackSessionID: nil)
+                            let anchors = self.verifiedHistoryIDs(session)
+                            let exact = MacServerHistoryParser.scoped(messages, session: session, verifiedIDs: anchors)
+                            let anchor = request["anchor"] as? String
+                            let anchorMatched = anchor.map { value in messages.contains(where: { $0.text == value && ($0.sessionID == nil || $0.sessionID?.lowercased() == session) }) } ?? false
+                            let scoped: [[String: Any]] = exact.map {
+                                ["id": $0.id, "role": $0.author.rawValue, "text": $0.text,
+                                 "timestamp": $0.timestamp.timeIntervalSince1970, "session": session]
+                            }
+                            done(["ok": !exact.isEmpty, "session": session, "messages": scoped,
+                                  "anchor_matched": anchorMatched,
+                                  "unscoped_count": messages.filter { $0.sessionID == nil }.count,
+                                  "other_session_count": messages.filter { $0.sessionID != nil && $0.sessionID?.lowercased() != session }.count,
+                                  "error": exact.isEmpty ? "no_explicitly_matched_history" : ""])
+                        }
+                    }
+                    return
+                }
+                guard action == "chat.send", let text = (request["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !text.isEmpty, text.utf8.count <= 8192 else {
+                    done(["ok": false, "error": "invalid_chat_request"]); return
+                }
+                guard !self.voiceCall.phase.isActive else {
+                    done(["ok": false, "error": "mac_call_active"]); return
+                }
+                self.runtime.sendChat(text, sessionID: session) { result in
+                    switch result {
+                    case .success(let response):
+                        self.recordAcceptedChat(response: response, text: text, session: session)
+                        if self.activeChatSessionID == session { self.syncChatHistory() }
+                        done(["ok": true, "status": "server_accepted", "session": session])
+                    case .failure(let error): done(["ok": false, "error": error.localizedDescription])
+                    }
+                }
+            }
+#endif
             MacLocalIPCServer.shared.startIfAllowed()
         }
 
@@ -2221,7 +2447,7 @@ final class PalMacState: ObservableObject {
                     UserDefaults.standard.set(false, forKey: Self.gadgetGreetingKey)
                     Self.saveChatSessionIDToKeychain(chatID)
                     self.appendLog("[Chat] Боковой чат создан: \(info)")
-                    self.runtime.setChatSession(chatID)
+                    if self.activeChatSessionID == chatID { self.runtime.setChatSession(chatID) }
                 case .failure(let error):
                     self.appendLog("[Chat] Ошибка создания бокового чата: \(error.localizedDescription)")
                 }
@@ -2757,6 +2983,12 @@ final class PalMacState: ObservableObject {
     }
 
     func forgetPairing() {
+        MuseChatAudioPlayback.shared.stop()
+        chatAttachmentGeneration = UUID()
+        let requests = chatAttachmentRequests.values.flatMap { $0 }
+        chatAttachmentRequests.removeAll()
+        chatDownloadedFiles.removeAll()
+        requests.forEach { $0(.failure(ChatAttachmentError.unavailable)) }
         runtime.stop()
         try? pairing.forgetPairing()
         let newChat = UUID().uuidString.lowercased()
@@ -2764,6 +2996,21 @@ final class PalMacState: ObservableObject {
         Self.saveChatSessionIDToKeychain(newChat)
         UserDefaults.standard.set(true, forKey: Self.gadgetGreetingKey)
         gadgetChatSessionID = newChat
+        connectedChats = []
+        discoveredChatDirectory = []
+        discoveredChatDevices = []
+        MuseChatDirectorySnapshot.clear()
+        chatDirectoryProbe = nil
+        acceptedHistoryAnchors.removeAll()
+        isDiscoveringChats = false
+        chatDirectoryError = nil
+#if DEBUG
+        localDeviceChatIDs.removeAll()
+#endif
+        selectedConnectedChatID = nil
+        UserDefaults.standard.removeObject(forKey: Self.connectedChatsKey)
+        UserDefaults.standard.removeObject(forKey: Self.selectedConnectedChatKey)
+        chatSessionMode = .gadget
         runtime.setChatSession(newChat)
         isPaired = false
         pairedUsername = nil
@@ -2884,6 +3131,9 @@ final class PalMacState: ObservableObject {
     }
 
     func stagePendingChatAttachments(_ urls: [URL]) {
+        guard chatSessionMode != .connected else {
+            showTransientNotice(PalL10n.text("Connected chats currently support text only")); return
+        }
         for url in urls {
             if !pendingChatAttachments.contains(url) {
                 pendingChatAttachments.append(url)
@@ -3056,6 +3306,41 @@ final class PalMacState: ObservableObject {
         }
     }
 
+    // Keep exact VM-path associations for files downloaded by the current pairing.
+    // Never choose a same-named unrelated file from the user's Downloads folder.
+    private var chatDownloadedFiles: [String: URL] = [:]
+    private var chatAttachmentGeneration = UUID()
+    private var chatAttachmentRequests: [String: [(Result<URL, Error>) -> Void]] = [:]
+
+    private enum ChatAttachmentError: Error { case unavailable, empty, invalidPath }
+
+    func loadChatAttachment(_ attachment: MuseSandboxAttachment, completion: @escaping (Result<URL, Error>) -> Void) {
+        let path = attachment.vmPath
+        guard MuseVMImageService.isValidVMPath(path) else { completion(.failure(ChatAttachmentError.invalidPath)); return }
+        if let url = chatDownloadedFiles[path], FileManager.default.fileExists(atPath: url.path) {
+            completion(.success(url)); return
+        }
+        guard isPaired, runtimeState == .registered else { completion(.failure(ChatAttachmentError.unavailable)); return }
+        if chatAttachmentRequests[path] != nil { chatAttachmentRequests[path]?.append(completion); return }
+        chatAttachmentRequests[path] = [completion]
+        let generation = chatAttachmentGeneration
+        runtime.readVMFile(path: path, maxBytes: 128 * 1024 * 1024) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, self.chatAttachmentGeneration == generation else { return }
+                let callbacks = self.chatAttachmentRequests.removeValue(forKey: path) ?? []
+                let fileResult = result.flatMap { data -> Result<URL, Error> in
+                    guard !data.isEmpty else { return .failure(ChatAttachmentError.empty) }
+                    do {
+                        let url = try self.saveReceivedFileToDownloads(name: (path as NSString).lastPathComponent, data: data)
+                        self.chatDownloadedFiles[path] = url
+                        return .success(url)
+                    } catch { return .failure(error) }
+                }
+                callbacks.forEach { $0(fileResult) }
+            }
+        }
+    }
+
     private func downloadVMFileToDownloads(
         path: String,
         replyBeforeTimeout: Bool = false,
@@ -3066,6 +3351,7 @@ final class PalMacState: ObservableObject {
             return
         }
         let name = (path as NSString).lastPathComponent
+        let attachmentGeneration = chatAttachmentGeneration
         let lock = NSLock()
         var replied = false
         var backgroundAckItem: DispatchWorkItem?
@@ -3106,6 +3392,7 @@ final class PalMacState: ObservableObject {
                     let savedURL = try self.saveReceivedFileToDownloads(name: name, data: data)
                     self.appendLog("[Downloads] Сохранён файл от Muse: \(savedURL.path) (\(data.count) байт)")
                     DispatchQueue.main.async {
+                        if self.chatAttachmentGeneration == attachmentGeneration { self.chatDownloadedFiles[path] = savedURL }
                         self.statusBadge = PalL10n.format("mac.drop.downloaded", savedURL.lastPathComponent)
                         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { [weak self] in self?.refreshBadge() }
                     }
@@ -3138,10 +3425,107 @@ final class PalMacState: ObservableObject {
         onToggleChatWindow?()
     }
 
+
+    func refreshChatDirectory() {
+        guard isOnline, !voiceCall.phase.isActive, !chatIsThinking, !isDiscoveringChats else { return }
+        let probe = MuseChatDirectoryProbe(sessionID: activeChatSessionID)
+        chatDirectoryProbe = probe
+        isDiscoveringChats = true
+        chatDirectoryError = nil
+        sendTextMessage(probe.prompt(deviceID: identity.nodeID))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 90) { [weak self] in
+            guard let self, self.chatDirectoryProbe?.nonce == probe.nonce else { return }
+            self.chatDirectoryProbe = nil
+            self.isDiscoveringChats = false
+            self.chatDirectoryError = PalL10n.text("Chat list unavailable. Try a link instead.")
+        }
+    }
+
+    private func acceptChatDirectorySubmission(_ arguments: [String: Any]) -> Bool {
+        guard let probe = chatDirectoryProbe,
+              let result = probe.parseSubmission(arguments, sessionID: activeChatSessionID) else { return false }
+        chatDirectoryProbe = nil
+        isDiscoveringChats = false
+        switch result {
+        case .directory(let rows, let devices):
+#if DEBUG
+            lastCatalogSubmissionID = probe.nonce
+#endif
+            discoveredChatDirectory = rows
+            discoveredChatDevices = devices
+            MuseChatDirectorySnapshot.save(rows, devices: devices)
+            chatDirectoryError = nil
+        case .unavailable: chatDirectoryError = PalL10n.text("Chat list unavailable. Try a link instead.")
+        }
+        return true
+    }
+
+    func connectDiscoveredChat(_ entry: MuseChatDirectoryEntry) {
+        guard discoveredChatDirectory.contains(entry), !voiceCall.phase.isActive,
+              !chatIsThinking, pendingChatAttachments.isEmpty else { return }
+        if entry.id == gadgetChatSessionID { setChatSessionMode(.gadget); return }
+        if !connectedChats.contains(where: { $0.id == entry.id }) {
+            connectedChats.append(MacConnectedChat(id: entry.id, title: entry.title))
+            if let data = try? JSONEncoder().encode(connectedChats) {
+                UserDefaults.standard.set(data, forKey: Self.connectedChatsKey)
+            }
+        }
+        _ = selectConnectedChat(entry.id)
+    }
+
+    func connectExistingChat() {
+        let alert = NSAlert()
+        alert.messageText = PalL10n.text("Connect existing chat")
+        alert.informativeText = PalL10n.text("Paste a Muse chat link or session UUID and give it a name.")
+        let reference = NSTextField(string: NSPasteboard.general.string(forType: .string) ?? "")
+        reference.placeholderString = "https://muse.ai/thread/…"
+        let name = NSTextField(string: "")
+        name.placeholderString = PalL10n.text("Chat name")
+        let stack = NSStackView(views: [reference, name])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.frame = NSRect(x: 0, y: 0, width: 380, height: 58)
+        reference.widthAnchor.constraint(equalToConstant: 380).isActive = true
+        name.widthAnchor.constraint(equalToConstant: 380).isActive = true
+        alert.accessoryView = stack
+        alert.addButton(withTitle: PalL10n.text("Connect"))
+        alert.addButton(withTitle: PalL10n.text("Cancel"))
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard let id = MacConnectedChat.sessionID(from: reference.stringValue) else {
+            showTransientNotice(PalL10n.text("Invalid Muse chat link")); return
+        }
+        if id == gadgetChatSessionID { setChatSessionMode(.gadget); return }
+        let title = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let index = connectedChats.firstIndex(where: { $0.id == id }) {
+            if !title.isEmpty { connectedChats[index].title = title }
+        } else {
+            connectedChats.append(MacConnectedChat(id: id, title: title.isEmpty ? String(id.prefix(8)) : title))
+        }
+        if let data = try? JSONEncoder().encode(connectedChats) {
+            UserDefaults.standard.set(data, forKey: Self.connectedChatsKey)
+        }
+        _ = selectConnectedChat(id)
+    }
+
+    @discardableResult
+    func selectConnectedChat(_ id: String) -> Bool {
+        guard !voiceCall.phase.isActive, !chatIsThinking, pendingChatAttachments.isEmpty,
+              connectedChats.contains(where: { $0.id == id }) else { return false }
+        selectedConnectedChatID = id
+        UserDefaults.standard.set(id, forKey: Self.selectedConnectedChatKey)
+        chatSessionMode = .connected
+        runtime.setChatSession(id)
+        chatActivity = nil
+        if chatAutoSync { syncChatHistory() }
+        return true
+    }
+
     func setChatSessionMode(_ mode: MacChatSessionMode) {
-        guard chatSessionMode != mode else { return }
+        guard chatSessionMode != mode, !voiceCall.phase.isActive, !chatIsThinking, pendingChatAttachments.isEmpty else { return }
         chatSessionMode = mode
-        runtime.setChatSession(mode == .main ? nil : gadgetChatSessionID)
+        runtime.setChatSession(activeChatSessionID)
         chatIsThinking = false
         chatActivity = nil
         if chatAutoSync {
@@ -3183,8 +3567,52 @@ final class PalMacState: ObservableObject {
         }
     }
 
+    private func verifiedHistoryIDs(_ session: String) -> Set<String> {
+        Set(chatMessages.filter { $0.sessionID == session }.compactMap(\.museMessageID))
+            .union(acceptedHistoryAnchors[session] ?? [])
+    }
+
+    private func recordAcceptedChat(response: [String: Any], text: String, session: String?) {
+        let payload = response["result"] as? [String: Any] ?? response
+        let id = (payload["message_id"] as? String) ?? (payload["reply_to_message_id"] as? String)
+        if let session, let id, !id.isEmpty {
+            var ids = acceptedHistoryAnchors[session] ?? []
+            if ids.count >= 64 { ids.removeAll() }
+            ids.insert(id)
+            acceptedHistoryAnchors[session] = ids
+        }
+        if let id, let existing = chatMessages.firstIndex(where: { $0.sessionID == session && $0.museMessageID == id }) {
+            chatMessages[existing].isStreaming = false
+        } else if let index = chatMessages.lastIndex(where: {
+            $0.sessionID == session && $0.author == .user && $0.museMessageID == nil
+              && $0.text == text && abs(Date().timeIntervalSince($0.timestamp)) < 120
+        }) {
+            chatMessages[index].museMessageID = id
+        } else {
+            chatMessages.append(.init(id: UUID().uuidString, museMessageID: id, author: .user,
+                                      text: text, timestamp: Date(), sessionID: session))
+        }
+        MacChatLocalStore.shared.save(messages: chatMessages, clearedBefore: chatClearedBefore)
+    }
+
+    private func updateChatHistoryPolling() {
+        chatHistoryTimer?.invalidate()
+        chatHistoryTimer = nil
+        guard isChatOpen, chatAutoSync else { return }
+        syncChatHistory()
+        chatHistoryTimer = Timer.scheduledTimer(withTimeInterval: 8, repeats: true) { [weak self] _ in
+            guard let self, self.isChatOpen, self.chatAutoSync, self.isOnline,
+                  self.chatSessionMode == .connected, !self.chatHistorySyncInFlight else { return }
+            self.syncChatHistory()
+        }
+    }
+
     func syncChatHistory() {
-        guard isOnline, !chatHistorySyncInFlight else { return }
+        guard isOnline else { return }
+        if chatHistorySyncInFlight {
+            chatHistorySyncPending = true
+            return
+        }
         let requestedSession = activeChatSessionID
         chatHistorySyncInFlight = true
         isSyncingChat = true
@@ -3193,9 +3621,21 @@ final class PalMacState: ObservableObject {
                 guard let self else { return }
                 self.chatHistorySyncInFlight = false
                 self.isSyncingChat = false
+                defer {
+                    if self.chatHistorySyncPending {
+                        self.chatHistorySyncPending = false
+                        self.syncChatHistory()
+                    }
+                }
                 guard self.activeChatSessionID == requestedSession else { return }
                 guard case .success(let data) = result else { return }
-                let serverMsgs = MacServerHistoryParser.parse(data, fallbackSessionID: requestedSession)
+                var serverMsgs = MacServerHistoryParser.parse(data, fallbackSessionID: nil)
+                if self.chatSessionMode == .connected, let requestedSession {
+                    serverMsgs = MacServerHistoryParser.scoped(serverMsgs, session: requestedSession,
+                                                               verifiedIDs: self.verifiedHistoryIDs(requestedSession))
+                } else {
+                    serverMsgs = serverMsgs.map { row in var row = row; row.sessionID = row.sessionID ?? requestedSession; return row }
+                }
                 guard !serverMsgs.isEmpty else { return }
                 self.mergeServerChatMessages(serverMsgs)
             }
@@ -3210,12 +3650,13 @@ final class PalMacState: ObservableObject {
         for remote in server {
             if let cleared = chatClearedBefore, remote.timestamp < cleared { continue }
             let key = remote.museMessageID ?? remote.id
-            if let idx = ordered.firstIndex(where: { ($0.museMessageID ?? $0.id) == key }) {
-                ordered[idx].text = remote.text
+            if let idx = ordered.firstIndex(where: { ($0.museMessageID ?? $0.id) == key && $0.sessionID == remote.sessionID }) {
+                ordered[idx].text = MacServerHistoryParser.mergeMediaLinks(
+                    into: remote.text, links: MacServerHistoryParser.workspaceLinks(in: ordered[idx].text))
                 ordered[idx].isStreaming = false
                 ordered[idx].sessionID = remote.sessionID ?? ordered[idx].sessionID
             } else if let dupIdx = ordered.firstIndex(where: {
-                $0.museMessageID == nil && $0.author == remote.author && $0.text == remote.text
+                $0.museMessageID == nil && $0.sessionID == remote.sessionID && $0.author == remote.author && $0.text == remote.text
                     && abs($0.timestamp.timeIntervalSince(remote.timestamp)) < 120
             }) {
                 ordered[dupIdx].museMessageID = remote.museMessageID
@@ -3280,11 +3721,17 @@ final class PalMacState: ObservableObject {
         if recentChatMessages.count > 40 {
             recentChatMessages.removeFirst(recentChatMessages.count - 40)
         }
-        runtime.sendChat(trimmed, sessionID: activeChatSessionID) { [weak self] result in
+        let target = activeChatSessionID
+        runtime.sendChat(trimmed, sessionID: target) { [weak self] result in
             DispatchQueue.main.async {
-                if case .failure(let err) = result {
-                    self?.setChatThinking(false)
-                    self?.appendLog("[Chat] Ошибка отправки сообщения: \(err.localizedDescription)")
+                guard let self else { return }
+                switch result {
+                case .success(let response):
+                    self.recordAcceptedChat(response: response, text: trimmed, session: target)
+                    if self.activeChatSessionID == target { self.syncChatHistory() }
+                case .failure(let err):
+                    self.setChatThinking(false)
+                    self.appendLog("[Chat] Ошибка отправки сообщения: \(err.localizedDescription)")
                 }
             }
         }
@@ -3297,9 +3744,7 @@ final class PalMacState: ObservableObject {
             ?? (record["session_id"] as? String)
             ?? (payload["chat_id"] as? String)
         let targetSession = activeChatSessionID
-        if let es = eventSession, !es.isEmpty, let ts = targetSession, es != ts {
-            return
-        }
+        if let es = eventSession, !es.isEmpty, es != targetSession { return }
 
         switch eventName {
         case "agent.status":
@@ -3307,7 +3752,7 @@ final class PalMacState: ObservableObject {
             let detail = ((payload["activity_text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let isExplicitlyThinking = ["thinking", "working", "running", "processing", "searching", "generating"].contains(code)
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.activeChatSessionID == targetSession else { return }
                 // Обновляем подпись активности только если мы действительно ждём ответ в чате —
                 // фоновые/холостые статусы сервера больше никогда не включают вечное «Muse думает…».
                 if self.chatIsThinking {
@@ -3324,7 +3769,7 @@ final class PalMacState: ObservableObject {
             let terminal = (payload["is_terminal"] as? Bool == true) || (payload["done"] as? Bool == true)
                 || ["completed", "failed", "cancelled", "canceled", "done", "idle", "ready"].contains(status)
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.activeChatSessionID == targetSession else { return }
                 if terminal {
                     self.setChatThinking(false)
                 } else if self.chatIsThinking && !detail.isEmpty {
@@ -3337,10 +3782,10 @@ final class PalMacState: ObservableObject {
             let clean = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !clean.isEmpty else { return }
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.activeChatSessionID == targetSession else { return }
                 if !messageID.isEmpty, self.chatMessages.contains(where: { $0.museMessageID == messageID }) { return }
                 if let dupIdx = self.chatMessages.lastIndex(where: {
-                    $0.author == .user && $0.text == clean && Date().timeIntervalSince($0.timestamp) < 60
+                    $0.author == .user && $0.sessionID == targetSession && $0.text == clean && Date().timeIntervalSince($0.timestamp) < 60
                 }) {
                     if !messageID.isEmpty { self.chatMessages[dupIdx].museMessageID = messageID }
                     return
@@ -3357,6 +3802,26 @@ final class PalMacState: ObservableObject {
                 self.chatMessages.append(msg)
                 MacChatLocalStore.shared.save(messages: self.chatMessages, clearedBefore: self.chatClearedBefore)
             }
+        case "delta.presentation":
+            let data = payload["data"] as? [String: Any] ?? [:]
+            let links = MuseChatTimeline.extractImageMarkdown(from: payload) + MuseChatTimeline.extractImageMarkdown(from: data)
+            let text = MacServerHistoryParser.mergeMediaLinks(into: "", links: links)
+            guard !text.isEmpty else { return }
+            let messageID = (payload["message_id"] as? String) ?? (record["message_id"] as? String)
+                ?? (payload["id"] as? String) ?? ""
+            let key = MuseReplyText.id(messageID) ?? UUID().uuidString
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.activeChatSessionID == targetSession else { return }
+                if let index = self.chatMessages.firstIndex(where: {
+                    $0.author == .muse && $0.sessionID == targetSession && ($0.museMessageID ?? $0.id) == key
+                }) {
+                    self.chatMessages[index].text = MacServerHistoryParser.mergeMediaLinks(into: self.chatMessages[index].text, links: links)
+                } else {
+                    self.chatMessages.append(MacChatMessage(id: key, museMessageID: key, author: .muse,
+                                                           text: text, timestamp: Date(), sessionID: targetSession))
+                }
+                MacChatLocalStore.shared.save(messages: self.chatMessages, clearedBefore: self.chatClearedBefore)
+            }
         case "delta.message_start", "delta.text_append", "delta.message_done", "message.assistant":
             if (payload["role"] as? String)?.lowercased() == "user" { return }
             let messageID = (payload["message_id"] as? String)
@@ -3365,9 +3830,9 @@ final class PalMacState: ObservableObject {
                 ?? ""
             guard let key = MuseReplyText.id(messageID) else { return }
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.activeChatSessionID == targetSession else { return }
                 let index = self.chatMessages.firstIndex {
-                    $0.author == .muse && MuseReplyText.id($0.museMessageID ?? $0.id) == key
+                    $0.author == .muse && $0.sessionID == targetSession && MuseReplyText.id($0.museMessageID ?? $0.id) == key
                 }
                 let previous = index.map { self.chatMessages[$0] }
                 var row = payload
@@ -3378,7 +3843,8 @@ final class PalMacState: ObservableObject {
                 let reply = MuseReplyText.update(text: previous?.text ?? "", done: previous?.isStreaming == false,
                                                  name: eventName, key: key, payload: row)
                 if let index {
-                    self.chatMessages[index].text = reply.text
+                    self.chatMessages[index].text = MacServerHistoryParser.mergeMediaLinks(
+                        into: reply.text, links: MacServerHistoryParser.workspaceLinks(in: previous?.text ?? ""))
                     self.chatMessages[index].isStreaming = !reply.done
                 } else {
                     self.chatMessages.append(MacChatMessage(
@@ -4598,9 +5064,7 @@ private struct MacSettingsView: View {
                             .font(.subheadline.weight(.medium))
                         Spacer()
                         UniformMacActionMenu(
-                            title: state.chatSessionMode == .main
-                                ? PalL10n.text("mac.chat.mode.main")
-                                : PalL10n.text("mac.chat.mode.gadget"),
+                            title: state.activeChatTitle,
                             items: [
                                 .init(
                                     title: PalL10n.text("mac.chat.mode.gadget"),

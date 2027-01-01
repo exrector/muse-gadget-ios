@@ -81,7 +81,7 @@
 "shortcut.approval_format" = "Museが「%@」を実行しようとしています。許可すると、このショートカットは今後確認なしで実行できます。設定から取り消すことができます";
 "lan.approval_format" = "Museがネットワーク上の%@（%@）に接続しようとしています。許可すると、今後このデバイスへの接続は確認されなくなります。設定から取り消すことができます";
 "ОТЧЁТЫ О СБОЯХ" = "クラッシュレポート";
-"Muse отвечает на голосовые заметки коротко и простыми фразами, как на гаджетах с микрофоном. Выключите, чтобы получать полные ответы, как раньше" = "Museはマイク付きガジェットと同様に、ボイスメモへ簡潔でわかりやすい文で返答します。以前のような詳しい返答を受け取るにはオフにしてください";
+"Muse отвечает на голосовые заметки коротко и простыми фразами, как на гаджетах с микрофоном. Выключите, чтобы получать полные ответы, как раньше" = "ボイスメモに対して短い返答をリクエストします。音声通話やビデオ通話には影響しません。";
 "Шаг 5" = "ステップ5";
 "Возможности iPhone" = "iPhoneの機能";
 "Запуск только тех, что вы разрешили" = "許可したショートカットのみを実行します";
@@ -278,7 +278,7 @@
 "Свернуть карточку" = "カードを折りたたむ";
 "Выбрать документ" = "ドキュメントを選択";
 "Подключение, чаты, сообщения, голос и разрешения" = "Museへの接続、チャット、メッセージ、音声、権限";
-"Короткие ответы на голос" = "音声への短い応答";
+"Короткие ответы на голос" = "ボイスメモへの短い返答";
 "Ответ на весь экран" = "全画面の返信";
 "side_chat.title_format" = "チャット%d";
 "Говорите, Muse слушает" = "どうぞお話しください、Museが聞いています";
@@ -793,6 +793,7 @@
 
 "dock.follow" = "追跡を再開";
 "dock.hold" = "位置を固定";
+"dock.handoff" = "追跡を一時停止中";
 
 "settings.dock_tracking.title" = "DockKitを有効にする";
 "settings.dock_tracking.absent" = "iPhoneを対応するDockKitスタンドに取り付けてください。スタンドが検出されると、この設定を変更できます。";
@@ -882,3 +883,55 @@
 "repertoire.name" = "名前";
 "repertoire.description" = "説明";
 "repertoire.save" = "保存";
+
+"Find existing chats" = "既存のチャットを探す";
+"Loading chats…" = "チャットを読み込み中…";
+"Existing Muse chats" = "既存のMuseチャット";
+"Muse supplies the chat names on request. Select one to connect it." = "Museにチャット名の一覧をリクエストします。接続するチャットを選択してください。";
+"Chat list unavailable. Try a link instead." = "チャット一覧を取得できません。リンクからの接続をお試しください。";
+"Connect by link or ID" = "リンクまたはIDで接続";
+"Connect existing chat" = "既存のチャットに接続";
+
+"chat.presence.unknown" = "不明";
+"Device status (last snapshot)" = "デバイス状態（最終確認）";
+
+/* Local pre-call context */
+"Local context: off" = "ローカルコンテキスト：オフ";
+"Local context: model unavailable" = "ローカルコンテキスト：モデル利用不可";
+"Local context: paused" = "ローカルコンテキスト：一時停止";
+"Local context: loading model" = "ローカルコンテキスト：モデル読み込み中";
+"Local context: listening locally" = "ローカルコンテキスト：端末で認識中";
+"Local context: temporary snapshot (not sent)" = "ローカルコンテキスト：一時スナップショット（未送信）";
+"Local context: processing gap" = "ローカルコンテキスト：処理の欠落";
+"Local context: model failed" = "ローカルコンテキスト：モデルエラー";
+"Local context active" = "ローカルコンテキストが有効";
+"Local pre-call context (experimental)" = "通話前コンテキスト（試験機能）";
+"Optional on-device speech recognition on the Hey Muse listening screen. Only enable when everyone nearby agrees. Final text is kept in memory, never sent to Muse or written to a file. No raw recording. Muting, leaving the screen or turning this off clears it." = "Hey Muse が待機中に端末内で音声を認識するオプションです。周囲の全員の同意がある場合のみ有効にしてください。確定テキストはメモリ内だけに保持し、Museへの送信やファイル保存、音声録音は行いません。マイクのミュート、画面の離脱、機能の無効化で消去されます。";
+"Requires the TinyASR-enabled build and local model files." = "TinyASR対応ビルドと端末内のモデルファイルが必要です。";
+"Context window" = "コンテキストの時間範囲";
+"5 minutes" = "5分";
+"10 minutes" = "10分";
+"Recognition language" = "認識言語";
+"Clear local context" = "ローカルコンテキストを消去";
+"A purple document badge on the Hey Muse control indicates local transcription. Call-start snapshot is experimental and not transferred." = "Hey Museの紫色の書類バッジは端末内での文字起こしを示します。通話開始時のスナップショットは試験機能で、送信されません。";
+"Local context" = "ローカルコンテキスト";
+"Words: %d" = "単語数：%d";
+
+/* Local voice command preview */
+"Local voice command preview" = "ローカル音声コマンドのプレビュー";
+"Enable local command preview" = "ローカルコマンドのプレビューを有効化";
+"Type PAL locally followed by an exact saved voice alias. No microphone, calls or movement." = "PAL locally に続けて保存済みの音声エイリアスを正確に入力します。マイク、通話、動作は使用しません。";
+"Synthetic command" = "合成テストコマンド";
+"Check command" = "コマンドを確認";
+"Ambiguous alias" = "曖昧なエイリアス";
+"No exact command match" = "完全一致するコマンドなし";
+"Exact voice aliases" = "正確な音声エイリアス";
+"One alias per line. These are preview metadata; they never activate movement." = "1行に1つのエイリアス。プレビュー用のデータで、動作は起動しません。";
+"chat.directory.devices" = "デバイスのチャット";
+"chat.directory.conversations" = "その他の会話";
+"chat.directory.configured" = "ローカル設定済みデバイス";
+"chat.directory.notLinked" = "デバイス未連携";
+"chat.directory.notReported" = "状態未報告";
+"chat.directory.lastChecked" = "最終確認 %@";
+
+// One-time automatic command-reference setup

@@ -24,7 +24,14 @@ final class NativeCommandServices {
     var callStatusProvider: (() -> [String: Any])?
     /// Called on the main queue with the captured JPEG when `camera.capture` succeeds.
     var onCameraPhotoCaptured: ((Data) -> Void)?
+    var prepareLocalPhotoCapture: ((@escaping (@escaping ()->Void)->Void)->Void)?
     private let speech: NativeSpeechService
+    private let museSpeech: NativeMuseSpeechService
+    /// Parked until the server supports dependable multilingual synthesis.
+    /// Keep the transport and playback implementation for future validation,
+    /// but never invoke it or substitute a different voice while disabled.
+    static let nativeMuseVoiceEnabled = false
+    var museSpeechProvider: ((String, @escaping (Result<Data, Error>) -> Void) -> Void)?
     private let haptics = NativeHapticService()
     private let location = NativeLocationService()
     private let motion = NativeMotionService()
@@ -38,6 +45,7 @@ final class NativeCommandServices {
         self.permissions = permissions
         let audioActivity = NativeAudioActivity()
         speech = NativeSpeechService(activity: audioActivity)
+        museSpeech = NativeMuseSpeechService(activity: audioActivity)
         recorder = NativeVoiceRecorderService(activity: audioActivity)
     }
 
@@ -130,6 +138,43 @@ final class NativeCommandServices {
             guard Self.requireForeground(completion) else { return }
             self.speech.speak(text: text, completion: completion)
         }
+    }
+
+    /// A separate native Muse-voice path. No chat turn and no Apple synthesis
+    /// fallback. The caller owns the explicit user request and its lifecycle.
+    func playMuseVoice(text: String, id: UUID, progress: @escaping (String) -> Void,
+                       completion: @escaping (CommandResult) -> Void) {
+        playMuseVoice(parts: [text], id: id, progress: progress, completion: completion)
+    }
+
+    /// Preload all requested parts before starting any audio, then play them
+    /// on one device clock. Used only by the explicit comparison experiment.
+    func playMuseVoice(parts: [String], id: UUID, progress: @escaping (String) -> Void,
+                       completion: @escaping (CommandResult) -> Void) {
+        onMain {
+            guard Self.nativeMuseVoiceEnabled else {
+                Self.deliver(.failure("muse_voice_unavailable"), to: completion)
+                return
+            }
+            guard Self.requireForeground(completion) else { return }
+            guard let provider = self.museSpeechProvider else {
+                Self.deliver(.failure("muse_voice_unavailable"), to: completion); return
+            }
+            self.museSpeech.start(parts: parts, id: id, allowed: { [weak self] in
+                guard let self else { return false }
+                return UIApplication.shared.applicationState == .active &&
+                    self.callStatusProvider?()["in_call"] as? Bool != true &&
+                    MuseAudioSessionCoordinator.shared.activeHighestLease != .call
+            }, provider: provider, progress: progress, completion: completion)
+        }
+    }
+
+    func stopMuseVoice(id: UUID) {
+        onMain { self.museSpeech.stop(id: id) }
+    }
+
+    func cancelMuseVoiceForCall() {
+        onMain { self.museSpeech.cancelForCall() }
     }
 
     /// Stops only the specific locally requested utterance, never a later command's speech.
@@ -475,18 +520,24 @@ final class NativeCommandServices {
                   self.requirePermission(.camera, completion: completion) else { return }
             let bytes = min(max(maxBytes, 64 * 1024), 2 * 1024 * 1024)
             let dimension = min(max(maxDimension, 320), 1_600)
-            self.camera.capture(lens: lens, maxBytes: bytes, maxDimension: dimension, cancellation: cancellation) { [weak self] result in
-                guard cancellation?.isCancelled != true else { completion(.failure("interrupted")); return }
-                if result.success,
-                   let base64 = result.value["data_base64"] as? String,
-                   let jpeg = Data(base64Encoded: base64), !jpeg.isEmpty {
-                    DispatchQueue.main.async {
-                        guard cancellation?.isCancelled != true else { return }
-                        self?.onCameraPhotoCaptured?(jpeg)
+            let capture: (@escaping ()->Void)->Void = { [weak self] release in
+                guard let self,cancellation?.isCancelled != true else{release();completion(.failure("interrupted"));return}
+                guard Self.requireForeground(completion),self.requirePermission(.camera,completion:completion) else{release();return}
+                self.camera.capture(lens:lens,maxBytes:bytes,maxDimension:dimension,cancellation:cancellation){[weak self] result in
+                    release()
+                    guard cancellation?.isCancelled != true else { completion(.failure("interrupted")); return }
+                    if result.success,
+                       let base64=result.value["data_base64"] as? String,
+                       let jpeg=Data(base64Encoded:base64),!jpeg.isEmpty{
+                        DispatchQueue.main.async{
+                            guard cancellation?.isCancelled != true else{return}
+                            self?.onCameraPhotoCaptured?(jpeg)
+                        }
                     }
+                    completion(result)
                 }
-                completion(result)
             }
+            if let lease=self.prepareLocalPhotoCapture{lease(capture)}else{capture({})}
         }
     }
 
@@ -1201,6 +1252,180 @@ private final class NativeSpeechService: NSObject, AVSpeechSynthesizerDelegate, 
             MuseAudioSessionCoordinator.shared.release(id: audioLeaseID, deactivateIfLast: true)
         }
         activity.end()
+    }
+}
+
+/// One request at a time. Fetch does not acquire the audio session; the
+/// player only starts after rechecking call/foreground state. A late network
+/// response after Stop is ignored by request identity.
+private final class NativeMuseSpeechService: NSObject, AVAudioPlayerDelegate, @unchecked Sendable {
+    private let activity: NativeAudioActivity
+    private let leaseID = UUID()
+    private var activeID: UUID?
+    private var players: [AVAudioPlayer] = []
+    private var finishedPlayers = Set<ObjectIdentifier>()
+    private var totalDuration: TimeInterval = 0
+    private var ownsLease = false
+    private var announcedSpeaking = false
+    private var pendingCompletion: ((CommandResult) -> Void)?
+    private var guardTimer: Timer?
+    private var interruption: NSObjectProtocol?
+    private var background: NSObjectProtocol?
+
+    init(activity: NativeAudioActivity) {
+        self.activity = activity
+        super.init()
+        interruption = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification,
+            object: nil, queue: .main) { [weak self] note in
+            guard let self, note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt ==
+                AVAudioSession.InterruptionType.began.rawValue else { return }
+            self.finish(.failure("audio_interrupted"))
+        }
+        background = NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification,
+            object: nil, queue: .main) { [weak self] _ in self?.finish(.failure("foreground_required")) }
+    }
+
+    deinit {
+        if let interruption { NotificationCenter.default.removeObserver(interruption) }
+        if let background { NotificationCenter.default.removeObserver(background) }
+        guardTimer?.invalidate()
+    }
+
+    func start(parts: [String], id: UUID, allowed: @escaping () -> Bool,
+               provider: @escaping (String, @escaping (Result<Data, Error>) -> Void) -> Void,
+               progress: @escaping (String) -> Void, completion: @escaping (CommandResult) -> Void) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard !parts.isEmpty, parts.count <= 4, parts.reduce(0, { $0 + $1.utf8.count }) <= 1000,
+              parts.allSatisfy({ MuseNativeGadgetAPI.speechBody($0, format: .mp3) != nil }) else {
+            completion(.failure("invalid_text")); return
+        }
+        guard activeID == nil, allowed(), activity.begin() else {
+            completion(.failure("busy_or_call_active")); return
+        }
+        activeID = id
+        pendingCompletion = completion
+        progress("requesting")
+        let began = ProcessInfo.processInfo.systemUptime
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            guard let self, self.activeID == id else { return }
+            if !allowed() { self.finish(.failure("busy_or_call_active")) }
+            else if self.players.isEmpty && ProcessInfo.processInfo.systemUptime - began > 20 {
+                self.finish(.failure("muse_voice_timeout"))
+            }
+        }
+        guardTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        var received = [Int: Data]()
+        for (index, part) in parts.enumerated() {
+            provider(part) { [weak self] result in
+                DispatchQueue.main.async {
+                    guard let self, self.activeID == id else { return }
+                    guard allowed() else { self.finish(.failure("busy_or_call_active")); return }
+                    switch result {
+                    case .failure(let error):
+                        if let runtimeError = error as? MuseRuntimeError,
+                           case let .requestFailed(status) = runtimeError {
+                            self.finish(.failure("Muse HTTP " + String(status)))
+                        } else { self.finish(.failure("muse_voice_failed")) }
+                    case .success(let mp3):
+                        received[index] = mp3
+                        guard received.count == parts.count else { return }
+                        do {
+                            let audios = try parts.indices.map { index in
+                                try AVAudioPlayer(data: received[index]!, fileTypeHint: AVFileType.mp3.rawValue)
+                            }
+                            let duration = audios.reduce(0.0) { $0 + $1.duration }
+                            guard audios.allSatisfy({ $0.duration > 0 }), duration <= 60 else {
+                                self.finish(.failure("invalid_audio_duration")); return
+                            }
+                            let highest = MuseAudioSessionCoordinator.shared.activeHighestLease
+                            guard highest != .call else { self.finish(.failure("busy_or_call_active")); return }
+                            if highest != .wakeWord {
+                                try MuseAudioSessionCoordinator.shared.acquire(id: self.leaseID, kind: .speech, activate: true) {
+                                    try AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+                                }
+                                self.ownsLease = MuseAudioSessionCoordinator.shared.hasLease(id: self.leaseID)
+                            }
+                            guard allowed() else { self.finish(.failure("busy_or_call_active")); return }
+                            self.players = audios
+                            self.totalDuration = duration
+                            for audio in audios {
+                                audio.delegate = self
+                                audio.volume = Float(MuseSpeechVolume.current) / 100
+                                guard audio.prepareToPlay() else { self.finish(.failure("playback_failed")); return }
+                            }
+                            if audios.count == 1 {
+                                guard audios[0].play() else { self.finish(.failure("playback_failed")); return }
+                            } else {
+                                var start = audios[0].deviceCurrentTime + 0.12
+                                for audio in audios {
+                                    guard audio.play(atTime: start) else { self.finish(.failure("playback_failed")); return }
+                                    start += audio.duration
+                                }
+                            }
+                            self.announcedSpeaking = true
+                            NotificationCenter.default.post(name: .museDeviceAudioChanged, object: MuseDeviceAudio.speaking)
+                            progress("playing")
+                            NSLog("[MuseVoiceLab] MP3 playback started, parts %d, duration %.3f s", audios.count, duration)
+                        } catch {
+                            self.ownsLease = MuseAudioSessionCoordinator.shared.hasLease(id: self.leaseID)
+                            self.finish(.failure("audio_session_or_decode_failed"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func stop(id: UUID) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard activeID == id else { return }
+        finish(.failure("cancelled"))
+    }
+
+    func cancelForCall() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        finish(.failure("busy_or_call_active"))
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        DispatchQueue.main.async { [weak self, weak player] in
+            guard let self, let player, self.players.contains(where: { $0 === player }) else { return }
+            if flag {
+                self.finishedPlayers.insert(ObjectIdentifier(player))
+                guard self.finishedPlayers.count == self.players.count else { return }
+                NSLog("[MuseVoiceLab] MP3 playback finished, parts %d", self.players.count)
+                self.finish(CommandResult(success: true, value: ["played": true, "voice": "muse", "duration_s": self.totalDuration, "parts": self.players.count]))
+            } else { self.finish(.failure("playback_failed")) }
+        }
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        DispatchQueue.main.async { [weak self, weak player] in
+            guard let self, let player, self.players.contains(where: { $0 === player }) else { return }
+            self.finish(.failure("decode_failed"))
+        }
+    }
+
+    private func finish(_ result: CommandResult) {
+        dispatchPrecondition(condition: .onQueue(.main))
+        guard activeID != nil else { return }
+        activeID = nil
+        guardTimer?.invalidate(); guardTimer = nil
+        for player in players { player.delegate = nil; player.stop() }
+        players.removeAll(); finishedPlayers.removeAll(); totalDuration = 0
+        if !result.success { NSLog("[MuseVoiceLab] stopped: %@", result.value["error"] as? String ?? "unknown") }
+        if announcedSpeaking {
+            announcedSpeaking = false
+            NotificationCenter.default.post(name: .museDeviceAudioChanged, object: nil)
+        }
+        if ownsLease {
+            ownsLease = false
+            MuseAudioSessionCoordinator.shared.release(id: leaseID, deactivateIfLast: true)
+        }
+        activity.end()
+        let callback = pendingCompletion; pendingCompletion = nil
+        callback?(result)
     }
 }
 

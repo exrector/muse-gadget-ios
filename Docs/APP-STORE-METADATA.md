@@ -51,6 +51,7 @@ WHAT IT DOES
 • Cards and captions on screen, and widgets in every size your device offers
 • Commands Muse can use: camera, location, motion sensors, vibration, flashlight, screen brightness and device status
 • Apple Shortcuts and local-network devices, each allowed by a tap on the device
+• On supported iPhones, optional DockKit stand control and local tracking. On supported iPhones, Muse can measure the distance to a surface directly ahead through the front TrueDepth camera when a compatible stand is connected.
 • An explicit list of commands. iOS has no shell, so Muse cannot run arbitrary code or read arbitrary files
 
 Voice/video calls require a Muse account with calls enabled. If your Muse app has no call button, calls will not work here either. Other features remain available.
@@ -119,7 +120,10 @@ PERMISSIONS
 Each one is asked for when it is first needed, and the app keeps working if it is denied.
 - Bluetooth: pairing only.
 - Local network: finding devices and sending requests the person allows.
-- Camera and microphone: photos and voice notes the person sends, and commands from Muse while the app is open.
+- Camera and microphone: photos and voice notes the person sends, commands from Muse while the app is open, and optional DockKit tracking and TrueDepth distance measurement.
+
+TRUEDEPTH / DOCKKIT TEST
+On a supported iPhone with iOS 18 or later and a paired compatible DockKit stand, enable DockKit in Settings and allow camera access. Ask the paired Muse assistant: “Measure the distance straight ahead.” This invokes the front TrueDepth depth reader. Samples are processed locally; only a numerical measurement and related measurement metadata are returned, not a depth map or facial identity data. Optional Local perception in Hold uses synchronized RGB and depth on supported devices; numeric observations require telemetry permission. This is not Face ID or authentication.
 - Location: identifying the Wi-Fi network during pairing, and commands from Muse while the app is open.
 - Motion: a short sensor reading on request from Muse.
 

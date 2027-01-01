@@ -142,11 +142,42 @@ private final class RefreshRedirectGuard: NSObject, URLSessionTaskDelegate {
     }
 }
 
+/// The lookup is read-only. Fence the completion even when the transport keeps a connection
+/// alive without delivering a response, and ignore any late callback after cancellation.
+private final class MuseLookupCompletion {
+    private let lock = NSLock()
+    private var finished = false
+    private let callback: (Result<[MuseVM], Error>) -> Void
+
+    init(_ callback: @escaping (Result<[MuseVM], Error>) -> Void) { self.callback = callback }
+
+    @discardableResult func finish(_ result: Result<[MuseVM], Error>) -> Bool {
+        lock.lock()
+        guard !finished else { lock.unlock(); return false }
+        finished = true
+        lock.unlock()
+        callback(result)
+        return true
+    }
+}
+
 final class MuseAPIClient {
     private let session: URLSession
+    private let injectedSession: URLSession?
+    private let lookupDeadline: TimeInterval
 
-    init(session: URLSession = .shared) {
-        self.session = session
+    private static func boundedConfiguration(resourceTimeout: TimeInterval) -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = resourceTimeout
+        config.timeoutIntervalForResource = resourceTimeout
+        config.waitsForConnectivity = false
+        return config
+    }
+
+    init(session: URLSession? = nil, lookupDeadline: TimeInterval = 15) {
+        injectedSession = session
+        self.lookupDeadline = lookupDeadline
+        self.session = session ?? URLSession(configuration: Self.boundedConfiguration(resourceTimeout: 20))
     }
 
     func fetchVMs(credentials: DeviceCredentials, completion: @escaping (Result<[MuseVM], Error>) -> Void) {
@@ -160,19 +191,32 @@ final class MuseAPIClient {
         request.setValue("1.0.0", forHTTPHeaderField: "X-API-Version")
         request.setValue(MuseAppVersion.userAgent, forHTTPHeaderField: "User-Agent")
 
-        session.dataTask(with: request) { data, response, error in
-            if let error { completion(.failure(error)); return }
+        // Each retry is a new read-only HTTP session rather than a poisoned pooled
+        // connection. The resource timeout alone was not sufficient on a real iPhone.
+        let ownedSession = injectedSession == nil ? URLSession(configuration: Self.boundedConfiguration(resourceTimeout: lookupDeadline)) : nil
+        let lookupSession = injectedSession ?? ownedSession ?? session
+        let gate = MuseLookupCompletion(completion)
+        let task = lookupSession.dataTask(with: request) { data, response, error in
+            defer { ownedSession?.finishTasksAndInvalidate() }
+            if let error { gate.finish(.failure(error)); return }
             guard let http = response as? HTTPURLResponse else {
-                completion(.failure(MuseAPIError.invalidResponse)); return
+                gate.finish(.failure(MuseAPIError.invalidResponse)); return
             }
-            if http.statusCode == 401 { completion(.failure(MuseAPIError.unauthorized)); return }
+            if http.statusCode == 401 { gate.finish(.failure(MuseAPIError.unauthorized)); return }
             guard (200..<300).contains(http.statusCode), let data,
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let list = object["vm_list"] as? [[String: Any]] else {
-                completion(.failure(MuseAPIError.server(http.statusCode))); return
+                gate.finish(.failure(MuseAPIError.server(http.statusCode))); return
             }
-            completion(.success(list.compactMap(MuseVM.init(wire:))))
-        }.resume()
+            gate.finish(.success(list.compactMap(MuseVM.init(wire:))))
+        }
+        task.resume()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + lookupDeadline) {
+            if gate.finish(.failure(URLError(.timedOut))) {
+                task.cancel()
+                ownedSession?.invalidateAndCancel()
+            }
+        }
     }
 
     /// Ask the API to start a suspended VM (`POST /vm/wake`), as PR #715 in `muse-gadget-sdk`.
@@ -302,6 +346,72 @@ enum MuseRuntimeError: Error {
     case invalidResponse
     case payloadTooLarge
 }
+
+/// Camera upload contract follows the official Beken camera documentation and ESP32 PR #1038.
+enum MuseCameraUploadError: Error, Equatable { case scopeChanged, busy }
+
+enum MuseCameraUpload {
+    static let maxJPEGBytes = 96 * 1024
+    static let directory = "workspace/devices/camera/"
+    static let timeoutSeconds: TimeInterval = 40
+
+    static func path(gadget: String, date: Date = Date(), uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) -> String {
+        // ASCII only: a filename cannot escape its directory or inject multipart headers.
+        let sanitized = gadget.utf8.prefix(80).map { byte -> UInt8 in
+            switch byte {
+            case 65...90, 97...122, 48...57, 45, 46: return byte
+            default: return 45
+            }
+        }
+        let name = sanitized.isEmpty ? "gadget" : String(decoding: sanitized, as: UTF8.self)
+        let when: String
+        if date.timeIntervalSince1970 >= 1_700_000_000 {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "yyyyMMdd-HHmmss'Z'"
+            when = formatter.string(from: date)
+        } else {
+            let milliseconds = uptime.isFinite && uptime >= 0 && uptime < Double(Int64.max) / 1_000
+                ? Int64(uptime * 1_000) : 0
+            when = "boot\(milliseconds)"
+        }
+        return directory + name + "-" + when + ".jpg"
+    }
+
+    static func multipart(path: String, jpeg: Data, boundary: String) -> Data {
+        let filename = (path as NSString).lastPathComponent
+        var body = Data()
+        func append(_ string: String) { body.append(Data(string.utf8)) }
+        append("--\(boundary)\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\n\(path)\r\n")
+        append("--\(boundary)\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n")
+        append("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\nContent-Type: image/jpeg\r\n\r\n")
+        body.append(jpeg)
+        append("\r\n--\(boundary)--\r\n")
+        return body
+    }
+
+    static func savedPath(status: Int, response: Data, requested: String) -> Result<String, Error> {
+        guard (200..<300).contains(status) else { return .failure(MuseRuntimeError.requestFailed(status)) }
+        let json = (try? JSONSerialization.jsonObject(with: response)) as? [String: Any]
+        let path = json?["path"] as? String
+        return .success(path.flatMap { $0.isEmpty ? nil : $0 } ?? requested)
+    }
+
+    static func failureReason(_ error: Error) -> String {
+        if (error as? MuseCameraUploadError) == .busy { return "another photo is being saved" }
+        switch error as? MuseRuntimeError {
+        case .notConnected: return "no device session"
+        case .requestTimedOut: return "no answer in time"
+        case .requestFailed(let status): return "HTTP \(status)"
+        case .payloadTooLarge: return "photo exceeds upload limit"
+        default: return "the session ended or the VM reset the upload"
+        }
+    }
+}
+
+typealias MuseCameraPhotoUploader = (_ jpeg: Data, _ isCancelled: @escaping () -> Bool,
+                                    _ completion: @escaping (Result<String, Error>) -> Void) -> Void
 
 private struct MuseHTTPResult {
     let status: Int
@@ -634,7 +744,16 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private var lastPath: String?
     private var pingTimeout: DispatchWorkItem?
     private var connectTimeout: DispatchWorkItem?
+    private var upgradeWatchdog: DispatchWorkItem?
     static let connectTimeoutSeconds: TimeInterval = 30
+    // Healthy TLS/WebSocket upgrades on physical iPhone have taken ~1–2 s.
+    // One early fresh attempt avoids a 20–30 s stall, then the normal full timeout
+    // and backoff remain for slower or congested networks.
+    static let firstUpgradeDeadlineSeconds: TimeInterval = 6
+    static func mayFastRetryUpgrade(sameSocket: Bool, sameGeneration: Bool, sameCredentials: Bool,
+                                    state: MuseRuntimeState) -> Bool {
+        sameSocket && sameGeneration && sameCredentials && state == .connecting
+    }
     var onStateChange: ((MuseRuntimeState) -> Void)?
     var onDiagnosticFailure: ((MuseRuntimeFailure, Bool) -> Void)?
     var onLog: ((String) -> Void)?
@@ -644,6 +763,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     var onAgentIdentity: ((MuseAgentIdentity) -> Void)?
     var onCommandFinished: ((String, Bool) -> Void)?
     var onCommandOutcome: ((String, Bool, String?) -> Void)?
+    var onCameraDelivery: ((String) -> Void)?
     var onVMSelected: ((String, String) -> Void)?
     var onRegistered: (() -> Void)?
 
@@ -653,6 +773,8 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private let credentialStore: CredentialStore
     private let logger = Logger(subsystem: "com.exrector.MuseGadgetLegacy", category: "runtime")
     private let queue = DispatchQueue(label: "MuseGadgetLegacy.runtime")
+    private let queueKey = DispatchSpecificKey<UInt8>()
+    private var cameraUploadID: UUID?
     private var session: URLSession?
     private var webSocket: URLSessionWebSocketTask?
     private var credentials: DeviceCredentials?
@@ -660,6 +782,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private var transport: MuseNoiseTransport?
     private var controlDecoder = MuseControlMessageDecoder()
     private var registerID = ""
+    private var nativeFileRouteUnsupported = false
     private var advertisedCommands: Set<String> = []
     private var reconnect: DispatchWorkItem?
     private var ping: DispatchWorkItem?
@@ -747,6 +870,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         self.credentialStore = credentialStore
         self.api = api
         super.init()
+        queue.setSpecific(key: queueKey, value: 1)
         pathMonitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
             let kind: String
@@ -1032,13 +1156,23 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
     }
 
-    func readVMDocument(path: String, completion: @escaping (Result<Data, Error>) -> Void) {
+    func readVMDocument(path: String, expectedScope: MuseWakePhraseRegistrationScope? = nil,
+                        completion: @escaping (Result<Data, Error>) -> Void) {
         guard let remotePath = MuseDocumentPath.remotePath(path) else {
             completion(.failure(MuseRuntimeError.invalidResponse)); return
         }
         queue.async {
-            self.readVMDocumentChunk(path: remotePath, offset: 0, accumulated: Data()) { result in
-                DispatchQueue.main.async { completion(result) }
+            let deliver: (Result<Data, Error>) -> Void = { result in DispatchQueue.main.async { completion(result) } }
+            guard self.state == .registered,
+                  expectedScope == nil || self.wakePhraseRegistration() == expectedScope else {
+                deliver(.failure(MuseRuntimeError.notConnected)); return
+            }
+            if !self.nativeFileRouteUnsupported, let route = MuseNativeGadgetAPI.filePath(remotePath) {
+                self.readVMRange(path: route, received: Data(), maxBytes: MuseDocumentPath.maxBytes,
+                    serviceType: MuseGadgetRoute.serviceType, generation: self.generation,
+                    fallbackDocumentPath: remotePath, completion: deliver)
+            } else {
+                self.readVMDocumentChunk(path: remotePath, offset: 0, accumulated: Data(), completion: deliver)
             }
         }
     }
@@ -1065,7 +1199,87 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
     }
 
-    func writeVMDocument(path: String, data: Data, completion: @escaping (Result<Void, Error>) -> Void) {
+    /// Exact local registration for a short, already-authorized wake-call audio buffer.
+    /// Never sent as data. Only the real current call can drain the buffer.
+    /// Fences a locally confirmed wake intent to the same pairing/connection attempt.
+    /// This is not authority to send audio; wakePhraseRegistration() must still succeed.
+    func startupWakeGeneration() -> Int? {
+        let snapshot: () -> Int? = {
+            guard self.credentials != nil else { return nil }
+            switch self.state {
+            case .fetchingVM, .connecting, .handshaking, .registering, .registered: return self.generation
+            case .idle, .failed: return nil
+            }
+        }
+        return DispatchQueue.getSpecific(key: queueKey) != nil ? snapshot() : queue.sync(execute: snapshot)
+    }
+
+    func wakePhraseRegistration() -> MuseWakePhraseRegistrationScope? {
+        let snapshot: () -> MuseWakePhraseRegistrationScope? = {
+            guard self.state == .registered, let vm = self.currentVMID, !vm.isEmpty,
+                  !self.registerID.isEmpty else { return nil }
+            return .init(node: self.identity.nodeID, vm: vm, registration: self.registerID, generation: self.generation)
+        }
+        return DispatchQueue.getSpecific(key: queueKey) != nil ? snapshot() : queue.sync(execute: snapshot)
+    }
+
+    #if DEBUG && os(iOS)
+    /// Internal snapshot only; never include the pairing/thread IDs in the canary payload.
+    func debugPrecallRegistration() -> MusePrecallRegistrationScope? {
+        let snapshot: () -> MusePrecallRegistrationScope? = {
+            guard self.state == .registered, let vm = self.currentVMID, !vm.isEmpty,
+                  !self.registerID.isEmpty else { return nil }
+            return .init(node: self.identity.nodeID, vm: vm, registration: self.registerID, generation: self.generation)
+        }
+        return DispatchQueue.getSpecific(key: queueKey) != nil ? snapshot() : queue.sync(execute: snapshot)
+    }
+    #endif
+
+    /// Captures the exact live registration at command admission, before camera access.
+    /// A delayed camera callback cannot upload to a replacement pairing or reconnect.
+    func scopedCameraPhotoUploader() -> MuseCameraPhotoUploader {
+        let scope: (Int, String)? = {
+            let snapshot: () -> (Int, String)? = {
+                guard self.state == .registered, !self.registerID.isEmpty else { return nil }
+                return (self.generation, self.registerID)
+            }
+            return DispatchQueue.getSpecific(key: queueKey) != nil ? snapshot() : queue.sync(execute: snapshot)
+        }()
+        return { [weak self] jpeg, isCancelled, completion in
+            guard let self, let scope else { completion(.failure(MuseRuntimeError.notConnected)); return }
+            self.queue.async {
+                guard !isCancelled(), self.state == .registered,
+                      self.generation == scope.0, self.registerID == scope.1 else {
+                    completion(.failure(MuseCameraUploadError.scopeChanged)); return
+                }
+                guard !jpeg.isEmpty, jpeg.count <= MuseCameraUpload.maxJPEGBytes else {
+                    completion(.failure(MuseRuntimeError.payloadTooLarge)); return
+                }
+                guard self.cameraUploadID == nil else {
+                    completion(.failure(MuseCameraUploadError.busy)); return
+                }
+                let id = UUID()
+                self.cameraUploadID = id
+                // Use the synthetic pairing name (not the user's iPhone name) as upstream does.
+                let path = MuseCameraUpload.path(gadget: self.identity.bluetoothName)
+                let boundary = "muse-gadget-camera-photo-" + UUID().uuidString
+                let body = MuseCameraUpload.multipart(path: path, jpeg: jpeg, boundary: boundary)
+                self.performRequest(method: "POST", path: "/fs/upload", body: body,
+                    headers: [MuseHTTPHeader(name: "Content-Type", value: "multipart/form-data; boundary=\(boundary)"),
+                              MuseHTTPHeader(name: "Accept", value: "application/json")],
+                    maxResponseBytes: 16_384, timeoutSeconds: MuseCameraUpload.timeoutSeconds) { result in
+                    if self.cameraUploadID == id { self.cameraUploadID = nil }
+                    guard self.generation == scope.0, self.registerID == scope.1, !isCancelled() else {
+                        completion(.failure(MuseCameraUploadError.scopeChanged)); return
+                    }
+                    completion(result.flatMap { MuseCameraUpload.savedPath(status: $0.status, response: $0.body, requested: path) })
+                }
+            }
+        }
+    }
+
+    func writeVMDocument(path: String, data: Data, expectedScope: MuseWakePhraseRegistrationScope? = nil,
+                         completion: @escaping (Result<Void, Error>) -> Void) {
         guard let remotePath = MuseDocumentPath.remotePath(path) else {
             completion(.failure(MuseRuntimeError.invalidResponse)); return
         }
@@ -1073,11 +1287,101 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             completion(.failure(MuseRuntimeError.payloadTooLarge)); return
         }
         queue.async {
-            self.writeVMDocumentChunk(path: remotePath, data: data, offset: 0) { result in
+            let deliver: (Result<Void, Error>) -> Void = { result in
                 DispatchQueue.main.async { completion(result) }
+            }
+            guard self.state == .registered,
+                  expectedScope == nil || self.wakePhraseRegistration() == expectedScope,
+                  let route = MuseNativeGadgetAPI.documentWritePath(remotePath) else {
+                deliver(.failure(MuseRuntimeError.notConnected)); return
+            }
+            if self.nativeFileRouteUnsupported {
+                self.writeVMDocumentChunk(path: remotePath, data: data, offset: 0, completion: deliver)
+                return
+            }
+            let generation = self.generation
+            self.performRequest(method: "PUT", path: route, body: data,
+                headers: [MuseHTTPHeader(name: "Content-Type", value: "application/octet-stream")],
+                serviceType: MuseGadgetRoute.serviceType, maxResponseBytes: 64 * 1024) { result in
+                guard self.generation == generation else { deliver(.failure(MuseRuntimeError.connectionEnded)); return }
+                switch result {
+                case .failure(let error): deliver(.failure(error))
+                case .success(let response):
+                    if MuseNativeGadgetAPI.routeUnavailable(response.status) {
+                        self.nativeFileRouteUnsupported = true
+                        self.writeVMDocumentChunk(path: remotePath, data: data, offset: 0, completion: deliver)
+                    } else if (200..<300).contains(response.status),
+                              let object = try? JSONSerialization.jsonObject(with: response.body) as? [String: Any],
+                              object["ok"] as? Bool == true {
+                        deliver(.success(()))
+                    } else { deliver(.failure(MuseRuntimeError.requestFailed(response.status))) }
+                }
             }
         }
     }
+
+    /// A direct text-to-voice response; never submits a conversation turn.
+    /// The caller owns playback, cancellation and live-call audio arbitration.
+    /// Do not silently switch to a different voice if Muse refuses a language.
+    func synthesizeMuseSpeech(text: String, format: MuseSpeechFormat = .pcm16, completion: @escaping (Result<Data, Error>) -> Void) {
+        guard let body = MuseNativeGadgetAPI.speechBody(text, format: format) else {
+            completion(.failure(MuseRuntimeError.invalidResponse)); return
+        }
+        queue.async {
+            let deliver: (Result<Data, Error>) -> Void = { result in DispatchQueue.main.async { completion(result) } }
+            guard self.state == .registered else {
+                deliver(.failure(MuseRuntimeError.notConnected)); return
+            }
+            let generation = self.generation
+            self.performRequest(method: "POST", path: MuseNativeGadgetAPI.speak, body: body,
+                headers: [MuseHTTPHeader(name: "Content-Type", value: "application/json"),
+                          MuseHTTPHeader(name: "Accept", value: format.contentType)],
+                serviceType: MuseGadgetRoute.serviceType, maxResponseBytes: 2 * 1024 * 1024) { result in
+                guard self.generation == generation else { deliver(.failure(MuseRuntimeError.connectionEnded)); return }
+                deliver(result.flatMap { response in
+                    guard (200..<300).contains(response.status) else {
+                        return .failure(MuseRuntimeError.requestFailed(response.status))
+                    }
+                    let valid = format == .pcm16
+                        ? MuseNativeGadgetAPI.validSpeechPCM(contentType: response.headers["content-type"], bytes: response.body)
+                        : MuseNativeGadgetAPI.validSpeechMP3(contentType: response.headers["content-type"], bytes: response.body)
+                    guard valid else {
+                        return .failure(MuseRuntimeError.invalidResponse)
+                    }
+                    return .success(response.body)
+                })
+            }
+        }
+    }
+
+    /// A deliberately main-only history view. Never use it to populate a
+    /// selected gadget side chat; richer daemon history is retained for UI.
+    func fetchNativeMainHistory(limit: Int = 20, completion: @escaping (Result<Data, Error>) -> Void) {
+        queue.async {
+            guard self.state == .registered else {
+                DispatchQueue.main.async { completion(.failure(MuseRuntimeError.notConnected)) }; return
+            }
+            let generation = self.generation
+            self.performRequest(method: "GET", path: MuseNativeGadgetAPI.mainHistory(limit: limit),
+                body: Data(), headers: [], serviceType: MuseGadgetRoute.serviceType) { result in
+                let mapped: Result<Data, Error>
+                if self.generation != generation { mapped = .failure(MuseRuntimeError.connectionEnded) }
+                else { mapped = result.flatMap { response in
+                    guard (200..<300).contains(response.status) else {
+                        return .failure(MuseRuntimeError.requestFailed(response.status))
+                    }
+                    guard let root = try? JSONSerialization.jsonObject(with: response.body) as? [String: Any],
+                          root["ok"] as? Bool == true,
+                          let nested = root["result"] as? [String: Any], nested["messages"] is [[String: Any]] else {
+                        return .failure(MuseRuntimeError.invalidResponse)
+                    }
+                    return .success(response.body)
+                } }
+                DispatchQueue.main.async { completion(mapped) }
+            }
+        }
+    }
+
 
     /// Reads recent server history through the same authenticated Noise session as chat.
     /// `session_id` is not documented for this route; a late-reply check tries it for a side chat.
@@ -1094,6 +1398,11 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                 body: Data(),
                 headers: []
             ) { result in
+                if sessionID == nil, case .success(let response) = result,
+                   MuseNativeGadgetAPI.routeUnavailable(response.status) {
+                    self.fetchNativeMainHistory(limit: bounded, completion: completion)
+                    return
+                }
                 let mapped = result.flatMap { response -> Result<Data, Error> in
                     guard (200..<300).contains(response.status) else {
                         return .failure(MuseRuntimeError.requestFailed(response.status))
@@ -1288,9 +1597,13 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private func lookUpVM(generation: Int) {
         guard let credentials, generation == self.generation else { return }
         log("Fetching the paired account's Muse VM")
+        connectivity.note("vm_lookup_start")
+        let started = ProcessInfo.processInfo.systemUptime
         api.fetchVMs(credentials: credentials) { [weak self] result in
             self?.queue.async {
                 guard let self, generation == self.generation else { return }
+                let elapsed = Int(max(0, ProcessInfo.processInfo.systemUptime - started) * 1000)
+                self.connectivity.note("vm_lookup_\(elapsed)ms")
                 switch result {
                 case .success(let vms):
                     self.tokenRejected = false
@@ -1439,7 +1752,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
     }
 
-    private func connect(vm: MuseVM, credentials: DeviceCredentials, generation: Int) {
+    private func connect(vm: MuseVM, credentials: DeviceCredentials, generation: Int, fastRetryAllowed: Bool = true) {
         let rawHost = credentials.noiseHost.isEmpty ? "hatch.metaaivm.com" : credentials.noiseHost
         let host = URL(string: rawHost)?.host ?? rawHost
             .replacingOccurrences(of: "wss://", with: "")
@@ -1475,6 +1788,24 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         task.taskDescription = String(generation)
         webSocket = task
         task.resume()
+        upgradeWatchdog?.cancel()
+        upgradeWatchdog = nil
+        if fastRetryAllowed {
+            let early = DispatchWorkItem { [weak self] in
+                guard let self, Self.mayFastRetryUpgrade(sameSocket: task === self.webSocket,
+                      sameGeneration: self.generation == generation, sameCredentials: self.credentials == credentials,
+                      state: self.state) else { return }
+                self.connectivity.note("ws_upgrade_fast_retry")
+                // Cancel the unregistered socket first. The same *freshly fetched*
+                // VM authorization is valid for this one immediate retry; no concurrent
+                // Noise handshake/registration and no extra fetch of the same VM.
+                self.resetConnection()
+                self.recycleSession()
+                self.connect(vm: vm, credentials: credentials, generation: generation, fastRetryAllowed: false)
+            }
+            upgradeWatchdog = early
+            queue.asyncAfter(deadline: .now() + Self.firstUpgradeDeadlineSeconds, execute: early)
+        }
         // URLRequest's timeout does not reliably end a WebSocket upgrade that never answers: on the
         // iPad (2026-11-12) the gadget sat in "connecting" for minutes. Registration must finish in
         // 30 s, or the connection is dropped and tried again.
@@ -1640,6 +1971,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         includeStandardHeaders: Bool = true,
         serviceType: Int? = nil,
         maxResponseBytes: Int = 1024 * 1024,
+        timeoutSeconds: TimeInterval? = nil,
         completion: @escaping (Result<MuseHTTPResult, Error>) -> Void
     ) {
         guard transport != nil else {
@@ -1697,7 +2029,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
             completion: wrappedCompletion
         )
         // The SDK's 60 s starts after the upload; slow links must not lose the reply to a long send.
-        queue.asyncAfter(deadline: .now() + (uploadInParts ? 240 : 60), execute: timeout)
+        queue.asyncAfter(deadline: .now() + (timeoutSeconds ?? (uploadInParts ? 240 : 60)), execute: timeout)
         do {
             let start = MuseNoiseWire.applicationRequest(
                 streamID: streamID,
@@ -2046,6 +2378,11 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
         let command = message["command"] as? String ?? ""
         let arguments = message["params"] as? [String: Any] ?? [:]
+        let timedDock = command.hasPrefix("dock.") || command == "behavior.run"
+        let admittedAt = ProcessInfo.processInfo.systemUptime
+        if timedDock {
+            log("Link invoke admitted: \(command) timeout_ms=\(timeoutMS.map(String.init) ?? "default")")
+        }
         commands.dispatchRegisteredCommand(
             name: command,
             advertised: advertisedCommands,
@@ -2066,6 +2403,18 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                 let outcome = success ? "ok" : value["error"] as? String ?? "failed"
                 let failureReason: String? = success ? nil : (value["error"] as? String ?? "failed")
                 self.log("Command \(command): \(outcome)")
+                if timedDock {
+                    self.log("Link invoke completed: \(command) elapsed_ms=\(Int((ProcessInfo.processInfo.systemUptime-admittedAt)*1000))")
+                }
+                if success, ["camera.capture", "dock.inspect"].contains(command),
+                   let format = value["format"] as? String,
+                   ["jpeg", "jpeg-base64"].contains(format),
+                   let bytes = value["bytes"] as? Int {
+                    // Only bounded technical metadata: never log the photo, path or base64.
+                    let delivery = "\(command):\(format):bytes=\(bytes)"
+                    self.log("Camera delivery: \(delivery)")
+                    DispatchQueue.main.async { self.onCameraDelivery?(delivery) }
+                }
                 DispatchQueue.main.async {
                     self.onCommandFinished?(command, success)
                     self.onCommandOutcome?(command, success, failureReason)
@@ -2077,7 +2426,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                 ]
                 if success { response["payload"] = value }
                 else { response["error"] = value["error"] as? String ?? "command failed" }
-                self.sendControl(response)
+                self.sendControl(response, command: command)
             }
         }
     }
@@ -2086,7 +2435,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         sendControl(["method": "link.result", "id": id, "ok": false, "error": error])
     }
 
-    private func sendControl(_ message: [String: Any]) {
+    private func sendControl(_ message: [String: Any], command: String? = nil) {
         do {
             var body = try MuseNoiseWire.controlMessage(message)
             if let payload = message["payload"] as? [String: Any],
@@ -2094,13 +2443,28 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                payload["evicted_before_cursor"] is Int {
                 log("Dock telemetry result: \(events.count) rows, \(body.count) bytes; more=\(payload["more"] as? Bool ?? false)")
             }
+            var wireOK = message["ok"] as? Bool ?? false
             if body.count > Self.maxControlMessageBytes, let id = message["id"] {
+                wireOK = false
                 body = try MuseNoiseWire.controlMessage([
                     "method": "link.result", "id": id, "ok": false, "error": "payload_too_large"
                 ])
             }
-            for chunk in MuseNoiseWire.bodyChunks(streamID: 1, data: body) {
-                try sendEncrypted(chunk, completion: {})
+            let chunks = MuseNoiseWire.bodyChunks(streamID: 1, data: body)
+            let isDock = command.map { $0.hasPrefix("dock.") || $0 == "behavior.run" } == true
+            let began = ProcessInfo.processInfo.systemUptime
+            let tag = command ?? ""
+            let count = body.count
+            if isDock {
+                log("Link result queued: \(tag) ok=\(wireOK) bytes=\(count) chunks=\(chunks.count)")
+            }
+            for (index, chunk) in chunks.enumerated() {
+                try sendEncrypted(chunk, completion: { [weak self] in
+                    if isDock, index == chunks.count - 1 {
+                        let ms = Int((ProcessInfo.processInfo.systemUptime - began) * 1000)
+                        self?.log("Link result transport sent: \(tag) bytes=\(count) ms=\(ms)")
+                    }
+                })
             }
         } catch {
             fail(.commandResult, "Could not send link.result", reconnect: true)
@@ -2324,7 +2688,19 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                 completion(.failure(MuseVMFileError.status(0)))
                 return
             }
-            self.readVMRange(path: "/fs/raw/\(encoded)", received: Data(), maxBytes: maxBytes, completion: completion)
+            guard self.state == .registered, maxBytes > 0 else {
+                completion(.failure(MuseRuntimeError.notConnected)); return
+            }
+            let legacy = "/fs/raw/\(encoded)"
+            let generation = self.generation
+            if !self.nativeFileRouteUnsupported, let native = MuseNativeGadgetAPI.filePath(path) {
+                self.readVMRange(path: native, received: Data(), maxBytes: maxBytes,
+                    serviceType: MuseGadgetRoute.serviceType, generation: generation,
+                    fallbackPath: legacy, completion: completion)
+            } else {
+                self.readVMRange(path: legacy, received: Data(), maxBytes: maxBytes,
+                    generation: generation, completion: completion)
+            }
         }
     }
 
@@ -2332,21 +2708,47 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         path: String,
         received: Data,
         maxBytes: Int,
+        serviceType: Int? = nil,
+        generation: Int,
+        fallbackPath: String? = nil,
+        fallbackDocumentPath: String? = nil,
+        expectedTotal: Int? = nil,
         completion: @escaping (Result<Data, Error>) -> Void
     ) {
-        let chunk = Self.vmFileChunkBytes
+        guard self.generation == generation, state == .registered else {
+            completion(.failure(MuseRuntimeError.connectionEnded)); return
+        }
+        let chunk = min(Self.vmFileChunkBytes, maxBytes - received.count + 1)
+        guard chunk > 0 else { completion(.failure(MuseVMFileError.tooLarge)); return }
         performRequest(
             method: "GET",
             path: path,
             body: Data(),
             headers: [MuseHTTPHeader(name: "Range", value: "bytes=\(received.count)-\(received.count + chunk - 1)")],
-            includeStandardHeaders: false
+            includeStandardHeaders: serviceType != nil,
+            serviceType: serviceType
         ) { [weak self] result in
             guard let self else { return }
+            guard self.generation == generation else {
+                completion(.failure(MuseRuntimeError.connectionEnded)); return
+            }
             switch result {
             case .failure(let error):
                 completion(.failure(error))
             case .success(let response):
+                if received.isEmpty, serviceType != nil, MuseNativeGadgetAPI.routeUnavailable(response.status) {
+                    self.nativeFileRouteUnsupported = true
+                    if let fallbackDocumentPath {
+                        self.readVMDocumentChunk(path: fallbackDocumentPath, offset: 0,
+                                                 accumulated: Data(), completion: completion)
+                        return
+                    }
+                    if let fallbackPath {
+                        self.readVMRange(path: fallbackPath, received: Data(), maxBytes: maxBytes,
+                                         generation: generation, completion: completion)
+                        return
+                    }
+                }
                 switch response.status {
                 case 200 where received.isEmpty:
                     // The daemon ignored Range and sent the whole file.
@@ -2356,14 +2758,29 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
                 case 206:
                     let total = received + response.body
                     if total.count > maxBytes {
-                        completion(.failure(MuseVMFileError.tooLarge))
+                        completion(.failure(MuseVMFileError.tooLarge)); return
+                    }
+                    if serviceType != nil {
+                        guard let range = MuseNativeGadgetAPI.rangeEnd(response.headers["content-range"],
+                                offset: received.count, byteCount: response.body.count),
+                              expectedTotal == nil || expectedTotal == range.total else {
+                            completion(.failure(MuseRuntimeError.invalidResponse)); return
+                        }
+                        guard range.total <= maxBytes else {
+                            completion(.failure(MuseVMFileError.tooLarge)); return
+                        }
+                        if range.end + 1 == range.total { completion(.success(total)); return }
+                        self.readVMRange(path: path, received: total, maxBytes: maxBytes,
+                            serviceType: serviceType, generation: generation,
+                            expectedTotal: range.total, completion: completion)
                     } else if response.body.count < chunk {
                         completion(.success(total))
                     } else {
-                        self.readVMRange(path: path, received: total, maxBytes: maxBytes, completion: completion)
+                        self.readVMRange(path: path, received: total, maxBytes: maxBytes,
+                            generation: generation, completion: completion)
                     }
-                case 416 where !received.isEmpty:
-                    // The file ended exactly on the last range.
+                case 416 where !received.isEmpty && serviceType == nil:
+                    // Legacy route: file ended exactly on the last range.
                     completion(.success(received))
                 default:
                     completion(.failure(MuseVMFileError.status(response.status)))
@@ -2495,7 +2912,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         log(message)
         // The reason with its error codes, and how long the session lasted after registering.
         let lasted = registeredAt.map { " after=\(Int(Date().timeIntervalSince($0)))s" } ?? ""
-        connectivity.note("fail: " + message + lasted)
+        connectivity.note("fail: " + reason.rawValue + lasted)
         state = .failed(message)
         if let registeredAt, Date().timeIntervalSince(registeredAt) >= Self.healthySession {
             reconnectFailures = 0
@@ -2525,12 +2942,15 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         pingTimeout = nil
         connectTimeout?.cancel()
         connectTimeout = nil
+        upgradeWatchdog?.cancel()
+        upgradeWatchdog = nil
         let socket = webSocket
         webSocket = nil
         socket?.cancel(with: .goingAway, reason: nil)
         handshake = nil
         transport = nil
         registerID = ""
+        nativeFileRouteUnsupported = false
         advertisedCommands.removeAll()
         controlDecoder = MuseControlMessageDecoder()
         invokes.advanceSession()
@@ -2596,6 +3016,8 @@ extension MuseRuntime: URLSessionWebSocketDelegate {
     ) {
         queue.async {
             guard webSocketTask === self.webSocket else { return }
+            self.upgradeWatchdog?.cancel()
+            self.upgradeWatchdog = nil
             self.beginHandshake()
         }
     }

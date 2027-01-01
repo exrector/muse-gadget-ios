@@ -105,7 +105,7 @@ Turn your device into a screen, microphone, speaker, camera, health, smart-home 
 
 ## DockKit — SUPER MEGA PRE-ALPHA · СУПЕР-МЕГА-ПРЕ-АЛЬФА
 
-> **Experimental iPhone feature in this source branch.** A motorized stand can move the phone. Check clearance and cable slack before enabling it. Support varies by stand, firmware and iOS version.
+> **Optional experimental iPhone alpha feature.** A motorized stand can move the phone. Check clearance and cable slack before enabling it. Support varies by stand, firmware and iOS version.
 
 <p align="center">
   <a href="Docs/images/dockkit/flow-2-pro-portrait.jpg"><img src="Docs/images/dockkit/flow-2-pro-portrait.jpg" width="32%" alt="Pal Again on Insta360 Flow 2 Pro in portrait"></a>
@@ -123,7 +123,7 @@ Mount your iPhone on a compatible stand and open **Settings → Enable DockKit**
 - **iPhone, iOS 17+** — local front-camera following while Pal Again is active, even outside a call. DockKit is off by default and independent of Hey Muse and microphone mute.
 - **iPhone, iOS 18+** — Muse can check status, turn or hold the stand, find a person, select a subject, perform gestures, save directions for the session and measure center depth. Detailed telemetry requires a separate opt-in. Local search sends no photos. An explicit `dock.inspect` request sends one front-camera JPEG to Muse.
 - **Test hardware** — iPhone 15 Pro Max with Belkin Auto-Tracking Stand Pro (MMA008, firmware 2.10.8) and Insta360 Flow 2 Pro (5.50.80). The two stands have different limits. On Flow, one 120° sweep detected a person but did not confirm centering. The latest switch behavior still needs hardware verification.
-- **Debug only** — capability inspection, learned motion recipes and dedicated Flow status/orientation tools. Autonomous room mapping is a research project. The phone must remain on its stand throughout a future scan.
+- **Experimental alpha controls** — reusable motion programs, measured fast turns, native gestures, Follow handoff, optional local RGB/depth perception and compatible Flow 2 Pro orientation/Roll controls. Always use the discovery and limits reported by the actual device. Laboratory-only probes remain separate; autonomous room mapping is a research project.
 
 [DockKit guide](Docs/DOCKKIT-GUIDE.md)
 
@@ -159,7 +159,7 @@ The optional [Pal Phone Pair helper](Tools/PhonePair/README.md) uses a trusted M
 
 ## How it works
 
-Pal Again is an independent, native Swift port of Meta's [official Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk) for ESP32 and Linux. Muse uses Bluetooth for encrypted gadget pairing. The optional DockKit integration also uses a local accessory connection, and Debug builds include stand-specific Bluetooth tools. The gadget then discovers its Muse VM through the API, opens an encrypted Noise session and registers its supported commands with `link.register`. Connected status appears only after server acknowledgment. Daily use works over Wi-Fi without the pairing phone nearby; chat, media and commands use the same session.
+Pal Again is an independent, native Swift port of Meta's [official Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk) for ESP32 and Linux. Muse uses Bluetooth for encrypted gadget pairing. The optional DockKit integration also uses a local accessory connection, and the optional alpha includes compatible stand-specific controls. Laboratory diagnostics are not part of the ordinary user feature. The gadget then discovers its Muse VM through the API, opens an encrypted Noise session and registers its supported commands with `link.register`. Connected status appears only after server acknowledgment. Daily use works over Wi-Fi without the pairing phone nearby; chat, media and commands use the same session.
 
 Tokens and device credentials are stored in the iOS Keychain, and the device's stable identity is backed up across `UserDefaults`, Keychain and Application Support. Never commit or publish them. Instead of a shell or `system.run`, Pal Again uses an explicit allowlist of native iOS commands with on-device permissions and approval for new protected access.
 

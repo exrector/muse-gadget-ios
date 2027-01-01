@@ -3,6 +3,392 @@ import UIKit
 @testable import MuseGadgetLegacy
 
 final class MuseDockTests: XCTestCase {
+    #if DEBUG
+    func testVelocityHandoffAcceptsFollowOrHoldButNotExistingGesture() {
+        XCTAssertTrue(PalVelocityFollowHandoff.accepts(.follow))
+        XCTAssertTrue(PalVelocityFollowHandoff.accepts(.fixed))
+        XCTAssertFalse(PalVelocityFollowHandoff.accepts(.gesture(until: 10)))
+    }
+
+    func testImmediateFollowHandoffRequiresFreshFaceAndAcceptedBrakeNotPhysicalRest() {
+        func release(brake:Bool=true,face:Bool=true,session:Bool=true,cancel:Bool=false,fault:Bool=false,follow:Bool=true)->Bool {
+            PalVelocityFollowHandoff.shouldReleaseAtFace(wasFollowing:follow,brakeAccepted:brake,freshFace:face,
+                sessionUnchanged:session,ready:true,buttonEnabled:true,cancelled:cancel,fault:fault,
+                foreground:true,systemTracking:false)
+        }
+        XCTAssertTrue(release())
+        XCTAssertFalse(release(brake:false));XCTAssertFalse(release(face:false))
+        XCTAssertFalse(release(session:false));XCTAssertFalse(release(cancel:true))
+        XCTAssertFalse(release(fault:true));XCTAssertFalse(release(follow:false))
+        var receipt=PalDockMotionReceipts()
+        let value=receipt.record(command:"dock.velocity_lab",result:.init(success:true,value:[
+            "control_handed_to_follow":true,"rest_verified":false,"route_cancelled_for_follow":false]),now:1)
+        XCTAssertEqual(value["phase"] as? String,"handed_to_follow")
+    }
+
+    func testAdaptiveFirstFaceDriveAdmitsMeasuredSlowdownNotFastCruise() {
+        XCTAssertFalse(PalFaceEarlyAdmission.allowsFirstDrive(rate:115,requested:115))
+        XCTAssertTrue(PalFaceEarlyAdmission.allowsFirstDrive(rate:32.6,requested:115))
+        XCTAssertTrue(PalFaceEarlyAdmission.allowsFirstDrive(rate:-20,requested:115))
+        XCTAssertFalse(PalFaceEarlyAdmission.allowsFirstDrive(rate:40,requested:115))
+        XCTAssertFalse(PalFaceEarlyAdmission.allowsFirstDrive(rate:0,requested:0))
+        XCTAssertFalse(PalFaceEarlyAdmission.allowsFirstDrive(rate:.nan,requested:115))
+    }
+
+    func testFirstFaceAdmissionIsLimitedToSingleRealFaceDuringBraking() {
+        XCTAssertTrue(PalFaceEarlyAdmission.accepts(stable:false,firstFrameEnabled:true,braking:true,faces:1))
+        XCTAssertFalse(PalFaceEarlyAdmission.accepts(stable:false,firstFrameEnabled:true,braking:false,faces:1))
+        XCTAssertFalse(PalFaceEarlyAdmission.accepts(stable:false,firstFrameEnabled:true,braking:true,faces:0))
+        XCTAssertFalse(PalFaceEarlyAdmission.accepts(stable:false,firstFrameEnabled:true,braking:true,faces:2))
+        XCTAssertFalse(PalFaceEarlyAdmission.accepts(stable:false,firstFrameEnabled:false,braking:true,faces:1))
+        XCTAssertTrue(PalFaceEarlyAdmission.accepts(stable:true,firstFrameEnabled:false,braking:false,faces:1))
+    }
+
+    func testBrakeOnlyFrameGateStaysBlindUntilBraking() {
+        var gate=PalPhasedFrameGate(blindAcceleration:true)
+        XCTAssertFalse(gate.allowsFrames)
+        XCTAssertTrue(gate.beginAcceleration())
+        XCTAssertFalse(gate.allowsFrames)
+        XCTAssertTrue(gate.enterCruise())
+        XCTAssertFalse(gate.allowsFrames)
+        XCTAssertTrue(gate.beginBraking())
+        XCTAssertTrue(gate.allowsFrames)
+        XCTAssertFalse(gate.enterCruise())
+    }
+
+    func testFrameGateOpenAccelerationClosedCruiseOpenBraking() {
+        var gate=PalPhasedFrameGate()
+        XCTAssertFalse(gate.allowsFrames)
+        XCTAssertTrue(gate.beginAcceleration())
+        XCTAssertTrue(gate.allowsFrames)
+        XCTAssertTrue(gate.enterCruise())
+        XCTAssertFalse(gate.allowsFrames)
+        XCTAssertFalse(gate.beginAcceleration())
+        XCTAssertTrue(gate.beginBraking())
+        XCTAssertTrue(gate.allowsFrames)
+        XCTAssertFalse(gate.enterCruise())
+    }
+
+    func testFaceReturnRequiresLossAndFreshNativeReacquisition() {
+        var gate=PalFaceReturnGate(initiallySeen:true)
+        gate.observeNative(count:1,at:1)
+        XCTAssertNil(gate.claim(now:1.01))
+        gate.observeVision(count:0,at:1.1)
+        gate.observeNative(count:1,at:1.2)
+        XCTAssertNil(gate.claim(now:1.21))
+        gate.observeVision(count:0,at:1.3)
+        gate.observeNative(count:1,at:1.4)
+        XCTAssertNil(gate.claim(now:1.7))
+        gate.observeNative(count:1,at:1.8)
+        XCTAssertEqual(gate.claim(now:1.85),1.8)
+        XCTAssertNil(gate.claim(now:1.9))
+        var absent=PalFaceReturnGate(initiallySeen:false)
+        absent.observeVision(count:0,at:1)
+        absent.observeVision(count:0,at:2)
+        absent.observeNative(count:1,at:3)
+        XCTAssertNil(absent.claim(now:3.01))
+        var receipt=PalDockMotionReceipts()
+        let value=receipt.record(command:"dock.velocity_lab",result:.init(success:true,value:["route_cancelled_for_follow":true,"measured_deg":311]),now:1)
+        XCTAssertEqual(value["phase"] as? String,"handed_to_follow")
+    }
+
+    func testCruiseGateUsesMeasuredPlateauNotElapsedTime() {
+        var gate = PalVelocityCruiseGate()
+        for (i,rate) in [10.0,35,60,90,105,120,128,119,114].enumerated() {
+            XCTAssertFalse(gate.observe(at:Double(i)*0.03,signedRate:rate,requested:115,direction:1))
+        }
+        // A stable speed on distinct samples opens without waiting one second.
+        var didOpen = false
+        for i in 9...16 {
+            if gate.observe(at:Double(i)*0.03,signedRate:115+Double(i%2),requested:115,direction:1) { didOpen=true }
+        }
+        XCTAssertTrue(didOpen)
+        XCTAssertFalse(gate.observe(at:0.6,signedRate:115,requested:115,direction:1))
+        var reverse = PalVelocityCruiseGate()
+        for i in 0...4 { XCTAssertFalse(reverse.observe(at:Double(i)*0.03,signedRate:115,requested:115,direction:-1)) }
+        var opened = false
+        for i in 5...12 {
+            if reverse.observe(at:Double(i)*0.03,signedRate:-115,requested:115,direction:-1) { opened=true }
+        }
+        XCTAssertTrue(opened)
+        var stationary = PalVelocityCruiseGate()
+        for i in 0...100 { XCTAssertFalse(stationary.observe(at:Double(i)*0.02,signedRate:0,requested:115,direction:1)) }
+    }
+
+    func testLocalTrackingConflictRestoresFollowOnlyAfterVerifiedSafeStop() {
+        func restore(still:Bool=true,was:Bool=true,conflict:Bool=true,cancel:Bool=false,hold:Bool=false,fault:Bool=false) -> Bool {
+            PalVelocityFollowHandoff.shouldRestoreAfterLocalConflict(wasFollowing:was,conflict:conflict,stopVerified:still,
+                cancelled:cancel,ownerStopped:hold,sessionUnchanged:true,ready:true,buttonEnabled:true,
+                fault:fault,foreground:true,systemTracking:false)
+        }
+        XCTAssertTrue(restore())
+        XCTAssertFalse(restore(still:false));XCTAssertFalse(restore(was:false))
+        XCTAssertFalse(restore(conflict:false));XCTAssertFalse(restore(cancel:true))
+        XCTAssertFalse(restore(hold:true));XCTAssertFalse(restore(fault:true))
+    }
+
+    func testVelocityTrackingGatesMotorButKeepsFollowUntilVerifiedRelease() {
+        let gaze = MuseDockGaze.follow
+        for time in [0.0, 2.0, 6.0, 20.0] {
+            XCTAssertTrue(gaze.follows(at: time))
+            XCTAssertFalse(gaze.allowsFaceUpdate(at: time, busy: true, ready: true))
+        }
+        XCTAssertTrue(PalVelocityFollowHandoff.releaseGaze(wasFollowing:true,verified:true,current:gaze)
+            .allowsFaceUpdate(at:0,busy:false,ready:true))
+        XCTAssertEqual(PalVelocityFollowHandoff.releaseGaze(wasFollowing:true,verified:false,current:gaze),.fixed)
+        XCTAssertEqual(PalVelocityFollowHandoff.releaseGaze(wasFollowing:false,verified:true,current:.fixed),.fixed)
+        XCTAssertEqual(PalVelocityFollowHandoff.releaseGaze(wasFollowing:true,verified:true,current:.fixed),.fixed)
+    }
+
+    func testVelocityTrackingTraceRetainsOnlyNumericGateAndFrameEvidence() {
+        let result = PalDockUSBTrace.motorProjection("velocity_tracking_vision_live", [
+            "frame_uptime_s":10.0, "face_count":1, "motor_tracking_allowed":false, "rect":"private"])
+        XCTAssertEqual(result?["face_count"] as? Int,1)
+        XCTAssertEqual(result?["motor_tracking_allowed"] as? Bool,false)
+        XCTAssertNil(result?["rect"])
+    }
+
+    func testVelocityHandoffRestoresOnlyVerifiedUncancelledReadyFollow() {
+        func restores(was: Bool = true, success: Bool = true, same: Bool = true,
+                      ready: Bool = true, button: Bool = true, cancelled: Bool = false,
+                      fault: Bool = false, foreground: Bool = true, system: Bool = false) -> Bool {
+            PalVelocityFollowHandoff.shouldRestore(wasFollowing: was, verifiedSuccess: success,
+                sessionUnchanged: same, ready: ready, buttonEnabled: button, cancelled: cancelled,
+                fault: fault, foreground: foreground, systemTracking: system)
+        }
+        XCTAssertTrue(restores())
+        XCTAssertFalse(restores(was: false))
+        XCTAssertFalse(restores(success: false))
+        XCTAssertFalse(restores(same: false))
+        XCTAssertFalse(restores(ready: false))
+        XCTAssertFalse(restores(button: false))
+        XCTAssertFalse(restores(cancelled: true))
+        XCTAssertFalse(restores(fault: true))
+        XCTAssertFalse(restores(foreground: false))
+        XCTAssertFalse(restores(system: true))
+    }
+    #endif
+    func testCallMotionScopePreservesIntentionalHoldAndRestoresTemporaryHold() {
+        var scope = PalCallMotionScope()
+        XCTAssertNil(scope.interrupt(busy:true,following:false))
+        scope.hold(wasFollowing:true)
+        XCTAssertNil(scope.interrupt(busy:false,following:false))
+        scope.motion(wasFollowing:false)
+        XCTAssertEqual(scope.interrupt(busy:true,following:false),true)
+        XCTAssertEqual(scope.interrupt(busy:false,following:false),true)
+        XCTAssertNil(scope.interrupt(busy:false,following:true))
+        scope.clear()
+        scope.motion(wasFollowing:false)
+        XCTAssertEqual(scope.interrupt(busy:true,following:false),false)
+        XCTAssertNil(scope.interrupt(busy:false,following:false))
+    }
+
+    #if DEBUG
+    func testOwnerStopRequiresVerifiedRestAndSameSession() {
+        func restore(verified:Bool=true, same:Bool=true, fault:Bool=false, requested:Bool=true, button:Bool=true) -> Bool {
+            PalVelocityFollowHandoff.shouldRestoreAfterOwnerStop(requested:requested,stopVerified:verified,
+                interruptionOnly:true,sessionUnchanged:same,ready:true,buttonEnabled:button,fault:fault,
+                foreground:true,systemTracking:false)
+        }
+        XCTAssertTrue(restore()); XCTAssertFalse(restore(verified:false))
+        XCTAssertFalse(restore(same:false)); XCTAssertFalse(restore(fault:true))
+        XCTAssertFalse(restore(requested:false)); XCTAssertFalse(restore(button:false))
+    }
+    #endif
+    func testVoiceMotionTurnRequiresNewServerAcceptedUserAndLocalSpeechOrCallTag() {
+        var gate = PalVoiceMotionTurnGate()
+        gate.arm(now:10)
+        XCTAssertFalse(gate.acceptUser("first",explicitCallTag:false,lastLocalSpeech:11))
+        gate.arm(now:20)
+        XCTAssertFalse(gate.acceptUser("first",explicitCallTag:true,lastLocalSpeech:21))
+        XCTAssertFalse(gate.acceptUser("typed",explicitCallTag:false,lastLocalSpeech:19))
+        XCTAssertTrue(gate.acceptUser("spoken",explicitCallTag:false,lastLocalSpeech:22))
+        XCTAssertFalse(gate.acceptUser("duplicate",explicitCallTag:false,lastLocalSpeech:23))
+        gate.arm(now:30)
+        XCTAssertTrue(gate.acceptUser("tagged",explicitCallTag:true,lastLocalSpeech:0))
+        gate.reset()
+        XCTAssertFalse(gate.acceptUser("other-call",explicitCallTag:true,lastLocalSpeech:100))
+    }
+    func testVoiceMotionTurnKeepsFirstAdmissionAcrossSameTurn() {
+        var gate = PalVoiceMotionTurnGate()
+        _ = gate.acceptUser("first",explicitCallTag:true,lastLocalSpeech:1)
+        gate.arm(now:10); gate.arm(now:20)
+        XCTAssertTrue(gate.acceptUser("new",explicitCallTag:false,lastLocalSpeech:15))
+    }
+    func testStartupManifestReconcilesWithoutAgentOrCooldown() {
+        let current = Data("current".utf8), old = Data("old".utf8)
+        XCTAssertEqual(PalStartupManifest.reconcile(.success(current), desired:current), .unchanged)
+        XCTAssertEqual(PalStartupManifest.reconcile(.success(old), desired:current), .write)
+        XCTAssertEqual(PalStartupManifest.reconcile(.failure(MuseVMFileError.status(404)), desired:current), .write)
+        XCTAssertEqual(PalStartupManifest.reconcile(.failure(MuseVMFileError.status(403)), desired:current), .stop)
+        XCTAssertEqual(PalStartupManifest.reconcile(.failure(MuseRuntimeError.requestTimedOut), desired:current), .retry)
+        XCTAssertEqual(PalStartupManifest.reconcile(.failure(MuseVMFileError.status(502)), desired:current), .retry)
+        XCTAssertEqual(PalStartupManifest.retryDelay(failures:1),1_000_000_000)
+        XCTAssertEqual(PalStartupManifest.retryDelay(failures:50),30_000_000_000)
+    }
+
+    func testStartupManifestRevisionIsStableAcrossOrderingAndBuildMetadata() throws {
+        let a = try XCTUnwrap(PalStartupManifest.make(node:"gadget-a",version:"2.3",build:"1",guide:"guide",
+            specs:["z":["description":"last"],"a":["description":"first"]],
+            examples:[["id":"z"],["id":"a"]]))
+        let b = try XCTUnwrap(PalStartupManifest.make(node:"gadget-a",version:"2.3",build:"2",guide:"guide",
+            specs:["a":["description":"first"],"z":["description":"last"]],
+            examples:[["id":"a"],["id":"z"]]))
+        XCTAssertEqual(a.revision,b.revision)
+        XCTAssertNotEqual(a.data,b.data)
+        let envelope = try XCTUnwrap(JSONSerialization.jsonObject(with: a.data) as? [String: Any])
+        let sync = try XCTUnwrap(envelope["sync"] as? [String: Any])
+        XCTAssertEqual(sync["operation"] as? String,"catalog_snapshot")
+        XCTAssertEqual(sync["requires_agent_turn"] as? Bool,false)
+        XCTAssertNil((envelope["initialization"] as? [String:Any])?["automatic_sync_setup"])
+        let c = try XCTUnwrap(PalStartupManifest.make(node:"gadget-a",version:"2.3",build:"2",guide:"updated",
+            specs:["a":["description":"first"],"z":["description":"last"]],examples:[["id":"a"],["id":"z"]]))
+        XCTAssertNotEqual(a.revision,c.revision)
+        XCTAssertNil(PalStartupManifest.path(node:"../other"))
+        XCTAssertEqual(PalStartupManifest.path(node:"gadget-a"),"pal-again-documents/device-manifests/gadget-a.json")
+    }
+
+    func testMotionLinkReplyPreservesReceiptAndMeasuredResultWithoutRepeatedTelemetry() throws {
+        let receipt: [String:Any] = ["receipt_id":"r1","phase":"finished","outcome":["measured_deg":357.9,"rest_verified":true]]
+        let reply: [String:Any] = ["measured_deg":357.9,"motion_ms":3955,"rest_verified":true,
+            "motion_receipt":receipt,"dock_live":["vision":"large"],
+            "dock":["mode":"follow","last_motion_receipt":receipt,"motion_log":[1,2,3]]]
+        let compact = PalMotionLinkReply.velocity(reply)
+        XCTAssertEqual(compact["measured_deg"] as? Double,357.9)
+        XCTAssertEqual(compact["motion_phase"] as? String,"finished")
+        XCTAssertEqual((compact["motion_receipt"] as? [String:Any])?["receipt_id"] as? String,"r1")
+        XCTAssertEqual((compact["dock"] as? [String:Any])?["mode"] as? String,"follow")
+        XCTAssertNil(compact["dock_live"])
+        XCTAssertNil((compact["dock"] as? [String:Any])?["last_motion_receipt"])
+        let status = PalMotionLinkReply.receiptStatus(["mode":"follow","last_motion_receipt":receipt,"motion_log":[1,2]])
+        XCTAssertEqual((status["last_motion_receipt"] as? [String:Any])?["receipt_id"] as? String,"r1")
+        XCTAssertNil(status["motion_log"])
+        XCTAssertTrue(PalMotionLinkReply.receiptStatus([:])["last_motion_receipt"] is NSNull)
+    }
+
+    func testMotionReceiptPreservesMeasuredOutcomeAndDoesNotExposeUnrelatedPayload() throws {
+        var receipts = PalDockMotionReceipts()
+        let result = CommandResult(success: true, value: ["motion_ms":4174,"measured_deg":368.84,
+            "rest_verified":true,"tracking_restored":true,"private_text":"no"])
+        let receipt = receipts.record(command:"dock.velocity_lab", result:result, now:1)
+        XCTAssertEqual(receipt["phase"] as? String,"finished")
+        let outcome = try XCTUnwrap(receipt["outcome"] as? [String:Any])
+        XCTAssertEqual(outcome["motion_ms"] as? Int,4174)
+        XCTAssertEqual(outcome["measured_deg"] as? Double,368.84)
+        XCTAssertEqual(outcome["rest_verified"] as? Bool,true)
+        XCTAssertNil(outcome["private_text"])
+        let acceptance=receipts.record(command:"dock.sequence",result:.init(success:true,value:["accepted":true,"started_seq":1]),now:2)
+        XCTAssertEqual(acceptance["phase"] as? String,"accepted")
+        let packet=PalDockVMSnapshot.packet(frame:["yaw_deg":12,"vision_face":["secret":1],"chat":"no"],receipts:receipts.rows,unix:123,sequence:1)
+        let state=try XCTUnwrap(packet["state"] as? [String:Any])
+        XCTAssertEqual(state["yaw_deg"] as? Int,12)
+        XCTAssertNil(state["vision_face"]); XCTAssertNil(state["chat"])
+        XCTAssertEqual(PalDockVMSnapshot.path(node:"gadget-123"),"pal-again-documents/dock-feed/gadget-123.json")
+        XCTAssertNil(PalDockVMSnapshot.path(node:"../other"))
+    }
+
+    func testVMFeedCadenceBackoffAndImmediateTerminalReceipt() {
+        var gate = PalDockVMFeedGate()
+        XCTAssertTrue(gate.shouldSend(mode:"follow",receipt:"",now:1))
+        gate.finish(success:true,now:1.5)
+        XCTAssertFalse(gate.shouldSend(mode:"follow",receipt:"",now:2))
+        XCTAssertTrue(gate.shouldSend(mode:"moving",receipt:"",now:2))
+        gate.finish(success:true,now:2.5)
+        XCTAssertFalse(gate.shouldSend(mode:"moving",receipt:"",now:2.7))
+        XCTAssertTrue(gate.shouldSend(mode:"follow",receipt:"done",now:2.8))
+        gate.finish(success:false,now:3)
+        XCTAssertFalse(gate.shouldSend(mode:"follow",receipt:"done",now:5))
+        XCTAssertTrue(gate.shouldSend(mode:"follow",receipt:"done",now:7))
+    }
+
+    func testFullYawRoutingRespectsSpeedPrecisionAndFinish() throws {
+        func route(_ row: [String: Any], options: [String: Any] = [:]) throws -> PalDockSequence {
+            try XCTUnwrap(PalDockSequence(options.merging(["steps": [row]]) { _, new in new }))
+        }
+        XCTAssertEqual(try route(["yaw": 360]).fastFullYaw(maximumDegS: 114.6, wasFollowing: true)?.degrees, 360)
+        XCTAssertEqual(try route(["yaw": -360, "speed_deg_s": 180], options: ["finish": "follow", "async": true]).fastFullYaw(maximumDegS: 114.6, wasFollowing: true)?.fraction, 1)
+        XCTAssertNotNil(try route(["yaw": 360, "duration_s": 4]).fastFullYaw(maximumDegS: 114.6, wasFollowing: true))
+        XCTAssertNil(try route(["yaw": 360, "speed_deg_s": 40]).fastFullYaw(maximumDegS: 114.6, wasFollowing: true))
+        XCTAssertNil(try route(["yaw": 360, "duration_s": 7]).fastFullYaw(maximumDegS: 114.6, wasFollowing: true))
+        XCTAssertNil(try route(["yaw": 360, "pitch": 5]).fastFullYaw(maximumDegS: 114.6, wasFollowing: true))
+        XCTAssertNil(try route(["yaw": 360], options: ["precision": "precise"]).fastFullYaw(maximumDegS: 114.6, wasFollowing: true))
+        XCTAssertNil(try route(["yaw": 360], options: ["finish": "hold"]).fastFullYaw(maximumDegS: 114.6, wasFollowing: true))
+        XCTAssertNil(try route(["yaw": 360], options: ["reference": "person"]).fastFullYaw(maximumDegS: 114.6, wasFollowing: true))
+    }
+
+    func testEmptyViewNeutralRequiresContinuousDoubleNegativeAndOnlyRunsOnce() {
+        var policy = PalEmptyViewNeutral()
+        for t in 0...8 {
+            XCTAssertFalse(policy.observe(faces: 0, bodies: nil, at: Double(t)))
+        }
+        for t in 9...14 {
+            XCTAssertFalse(policy.observe(faces: 0, bodies: 0, at: Double(t)))
+        }
+        XCTAssertTrue(policy.observe(faces: 0, bodies: 0, at: 15))
+        policy.markHandled()
+        policy.suspend()
+        for t in 16...25 {
+            XCTAssertFalse(policy.observe(faces: 0, bodies: 0, at: Double(t)))
+        }
+        XCTAssertFalse(policy.observe(faces: nil, bodies: 1, at: 26))
+        for t in 27...32 {
+            XCTAssertFalse(policy.observe(faces: 0, bodies: 0, at: Double(t)))
+        }
+        XCTAssertTrue(policy.observe(faces: 0, bodies: 0, at: 33))
+    }
+
+    func testEmptyViewNeutralNeverUsesStaleOrInterruptedEvidence() {
+        var policy = PalEmptyViewNeutral()
+        for t in 0...4 {
+            XCTAssertFalse(policy.observe(faces: 0, bodies: 0, at: Double(t)))
+        }
+        XCTAssertFalse(policy.observe(faces: 0, bodies: 0, at: 8))
+        XCTAssertFalse(policy.observe(faces: 0, bodies: 0, at: 9))
+        XCTAssertFalse(policy.observe(faces: 1, bodies: nil, at: 10))
+        for t in 11...15 {
+            XCTAssertFalse(policy.observe(faces: 0, bodies: 0, at: Double(t)))
+        }
+        policy.suspend()
+        XCTAssertFalse(policy.observe(faces: 0, bodies: 0, at: 20))
+    }
+
+    func testCenterPreflightRejectsAmbiguousOrUnsafePhysicalOrigin() {
+        XCTAssertTrue(PalStandReference.canBeginCenter(gx:1,gy:0,gz:0,pitch:0))
+        XCTAssertTrue(PalStandReference.canBeginCenter(gx:0,gy:-1,gz:0,pitch:0))
+        XCTAssertFalse(PalStandReference.canBeginCenter(gx:0.707,gy:0.707,gz:0,pitch:0))
+        XCTAssertFalse(PalStandReference.canBeginCenter(gx:0.1,gy:0.1,gz:0.99,pitch:0))
+        XCTAssertFalse(PalStandReference.canBeginCenter(gx:1,gy:0,gz:0,pitch:1.2))
+        XCTAssertFalse(PalStandReference.canBeginCenter(gx:Double.nan,gy:0,gz:0,pitch:0))
+    }
+
+    func testRollCenterRequiresRealLevelInEitherOrientation() {
+        for sign in [-1.0,1.0] {
+            for degrees in [0.0,2.0,6.0,15.0] {
+                let angle = degrees * Double.pi / 180
+                let x = cos(angle) * sign, y = sin(angle)
+                XCTAssertEqual(PalStandReference.rollCentered(gx:x,gy:y,gz:0),degrees <= 2.5)
+                XCTAssertEqual(PalStandReference.rollCentered(gx:y,gy:x,gz:0),degrees <= 2.5)
+            }
+        }
+        XCTAssertFalse(PalStandReference.rollCentered(gx:0.1,gy:0.1,gz:0.99))
+    }
+
+    func testOrdinaryStartupRequestsFollowUnlessPermissionOrExplicitBenchHold() {
+        XCTAssertTrue(PalDockStartupPolicy.follows(cameraAuthorized: true, diagnosticHold: false))
+        XCTAssertFalse(PalDockStartupPolicy.follows(cameraAuthorized: false, diagnosticHold: false))
+        XCTAssertFalse(PalDockStartupPolicy.follows(cameraAuthorized: true, diagnosticHold: true))
+    }
+
+    func testRoutineFollowRestRecoveryNeverRequestsCalibration() {
+        XCTAssertFalse(PalStandReference.shouldCheckLevel(explicit: false, activation: false, postRoll: false, motionFault: false))
+        XCTAssertFalse(PalStandReference.shouldCheckLevel(explicit: false, activation: false, postRoll: true, motionFault: false))
+        XCTAssertFalse(PalStandReference.shouldCheckLevel(explicit: false, activation: false, postRoll: false, motionFault: true))
+        XCTAssertTrue(PalStandReference.shouldCheckLevel(explicit: true, activation: false, postRoll: true, motionFault: true))
+        XCTAssertTrue(PalStandReference.shouldCheckLevel(explicit: false, activation: true, postRoll: false, motionFault: false))
+        XCTAssertFalse(PalStandReference.shouldCheckLevel(explicit: false, activation: true, postRoll: true, motionFault: false))
+        XCTAssertFalse(PalStandReference.shouldCheckLevel(explicit: false, activation: true, postRoll: false, motionFault: true))
+    }
+
     func testDockSwitchStaysUnlockedAcrossDisconnectAndRelaunch() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -121,6 +507,27 @@ final class MuseDockTests: XCTestCase {
         XCTAssertNil(PalPhysicalOrientation.resolve(x: 0, y: 0))
     }
 
+    func testFollowRangePauseRequiresContinuousFreshRest() {
+        var gate = PalFollowEnvelope()
+        XCTAssertEqual(gate.observe(inRange: false, stationary: false, at: 1), .paused)
+        XCTAssertTrue(gate.paused)
+        for t in [1.2, 1.4, 1.6, 1.8] {
+            XCTAssertEqual(gate.observe(inRange: true, stationary: true, at: t), .none)
+        }
+        XCTAssertEqual(gate.observe(inRange: true, stationary: false, at: 2), .none)
+        XCTAssertTrue(gate.paused)
+        XCTAssertEqual(gate.observe(inRange: true, stationary: true, at: 2.1), .none)
+        XCTAssertEqual(gate.observe(inRange: true, stationary: true, at: 3.1), .none) // stale interval
+        for t in [3.3, 3.5, 3.7, 3.9] {
+            XCTAssertEqual(gate.observe(inRange: true, stationary: true, at: t), .none)
+        }
+        XCTAssertEqual(gate.observe(inRange: true, stationary: true, at: 4.2), .resumed)
+        XCTAssertFalse(gate.paused)
+        XCTAssertEqual(gate.observe(inRange: false, stationary: true, at: 5), .paused)
+        gate = PalFollowEnvelope() // explicit hold resets desired follow state, not a resume
+        XCTAssertFalse(gate.paused)
+    }
+
     func testFollowNeedsConsistentRecentSubject() {
         var lock = PalFollowLock()
         XCTAssertFalse(lock.accept(face: 42, time: 1))
@@ -187,7 +594,16 @@ final class MuseDockTests: XCTestCase {
             PalDockSequence(["steps": steps])?.flowPoints?.map { ($0.roll * 180 / .pi).rounded() }
         }
         XCTAssertEqual(plan([["roll": 3], ["roll": -6]]), [3, -3, 0])
+        XCTAssertEqual(plan([["roll":6],["roll":-12],["roll":12],["roll":-12]]),[6,-6,6,-6,0])
+        XCTAssertEqual(plan([["roll":6],["roll":-12],["roll":12],["roll":-12],["home":"start"]]),[6,-6,6,-6,0])
         XCTAssertEqual(plan([["roll": 5], ["home": "start"]]), [5, 0])
+        let verified = try XCTUnwrap(PalDockSequence(["steps":[["roll":2],["home":"start"]]])?.flowPoints)
+        XCTAssertTrue(PalDockSequence.heartbeatFreeVerified(verified))
+        let notVerified = try XCTUnwrap(PalDockSequence(["steps":[["roll":16],["home":"start"]]])?.flowPoints)
+        XCTAssertFalse(PalDockSequence.heartbeatFreeVerified(notVerified))
+        let mixed = try XCTUnwrap(PalDockSequence(["steps":[["roll":2,"pitch":1],["home":"start"]]])?.flowPoints)
+        XCTAssertFalse(PalDockSequence.heartbeatFreeVerified(mixed))
+
         XCTAssertNil(plan([["roll": 39], ["roll": 2]]))
         XCTAssertNil(plan([["roll": -41]]))
         XCTAssertEqual(plan([["roll": 20]]), [20, 0])
@@ -208,6 +624,82 @@ final class MuseDockTests: XCTestCase {
         let frame = PalFlowStatusProbeFrame.rollFrame([0, 1, -1])
         XCTAssertEqual(Array(frame.prefix(16)), [165,96,1,12,0,0,0,0,0,0,128,63,0,0,128,191])
         XCTAssertEqual(Array(PalFlowStatusProbeFrame.rollFrame(nil).prefix(4)), [165,96,0,12])
+    }
+
+    func testExpressiveRollBlendsOnlyAlternatingPureRollAndKeepsFinalCenter() throws {
+        let steps: [[String:Any]] = [["roll":10],["roll":-20],["roll":20],["roll":-20]]
+        let route = try XCTUnwrap(PalDockSequence(["steps":steps,"continuous":true]))
+        let points = try XCTUnwrap(route.flowPoints)
+        XCTAssertTrue(PalDockSequence.expressiveRoll(points))
+        XCTAssertTrue(points.last?.zero == true)
+        XCTAssertEqual(PalDockSequence.rollReversalTolerance(targetDegrees:-10),2)
+        XCTAssertEqual(PalDockSequence.rollReversalTolerance(targetDegrees:6),1.2,accuracy:0.0001)
+        XCTAssertEqual(PalDockSequence.rollMonitorRate(expressive:true,physical:true),1.05)
+        XCTAssertEqual(PalDockSequence.rollMonitorRate(expressive:false,physical:true),0.65)
+        XCTAssertEqual(PalDockSequence.rollMonitorRate(expressive:false,physical:false),0.12)
+        let precise = try XCTUnwrap(PalDockSequence(["steps":steps,"precision":"precise"])?.flowPoints)
+        XCTAssertFalse(PalDockSequence.expressiveRoll(precise))
+        let dwell = try XCTUnwrap(PalDockSequence(["steps":[["roll":10],["wait_s":0.1],["roll":-20],["roll":20]]])?.flowPoints)
+        XCTAssertFalse(PalDockSequence.expressiveRoll(dwell))
+        let nonAlternating = try XCTUnwrap(PalDockSequence(["steps":[["roll":5],["roll":5],["roll":-20]]])?.flowPoints)
+        XCTAssertFalse(PalDockSequence.expressiveRoll(nonAlternating))
+    }
+
+    func testTimedRollVelocityUsesNoIntermediateAngleTargets() throws {
+        let steps:[[String:Any]] = [25,-25,25,-25].map{["roll_deg_s":$0,"duration_s":0.4]}
+        let route=try XCTUnwrap(PalDockSequence(["steps":steps,"continuous":true]))
+        let program=try XCTUnwrap(route.flowRollVelocity)
+        XCTAssertEqual(program.rates.map{$0.rounded()},[25,-25,25,-25])
+        XCTAssertEqual(program.seconds,0.4,accuracy:0.0001)
+        XCTAssertNil(route.flowPoints)
+        XCTAssertFalse(try XCTUnwrap(FlowPulse("30,-30",milliseconds:400)).validatedRollVelocity)
+        XCTAssertFalse(try XCTUnwrap(FlowPulse("25,-20",milliseconds:400)).validatedRollVelocity)
+        XCTAssertNil(PalDockSequence(["steps":[["roll_deg_s":25,"yaw_deg_s":1,"duration_s":0.4],["roll_deg_s":-25,"duration_s":0.4]]])?.flowRollVelocity)
+    }
+
+    func testBarrelBenchExposesOnlyKnownActionFrames() throws {
+        for state:UInt8 in [1,2,3] {
+            let packet=try XCTUnwrap(PalFlowStatusProbeFrame.barrelAction(state))
+            let header=try XCTUnwrap(PalFlowStatusProbeFrame.validatedHeader(packet))
+            XCTAssertEqual(header.command,88)
+            XCTAssertEqual(header.frame,Int(state))
+            XCTAssertEqual(header.payloadBytes,1)
+        }
+        XCTAssertNil(PalFlowStatusProbeFrame.barrelAction(4))
+        XCTAssertEqual(PalFlowStatusProbeFrame.barrelSetting(0), Data([0xa5,0x41,0x0d,1,0,0xf5,0xdb]))
+        XCTAssertEqual(PalFlowStatusProbeFrame.barrelSetting(2), Data([0xa5,0x41,0x0d,1,2,0x45,0xe8]))
+        for mode:UInt8 in [0x80,0x81,0x82] {
+            let packet=try XCTUnwrap(PalFlowStatusProbeFrame.barrelSetting(mode))
+            XCTAssertEqual(Array(packet)[4],mode)
+            XCTAssertEqual(PalFlowStatusProbeFrame.validatedHeader(packet)?.frame,13)
+        }
+        XCTAssertNil(PalFlowStatusProbeFrame.barrelSetting(3))
+        XCTAssertNil(PalFlowStatusProbeFrame.barrelSetting(0xff))
+        XCTAssertEqual(Set(PalFlowStatusProbeFrame.barrelProfiles.values), Set([0,1,2,128,129,130]))
+        XCTAssertTrue(PalFlowStatusProbeFrame.barrelNeedsSetting("barrel_native_82"))
+        XCTAssertFalse(PalFlowStatusProbeFrame.barrelNeedsSetting("barrel_native_83"))
+        XCTAssertFalse(PalFlowStatusProbeFrame.barrelNeedsSetting("barrel_native"))
+        XCTAssertEqual(PalFlowStatusProbeFrame.barrelProfiles["barrel_native_whip4fast_80"],0x80)
+        XCTAssertEqual(PalFlowStatusProbeFrame.barrelProfiles["barrel_native_whip4_00"],0x00)
+        XCTAssertEqual(PalFlowStatusProbeFrame.barrelProfiles["barrel_native_whip4q90_80"],0x80)
+        XCTAssertEqual(PalFlowStatusProbeFrame.barrelProfiles["barrel_native_whip4q80_00"],0x00)
+        XCTAssertEqual(PalFlowStatusProbeFrame.barrelProfiles["barrel_native_whip4pre90_80"],0x80)
+    }
+
+    func testFlowPhysicalHardwareInputsAndMaskFixtures() throws {
+        XCTAssertEqual(PalFlowStatusProbeFrame.hardwareEventsEnable, Data([0xa5,0xb1,0x01,0x01,0xff,0x28,0xdb]))
+        XCTAssertEqual(PalFlowStatusProbeFrame.hardwareEventsDisable, Data([0xa5,0xb2,0x01,0x01,0xff,0x7f,0xf4]))
+        let trigger = try XCTUnwrap(PalFlowStatusProbeFrame.physicalInput(Data([0xa5,0xa2,0x01,0x00,0xef,0xb4])))
+        XCTAssertEqual(trigger.command, 162)
+        XCTAssertEqual(trigger.frame, 1)
+        XCTAssertNil(trigger.axes)
+        let direction = Data([0xa5,0xa4,0x15,0x02,0x9e,0x00,0x8a,0x28])
+        XCTAssertEqual(PalFlowStatusProbeFrame.physicalInput(direction)?.axes, [-98,0])
+        let idle = try XCTUnwrap(PalFlowStatusProbeFrame.physicalInput(Data([0xa5,0xa4,0x14,0x00,0x6b,0x26])))
+        XCTAssertEqual(idle.frame,20)
+        XCTAssertNil(idle.axes)
+        XCTAssertNil(PalFlowStatusProbeFrame.physicalInput(direction.dropLast()))
+        XCTAssertNil(PalFlowStatusProbeFrame.physicalInput(PalFlowStatusProbeFrame.anglesRequest))
     }
 
     func testFlowBLEStatusFixturesAndMalformedFrames() throws {
@@ -235,6 +727,23 @@ final class MuseDockTests: XCTestCase {
         XCTAssertNil(PalFlowStatusProbeFrame.parse(PalFlowStatusProbeFrame.request))
         XCTAssertTrue(PalFlowStatusProbeFrame.isHandshakeACK(Data([0xa5, 0x30, 0x80, 4, 0x64, 0, 0, 0, 0x8f, 0xc6])))
         XCTAssertFalse(PalFlowStatusProbeFrame.isHandshakeACK(portrait))
+        XCTAssertEqual(PalFlowStatusProbeFrame.settingsRequest, Data([0xa5,0x40,0,0,0xd3,0xa7]))
+        XCTAssertEqual(PalFlowStatusProbeFrame.speedReadRequest, Data([0xa5,0x61,2,0,0x08,0xb1]))
+        let settings = Data([0xa5,0x40,0x80,3,1,2,3,0x80,0x87])
+        XCTAssertEqual(PalFlowStatusProbeFrame.settingsPayload(settings), [1,2,3])
+        XCTAssertNil(PalFlowStatusProbeFrame.settingsPayload(settings.dropLast()))
+        XCTAssertNil(PalFlowStatusProbeFrame.settingsPayload(angles))
+        XCTAssertNil(PalFlowStatusProbeFrame.settingsPayload(PalFlowStatusProbeFrame.settingsRequest))
+
+        let idle = PalFlowStatusProbeFrame.rollFrame(nil)
+        let header = try XCTUnwrap(PalFlowStatusProbeFrame.validatedHeader(idle))
+        XCTAssertEqual(header.command, 96)
+        XCTAssertEqual(header.frame, 0)
+        XCTAssertEqual(header.payloadBytes, 12)
+        XCTAssertNil(PalFlowStatusProbeFrame.validatedHeader(idle.dropLast()))
+        var badIdle = idle
+        badIdle[4] ^= 1
+        XCTAssertNil(PalFlowStatusProbeFrame.validatedHeader(badIdle))
         XCTAssertEqual(PalFlowStatusProbeFrame.heartbeat(nowMS: 0),
                        Data([0xa5, 0xb0, 0, 16] + Array(repeating: 0, count: 8) +
                             [0xff, 0, 0, 0, 0, 0, 0, 0, 0x4a, 0x50]))
@@ -568,10 +1077,17 @@ final class MuseDockTests: XCTestCase {
         let registry = IOSCommandRegistry()
         registry.registerDockCommands()
         let rejected = expectation(description: "unknown packet parameter rejected")
-        let valid = expectation(description: "known flag routed")
+        let valid = expectation(description: "known flags routed")
+        let invalid = expectation(description: "invalid extended flag rejected")
+        let invalidLive = expectation(description:"invalid live flag rejected")
+        let invalidSamples = expectation(description:"samples require live and bounded session")
+        invalidSamples.expectedFulfillmentCount = 2
         registry.dockExtra = { name, args, _, done in
             XCTAssertEqual(name, "dock.flow_snapshot")
             XCTAssertEqual(args["raw"] as? String, "yes")
+            XCTAssertEqual(args["extended"] as? String, "yes")
+            XCTAssertEqual(args["live"] as? String, "yes")
+            XCTAssertEqual(args["samples"] as? String, "40")
             done(.init(success: true, value: [:]))
         }
         registry.invoke(name: "dock.flow_snapshot", arguments: ["packet": "a500"]) {
@@ -579,11 +1095,27 @@ final class MuseDockTests: XCTestCase {
             XCTAssertEqual($0.value["error"] as? String, "invalid_arguments")
             rejected.fulfill()
         }
-        registry.invoke(name: "dock.flow_snapshot", arguments: ["raw": "yes"]) {
+        registry.invoke(name: "dock.flow_snapshot", arguments: ["raw": "yes", "extended": "yes", "live": "yes","samples":"40"]) {
             XCTAssertTrue($0.success)
             valid.fulfill()
         }
-        wait(for: [rejected, valid], timeout: 2)
+        registry.invoke(name: "dock.flow_snapshot", arguments: ["extended": "arbitrary"]) {
+            XCTAssertFalse($0.success)
+            invalid.fulfill()
+        }
+        registry.invoke(name: "dock.flow_snapshot", arguments:["live":"arbitrary"]) {
+            XCTAssertFalse($0.success)
+            XCTAssertEqual($0.value["error"] as? String, "invalid_arguments")
+            invalidLive.fulfill()
+        }
+        for args in [["live":"yes","samples":"41"],["samples":"2"]] {
+            registry.invoke(name:"dock.flow_snapshot",arguments:args) {
+                XCTAssertFalse($0.success)
+                XCTAssertEqual($0.value["error"] as? String,"invalid_arguments")
+                invalidSamples.fulfill()
+            }
+        }
+        wait(for: [rejected, valid, invalid, invalidLive, invalidSamples], timeout: 2)
     }
     #endif
 
@@ -708,7 +1240,11 @@ final class MuseDockTests: XCTestCase {
     func testPhoneCapabilitiesAreStandaloneJSON() {
         let report = PalPhoneSensors.describe()
         XCTAssertTrue(JSONSerialization.isValidJSONObject(report))
+        #if DEBUG
         XCTAssertNotNil(report["ar_supported"])
+        #else
+        XCTAssertNil(report["ar_supported"])
+        #endif
         XCTAssertNotNil(report["motion_access"])
     }
 
@@ -1119,6 +1655,26 @@ final class MuseDockTests: XCTestCase {
         registry.invoke(name: "dock.gesture", arguments: ["name": "wakeup", "duration_s": 2]) {
             XCTAssertEqual($0.value["error"] as? String, "invalid_motion_parameters")
         }
+        registry.invoke(name: "dock.gesture", arguments: ["name": "kapow", "degrees": 360]) {
+            XCTAssertEqual($0.value["error"] as? String, "invalid_motion_parameters")
+        }
+    }
+
+    func testFastFullTurnGuideAndBehaviorRouteStayDistinctFromPreset() throws {
+        let guide = MuseDeviceDescription.guide
+        XCTAssertTrue(guide.contains("Fast full yaw: dock.velocity_lab turn"))
+        XCTAssertTrue(guide.contains("Follow stays active"))
+        XCTAssertTrue(guide.contains("physical gestures move the stand, not the avatar"))
+        XCTAssertTrue(guide.contains("kapow is fixed surprise, not a turn"))
+        XCTAssertLessThanOrEqual(guide.utf8.count, MuseDeviceDescription.maxGuideBytes)
+        XCTAssertNil(PalDockSequence(["steps":[["gesture":"kapow","degrees":360]]]))
+        XCTAssertNotNil(PalDockSequence(["steps":[["gesture":"kapow"]]]))
+        XCTAssertNotNil(PalDockSequence(["steps":[["yaw":360]]]))
+        let registry = IOSCommandRegistry()
+        let script: [String:Any] = ["command":"dock.velocity_lab", "arguments":["action":"turn","axis":"yaw","degrees":"360","speed_deg_s":"114.59","animation":"look_up","animation_duration_ms":"3576"]]
+        let normalized = try registry.normalizedBehavior(script)
+        XCTAssertEqual(normalized["command"] as? String,"dock.velocity_lab")
+        XCTAssertEqual((normalized["arguments"] as? [String:String])?["degrees"],"360")
     }
 
     func testDockRegistryFailsClosedWithoutForegroundController() {
@@ -1254,5 +1810,170 @@ final class MuseDockTests: XCTestCase {
             done.fulfill()
         }
         wait(for: [done], timeout: 1)
+    }
+}
+
+// Standalone perception and command routing do not depend on a Muse/network session.
+extension MuseDockTests {
+    #if DEBUG
+    func testStandaloneBodyJournalKeepsOnlyBoundedDiagnosticFields() throws {
+        let projected = try XCTUnwrap(PalDockUSBTrace.motorProjection("body_lab_event", [
+            "event":"motionStarted", "drive":"tracking", "state":"moving", "acceleration_g":0.25,
+            "rotation_rad_s":0.4, "sample_uptime_s":50.0, "text":"private", "identity":"private"
+        ]))
+        XCTAssertEqual(projected["event"] as? String, "motionStarted")
+        XCTAssertEqual(projected["drive"] as? String, "tracking")
+        XCTAssertEqual(projected["state"] as? String, "moving")
+        XCTAssertEqual(projected["acceleration_g"] as? Double, 0.25)
+        XCTAssertNil(projected["text"]); XCTAssertNil(projected["identity"])
+        let orientation = try XCTUnwrap(PalDockUSBTrace.motorProjection("body_lab_sample", [
+            "attitude_q":["x":0.0,"y":0.0,"z":0.0,"w":1.0,"private":2.0],
+            "gravity_g":["x":0.0,"y":-1.0,"z":0.0],
+            "rotation_xyz_rad_s":["x":0.1,"y":0.2,"z":0.3]
+        ]))
+        XCTAssertEqual((orientation["attitude_q"] as? [String:Double])?.count, 4)
+        XCTAssertEqual((orientation["gravity_g"] as? [String:Double])?["y"], -1)
+        XCTAssertEqual((orientation["rotation_xyz_rad_s"] as? [String:Double])?["z"], 0.3)
+        XCTAssertNil(PalDockUSBTrace.motorProjection("body_lab_sample", [
+            "attitude_q":["x":Double.nan,"y":0.0,"z":0.0,"w":1.0]
+        ])?["attitude_q"])
+        for reason in ["stop_button", "behavior_run", "deadline", "background", "call"] {
+            let stopped = try XCTUnwrap(PalDockUSBTrace.motorProjection("body_lab_stop", ["reason":reason,"duration_s":0.73]))
+            XCTAssertEqual(stopped["reason"] as? String, reason)
+            XCTAssertEqual(stopped["duration_s"] as? Double, 0.73)
+        }
+        let rejected = try XCTUnwrap(PalDockUSBTrace.motorProjection("body_lab_stop", [
+            "drive":"arbitrary", "reason":"private", "event":"not_an_event", "duration_s":10.0
+        ]))
+        XCTAssertNil(rejected["drive"]); XCTAssertNil(rejected["reason"]); XCTAssertNil(rejected["event"])
+        XCTAssertEqual(rejected["duration_s"] as? Double, 10)
+    }
+    #endif
+
+    func testStandaloneBodyDebouncesAndReportsDriveContext() {
+        var body = PalLocalBodyPolicy()
+        func sample(_ seconds: Double, _ a: Double, _ r: Double, _ drive: PalLocalDriveState = .holdNoCommand) -> PalLocalBodySample {
+            .init(uptime: seconds, accelerationG: a, rotationRadiansPerSecond: r, drive: drive)
+        }
+        var events: [PalLocalBodyEvent] = []
+        for t in stride(from: 0.0, through: 0.8, by: 0.05) { events += body.observe(sample(t,0.01,0.02)) }
+        XCTAssertEqual(body.state, .stationary)
+        XCTAssertTrue(events.isEmpty) // no fictitious stop when starting
+        events += body.observe(sample(0.85,0.20,0.01))
+        events += body.observe(sample(0.90,0.01,0.01))
+        XCTAssertTrue(events.isEmpty) // one brief excursion is not persistent movement
+        for t in stride(from: 0.95, through: 1.25, by: 0.05) { events += body.observe(sample(t,0.22,0.55,.tracking)) }
+        XCTAssertEqual(events.map(\.kind), [.motionStarted])
+        XCTAssertEqual(events.first?.drive, .tracking)
+        XCTAssertEqual(body.state, .moving)
+        for t in stride(from: 1.30, through: 2.10, by: 0.05) { events += body.observe(sample(t,0.01,0.02)) }
+        XCTAssertEqual(events.map(\.kind), [.motionStarted,.motionStopped])
+        XCTAssertEqual(body.state, .stationary)
+    }
+
+    func testStandaloneBodyImpactRateLimitAndStaleData() {
+        var body = PalLocalBodyPolicy()
+        func sample(_ t: Double, _ a: Double) -> PalLocalBodySample {
+            .init(uptime:t, accelerationG:a, rotationRadiansPerSecond:0.02, drive:.commanded)
+        }
+        XCTAssertTrue(body.observe(sample(0,0.01)).isEmpty)
+        XCTAssertEqual(body.observe(sample(0.05,1.2)).map(\.kind), [.impact])
+        XCTAssertTrue(body.observe(sample(0.10,1.4)).isEmpty)
+        XCTAssertTrue(body.observe(sample(0.10,4.0)).isEmpty) // duplicate/out-of-order time
+        XCTAssertTrue(body.observe(sample(5,1.1)).isEmpty) // long gap: no inferred impact
+        XCTAssertEqual(body.state,.unknown)
+        XCTAssertTrue(body.observe(sample(5.05,.nan)).isEmpty)
+        XCTAssertEqual(body.state,.unknown)
+    }
+
+    func testStandaloneLocalTriggersAreExactAndRevisionBound() throws {
+        let script = try JSONSerialization.data(withJSONObject:["command":"display.play_avatar","arguments":["name":"look_up"]])
+        let entry = PalBehaviorEntry(id:"curious", title:"Посмотри вверх", description:"A reusable behavior", revision:"r1", modifiedMS:0, deleted:false, script:script)
+        let ref = PalLocalBehaviorReference(entry)
+        XCTAssertEqual(PalLocalTriggerRouter.phrase("  ПОСМОТРИ   вверх! ",entries:[entry]), .matched(ref))
+        XCTAssertEqual(PalLocalTriggerRouter.phrase("не посмотри вверх",entries:[entry]), .noMatch)
+        XCTAssertEqual(PalLocalTriggerRouter.phrase("curious",entries:[entry]), .matched(ref))
+        XCTAssertEqual(PalLocalTriggerRouter.phrase("unknown",entries:[entry]), .noMatch)
+        let manual = PalLocalTriggerBinding(trigger:.spokenPhrase("Муха"), behavior:ref)
+        let body = PalLocalTriggerBinding(trigger:.bodyEvent(.impact), behavior:ref)
+        XCTAssertEqual(PalLocalTriggerRouter.phrase("муха",entries:[entry],bindings:[manual]), .matched(ref))
+        XCTAssertEqual(PalLocalTriggerRouter.bodyEvent(.impact,entries:[entry],bindings:[body]), .matched(ref))
+        XCTAssertEqual(PalLocalTriggerRouter.bodyEvent(.motionStarted,entries:[entry],bindings:[body]), .noMatch)
+        var changed = entry; changed.revision = "r2"
+        XCTAssertEqual(PalLocalTriggerRouter.phrase("муха",entries:[changed],bindings:[manual]), .staleRevision)
+        var deleted = entry; deleted.deleted = true
+        XCTAssertEqual(PalLocalTriggerRouter.bodyEvent(.impact,entries:[deleted],bindings:[body]), .staleRevision)
+        var other = entry; other.id = "different"
+        XCTAssertEqual(PalLocalTriggerRouter.phrase("Посмотри вверх",entries:[entry,other]), .ambiguous)
+    }
+
+    func testPerceptionEventsUseDebouncedEvidenceAndRangeContinuity() {
+        var policy = PalPerceptionPolicy()
+        func o(_ t:Double,_ face:Int?,_ body:Int?,_ hands:Int?,_ d:Double?=nil)->PalPerceptionObservation {
+            .init(uptime:t,faces:face,bodies:body,hands:hands,faceDistanceMeters:d)
+        }
+        XCTAssertTrue(policy.observe(o(0,0,0,0)).isEmpty)
+        XCTAssertTrue(policy.observe(o(1,0,0,0)).isEmpty)
+        XCTAssertTrue(policy.observe(o(1.5,1,1,1,0.75)).isEmpty)
+        XCTAssertEqual(policy.observe(o(2,1,1,1,0.75)).map(\.kind),[.personVisible,.handVisible])
+        XCTAssertTrue(policy.observe(o(2,0,0,0)).isEmpty)
+        XCTAssertTrue(policy.observe(o(2.5,0,nil,nil)).isEmpty)
+        XCTAssertTrue(policy.observe(o(3,0,0,0)).isEmpty)
+        XCTAssertEqual(policy.observe(o(4,0,0,0)).map(\.kind),[.personOutOfView,.handOutOfView])
+        XCTAssertTrue(policy.observe(o(10,1,1,1,0.2)).isEmpty)
+        var moving=PalPerceptionPolicy()
+        let distances=[0.75,0.75,0.74,0.68,0.50,0.34,0.34,0.35,0.55,0.70,0.75,0.75]
+        let events=distances.enumerated().flatMap{moving.observe(o(Double($0.offset)*0.5,1,1,nil,$0.element))}.map(\.kind)
+        XCTAssertEqual(events.filter{$0 == .personApproaching}.count,1)
+        XCTAssertEqual(events.filter{$0 == .personReceding}.count,1)
+        var slow=PalPerceptionPolicy()
+        let gradual=[0.44,0.45,0.46,0.46,0.48,0.49,0.48,0.45,0.40,0.39,0.39,0.37,0.33,0.31,0.28,0.26,0.25,0.25,0.26,0.29,0.32,0.35,0.40,0.43,0.46]
+        let slowEvents=gradual.enumerated().flatMap{slow.observe(o(Double($0.offset)*0.52,1,1,nil,$0.element))}
+        XCTAssertEqual(slowEvents.filter{$0.kind == .personApproaching}.count,1)
+        XCTAssertEqual(slowEvents.filter{$0.kind == .personReceding}.count,1)
+        var multi=PalPerceptionPolicy()
+        XCTAssertFalse([o(0,1,1,nil,0.75),o(0.5,1,1,nil,0.75),o(1,2,2,nil,0.35),o(1.5,1,1,nil,0.35)]
+            .flatMap{multi.observe($0)}.contains{$0.kind == .personApproaching})
+    }
+
+    func testPerceptionBindingsUseSameRevisionBoundRepertoire() throws {
+        let script=try JSONSerialization.data(withJSONObject:["command":"display.play_avatar","arguments":["name":"look_up"]])
+        let entry=PalBehaviorEntry(id:"custom",title:"Custom",description:"fixture",revision:"r1",modifiedMS:0,deleted:false,script:script)
+        let binding=PalLocalTriggerBinding(trigger:.perceptionEvent(.personApproaching),behavior:.init(entry))
+        XCTAssertEqual(PalLocalTriggerRouter.perceptionEvent(.personApproaching,entries:[entry],bindings:[binding]),.matched(.init(entry)))
+        XCTAssertEqual(PalLocalTriggerRouter.perceptionEvent(.personReceding,entries:[entry],bindings:[binding]),.noMatch)
+        var changed=entry;changed.revision="r2"
+        XCTAssertEqual(PalLocalTriggerRouter.perceptionEvent(.personApproaching,entries:[changed],bindings:[binding]),.staleRevision)
+    }
+
+    func testPerceptionMetadataPersistsAndIsRevisionBound() throws {
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer{try? FileManager.default.removeItem(at:dir)}
+        let catalog=PalBehaviorCatalog(root:dir)
+        let scope=String(repeating:"c",count:64)
+        let script:[String:Any]=["command":"display.play_avatar","arguments":["name":"look_up"]]
+        let first=try catalog.save(scope:scope,id:"custom",title:"Custom",description:"Fixture",script:script,expectedRevision:nil,perceptionTriggers:[.personVisible])
+        let stored=try catalog.entry(scope:scope,id:"custom")
+        XCTAssertEqual(stored.perceptionTriggers,[.personVisible])
+        XCTAssertEqual(stored.payload()["perception_triggers"] as? [String],["person.visible"])
+        XCTAssertEqual(PalLocalTriggerRouter.perceptionEvent(.personVisible,entries:[stored],bindings:[]),.matched(.init(stored)))
+        let edit=try catalog.save(scope:scope,id:"custom",title:"Updated",description:"Fixture",script:script,expectedRevision:first.revision)
+        XCTAssertEqual(edit.perceptionTriggers,[.personVisible])
+        XCTAssertNotEqual(first.revision,edit.revision)
+        XCTAssertThrowsError(try catalog.save(scope:scope,id:"custom",title:"Stale",description:"Fixture",script:script,expectedRevision:first.revision,perceptionTriggers:[]))
+        let cleared=try catalog.save(scope:scope,id:"custom",title:"Updated",description:"Fixture",script:script,expectedRevision:edit.revision,perceptionTriggers:[])
+        XCTAssertEqual(PalLocalTriggerRouter.perceptionEvent(.personVisible,entries:[cleared],bindings:[]),.noMatch)
+        // A legacy record contains no perception metadata.
+        let legacy=PalBehaviorEntry(id:"legacy",title:"Legacy",description:"Fixture",revision:"r",modifiedMS:0,deleted:false,script:try JSONSerialization.data(withJSONObject:script))
+        let decoded=try JSONDecoder().decode(PalBehaviorEntry.self,from:JSONEncoder().encode(legacy))
+        XCTAssertNil(decoded.perceptionTriggers)
+    }
+
+    func testStandaloneGateDoesNotCompeteWithCallsOrRecording() {
+        XCTAssertTrue(PalStandaloneGate.permits(foreground:true,callActive:false,callUIOpen:false,recording:false))
+        XCTAssertFalse(PalStandaloneGate.permits(foreground:false,callActive:false,callUIOpen:false,recording:false))
+        XCTAssertFalse(PalStandaloneGate.permits(foreground:true,callActive:true,callUIOpen:false,recording:false))
+        XCTAssertFalse(PalStandaloneGate.permits(foreground:true,callActive:false,callUIOpen:true,recording:false))
+        XCTAssertFalse(PalStandaloneGate.permits(foreground:true,callActive:false,callUIOpen:false,recording:true))
     }
 }

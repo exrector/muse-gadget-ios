@@ -59,6 +59,90 @@ enum MuseGadgetRoute {
     }
 }
 
+/// The verified Gadget API is main-chat scoped and home-relative. Keep the
+/// richer daemon sessions for side chats, widgets, approvals and video.
+enum MuseSpeechFormat: String {
+    case pcm16, mp3
+    var contentType: String {
+        switch self {
+        case .pcm16: return "audio/L16;rate=24000;channels=1"
+        case .mp3: return "audio/mpeg"
+        }
+    }
+}
+
+enum MuseNativeGadgetAPI {
+    static let mainEvents = "/api/gadget/chat/events"
+    static let speak = "/api/gadget/voice/speak"
+    static func mainHistory(limit: Int) -> String {
+        "/api/gadget/chat/history?limit=\(min(max(limit, 1), 50))"
+    }
+
+    /// Only home-relative paths. Do not reinterpret absolute legacy paths,
+    /// hidden directories, traversal, or external URLs as a Gadget API path.
+    static func filePath(_ path: String) -> String? {
+        guard !path.isEmpty, path.utf8.count <= 1024, !path.hasPrefix("/"),
+              !path.contains("\\"), !path.contains("://"),
+              path.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }) else { return nil }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }) else { return nil }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~/"))
+        guard let encoded = path.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+        return "/api/gadget/files?path=" + encoded
+    }
+
+    static func documentWritePath(_ path: String) -> String? {
+        guard path.hasPrefix("pal-again-documents/"), let result = filePath(path) else { return nil }
+        return result + "&overwrite=true&create_parent=true"
+    }
+
+    /// Retry the old API only for an explicit unsupported-method response.
+    /// Never replay a write on a timeout or a denial, or treat a missing file
+    /// (404) as proof that the entire endpoint is unavailable.
+    static func routeUnavailable(_ status: Int) -> Bool { status == 405 || status == 501 }
+
+    static func speechBody(_ text: String, format: MuseSpeechFormat = .pcm16) -> Data? {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, clean.utf8.count <= 1000,
+              clean.unicodeScalars.allSatisfy({ $0.value >= 32 || $0 == "\n" || $0 == "\t" }) else { return nil }
+        return try? JSONSerialization.data(withJSONObject: ["text": clean, "format": format.rawValue, "stream": true])
+    }
+
+    /// An API success is not necessarily playable audio.
+    static func validSpeechPCM(contentType: String?, bytes: Data) -> Bool {
+        guard let contentType else { return false }
+        let fields = contentType.lowercased().split(separator: ";").map {
+            $0.trimmingCharacters(in: .whitespaces)
+        }
+        return fields.first == "audio/l16" && fields.contains("rate=24000") &&
+            fields.contains("channels=1") && !bytes.isEmpty && bytes.count % 2 == 0 &&
+            bytes.count <= 2 * 1024 * 1024
+    }
+
+    /// Prefer the self-describing MPEG stream for playback. The SDK's raw PCM
+    /// stream has no WAV container; do not guess its byte order on iOS.
+    static func validSpeechMP3(contentType: String?, bytes: Data) -> Bool {
+        guard contentType?.lowercased().split(separator: ";").first?
+            .trimmingCharacters(in: .whitespaces) == "audio/mpeg",
+            bytes.count >= 3, bytes.count <= 2 * 1024 * 1024 else { return false }
+        let prefix = Array(bytes.prefix(3))
+        return prefix == [0x49, 0x44, 0x33] || (prefix[0] == 0xff && (prefix[1] & 0xe0) == 0xe0)
+    }
+
+    /// Accept a coherent range only. A changed/truncated file is not a
+    /// successfully downloaded asset. The caller checks its total size budget.
+    static func rangeEnd(_ value: String?, offset: Int, byteCount: Int) -> (end: Int, total: Int)? {
+        guard let value, value.hasPrefix("bytes "), offset >= 0, byteCount > 0 else { return nil }
+        let pair = value.dropFirst(6).split(separator: "/", omittingEmptySubsequences: false)
+        guard pair.count == 2, let total = Int(pair[1]), total > 0 else { return nil }
+        let bounds = pair[0].split(separator: "-", omittingEmptySubsequences: false)
+        guard bounds.count == 2, let start = Int(bounds[0]), let end = Int(bounds[1]),
+              start == offset, end >= start, end < total,
+              end - start == byteCount - 1 else { return nil }
+        return (end, total)
+    }
+}
+
 enum MuseAvatarAnimationName {
     static func canonical(_ value: String) -> String? {
         let name = value.lowercased()

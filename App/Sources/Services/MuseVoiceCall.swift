@@ -88,6 +88,31 @@ enum MuseVoiceInputGate {
     }
 }
 
+/// Full-duplex video uses ordinary spoken interruption. The separate manual
+/// playback-stop control must not be shown or callable in this mode.
+enum MuseManualInterruptPolicy {
+    static func permits(isVideo: Bool, fullDuplex: Bool) -> Bool {
+        !(isVideo && fullDuplex)
+    }
+}
+
+/// Amplitude alone cannot tell a human voice from the gadget's own loudspeaker.
+enum MuseLocalVoiceInterruption {
+    #if os(iOS)
+    static func allowsLocalInterruption(outputs: [AVAudioSession.Port], captured: Bool) -> Bool {
+        let separatedOutputs: Set<AVAudioSession.Port> = [
+            .headphones, .headsetMic, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .usbAudio
+        ]
+        return !captured && !outputs.isEmpty && outputs.allSatisfy { separatedOutputs.contains($0) }
+    }
+    #endif
+
+    static func nextFrameCount(previous: Int, allowed: Bool, speaking: Bool, rms: Double, threshold: Double) -> Int {
+        guard allowed, speaking, rms >= threshold else { return 0 }
+        return previous + 1
+    }
+}
+
 enum MuseEndCallAcknowledgement {
     static func isAcknowledged(status: Int, body: Data) -> Bool {
         guard (200..<300).contains(status),
@@ -118,6 +143,104 @@ enum MuseCallResultParser {
         }
         return result
     }
+}
+
+/// A read-only endpoint lookup may overlap the confirmed call and, for a local
+/// wake candidate, precede confirmation. Only the admitted call can use the result.
+struct MuseVideoMediaEndpoint: Equatable {
+    let host: String
+    let port: Int
+    let vipCode: Int32
+    let cosmos: Bool
+
+    static func parse(status: Int, body: Data) -> MuseVideoMediaEndpoint? {
+        guard let endpoint = MuseCallResultParser.resultDictionary(status: status, body: body),
+              let host = endpoint["host"] as? String, !host.isEmpty,
+              let port = endpoint["port"] as? Int, (1...65_535).contains(port),
+              let vip = endpoint["vip_type"] as? String, let code = MuseCallJoinOffer.endpointTypes[vip] else { return nil }
+        return Self(host: host, port: port, vipCode: code, cosmos: endpoint["enable_media_to_cosmos"] as? Bool ?? false)
+    }
+}
+
+struct MuseVideoEndpointPrefetch {
+    enum Selection: Equatable { case wait, fetch, use(MuseVideoMediaEndpoint) }
+    private var owner: String?
+    private var pending = false
+    private var waiting = false
+    private var candidate: MuseVideoMediaEndpoint?
+    private var receivedAt: TimeInterval = 0
+    static let maxAge: TimeInterval = 3
+
+    mutating func begin(callID: String) {
+        self = Self()
+        owner = callID
+        pending = true
+    }
+    /// Returns true only if the current admitted call is waiting for this lookup.
+    mutating func complete(callID: String, endpoint: MuseVideoMediaEndpoint?, now: TimeInterval) -> Bool {
+        guard owner == callID, pending else { return false }
+        pending = false
+        candidate = endpoint
+        receivedAt = now
+        return waiting
+    }
+    mutating func select(callID: String, now: TimeInterval) -> Selection {
+        guard owner == callID else { return .fetch }
+        if pending {
+            waiting = true
+            return .wait
+        }
+        defer { cancel() }
+        guard let candidate, now >= receivedAt, now - receivedAt <= Self.maxAge else { return .fetch }
+        return .use(candidate)
+    }
+    mutating func cancel() { self = Self() }
+}
+
+/// Temporary read-only media endpoint lookup from the local wake detector.
+/// It never creates a call, fetches audio, or changes the actual wake threshold.
+struct MuseWakeEndpointWarmup {
+    struct Ticket: Equatable {
+        let id: UUID
+        let scope: MuseWakePhraseRegistrationScope
+        let startedAt: TimeInterval
+    }
+    enum Adoption: Equatable { case none, waiting(Ticket), ready(MuseVideoMediaEndpoint) }
+    private(set) var ticket: Ticket?
+    private var candidate: MuseVideoMediaEndpoint?
+    private var completed = false
+    private var completedAt: TimeInterval = 0
+    static let lifetime: TimeInterval = 3
+    static let requestTimeout: TimeInterval = 1.5
+
+    mutating func begin(scope: MuseWakePhraseRegistrationScope, now: TimeInterval) -> Ticket? {
+        guard now.isFinite else { return nil }
+        if let ticket, ticket.scope == scope, now >= ticket.startedAt,
+           now - ticket.startedAt < Self.lifetime { return nil }
+        let next = Ticket(id: UUID(), scope: scope, startedAt: now)
+        self = Self()
+        ticket = next
+        return next
+    }
+    mutating func complete(_ result: MuseVideoMediaEndpoint?, for ticket: Ticket,
+                           scope: MuseWakePhraseRegistrationScope?, now: TimeInterval) -> Bool {
+        guard self.ticket == ticket, scope == ticket.scope, !completed,
+              now >= ticket.startedAt, now - ticket.startedAt <= Self.requestTimeout else { return false }
+        completed = true
+        candidate = result
+        completedAt = now
+        return true
+    }
+    mutating func adopt(scope: MuseWakePhraseRegistrationScope?, now: TimeInterval) -> Adoption {
+        guard let ticket, scope == ticket.scope, now >= ticket.startedAt,
+              now - ticket.startedAt <= Self.lifetime else { clear(); return .none }
+        if !completed && now - ticket.startedAt < Self.requestTimeout { return .waiting(ticket) }
+        defer { clear() }
+        guard completed, let candidate, now >= completedAt,
+              now - completedAt <= Self.lifetime else { return .none }
+        return .ready(candidate)
+    }
+    mutating func clear() { self = Self() }
 }
 
 enum MuseVoiceReplyVerdict: Equatable {
@@ -313,6 +436,218 @@ enum MuseCallIdleTimeout: Int, CaseIterable, Identifiable {
     }
 }
 
+/// Short post-activation startup input only, independent of the opt-in pre-call transcript.
+/// Diagnostic-only echo reference from actual rendered speaker PCM, not remote
+/// packet arrival. Never mutes, modifies or sends microphone samples. A short 4 kHz
+/// reference ring and aggregate similarity metrics remain local.
+final class MuseEchoCorrelationProbe {
+    struct Match {
+        let correlation: Double
+        let lagMS: Int
+    }
+
+    static func correlate(reference: [Float], mic: [Float]) -> Match? {
+        guard mic.count >= 40, reference.count >= mic.count else { return nil }
+        let n = Double(mic.count)
+        let mean = mic.reduce(0.0) { $0 + Double($1) } / n
+        let centered = mic.map { Double($0) - mean }
+        let micEnergy = centered.reduce(0) { $0 + $1 * $1 }
+        guard micEnergy / n > 0.000_001 else { return nil }
+        var best: Match?
+        // ±0.5 ms search granularity at the analysis rate. Absolute correlation
+        // allows polarity inversion and does not depend on loudspeaker volume.
+        for offset in stride(from: 0, through: reference.count - mic.count, by: 2) {
+            var sum = 0.0, energy = 0.0, dot = 0.0
+            for i in 0..<mic.count {
+                let v = Double(reference[offset+i])
+                sum += v; energy += v*v; dot += centered[i]*v
+            }
+            let variance = max(0, energy - sum*sum/n)
+            guard variance / n > 0.000_004 else { continue }
+            let correlation = min(1, abs(dot) / sqrt(micEnergy * variance))
+            if correlation > (best?.correlation ?? 0) {
+                best = Match(correlation: correlation, lagMS: (reference.count - offset - mic.count) / 4)
+            }
+        }
+        return best
+    }
+
+    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "PalAgain.echo-diagnostics", qos: .utility)
+    private var enabled = false
+    private var epoch = 0
+    private var ring = [Float](repeating: 0, count: 2_048)
+    private var head = 0, filled = 0
+    private var renderSum: Float = 0
+    private var renderCount = 0
+    private var lastTrial: TimeInterval = -1
+    private var pending = false
+    private var examined = 0, high = 0
+    private var attempted = 0, renders = 0
+    private var micPeak: Float = 0, referencePeak: Float = 0
+    private var peak = 0.0, peakLag = 0
+
+    func setEnabled(_ value: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        guard enabled != value else { return }
+        enabled = value
+        epoch &+= 1
+        head = 0; filled = 0; renderSum = 0; renderCount = 0
+        examined = 0; high = 0; attempted = 0; renders = 0
+        micPeak = 0; referencePeak = 0; peak = 0; peakLag = 0; lastTrial = -1
+    }
+
+    /// Called on the render thread; skip instrumentation instead of waiting.
+    func rendered(_ pointer: UnsafePointer<Float>, count: Int) {
+        guard lock.try() else { return }
+        defer { lock.unlock() }
+        guard enabled else { return }
+        renders += 1
+        for i in 0..<count {
+            renderSum += pointer[i]
+            renderCount += 1
+            if renderCount == 12 {
+                ring[head] = renderSum / 12
+                head = (head + 1) % ring.count
+                filled = min(ring.count, filled + 1)
+                renderSum = 0; renderCount = 0
+            }
+        }
+    }
+
+    /// Capture work is bounded and analysis is off the audio thread. A skipped
+    /// probe changes no audio or transport state.
+    func microphone(_ pcm: Data, now: TimeInterval) {
+        guard lock.try() else { return }
+        guard enabled, !pending, now - lastTrial >= 0.08, filled >= 320 else { lock.unlock(); return }
+        lastTrial = now
+        let generation = epoch
+        var reference = [Float]()
+        reference.reserveCapacity(filled)
+        let first = (head + ring.count - filled) % ring.count
+        for i in 0..<filled { reference.append(ring[(first+i)%ring.count]) }
+        pending = true
+        attempted += 1
+        lock.unlock()
+        let snapshot = reference
+        queue.async { [self] in
+            let mic: [Float] = pcm.withUnsafeBytes { bytes in
+                let samples = bytes.bindMemory(to: Int16.self)
+                let groups = samples.count / 12
+                return (0..<groups).map { group in
+                    var sum = 0
+                    for j in 0..<12 { sum += Int(samples[group*12+j]) }
+                    return Float(sum) / (12 * 32768)
+                }
+            }
+            let result = Self.correlate(reference: snapshot, mic: mic)
+            let localPeak = mic.reduce(Float(0)) { max($0, abs($1)) }
+            let speakerPeak = snapshot.reduce(Float(0)) { max($0, abs($1)) }
+            lock.lock(); defer { lock.unlock() }
+            pending = false
+            guard epoch == generation, enabled else { return }
+            micPeak = max(micPeak, localPeak)
+            referencePeak = max(referencePeak, speakerPeak)
+            guard let result else { return }
+            examined += 1
+            if result.correlation >= 0.7 { high += 1 }
+            if result.correlation > peak { peak = result.correlation; peakLag = result.lagMS }
+        }
+    }
+
+    func drainMetrics() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard enabled, attempted > 0 || renders > 0 else { return nil }
+        let value = "echo_probe[attempts=\(attempted),frames=\(examined),high=\(high),peak=\(Int(peak * 1000)),lag_ms=\(peakLag),render=\(renders),mic=\(Int(micPeak * 32768)),ref=\(Int(referencePeak * 32768))]"
+        examined = 0; high = 0; attempted = 0; renders = 0
+        micPeak = 0; referencePeak = 0; peak = 0; peakLag = 0
+        return value
+    }
+}
+
+/// Owned exclusively beneath the call gate lock. Whole PCM samples, confirmed wake with bounded preroll,
+/// no persistent storage. Overflow/expiry fails closed rather than selecting part of a phrase.
+struct MuseWakePhraseRegistrationScope: Equatable {
+    let node: String
+    let vm: String
+    let registration: String
+    let generation: Int
+}
+
+struct MuseWakePhraseBuffer {
+    static let packetBytes = 1_920
+    static let maximumBytes = 576_000 // 6 seconds for verified wake, speech-safe handoff and local verifier latency, mono PCM16 at 48 kHz
+    static let maximumDrainBytes = 595_200 // bounded 200 ms allowance for tap/pacer phase jitter
+    static let coldMaximumBytes = 1_056_000 // cold wake and up to 3 seconds of verified local history
+    static let coldDrainSeconds: TimeInterval = 19
+    static let admissionSeconds: TimeInterval = 6
+    static let drainSeconds: TimeInterval = 11
+    static let normalIntervalMS = 20
+    static let catchUpIntervalMS = 12 // bounded 1.67x, never a burst
+    private(set) var scope: MuseWakePhraseRegistrationScope?
+    private(set) var draining = false
+    private var expires: TimeInterval = 0
+    private var data = Data()
+    private var cold = false
+    var collecting: Bool { scope != nil && !draining }
+    var bufferedBytes: Int { data.count }
+
+    mutating func arm(scope: MuseWakePhraseRegistrationScope, now: TimeInterval, coldStartup: Bool = false) {
+        clear()
+        cold = coldStartup
+        guard now.isFinite else { return }
+        self.scope = scope
+        expires = now + Self.admissionSeconds
+    }
+    mutating func clear() {
+        scope = nil
+        draining = false
+        cold = false
+        expires = 0
+        data.removeAll()
+    }
+    mutating func expire(now: TimeInterval) -> Bool {
+        guard scope != nil, !now.isFinite || now >= expires else { return false }
+        clear()
+        return true
+    }
+    @discardableResult mutating func append(_ pcm: Data, now: TimeInterval) -> Bool {
+        _ = expire(now: now)
+        guard scope != nil else { return false }
+        let limit = cold ? Self.coldMaximumBytes + (draining ? 19_200 : 0) : (draining ? Self.maximumDrainBytes : Self.maximumBytes)
+        guard pcm.count % 2 == 0, pcm.count <= limit - data.count else {
+            clear()
+            return false
+        }
+        data.append(pcm)
+        return true
+    }
+    mutating func admit(scope: MuseWakePhraseRegistrationScope?, now: TimeInterval) -> Bool {
+        _ = expire(now: now)
+        guard collecting, let scope, scope == self.scope, !data.isEmpty else {
+            clear()
+            return false
+        }
+        draining = true
+        expires = now + (cold ? Self.coldDrainSeconds : Self.drainSeconds)
+        return true
+    }
+    /// Returns exactly one full frame, padding only the final sub-frame with less than
+    /// 20 ms of silence so no sample is lost or transferred without its authorization.
+    mutating func take(now: TimeInterval) -> (packet: Data, scope: MuseWakePhraseRegistrationScope, expires: TimeInterval)? {
+        _ = expire(now: now)
+        guard draining, let scope, !data.isEmpty else { return nil }
+        let deadline = expires
+        let count = min(data.count, Self.packetBytes)
+        var packet = Data(data.prefix(count))
+        data.removeFirst(count)
+        if count < Self.packetBytes { packet.append(Data(count: Self.packetBytes - count)) }
+        if data.isEmpty { clear() }
+        return (packet, scope, deadline)
+    }
+
+}
+
 final class MuseVoiceCall: ObservableObject {
     enum Phase: Equatable {
         case idle
@@ -332,10 +667,20 @@ final class MuseVoiceCall: ObservableObject {
 
     @Published private(set) var phase: Phase = .idle {
         didSet {
-            if phase == .listening && oldValue == .connecting && !isSpeakerMuted {
-                playCallCue(named: "call_listening")
+            if phase == .listening && oldValue == .connecting {
+                #if DEBUG && os(iOS)
+                precallCanary.bindAdmission(thread: threadID, session: sessionID)
+                #endif
+                if !isSpeakerMuted { playCallCue(named: "call_listening") }
             }
-            if !phase.isActive && oldValue.isActive { clearModernSubtitle() }
+            if !phase.isActive && oldValue.isActive {
+                voiceMotionTurnGate.reset()
+                invalidateWakePhrase()
+                clearModernSubtitle()
+                #if DEBUG && os(iOS)
+                precallCanary.clear(reason: "call_ended")
+                #endif
+            }
             #if os(iOS)
             // Permission and audio startup failures can end a call before end() runs.
             if !phase.isActive && oldValue.isActive {
@@ -395,6 +740,7 @@ final class MuseVoiceCall: ObservableObject {
     #endif
 
     private var serverCallCaptionGate = MuseServerCallCaptionGate()
+    private var voiceMotionTurnGate = PalVoiceMotionTurnGate()
     private var videoChatObservedShapes: Set<String> = []
 
     func applyVideoCaption(_ event: [String: Any], updates: [MuseChatUpdate],
@@ -433,6 +779,13 @@ final class MuseVoiceCall: ObservableObject {
                     continue
                 }
                 if serverCallCaptionGate.beginUser(id) {
+                    let callTagged = MuseVideoCallerLine.hasExactCallTag(event, call: callID)
+                    let lastSpeech = withGate { lastMicSpeech }
+                    let accepted = voiceMotionTurnGate.acceptUser(id, explicitCallTag: callTagged, lastLocalSpeech: lastSpeech)
+                    if accepted {
+                        trace("voice_turn_motion_interrupt")
+                        onAcceptedVoiceInterruption?()
+                    }
                     answerBand = MuseCallBand()
                     modernSubtitle.clear()
                 }
@@ -543,6 +896,14 @@ final class MuseVoiceCall: ObservableObject {
     /// Content-free timing of each step, for finding where a call loses time: an event name
     /// and the milliseconds since the call started. Set by the app to its diagnostics log.
     var onTrace: ((String) -> Void)?
+    var onAcceptedVoiceInterruption: (() -> Void)?
+
+    func armMotionForCurrentVoiceTurn() {
+        guard phase.isActive, isVideoCall else { return }
+        voiceMotionTurnGate.arm(now: uptime())
+    }
+
+    func clearMotionVoiceTurn() { voiceMotionTurnGate.disarm() }
     private var firstAudioOfTurn = true
     private let replyIdentityGate = MuseVoiceReplyIdentityGate()
     private var heldReplyAudio: [(responseID: String?, data: Data)] = []
@@ -554,6 +915,12 @@ final class MuseVoiceCall: ObservableObject {
             withGate {
                 gateMuted = isMuted
                 if isMuted {
+                    discardWakePhraseLocked()
+                    #if DEBUG && os(iOS)
+                    discardInputCanaryLocked("muted")
+                    #endif
+                    mediaMicBuffer48k.removeAll()
+                    mediaOutQueue.removeAll()
                     gateMicEpoch &+= 1
                     micBuffer.removeAll()
                     pendingLines.removeAll()
@@ -561,6 +928,10 @@ final class MuseVoiceCall: ObservableObject {
                     bargeInFrames = 0
                 }
             }
+            if phase.isActive { trace(isMuted ? "mic_muted=1" : "mic_muted=0") }
+            #if DEBUG && os(iOS)
+            if isMuted { precallCanary.clear(reason: "muted") }
+            #endif
             #if os(iOS)
             if !syncingMuteFromCallKit {
                 callKit.setMuted(isMuted, callID: callID)
@@ -643,6 +1014,7 @@ final class MuseVoiceCall: ObservableObject {
     @Published private(set) var isVideoCall = false
     private let engine = AVAudioEngine()
     private let ringBuffer = MuseAudioRingBuffer()
+    private let echoProbe = MuseEchoCorrelationProbe()
     private let playbackFormat48k = AVAudioFormat(
         commonFormat: .pcmFormatFloat32,
         sampleRate: Double(MuseAudioRingBuffer.sampleRate),
@@ -651,11 +1023,15 @@ final class MuseVoiceCall: ObservableObject {
     )!
     private lazy var sourceNode: AVAudioSourceNode = {
         let buffer = self.ringBuffer
+        let echoProbe = self.echoProbe
         return AVAudioSourceNode(format: self.playbackFormat48k) { _, _, frameCount, audioBufferList -> OSStatus in
             let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
             guard let first = abl.first, let mData = first.mData else { return noErr }
             let dst = mData.assumingMemoryBound(to: Float.self)
             buffer.render(into: dst, frameCount: Int(frameCount))
+            #if DEBUG && os(iOS)
+            echoProbe.rendered(UnsafePointer(dst), count: Int(frameCount))
+            #endif
             return noErr
         }
     }()
@@ -663,6 +1039,20 @@ final class MuseVoiceCall: ObservableObject {
     private let resampler48 = MuseVoiceResampler(sampleRate: Double(MuseAudioRingBuffer.sampleRate))
     private var lines = MuseNDJSONLines()
     private var callID = ""
+    #if DEBUG && os(iOS)
+    private var precallCanary = MusePrecallCanary(configuration: MusePrecallCanaryConfiguration.parse(ProcessInfo.processInfo.arguments))
+    /// Only a connected, foreground user-originated call can read the synthetic sample.
+    func readPrecallCanary(challenge: String?) -> CommandResult {
+        let active = phase.isActive && phase != .connecting && !stopRequested && !isMuted
+            && UIApplication.shared.applicationState == .active && withGate { gateReady }
+        let result = precallCanary.read(challenge: challenge, active: active,
+            registration: runtime.debugPrecallRegistration(), callID: callID,
+            requestedThread: requestedThread, admittedThread: threadID, admittedSession: sessionID, now: uptime())
+        // Fixed labels only; never IDs, marker, challenge, transcript or audio.
+        trace("precall_canary=" + (result.success ? "delivered" : (result.value["error"] as? String ?? "denied")))
+        return result
+    }
+    #endif
     private var sessionID: String?
     private var threadID: String?
     /// The chat the call should join, as the SDK's `--thread-id`; nil is the primary thread.
@@ -692,6 +1082,8 @@ final class MuseVoiceCall: ObservableObject {
     private var syncingMuteFromCallKit = false
     private var usingCallKit = false
     private var callKitAudioActivated = false
+    private var previousSystemAlertPreference: Bool?
+    private var secondaryAudioHintObserver: NSObjectProtocol?
     private lazy var callKit: MuseCallKitCoordinator = {
         let coordinator = MuseCallKitCoordinator()
         coordinator.onAudioActivated = { [weak self] in
@@ -729,9 +1121,144 @@ final class MuseVoiceCall: ObservableObject {
     private var gateShortcutMuted = false
     private var gateServerHeld = false
     private var gateMicEpoch: UInt64 = 0
+    private var gateWakePhrase = MuseWakePhraseBuffer()
+    private var gateWakePhraseEpoch: UInt64 = 0
+    #if DEBUG && os(iOS)
+    private var gateInputCanary = DebugInputMediaCanary(arguments: ProcessInfo.processInfo.arguments)
+    private var gateInputCanaryEpoch: UInt64 = 0
+    private var inputCanaryReadyAt: TimeInterval?
+    private var inputCanaryLastLoggedStatus = "disabled"
+    private var gateLastRealMicAt: TimeInterval = 0
+
+    private func discardInputCanaryLocked(_ reason: String) {
+        gateInputCanary.clear(reason: reason)
+        gateInputCanaryEpoch &+= 1
+    }
+
+    private func inputCanaryAllowedLocked(now: TimeInterval) -> Bool {
+        gateReady && gateMedia != nil && gateEngineRunning && !gateInBackground && !gateMuted
+            && !gateShortcutMuted && !gateServerHeld && now >= gatePlayingUntil
+            && !gateWakePhrase.collecting && !gateWakePhrase.draining
+            && now - gateLastRealMicAt < 0.25 && now - lastMicSpeech >= DebugInputMediaCanary.quietSeconds
+    }
+
+    /// Checked on main, after ordinary media readiness, greeting and listening cue.
+    private func maybeBeginInputCanary() {
+        guard let readyAt = inputCanaryReadyAt else { return }
+        let now = uptime()
+        guard now - readyAt >= 2, phase == .listening, isMuseReady, !isVoiceAudible,
+              !stopRequested, !isMuted, UIApplication.shared.applicationState == .active,
+              callCuePlayer?.isPlaying != true else { return }
+        let eligible = withGate { () -> Bool in
+            gateInputCanary.expire(now: now)
+            return gateInputCanary.status == "armed" && inputCanaryAllowedLocked(now: now)
+        }
+        guard eligible else { return }
+        let scope = runtime.wakePhraseRegistration()
+        guard let pcm = DebugSyntheticInputFixture.pcm48k() else {
+            withGate { discardInputCanaryLocked("fixture_invalid") }
+            trace("input_canary=fixture_invalid")
+            return
+        }
+        let started = withGate {
+            gateInputCanary.begin(pcm: pcm, scope: scope, eligible: inputCanaryAllowedLocked(now: uptime()), now: uptime())
+        }
+        if started { trace("input_canary=started") }
+    }
+    #endif
+
+    /// Called only while the gate lock is held. Invalidates queued media authorizations too.
+    private func discardWakePhraseLocked() {
+        gateWakePhrase.clear()
+        gateWakePhraseEpoch &+= 1
+    }
+
+    /// Called by the owner of the pairing/runtime lifecycle, not by a remote command.
+    func invalidateWakePhrase(preserveUnstartedInputCanary: Bool = false) {
+        withGate {
+            discardWakePhraseLocked()
+            #if DEBUG && os(iOS)
+            // The expected initial CallKit route configuration may occur before
+            // the video media gate opens. No synthetic frame is queued yet.
+            // Never preserve a started test, or tolerate a physical route change.
+            if !(preserveUnstartedInputCanary && !gateReady && gateInputCanary.status == "armed") {
+                discardInputCanaryLocked("invalidated")
+            }
+            #endif
+        }
+    }
     private let voiceSendQueue = DispatchQueue(label: "MuseGadgetLegacy.voiceSend", qos: .userInteractive)
     private var pendingVideoJoinCallID: String?
+    private var videoEndpointPrefetch = MuseVideoEndpointPrefetch()
+    private var wakeEndpointWarmup = MuseWakeEndpointWarmup()
+    private var adoptedWakeEndpointCallID: String?
+    private var confirmedWakeActivation = false
+    private var confirmedColdWake = false
+    #if os(iOS)
+    var finishWakeCapture: (() -> Data)?
+    var waitForWakeSpeechPause: ((@escaping () -> Void) -> Void)?
+    var cancelWakeCapture: (() -> Void)?
+    private var pendingWakeCapture = false
+    private var wakeCaptureRoute: [String] = []
+    private static func currentAudioRouteIDs() -> [String] {
+        let route = AVAudioSession.sharedInstance().currentRoute
+        return route.inputs.map { "in:" + $0.uid } + route.outputs.map { "out:" + $0.uid }
+    }
+    #endif
+    private var callStartRequestUptime: TimeInterval = 0
+    private var videoNetworkStarted = false
+    private var pendingVideoICE: (() -> Void)?
+
+    /// This is the only operation triggered by an uncertain wake-word score. It is a
+    /// read-only endpoint request on the already registered Noise link, with no audio.
+    #if os(iOS)
+    func warmVideoEndpointForWake() {
+        guard !phase.isActive, Self.usesMedia, !isMuted,
+              UIApplication.shared.applicationState == .active,
+              AVAudioSession.sharedInstance().recordPermission == .granted,
+              let scope = runtime.wakePhraseRegistration(),
+              let ticket = wakeEndpointWarmup.begin(scope: scope, now: uptime()) else { return }
+        runtime.requestJSON(method: "GET", path: "/voice/calls/media-endpoint") { [weak self] result in
+            guard let self else { return }
+            let endpoint = (try? result.get()).flatMap { MuseVideoMediaEndpoint.parse(status: $0.status, body: $0.body) }
+            guard self.wakeEndpointWarmup.complete(endpoint, for: ticket,
+                      scope: self.runtime.wakePhraseRegistration(), now: self.uptime()) else { return }
+            guard let accepted = self.adoptedWakeEndpointCallID, self.phase == .connecting,
+                  self.callID == accepted else { return }
+            self.adoptedWakeEndpointCallID = nil
+            self.wakeEndpointWarmup.clear()
+            self.trace(endpoint == nil ? "wake_endpoint_warm_miss" : "wake_endpoint_warm_ready")
+            if self.videoEndpointPrefetch.complete(callID: accepted, endpoint: endpoint, now: self.uptime()) {
+                self.connectMedia(expectedCallID: accepted)
+            }
+        }
+    }
+    #endif
+
+    func discardUnconfirmedWakeEndpoint() {
+        guard !phase.isActive else { return }
+        wakeEndpointWarmup.clear()
+        adoptedWakeEndpointCallID = nil
+    }
+
+    /// Begin the confirmed call's JOIN in parallel with the audio startup. ICE and
+    /// the incoming audio are only enabled once the real call audio engine is running.
+    private func beginVideoNetwork(expectedCallID: String) {
+        guard phase == .connecting, callID == expectedCallID, !videoNetworkStarted else { return }
+        videoNetworkStarted = true
+        connectAttemptsUntil = Date().addingTimeInterval(Self.connectWait)
+        connectMedia(expectedCallID: expectedCallID)
+    }
+
+    private func startPendingVideoICE() {
+        guard phase == .connecting, engineRunning, let start = pendingVideoICE else { return }
+        pendingVideoICE = nil
+        start()
+    }
+
     private var gateFullDuplex = false
+    // Keep the server's full-duplex audio independent of the local playback-cut heuristic.
+    private var gateLocalVoiceInterruptAllowed = false
     private var gateInBackground = false
     private var gateEngineRunning = false
     private var gateFenced = false
@@ -766,6 +1293,8 @@ final class MuseVoiceCall: ObservableObject {
     private var profPlayCallbacks = 0
     private var profPlayMaxGapMS = 0
     private var profLastPlayUptime: TimeInterval = 0
+    private var gateFirstIncomingPCM = false
+    private var gateFirstAudiblePCM = false
     private var profPrevMediaStats = MuseMediaSession.Stats()
     private var profPrevFramesShown = 0
     private var profPrevRenderedSamples: Int64 = 0
@@ -798,9 +1327,80 @@ final class MuseVoiceCall: ObservableObject {
 
     // MARK: Starting and ending
 
-    func start(threadID: String? = nil) {
+    func start(threadID: String? = nil, userInitiated: Bool = false, wakeActivated: Bool = false, coldStartupWake: Bool = false) {
         guard !phase.isActive else { return }
         requestedThread = threadID?.isEmpty == false ? threadID : nil
+        callStartRequestUptime = uptime()
+        confirmedWakeActivation = wakeActivated && userInitiated
+        confirmedColdWake = confirmedWakeActivation && coldStartupWake
+        if !confirmedWakeActivation { discardUnconfirmedWakeEndpoint() }
+
+        // Only a locally detected Hey Muse activation may arm this buffer. A normal tap,
+        // remote call, or audio-only call cannot change startup microphone semantics.
+        #if os(iOS)
+        let wakeScope = wakeActivated && userInitiated && Self.usesMedia && !isMuted
+            && AVAudioSession.sharedInstance().recordPermission == .granted
+            && UIApplication.shared.applicationState == .active ? runtime.wakePhraseRegistration() : nil
+        #else
+        let wakeScope: MuseWakePhraseRegistrationScope? = nil
+        #endif
+        #if os(iOS)
+        pendingWakeCapture = wakeScope != nil
+        wakeCaptureRoute = Self.currentAudioRouteIDs()
+        #endif
+        let wakeEpoch = withGate {
+            discardWakePhraseLocked()
+            if let wakeScope { gateWakePhrase.arm(scope: wakeScope, now: uptime(), coldStartup: coldStartupWake) }
+            return gateWakePhraseEpoch
+        }
+        if wakeScope != nil {
+            DispatchQueue.main.asyncAfter(deadline: .now() + MuseWakePhraseBuffer.admissionSeconds) { [weak self] in
+                self?.withGate {
+                    guard let self, self.gateWakePhraseEpoch == wakeEpoch,
+                          self.gateWakePhrase.collecting,
+                          self.gateWakePhrase.expire(now: self.uptime()) else { return }
+                    self.discardWakePhraseLocked()
+                }
+            }
+        }
+        #if DEBUG && os(iOS)
+        inputCanaryReadyAt = nil
+        inputCanaryLastLoggedStatus = "disabled"
+        let autoInputCanary = withGate { gateInputCanary.wantsActivation && !gateInputCanary.manualMode }
+        let inputScope = autoInputCanary && userInitiated && Self.usesMedia && !wakeActivated && !isMuted
+            && UIApplication.shared.applicationState == .active
+            && AVAudioSession.sharedInstance().recordPermission == .granted
+            ? runtime.wakePhraseRegistration() : nil
+        let inputCanaryArmed = withGate {
+            discardInputCanaryLocked("new_call")
+            gateLastRealMicAt = 0
+            if autoInputCanary {
+                gateInputCanary.arm(localVideo: userInitiated && Self.usesMedia && !wakeActivated, scope: inputScope, now: uptime())
+            }
+            return gateInputCanary.status == "armed"
+        }
+        if inputCanaryArmed {
+            let epoch = withGate { gateInputCanaryEpoch }
+            DispatchQueue.main.asyncAfter(deadline: .now() + DebugInputMediaCanary.startupSeconds) { [weak self] in
+                guard let self else { return }
+                self.withGate {
+                    guard self.gateInputCanaryEpoch == epoch else { return }
+                    self.gateInputCanary.expire(now: self.uptime())
+                }
+            }
+        }
+        if userInitiated {
+            precallCanary.arm(localUserInitiated: true, registration: !isMuted ? runtime.debugPrecallRegistration() : nil,
+                              requestedThread: requestedThread, now: uptime())
+            if precallCanary.status == "armed" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + MusePrecallCanary.lifetime) { [weak self] in
+                    guard let self, self.precallCanary.status == "armed" else { return }
+                    self.precallCanary.expire(now: self.uptime())
+                    if self.precallCanary.status == "expired" { self.trace("precall_canary=expired") }
+                }
+            }
+        }
+        #endif
         videoChatObservedShapes.removeAll()
         heard = ""
         reply = ""
@@ -810,8 +1410,10 @@ final class MuseVoiceCall: ObservableObject {
         #if os(iOS)
         AVAudioSession.sharedInstance().requestRecordPermission { granted in
             DispatchQueue.main.async {
+                guard self.phase == .connecting else { return }
                 self.trace("mic_perm=\(granted)")
                 guard granted else {
+                    self.cancelWakeCapture?()
                     self.phase = .ended(PalL10n.text("Нет доступа к микрофону. Разрешите его в настройках iOS."))
                     return
                 }
@@ -871,10 +1473,18 @@ final class MuseVoiceCall: ObservableObject {
         guard phase.isActive else { return stopRequested }
         if stopRequested { return true }
         stopRequested = true
+        #if DEBUG && os(iOS)
+        precallCanary.clear(reason: "call_ending")
+        #endif
         remoteHangUpTurnSettled = false
         // Mute outgoing mic while waiting for the server turn to finish so room noise cannot
         // start a new turn.
-        withGate { gateMuted = true }
+        withGate {
+            gateMuted = true; discardWakePhraseLocked()
+            #if DEBUG && os(iOS)
+            discardInputCanaryLocked("call_ending")
+            #endif
+        }
         remoteHangUpFallback?.cancel()
         let fallback = DispatchWorkItem { [weak self] in
             guard let self, self.phase.isActive, self.stopRequested else { return }
@@ -899,7 +1509,15 @@ final class MuseVoiceCall: ObservableObject {
     /// Suspends microphone capture while another app (such as Shortcuts) is open so switch clicks
     /// are replaced by clean digital silence from the 20 ms pacer.
     func setShortcutMicMuted(_ muted: Bool) {
-        withGate { gateShortcutMuted = muted }
+        withGate {
+            gateShortcutMuted = muted
+            if muted {
+                discardWakePhraseLocked()
+                #if DEBUG && os(iOS)
+                discardInputCanaryLocked("shortcut_muted")
+                #endif
+            }
+        }
         if phase.isActive {
             traceAudioSnapshot(when: muted ? "shortcut_start" : "shortcut_end")
         }
@@ -924,8 +1542,47 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     /// Stops Muse mid-sentence. The rest of that answer is dropped until the person speaks again.
+    var canInterruptOrTestInput: Bool {
+        guard MuseManualInterruptPolicy.permits(isVideo: isVideoCall, fullDuplex: Self.fullDuplex) else { return false }
+        #if DEBUG && os(iOS)
+        if isVideoCall && (phase == .listening || phase == .speaking) &&
+            withGate({ gateInputCanary.manualMode && gateInputCanary.wantsActivation && gateReady }) { return true }
+        #endif
+        return phase == .speaking
+    }
+
     func interrupt() {
+        guard MuseManualInterruptPolicy.permits(isVideo: isVideoCall, fullDuplex: Self.fullDuplex) else { return }
+        #if DEBUG && os(iOS)
+        if isVideoCall && (phase == .listening || phase == .speaking) &&
+            withGate({ gateInputCanary.manualMode && gateInputCanary.wantsActivation && gateReady }) {
+            guard !isMuted, !stopRequested, UIApplication.shared.applicationState == .active,
+                  AVAudioSession.sharedInstance().recordPermission == .granted,
+                  let scope = runtime.wakePhraseRegistration() else {
+                trace("input_canary_manual=refused"); return
+            }
+            let armed = withGate { () -> Bool in
+                guard gateReady && gateEngineRunning && !gateInBackground && !gateMuted
+                    && !gateShortcutMuted && !gateServerHeld else { return false }
+                gateInputCanary.arm(localVideo: true, scope: scope, now: uptime())
+                return gateInputCanary.status == "armed"
+            }
+            guard armed else { trace("input_canary_manual=not_ready"); return }
+            trace("input_canary_manual=armed")
+            // A present, owner-tapped control authorizes this one test. The
+            // ordinary local interruption still applies if Muse is speaking.
+            if phase == .speaking { interruptPlayback(origin: "manual") }
+            inputCanaryReadyAt = uptime() - 2
+            inputCanaryLastLoggedStatus = "disabled"
+            return
+        }
+        #endif
+        interruptPlayback(origin: "manual")
+    }
+
+    private func interruptPlayback(origin: String) {
         guard phase == .speaking else { return }
+        trace("interrupt_playback=\(origin)")
         replyIdentityGate.interrupt()
         heldReplyAudio.removeAll()
         heldReplyAudioBytes = 0
@@ -938,47 +1595,105 @@ final class MuseVoiceCall: ObservableObject {
         phase = .listening
     }
 
+    private func requestLocalVoiceInterruption() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let allowed = self.withGate {
+                self.gateLocalVoiceInterruptAllowed && self.gateReady && self.gateFullDuplex
+                    && !self.gateMuted && !self.gateShortcutMuted && !self.gateServerHeld
+                    && self.uptime() < self.gatePlayingUntil
+            }
+            guard allowed else { return }
+            self.interruptPlayback(origin: "local_voice")
+        }
+    }
+
     private func connect() {
         callEndReleaseWork?.cancel()
         callEndReleaseWork = nil
+        videoEndpointPrefetch.cancel()
+        adoptedWakeEndpointCallID = nil
+        pendingVideoICE = nil
+        videoNetworkStarted = false
         let newCallID = UUID().uuidString.lowercased()
         callID = newCallID
+        #if DEBUG && os(iOS)
+        precallCanary.bindCall(newCallID)
+        #endif
         sessionID = nil
         threadID = requestedThread
         startedAt = Date()
+        #if DEBUG && os(iOS)
+        if precallCanary.status == "armed" { trace("precall_canary=armed") }
+        #endif
         lastActivity = Date()
         stopRequested = false
         remoteHangUpTurnSettled = false
         withGate {
             gateFenced = false
             gateFenceQuietSince = nil
+            gateLocalVoiceInterruptAllowed = false
+            bargeInFrames = 0
             gateInBackground = false
             gateServerHeld = false
             gatePhaseSpeaking = false
             gateFirstFrameQueued = false
+            gateFirstIncomingPCM = false
+            gateFirstAudiblePCM = false
         }
         lines = MuseNDJSONLines()
         replyIdentityGate.reset()
         heldReplyAudio.removeAll()
         heldReplyAudioBytes = 0
         isVideoCall = Self.usesMedia
+        if !isVideoCall { invalidateWakePhrase() }
         #if os(iOS)
         callKitAudioActivated = false
         #endif
         MuseCallProfiler.shared.start(callID: newCallID, isVideo: isVideoCall, fullDuplex: Self.fullDuplex)
+        if confirmedWakeActivation { trace("wake_to_connect_ms=\(Int(max(0, uptime() - callStartRequestUptime) * 1000))") }
+        #if DEBUG && os(iOS)
+        if ProcessInfo.processInfo.arguments.contains(where: { $0 == DebugInputMediaCanary.flag || $0 == DebugInputMediaCanary.manualFlag }) {
+            trace("input_canary=\(withGate { gateInputCanary.status })")
+        }
+        #endif
         startProfilerTimer()
         #if os(iOS)
+        // The read-only endpoint request can start before synchronous iOS audio
+        // configuration; no remote call is created until configuration succeeds.
+        if isVideoCall && confirmedWakeActivation {
+            prefetchVideoEndpoint(expectedCallID: newCallID)
+        }
         do {
             try configureAudioSession()
         } catch {
+            videoEndpointPrefetch.cancel()
+            wakeEndpointWarmup.clear()
+            adoptedWakeEndpointCallID = nil
+            cancelWakeCapture?()
+            invalidateWakePhrase()
             stopAudio()
             phase = .ended(PalL10n.text("Не удалось включить микрофон и динамик"))
             return
         }
-        let startCueDelay = isSpeakerMuted ? 0 : playCallCue(named: "call_start")
+        // The endpoint GET overlaps the cue. A physical test showed CallKit can
+        // reconfigure the audio route mid-cue, so keep audio playback and the
+        // system transaction sequential until a shared audio-engine cue is tested.
+        if isVideoCall {
+            if !confirmedWakeActivation { prefetchVideoEndpoint(expectedCallID: newCallID) }
+            // The detector has confirmed the wake and microphone permission is granted.
+            // Overlap JOIN with the startup cue/CallKit; no early remote call for near misses.
+            if confirmedWakeActivation { beginVideoNetwork(expectedCallID: newCallID) }
+        }
+        // A startup sound would be recorded by the still-open wake tap. Use an
+        // immediate local haptic instead; do not wait 700 ms for the sound on wake.
+        let bridgingWake = confirmedWakeActivation && isVideoCall
+        if bridgingWake { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+        let startCueDelay = isSpeakerMuted || bridgingWake ? 0 : playCallCue(named: "call_start")
         let beginCallKit = { [weak self] in
             guard let self, self.phase.isActive, self.callID == newCallID else { return }
             self.usingCallKit = true
+            self.trace("callkit=request")
             self.callKit.startOutgoingCall(
                 callID: newCallID,
                 isVideo: self.isVideoCall,
@@ -1005,13 +1720,21 @@ final class MuseVoiceCall: ObservableObject {
                         try self.startAudio()
                         self.startTransport(expectedCallID: newCallID)
                     } catch {
-                        self.stopAudio()
-                        self.phase = .ended(PalL10n.text("Не удалось включить микрофон и динамик"))
+                        self.end(PalL10n.text("Не удалось включить микрофон и динамик"), cause: .audioFailed)
                     }
                 }
             )
         }
-        if startCueDelay > 0 {
+        // Keep the original audio-safe handoff; the endpoint lookup has already
+        // started, so only the system audio transaction waits for the cue.
+        if bridgingWake, let waitForWakeSpeechPause {
+            trace("wake_wait_speech_pause")
+            waitForWakeSpeechPause { [weak self] in
+                guard let self, self.phase == .connecting, self.callID == newCallID else { return }
+                self.trace("wake_speech_pause_released")
+                beginCallKit()
+            }
+        } else if startCueDelay > 0 {
             DispatchQueue.main.asyncAfter(deadline: .now() + startCueDelay + 0.05, execute: beginCallKit)
         } else {
             beginCallKit()
@@ -1036,8 +1759,8 @@ final class MuseVoiceCall: ObservableObject {
     private func startTransport(expectedCallID: String) {
         guard phase.isActive, callID == expectedCallID else { return }
         if isVideoCall {
-            connectAttemptsUntil = Date().addingTimeInterval(Self.connectWait)
-            connectMedia(expectedCallID: expectedCallID)
+            beginVideoNetwork(expectedCallID: expectedCallID)
+            startPendingVideoICE()
             return
         }
         // No `device: "mcu-wearable"`, which the SDK sends: with it Muse filtered speech as on a
@@ -1084,9 +1807,65 @@ final class MuseVoiceCall: ObservableObject {
         openCallStream(admission: admission, handlers: handlers, expectedCallID: expectedCallID)
     }
 
+    private func prefetchVideoEndpoint(expectedCallID: String) {
+        guard phase == .connecting, callID == expectedCallID else { return }
+        videoEndpointPrefetch.begin(callID: expectedCallID)
+        if confirmedWakeActivation {
+            switch wakeEndpointWarmup.adopt(scope: runtime.wakePhraseRegistration(), now: uptime()) {
+            case .ready(let endpoint):
+                trace("wake_endpoint_warm_hit")
+                _ = videoEndpointPrefetch.complete(callID: expectedCallID, endpoint: endpoint, now: uptime())
+                return
+            case .waiting:
+                adoptedWakeEndpointCallID = expectedCallID
+                trace("wake_endpoint_warm_wait")
+                // Bounded waiting: if the speculative request failed or became stale, use a fresh GET.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+                    guard let self, self.phase == .connecting, self.callID == expectedCallID,
+                          self.adoptedWakeEndpointCallID == expectedCallID else { return }
+                    self.adoptedWakeEndpointCallID = nil
+                    self.wakeEndpointWarmup.clear()
+                    if self.videoEndpointPrefetch.complete(callID: expectedCallID, endpoint: nil, now: self.uptime()) {
+                        self.connectMedia(expectedCallID: expectedCallID)
+                    }
+                }
+                return
+            case .none: break
+            }
+        }
+        trace("media_endpoint_prefetch")
+        runtime.requestJSON(method: "GET", path: "/voice/calls/media-endpoint") { [weak self] response in
+            guard let self, self.phase == .connecting, self.callID == expectedCallID else { return }
+            let endpoint = try? response.get()
+            let parsed = endpoint.flatMap { MuseVideoMediaEndpoint.parse(status: $0.status, body: $0.body) }
+            self.trace(parsed == nil ? "media_endpoint_prefetch_miss" : "media_endpoint_prefetch_ready")
+            if self.videoEndpointPrefetch.complete(callID: expectedCallID, endpoint: parsed, now: self.uptime()) {
+                self.connectMedia(expectedCallID: expectedCallID)
+            }
+        }
+        // A stalled speculative request must not block the admitted call. Only discard
+        // the prefetch; the normal, bounded endpoint request/retry remains authoritative.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (confirmedColdWake ? 2.0 : 1.5)) { [weak self] in
+            guard let self, self.phase == .connecting, self.callID == expectedCallID else { return }
+            if self.videoEndpointPrefetch.complete(callID: expectedCallID, endpoint: nil, now: self.uptime()) {
+                self.trace("media_endpoint_prefetch_timeout")
+                self.connectMedia(expectedCallID: expectedCallID)
+            }
+        }
+    }
+
     /// Media endpoint, JOIN, then SRTP straight to the endpoint, as the SDK's VideoCall._start.
     private func connectMedia(expectedCallID: String) {
-        guard phase == .connecting, callID == expectedCallID else { return }
+        guard videoNetworkStarted, phase == .connecting, callID == expectedCallID, pendingVideoJoinCallID == nil, media == nil else { return }
+        switch videoEndpointPrefetch.select(callID: expectedCallID, now: uptime()) {
+        case .wait: return
+        case .use(let endpoint):
+            trace("media_endpoint_prefetch_used")
+            join(host: endpoint.host, port: endpoint.port, vipCode: endpoint.vipCode,
+                 cosmos: endpoint.cosmos, expectedCallID: expectedCallID)
+            return
+        case .fetch: break
+        }
         trace("media_endpoint")
         runtime.requestJSON(method: "GET", path: "/voice/calls/media-endpoint") { [weak self] response in
             guard let self, self.phase == .connecting, self.callID == expectedCallID else { return }
@@ -1100,18 +1879,15 @@ final class MuseVoiceCall: ObservableObject {
                 }
                 return
             }
-            guard let endpoint = MuseCallResultParser.resultDictionary(status: reply.status, body: reply.body),
-                  let host = endpoint["host"] as? String, !host.isEmpty,
-                  let port = endpoint["port"] as? Int, (1...65_535).contains(port),
-                  let vip = endpoint["vip_type"] as? String, let code = MuseCallJoinOffer.endpointTypes[vip] else {
+            guard let endpoint = MuseVideoMediaEndpoint.parse(status: reply.status, body: reply.body) else {
                 self.end(PalL10n.format("voice.call_refused_format", reply.status), cause: .connectFailed, notify: false)
                 return
             }
             self.join(
-                host: host,
-                port: port,
-                vipCode: code,
-                cosmos: (endpoint["enable_media_to_cosmos"] as? Bool) ?? false,
+                host: endpoint.host,
+                port: endpoint.port,
+                vipCode: endpoint.vipCode,
+                cosmos: endpoint.cosmos,
                 expectedCallID: expectedCallID
             )
         }
@@ -1191,29 +1967,65 @@ final class MuseVoiceCall: ObservableObject {
                     self.end(PalL10n.text("Muse завершил разговор"), cause: .serverEnd)
                 }
             }
-            self.trace("ice")
-            media.connect(timeout: 10) { [weak self] transport in
+            self.trace("join_accepted")
+            self.pendingVideoICE = { [weak self, weak media] in
+                guard let self, let media, self.phase == .connecting, self.callID == expectedCallID else { return }
+                self.trace("ice")
+                media.connect(timeout: 10) { [weak self] transport in
                 guard let self, self.phase == .connecting, self.callID == expectedCallID else { return }
                 guard let transport else {
                     self.end(PalL10n.text("Связь с Muse прервалась"), cause: .connectFailed)
                     return
                 }
                 self.trace("media=\(transport)")
-                self.withGate {
+                self.finishStartCueBeforeInput()
+                self.trace("input_ready")
+                #if os(iOS)
+                let registration = self.withGate { self.gateWakePhrase.collecting }
+                    && UIApplication.shared.applicationState == .active
+                    && AVAudioSession.sharedInstance().recordPermission == .granted ? self.runtime.wakePhraseRegistration() : nil
+                #else
+                let registration: MuseWakePhraseRegistrationScope? = nil
+                #endif
+                let bufferedMS = self.withGate { () -> Int in
                     self.gateMedia = media
                     self.gateReady = true
+                    let allowed = !self.gateMuted && !self.gateShortcutMuted && !self.gateServerHeld
+                        && !self.gateInBackground && self.gateEngineRunning
+                    guard allowed, self.gateWakePhrase.admit(scope: registration, now: self.uptime()) else {
+                        self.discardWakePhraseLocked()
+                        return 0
+                    }
+                    return self.gateWakePhrase.bufferedBytes * 1000 / 96_000
                 }
+                if bufferedMS > 0 { self.trace("wake_phrase_buffer_ms=\(bufferedMS)") }
                 self.startMediaPacer()
                 media.requestKeyframe()
                 // Ready once the greeting is heard (or after the usual fallback), as in voice calls.
                 self.isMuseReady = !Self.greets
                 self.lastActivity = Date()
                 self.phase = .listening
+                #if DEBUG && os(iOS)
+                if ProcessInfo.processInfo.arguments.contains(where: { $0 == DebugInputMediaCanary.flag || $0 == DebugInputMediaCanary.manualFlag }) {
+                    let status = self.withGate { self.gateInputCanary.status }
+                    self.trace("input_canary_at_media_ready=\(status)")
+                    if status == "armed" { self.inputCanaryReadyAt = self.uptime() }
+                }
+                #endif
                 #if os(iOS)
                 if self.usingCallKit { self.callKit.reportConnected(callID: self.callID) }
                 #endif
                 self.timer?.invalidate()
                 self.timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.tick() }
+                }
+            }
+            self.startPendingVideoICE()
+            if self.pendingVideoICE != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
+                    guard let self, self.phase == .connecting, self.callID == expectedCallID,
+                          self.pendingVideoICE != nil else { return }
+                    self.end(PalL10n.text("Не удалось включить микрофон и динамик"), cause: .audioFailed)
+                }
             }
         }
     }
@@ -1259,6 +2071,10 @@ final class MuseVoiceCall: ObservableObject {
     private func end(_ reason: String, cause: MuseCallEndCause, notify: Bool = true) {
         guard phase.isActive else { return }
         trace("end_cause=\(cause.rawValue)")
+        #if os(iOS)
+        pendingWakeCapture = false
+        cancelWakeCapture?()
+        #endif
         stopProfilerTimer()
         stopMediaPacer()
         remoteHangUpFallback?.cancel()
@@ -1270,6 +2086,10 @@ final class MuseVoiceCall: ObservableObject {
             gateStream = nil
             gateMedia = nil
             gateReady = false
+            discardWakePhraseLocked()
+            #if DEBUG && os(iOS)
+            discardInputCanaryLocked("call_ended")
+            #endif
             gateEngineRunning = false
             gateInBackground = false
             gateServerHeld = false
@@ -1284,6 +2104,12 @@ final class MuseVoiceCall: ObservableObject {
             return stream
         }
         pendingVideoJoinCallID = nil
+        pendingVideoICE = nil
+        adoptedWakeEndpointCallID = nil
+        wakeEndpointWarmup.clear()
+        videoNetworkStarted = false
+        videoEndpointPrefetch.cancel()
+        finishStartCueBeforeInput()
         if let media {
             let stats = media.stats
             trace("media_total[transport=\(stats.transport),in=\(stats.bytesIn),audio=\(stats.rtpAudio),video=\(stats.rtpVideo),rtcp=\(stats.rtcp),srtp_errors=\(stats.srtpErrors),decode_errors=\(stats.decodeErrors),late=\(stats.lateAudio),sent=\(stats.audioSent),units=\(stats.videoUnits)]")
@@ -1380,6 +2206,16 @@ final class MuseVoiceCall: ObservableObject {
 
     private func tick() {
         let now = Date()
+        #if DEBUG && os(iOS)
+        maybeBeginInputCanary()
+        if inputCanaryReadyAt != nil {
+            let status = withGate { gateInputCanary.status }
+            if status != inputCanaryLastLoggedStatus {
+                inputCanaryLastLoggedStatus = status
+                trace("input_canary_state=\(status)")
+            }
+        }
+        #endif
         if !isMuseReady, phase == .listening, now.timeIntervalSince(startedAt) > Self.readyFallback {
             isMuseReady = true
         }
@@ -1428,6 +2264,7 @@ final class MuseVoiceCall: ObservableObject {
                 quietIn = 0
                 return pair
             }
+            if let echo = echoProbe.drainMetrics() { trace(echo) }
             trace("mic[\(counts),backlog=\(runtime.outboundBacklog),loud=\(audioCounts.loud),quiet=\(audioCounts.quiet),lead=\(Int(Self.prebuffer * 1000)),gaps=\(audioSnap.underruns),phase=\(MuseDiagnostics.label(phase))]")
         }
         if phase == .connecting, now.timeIntervalSince(startedAt) > Self.readyTimeout {
@@ -1508,6 +2345,8 @@ final class MuseVoiceCall: ObservableObject {
             threadID = identity.threadID
             // Whether Muse put the call in the chat it was asked for, never the IDs themselves.
             trace("thread=" + (threadID == nil ? "none" : (threadID == requestedThread ? "match" : "other")))
+            finishStartCueBeforeInput()
+            trace("input_ready")
             withGate { gateReady = true }
             lastActivity = Date()
             phase = .listening
@@ -1521,6 +2360,10 @@ final class MuseVoiceCall: ObservableObject {
             withGate {
                 gateServerHeld = held
                 if held {
+                    discardWakePhraseLocked()
+                    #if DEBUG && os(iOS)
+                    discardInputCanaryLocked("held")
+                    #endif
                     gateMicEpoch &+= 1
                     micBuffer.removeAll()
                     pendingLines.removeAll()
@@ -1625,6 +2468,18 @@ final class MuseVoiceCall: ObservableObject {
 
     // MARK: Audio
 
+    /// Only the startup cue is allowed before the input gate opens. Cut off its
+    /// tail if the transport became ready sooner than the sound.
+    private func finishStartCueBeforeInput() {
+        #if os(iOS)
+        if callCuePlayer?.isPlaying == true {
+            callCuePlayer?.stop()
+            trace("call_start_cue_stopped")
+        }
+        callCuePlayer = nil
+        #endif
+    }
+
     @discardableResult
     private func playCallCue(named resourceName: String) -> TimeInterval {
         guard Self.callSoundsEnabled else { return 0 }
@@ -1639,6 +2494,7 @@ final class MuseVoiceCall: ObservableObject {
         }
         player.volume = 0.85
         player.prepareToPlay()
+        callCuePlayer?.stop()
         callCuePlayer = player
         let ok = player.play()
         trace("call_cue=\(resourceName),ok=\(ok)")
@@ -1671,11 +2527,28 @@ final class MuseVoiceCall: ObservableObject {
         // Plain play-and-record on the loudspeaker at media volume. The voice modes switch an
         // iPhone to its quieter call volume, and their processing kept Muse's server from hearing
         // the end of speech; the SDK relies on half duplex, not device processing, against echo.
-        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .palAllowBluetoothHFP])
+        let options: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .palAllowBluetoothHFP]
+        if session.category != .playAndRecord || session.mode != .default || session.categoryOptions != options {
+            try session.setCategory(.playAndRecord, mode: .default, options: options)
+        }
+        // Preserve notification banners and incoming-call UI, but ask iOS not to
+        // interrupt this recording/playback session for a system alert. A real
+        // accepted call or other higher-priority system interruption still wins.
+        if previousSystemAlertPreference == nil {
+            previousSystemAlertPreference = session.prefersNoInterruptionsFromSystemAlerts
+        }
+        if !session.prefersNoInterruptionsFromSystemAlerts {
+            do {
+                try session.setPrefersNoInterruptionsFromSystemAlerts(true)
+                trace("system_alert_preference=enabled")
+            } catch {
+                trace("system_alert_preference_failed=\(MuseDiagnostics.label(error))")
+            }
+        }
         // Pin to 48 kHz (native hardware & Opus rate, exact 2:1 multiple of 24 kHz) so switching
         // through Shortcuts does not leave AVAudioSession at 44.1 kHz against a 24 kHz engine.
-        try? session.setPreferredSampleRate(48_000)
-        try? session.setPreferredIOBufferDuration(0.02)
+        if abs(session.preferredSampleRate - 48_000) > 1 { try? session.setPreferredSampleRate(48_000) }
+        if abs(session.preferredIOBufferDuration - 0.02) > 0.001 { try? session.setPreferredIOBufferDuration(0.02) }
     }
 
     private func handleCallKitAudioActivated() {
@@ -1693,6 +2566,10 @@ final class MuseVoiceCall: ObservableObject {
         isAudioInterrupted = true
         trace("callkit=audio_deactivated")
         withGate {
+            discardWakePhraseLocked()
+            #if DEBUG
+            discardInputCanaryLocked("audio_deactivated")
+            #endif
             micBuffer.removeAll()
             mediaMicBuffer48k.removeAll()
             mediaOutQueue.removeAll()
@@ -1720,6 +2597,23 @@ final class MuseVoiceCall: ObservableObject {
 
     private func startAudio(activateSession: Bool = true) throws {
         #if os(iOS)
+        if UIApplication.shared.applicationState != .active || AVAudioSession.sharedInstance().recordPermission != .granted {
+            invalidateWakePhrase()
+        }
+        if pendingWakeCapture && !engineRunning {
+            pendingWakeCapture = false
+            let scope = runtime.wakePhraseRegistration()
+            let allowed = UIApplication.shared.applicationState == .active &&
+                AVAudioSession.sharedInstance().recordPermission == .granted &&
+                scope != nil && Self.currentAudioRouteIDs() == wakeCaptureRoute &&
+                withGate { gateWakePhrase.collecting && gateWakePhrase.scope == scope && !gateMuted && !gateShortcutMuted && !gateServerHeld && !gateInBackground }
+            if allowed {
+                let pcm = finishWakeCapture?() ?? Data()
+                let accepted = withGate { gateWakePhrase.append(pcm, now: uptime()) }
+                trace("wake_handoff_ms=\(accepted ? pcm.count * 1000 / 96_000 : 0)")
+                if accepted && !pcm.isEmpty { trace("wake_handoff_rms=\(Int(Self.rms(pcm)))") }
+            } else { cancelWakeCapture?() }
+        }
         try MuseAudioSessionCoordinator.shared.acquire(
             id: audioLeaseID,
             kind: .call,
@@ -1741,7 +2635,19 @@ final class MuseVoiceCall: ObservableObject {
             ) { [weak self] notification in
                 guard let self else { return }
                 let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
+                if let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
+                   [.newDeviceAvailable, .oldDeviceUnavailable, .noSuitableRouteForCategory, .routeConfigurationChange].contains(reason) {
+                    // The initial CallKit route-configuration notification can describe
+                    // the very same ports. Keep startup audio only for that case.
+                    let unchangedStartupRoute = reason == .routeConfigurationChange
+                        && self.withGate { self.gateWakePhrase.collecting && !self.gateReady }
+                        && Self.currentAudioRouteIDs() == self.wakeCaptureRoute
+                    if !unchangedStartupRoute {
+                        self.invalidateWakePhrase(preserveUnstartedInputCanary: reason == .routeConfigurationChange)
+                    }
+                }
                 self.routeToSpeakerIfBuiltIn()
+                self.updateLocalVoiceInterruptPolicy()
                 self.traceAudioSnapshot(when: "route_\(reasonRaw)")
             }
         }
@@ -1792,7 +2698,15 @@ final class MuseVoiceCall: ObservableObject {
             ) { [weak self] _ in
                 guard let self, self.phase.isActive else { return }
                 self.wentBackgroundDuringCall = true
-                self.withGate { self.gateInBackground = true }
+                #if DEBUG
+                self.precallCanary.clear(reason: "background")
+                #endif
+                self.withGate {
+                    self.gateInBackground = true; self.discardWakePhraseLocked()
+                    #if DEBUG
+                    self.discardInputCanaryLocked("background")
+                    #endif
+                }
                 self.traceAudioSnapshot(when: "bg")
             }
         }
@@ -1831,6 +2745,15 @@ final class MuseVoiceCall: ObservableObject {
         // Keep the call alive and restore the engine when iOS gives the audio route back instead
         // of treating the interruption as a completed call. When CallKit owns the session, only
         // `provider(_:didActivate:)` activates and resumes the audio engine.
+        if secondaryAudioHintObserver == nil {
+            secondaryAudioHintObserver = NotificationCenter.default.addObserver(
+                forName: AVAudioSession.silenceSecondaryAudioHintNotification, object: nil, queue: .main
+            ) { [weak self] notification in
+                guard let self, self.phase.isActive, let raw = notification.userInfo?[AVAudioSessionSilenceSecondaryAudioHintTypeKey] as? UInt else { return }
+                self.trace("secondary_audio_hint=\(raw)")
+                self.traceAudioSnapshot(when: "secondary_audio_hint")
+            }
+        }
         if interruptionObserver == nil {
             let session = AVAudioSession.sharedInstance()
             interruptionObserver = NotificationCenter.default.addObserver(
@@ -1843,7 +2766,10 @@ final class MuseVoiceCall: ObservableObject {
                 switch type {
                 case .began:
                     self.isAudioInterrupted = true
-                    self.trace("audio_interruption=began")
+                    self.invalidateWakePhrase()
+                    let reason = info[AVAudioSessionInterruptionReasonKey] as? UInt
+                    self.trace("audio_interruption=began,reason=\(reason.map(String.init) ?? "unknown")")
+                    self.traceAudioSnapshot(when: "interruption_began")
                     if !self.usingCallKit {
                         self.withGate {
                             self.micBuffer.removeAll()
@@ -1853,6 +2779,7 @@ final class MuseVoiceCall: ObservableObject {
                 case .ended:
                     let options = AVAudioSession.InterruptionOptions(rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
                     self.trace("audio_interruption=ended_resume_\(options.contains(.shouldResume))")
+                    self.traceAudioSnapshot(when: "interruption_ended")
                     guard self.phase.isActive else { return }
                     guard !self.usingCallKit else { return }
                     do {
@@ -1875,6 +2802,9 @@ final class MuseVoiceCall: ObservableObject {
         trace("route=\(route),volume=\(Int(AVAudioSession.sharedInstance().outputVolume * 100))")
         #endif
         engineRunning = true
+        #if os(iOS)
+        updateLocalVoiceInterruptPolicy()
+        #endif
         ringBuffer.reset()
         underruns = 0
         withGate {
@@ -1886,6 +2816,7 @@ final class MuseVoiceCall: ObservableObject {
             #else
             let vpEnabled = engine.inputNode.isVoiceProcessingEnabled
             gateFullDuplex = Self.fullDuplex && vpEnabled
+            gateLocalVoiceInterruptAllowed = gateFullDuplex
             trace("mac_vp=\(vpEnabled),full_duplex=\(gateFullDuplex)")
             #endif
             bargeInFrames = 0
@@ -1895,9 +2826,28 @@ final class MuseVoiceCall: ObservableObject {
             floorFrames = 0
             lastSpeech = 0
         }
+        trace("audio_engine_ready")
+        startPendingVideoICE()
     }
 
     #if os(iOS)
+    /// On a speaker route, Muse may still hear true speech through the normal full-duplex
+    /// stream, but a raw RMS measurement must never discard incoming playback locally.
+    private func updateLocalVoiceInterruptPolicy() {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)
+        let allowed = MuseLocalVoiceInterruption.allowsLocalInterruption(
+            outputs: outputs, captured: Self.isScreenOrSystemAudioCaptured()
+        )
+        withGate {
+            gateLocalVoiceInterruptAllowed = allowed
+            bargeInFrames = 0
+        }
+        #if DEBUG
+        echoProbe.setEnabled(isVideoCall && Self.fullDuplex && outputs.contains(.builtInSpeaker))
+        #endif
+        trace("local_voice_interrupt_allowed=\(allowed ? 1 : 0)")
+    }
+
     /// A gadget on a desk is a speakerphone: an iPhone's loudspeaker is used, not its earpiece,
     /// unless headphones or Bluetooth are on.
     private func routeToSpeakerIfBuiltIn() {
@@ -1938,6 +2888,7 @@ final class MuseVoiceCall: ObservableObject {
     private func restartEngine(reason: String) {
         guard engineRunning, phase.isActive else { return }
         trace("engine_restart=\(reason)")
+        invalidateWakePhrase()
         engine.stop()
         // After a configuration change or app switch (e.g. returning from Shortcuts with VoiceProcessingIO)
         // the output format and hardware rate can shift: reconnect sourceNode and mixer cleanly.
@@ -1963,6 +2914,8 @@ final class MuseVoiceCall: ObservableObject {
     }
 
     private func stopAudio(deferSessionReleaseBy delay: TimeInterval = 0) {
+        if let echo = echoProbe.drainMetrics() { trace(echo) }
+        echoProbe.setEnabled(false)
         if let routeObserver {
             NotificationCenter.default.removeObserver(routeObserver)
             self.routeObserver = nil
@@ -2005,6 +2958,22 @@ final class MuseVoiceCall: ObservableObject {
         }
         #endif
         #if os(iOS)
+        if let secondaryAudioHintObserver {
+            NotificationCenter.default.removeObserver(secondaryAudioHintObserver)
+            self.secondaryAudioHintObserver = nil
+        }
+        if let previous = previousSystemAlertPreference {
+            previousSystemAlertPreference = nil
+            let session = AVAudioSession.sharedInstance()
+            if session.prefersNoInterruptionsFromSystemAlerts != previous {
+                do {
+                    try session.setPrefersNoInterruptionsFromSystemAlerts(previous)
+                    trace("system_alert_preference=restored")
+                } catch {
+                    trace("system_alert_preference_restore_failed=\(MuseDiagnostics.label(error))")
+                }
+            }
+        }
         if delay > 0 {
             let shouldDeactivate = !usingCallKit
             let leaseID = audioLeaseID
@@ -2026,6 +2995,10 @@ final class MuseVoiceCall: ObservableObject {
         guard phase.isActive else { return }
         trace("media_services_reset")
         withGate {
+            discardWakePhraseLocked()
+            #if DEBUG
+            discardInputCanaryLocked("media_reset")
+            #endif
             micBuffer.removeAll()
             mediaMicBuffer48k.removeAll()
             mediaOutQueue.removeAll()
@@ -2079,9 +3052,24 @@ final class MuseVoiceCall: ObservableObject {
     /// or 40 ms 24 kHz frames for realtime voice calls.
     private func capture(_ buffer: AVAudioPCMBuffer) {
         withGate { profMicCallbacks += 1 }
-        if let media = withGate({ gateMedia }) {
+        let startup = withGate { (gateMedia, gateWakePhrase.collecting, gateWakePhraseEpoch) }
+        if let media = startup.0 {
+            captureForMedia48k(resampler48.convert(buffer), media: media)
+            return
+        }
+        if startup.1 {
             let pcm48 = resampler48.convert(buffer)
-            captureForMedia48k(pcm48, media: media)
+            // The SRTP gate can become ready during conversion. Route this exact sample
+            // block either to startup storage or to the newly ready capture path, not both.
+            let media = withGate { () -> MuseMediaSession? in
+                guard gateWakePhraseEpoch == startup.2 else { return nil }
+                if let media = gateMedia { return media }
+                guard gateWakePhrase.collecting, !gateReady, gateEngineRunning,
+                      !gateMuted, !gateShortcutMuted, !gateServerHeld, !gateInBackground else { return nil }
+                if !gateWakePhrase.append(pcm48, now: uptime()) { discardWakePhraseLocked() }
+                return nil
+            }
+            if let media { captureForMedia48k(pcm48, media: media) }
             return
         }
         let pcm = resampler.convert(buffer)
@@ -2128,16 +3116,11 @@ final class MuseVoiceCall: ObservableObject {
                     noiseFloor += (level - noiseFloor) * 0.02
                 }
                 if level >= max(12, noiseFloor * 3) { lastSpeech = now } else if now - lastSpeech > 0.4 { silenced += 1 }
-                if museSpeaking {
-                    if level >= max(Self.audibleRMS * 1.2, noiseFloor * 3.0) {
-                        bargeInFrames += 1
-                        if bargeInFrames == 4 { shouldBargeIn = true }
-                    } else {
-                        bargeInFrames = 0
-                    }
-                } else {
-                    bargeInFrames = 0
-                }
+                bargeInFrames = MuseLocalVoiceInterruption.nextFrameCount(
+                    previous: bargeInFrames, allowed: gateLocalVoiceInterruptAllowed,
+                    speaking: museSpeaking, rms: level, threshold: max(Self.audibleRMS * 1.2, noiseFloor * 3.0)
+                )
+                if bargeInFrames == 4 { shouldBargeIn = true }
                 // Raw audio, as the SDK's hands-free call sends it: Muse's server finds the end
                 // of speech itself. Levels are only measured for the diagnostics log.
                 frames.append(frame)
@@ -2146,7 +3129,7 @@ final class MuseVoiceCall: ObservableObject {
             return (stream, gateMicEpoch)
         }
         if shouldBargeIn {
-            DispatchQueue.main.async { [weak self] in self?.interrupt() }
+            requestLocalVoiceInterruption()
         }
         guard let capture, !frames.isEmpty else { return }
         let batch: Data? = withGate {
@@ -2196,15 +3179,26 @@ final class MuseVoiceCall: ObservableObject {
     /// The video-call capture path: slices native 48 kHz PCM16 straight into 20 ms (1,920-byte)
     /// Opus packets without downsampling to 24 kHz and upsampling back to 48 kHz.
     private func captureForMedia48k(_ pcm48: Data, media: MuseMediaSession) {
+        #if DEBUG && os(iOS)
+        echoProbe.microphone(pcm48, now: uptime())
+        #endif
         var packets: [Data] = []
         var shouldBargeIn = false
         withGate {
+            guard gateMedia === media else { return }
             guard gateReady else {
                 mediaMicBuffer48k.removeAll()
                 mediaOutQueue.removeAll()
                 return
             }
             let now = uptime()
+            #if DEBUG && os(iOS)
+            gateLastRealMicAt = now
+            if (gateInputCanary.status == "sending" || gateInputCanary.status == "queued") && Self.rms(pcm48) >= Self.audibleRMS {
+                lastMicSpeech = now
+                discardInputCanaryLocked("real_speech")
+            }
+            #endif
             let museSpeaking = now < gatePlayingUntil
             let open = MuseVoiceInputGate.isOpen(
                 ready: gateReady,
@@ -2214,6 +3208,10 @@ final class MuseVoiceCall: ObservableObject {
                 fullDuplex: gateFullDuplex,
                 museSpeaking: museSpeaking
             )
+            if gateWakePhrase.draining {
+                if open && !gateInBackground && gateWakePhrase.append(pcm48, now: now) { return }
+                discardWakePhraseLocked()
+            }
             if !open { micClosed += 1; bargeInFrames = 0 }
             mediaMicBuffer48k.append(open ? pcm48 : Data(count: pcm48.count))
             while mediaMicBuffer48k.count >= Self.mediaPacketBytes48k {
@@ -2229,24 +3227,19 @@ final class MuseVoiceCall: ObservableObject {
                 profMicRMSSum += level
                 profMicRMSCount += 1
                 if level >= Self.audibleRMS { lastMicSpeech = now }
-                if open && museSpeaking {
-                    if level >= Self.audibleRMS * 1.2 {
-                        bargeInFrames += 1
-                        // 8 × 20 ms = 160 ms of clear speech triggers responsive barge-in.
-                        if bargeInFrames == 8 { shouldBargeIn = true }
-                    } else {
-                        bargeInFrames = 0
-                    }
-                } else {
-                    bargeInFrames = 0
-                }
+                bargeInFrames = MuseLocalVoiceInterruption.nextFrameCount(
+                    previous: bargeInFrames, allowed: open && gateLocalVoiceInterruptAllowed,
+                    speaking: museSpeaking, rms: level, threshold: Self.audibleRMS * 1.2
+                )
+                // 8 × 20 ms on a route eligible for local interruption.
+                if bargeInFrames == 8 { shouldBargeIn = true }
                 packets.append(packet)
             }
             micSent += packets.count
             profMicSent += packets.count
         }
         if shouldBargeIn {
-            DispatchQueue.main.async { [weak self] in self?.interrupt() }
+            requestLocalVoiceInterruption()
         }
         guard !packets.isEmpty else { return }
         withGate {
@@ -2261,21 +3254,47 @@ final class MuseVoiceCall: ObservableObject {
         stopMediaPacer()
         let timer = DispatchSource.makeTimerSource(queue: mediaPacerQueue)
         timer.schedule(deadline: .now() + .milliseconds(20), repeating: .milliseconds(20), leeway: .milliseconds(2))
+        var interval = MuseWakePhraseBuffer.normalIntervalMS
         timer.setEventHandler { [weak self] in
-            self?.tickMediaPacer()
+            guard let self else { return }
+            let next = self.tickMediaPacer()
+            if next != interval, !timer.isCancelled {
+                interval = next
+                timer.schedule(deadline: .now() + .milliseconds(next), repeating: .milliseconds(next), leeway: .milliseconds(2))
+            }
         }
         mediaPacerTimer = timer
         timer.resume()
     }
 
     private func stopMediaPacer() {
+        mediaPacerTimer?.setEventHandler {}
         mediaPacerTimer?.cancel()
         mediaPacerTimer = nil
     }
 
-    private func tickMediaPacer() {
-        let step: (media: MuseMediaSession, packet: Data)? = withGate {
+    private func tickMediaPacer() -> Int {
+        let step = withGate { () -> (media: MuseMediaSession, packet: Data, scope: MuseWakePhraseRegistrationScope?, epoch: UInt64, deadline: TimeInterval, interval: Int, synthetic: Bool, last: Bool)? in
             guard gateReady, let media = gateMedia else { return nil }
+            if gateWakePhrase.draining {
+                let open = MuseVoiceInputGate.isOpen(ready: gateReady, muted: gateMuted,
+                    shortcutMuted: gateShortcutMuted, serverHeld: gateServerHeld,
+                    fullDuplex: gateFullDuplex, museSpeaking: uptime() < gatePlayingUntil)
+                if open, !gateInBackground, gateEngineRunning, let queued = gateWakePhrase.take(now: uptime()) {
+                    let level = Self.rms(queued.packet)
+                    rmsSum += level
+                    rmsCount += 1
+                    profMicRMSSum += level
+                    profMicRMSCount += 1
+                    if level >= Self.audibleRMS { lastMicSpeech = uptime() }
+                    micSent += 1
+                    profMicSent += 1
+                    return (media, queued.packet, queued.scope, gateWakePhraseEpoch, queued.expires,
+                            gateWakePhrase.draining ? MuseWakePhraseBuffer.catchUpIntervalMS : MuseWakePhraseBuffer.normalIntervalMS, false, false)
+                } else {
+                    discardWakePhraseLocked()
+                }
+            }
             let packet: Data
             if mediaOutQueue.isEmpty {
                 profPacerSilence += 1
@@ -2283,10 +3302,64 @@ final class MuseVoiceCall: ObservableObject {
             } else {
                 packet = mediaOutQueue.removeFirst()
             }
-            return (media, packet)
+            #if DEBUG && os(iOS)
+            let now = uptime()
+            if gateInputCanary.status == "sending",
+               let synthetic = gateInputCanary.next(eligible: inputCanaryAllowedLocked(now: now),
+                    quiet: Self.rms(packet) < Self.audibleRMS, now: now) {
+                return (media, synthetic.pcm, synthetic.scope, gateInputCanaryEpoch, synthetic.deadline,
+                        MuseWakePhraseBuffer.normalIntervalMS, true, synthetic.last)
+            }
+            #endif
+            return (media, packet, nil, gateWakePhraseEpoch, 0, MuseWakePhraseBuffer.normalIntervalMS, false, false)
         }
-        guard let step else { return }
-        step.media.sendAudio(step.packet)
+        guard let step else { return MuseWakePhraseBuffer.normalIntervalMS }
+        #if DEBUG && os(iOS)
+        if step.synthetic, let scope = step.scope {
+            // Same SRTP/Opus input path and clock as an ordinary mic frame. Revalidate
+            // immediately before encoding; no synthetic source ever enters mic buffers.
+            step.media.sendAudio(step.packet, authorize: { [weak self] in
+                guard let self else { return false }
+                let actualScope = self.runtime.wakePhraseRegistration()
+                let authorized = self.withGate {
+                    guard self.gateInputCanaryEpoch == step.epoch, self.gateMedia === step.media else { return false }
+                    let now = self.uptime()
+                    let open = actualScope == scope && now < step.deadline
+                        && self.gateInputCanary.permits(scope: actualScope, eligible: self.inputCanaryAllowedLocked(now: now),
+                            quiet: now - self.lastMicSpeech >= DebugInputMediaCanary.quietSeconds, now: now)
+                    if !open { self.discardInputCanaryLocked("interrupted") }
+                    return open
+                }
+                if authorized && step.last {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.withGate({ self.gateInputCanaryEpoch == step.epoch && self.gateMedia === step.media }) else { return }
+                        self.trace("input_canary=last_frame_authorized")
+                    }
+                }
+                return authorized
+            })
+            return step.interval
+        }
+        #endif
+        if let scope = step.scope {
+            step.media.sendAudio(step.packet, authorize: { [weak self] in
+                guard let self else { return false }
+                let matches = self.runtime.wakePhraseRegistration() == scope
+                return self.withGate {
+                    guard self.gateWakePhraseEpoch == step.epoch, self.gateMedia === step.media else { return false }
+                    let open = matches && self.uptime() < step.deadline
+                        && self.gateEngineRunning && !self.gateInBackground
+                        && MuseVoiceInputGate.isOpen(ready: self.gateReady, muted: self.gateMuted,
+                            shortcutMuted: self.gateShortcutMuted, serverHeld: self.gateServerHeld,
+                            fullDuplex: self.gateFullDuplex, museSpeaking: self.uptime() < self.gatePlayingUntil)
+                    if !open { self.discardWakePhraseLocked() }
+                    return open
+                }
+            })
+        } else {
+            step.media.sendAudio(step.packet)
+        }
+        return step.interval
     }
 
     /// Runs directly on `media.queue` — enqueues H.264 frames straight into `AVSampleBufferDisplayLayer`
@@ -2325,7 +3398,13 @@ final class MuseVoiceCall: ObservableObject {
         let rms = Self.rms(pcm48)
         let audible = rms >= Self.audibleRMS
         var shouldNotifyMain = false
+        var firstPCM = false
+        var firstAudible = false
         let allowed: Bool = withGate {
+            if !pcm48.isEmpty, !gateFirstIncomingPCM {
+                gateFirstIncomingPCM = true
+                firstPCM = true
+            }
             if profLastPlayUptime > 0 {
                 let gapMS = Int((nowUptime - profLastPlayUptime) * 1_000)
                 if gapMS > profPlayMaxGapMS { profPlayMaxGapMS = gapMS }
@@ -2344,13 +3423,18 @@ final class MuseVoiceCall: ObservableObject {
                 gateFenced = false
                 gateFenceQuietSince = nil
             }
-            if audible { audibleIn += 1 } else { quietIn += 1 }
+            if audible {
+                audibleIn += 1
+                if !gateFirstAudiblePCM { gateFirstAudiblePCM = true; firstAudible = true }
+            } else { quietIn += 1 }
             #if os(macOS)
             gateLastOutRMS = rms
             gateLastOutUptime = nowUptime
             #endif
             return true
         }
+        if firstPCM { MuseCallProfiler.shared.event(cat: "audio", name: "first_incoming_pcm") }
+        if firstAudible { MuseCallProfiler.shared.event(cat: "audio", name: "first_audible_pcm") }
         guard allowed else { return }
         let snap = ringBuffer.enqueuePCM16(pcm48, sampleRate: MuseAudioRingBuffer.sampleRate, audible: audible, keepSilence: false)
         if audible {
@@ -2611,6 +3695,9 @@ final class MuseVoiceCall: ObservableObject {
             "eng": engine.isRunning ? 1 : 0,
             "ply": ply,
             "vp": vp,
+            "local_voice_interrupt_allowed": withGate { gateLocalVoiceInterruptAllowed ? 1 : 0 },
+            "fenced": withGate { gateFenced ? 1 : 0 },
+            "mic_muted": withGate { gateMuted ? 1 : 0 },
             "sr": sr,
             "in_sr": inSR,
             "out_sr": outSR,
@@ -2885,6 +3972,12 @@ final class MuseAudioSessionCoordinator {
         lock.lock()
         defer { lock.unlock() }
         return leases.values.max()
+    }
+
+    func hasLease(id: UUID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return leases[id] != nil
     }
 
     func canActivate(kind: LeaseKind) -> Bool {

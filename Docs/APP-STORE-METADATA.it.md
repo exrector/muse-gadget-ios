@@ -34,6 +34,7 @@ COSA SA FARE
 • Comandi per Muse: fotocamera, posizione, sensori di movimento, vibrazione, torcia, luminosità dello schermo e stato del dispositivo
 • Comandi Rapidi di Apple e dispositivi in rete locale, ciascuno autorizzato con un tocco
 • Un elenco esplicito di comandi: iOS non ha una shell, quindi Muse non può eseguire codice arbitrario né leggere file arbitrari
+• Controllo DockKit opzionale con un supporto motorizzato compatibile. Sugli iPhone compatibili, Muse può misurare su richiesta la distanza da una superficie davanti al dispositivo tramite TrueDepth.
 
 Le chiamate vocali e video richiedono un account Muse con le chiamate abilitate. Se l’app Muse non mostra il pulsante di chiamata, non funzioneranno neppure qui. Le altre funzioni restano disponibili.
 

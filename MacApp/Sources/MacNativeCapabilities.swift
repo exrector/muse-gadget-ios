@@ -1882,6 +1882,10 @@ final class MacLocalIPCServer {
     static let shared = MacLocalIPCServer()
 
     var onSayMessage: ((_ text: String, _ completion: @escaping (Bool, String) -> Void) -> Void)?
+#if DEBUG
+    var onDeviceChatRequest: (([String: Any], @escaping ([String: Any]) -> Void) -> Void)?
+#endif
+
     var onStatusRequest: (() -> [String: Any])?
     var onDoctorRequest: ((_ completion: @escaping ([String: Any]) -> Void) -> Void)?
 
@@ -1932,17 +1936,36 @@ final class MacLocalIPCServer {
             print("  pal-send \\"Hello Muse\\"       # send text to active Muse chat")
             print("  pal-send --status             # get Pal Mac Again JSON status")
             print("  pal-send --doctor             # run Pal Mac Again diagnostics")
+            print("  pal-send --chat-list          # list explicitly authorized device chats (Debug)")
+            print("  pal-send --chat-select NAME   # subscribe to that chat")
+            print("  pal-send --chat-read NAME [LIMIT]   # scoped local cache")
+            print("  pal-send --chat-history NAME [LIMIT] [ANCHOR]")
+            print("  pal-send --chat-send NAME TEXT")
             sys.exit(0)
 
         if args[0] == "--status":
             payload = {"action": "status"}
         elif args[0] == "--doctor":
             payload = {"action": "doctor"}
+        elif args[0] == "--chat-list":
+            payload = {"action": "chat.list"}
+        elif args[0] == "--chat-select" and len(args) == 2:
+            payload = {"action": "chat.select", "target": args[1]}
+        elif args[0] == "--chat-read" and len(args) in (2, 3):
+            payload = {"action": "chat.read", "target": args[1], "limit": int(args[2]) if len(args) == 3 else 20}
+        elif args[0] == "--chat-history" and len(args) in (2, 3, 4):
+            payload = {"action": "chat.history", "target": args[1], "limit": int(args[2]) if len(args) >= 3 else 20}
+            if len(args) == 4:
+                payload["anchor"] = args[3]
+        elif args[0] == "--chat-send" and len(args) >= 3:
+            payload = {"action": "chat.send", "target": args[1], "text": " ".join(args[2:])}
+        elif args[0].startswith("--chat-"):
+            sys.exit("Invalid chat command")
         else:
             payload = {"action": "say", "text": " ".join(args)}
 
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(15.0)
+        s.settimeout(45.0)
         s.connect(SOCK)
         s.sendall((json.dumps(payload, ensure_ascii=False) + "\\n").encode("utf-8"))
         chunks = []
@@ -2014,6 +2037,16 @@ final class MacLocalIPCServer {
     }
 
     private func handleClient(_ fd: Int32) {
+        // The socket is local and 0600; additionally verify the peer's effective UID.
+        var peerUID: uid_t = 0
+        var peerGID: gid_t = 0
+        guard getpeereid(fd, &peerUID, &peerGID) == 0, peerUID == geteuid() else {
+            close(fd); return
+        }
+        var noSigPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        var writeTimeout = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &writeTimeout, socklen_t(MemoryLayout<timeval>.size))
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
         // Короткий таймаут чтения, чтобы клиент не зависал
@@ -2034,7 +2067,12 @@ final class MacLocalIPCServer {
             out.append(0x0A)
             out.withUnsafeBytes { rawBuf in
                 if let base = rawBuf.baseAddress {
-                    _ = write(fd, base, out.count)
+                    var sent = 0
+                    while sent < out.count {
+                        let written = write(fd, base.advanced(by: sent), out.count - sent)
+                        if written <= 0 { break }
+                        sent += written
+                    }
                 }
             }
             close(fd)
@@ -2048,8 +2086,10 @@ final class MacLocalIPCServer {
         var action = "say"
         var text = raw
         var title = "Pal Mac Again"
+        var request: [String: Any] = [:]
         if let jsonData = raw.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any] {
+            request = obj
             action = (obj["action"] as? String) ?? "say"
             text = (obj["text"] as? String) ?? (obj["body"] as? String) ?? ""
             if let t = obj["title"] as? String, !t.isEmpty { title = t }
@@ -2075,7 +2115,18 @@ final class MacLocalIPCServer {
             MacNativeCapabilities.sendNotification(title: title, body: text, subtitle: nil) { ok, info in
                 respond(["ok": ok, "result": info])
             }
-        default: // "say"
+        case "chat.list", "chat.select", "chat.read", "chat.history", "chat.send", "chat.directory.refresh", "chat.directory.read", "chat.directory.background_probe", "chat.transport.probe", "chat.transport.response", "chat.transport.tunnel_probe", "chat.transport.tunnel_udp_probe", "chat.transport.readonly_routes", "chat.transport.native_gadget":
+#if DEBUG
+            DispatchQueue.main.async { [weak self] in
+                guard let handler = self?.onDeviceChatRequest else {
+                    respond(["ok": false, "error": "device_chat_unavailable"]); return
+                }
+                handler(request, respond)
+            }
+#else
+            respond(["ok": false, "error": "device_chat_unavailable"])
+#endif
+        case "say":
             let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !clean.isEmpty else {
                 respond(["ok": false, "error": "empty_text"])
@@ -2090,6 +2141,8 @@ final class MacLocalIPCServer {
                     respond(["ok": ok, "detail": detail])
                 }
             }
+        default:
+            respond(["ok": false, "error": "unknown_action"])
         }
     }
 }

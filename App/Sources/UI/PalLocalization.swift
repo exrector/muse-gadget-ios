@@ -27,3 +27,25 @@ enum PalL10n {
         LocalizedStringKey(value)
     }
 }
+
+extension MuseChatDirectoryPresentation.Status {
+    var localizedText: String {
+        switch self {
+        case .online: return PalL10n.text("mac.status.online")
+        case .offline: return PalL10n.text("mac.status.offline")
+        case .unlinked: return PalL10n.text("chat.directory.notLinked")
+        case .notReported: return PalL10n.text("chat.directory.notReported")
+        case .stale(let last):
+            return PalL10n.format("chat.directory.lastChecked", DateFormatter.localizedString(from: last, dateStyle: .short, timeStyle: .short))
+        }
+    }
+    var icon: String {
+        switch self {
+        case .online: return "circle.fill"
+        case .offline: return "circle.slash"
+        case .unlinked: return "bubble.left"
+        case .notReported: return "circle.dotted"
+        case .stale: return "clock"
+        }
+    }
+}

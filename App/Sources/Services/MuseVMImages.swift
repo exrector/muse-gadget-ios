@@ -498,6 +498,151 @@ final class MuseVMImageService {
     private let reactionQueue = DispatchQueue(label: "MuseGadgetLegacy.reactions", qos: .userInitiated)
     private static let maxReactionCount = 32
 
+    // Separate opt-in state animations, never stored under the Gadget API identity cache.
+    // The fingerprint is stable across token rotation; it contains no token material.
+    var stateAnimationPairingFingerprint: (() -> String?)?
+    var stateAnimationRegistration: (() -> MuseWakePhraseRegistrationScope?)?
+
+    static func avatarPairingFingerprint(username: String, apiURL: String, apiURLV2: String,
+                                         noiseHost: String, preferredVMID: String) -> String {
+        let fields = [username, apiURL, apiURLV2, noiseHost, preferredVMID]
+        let raw = fields.map { "\($0.utf8.count):\($0)" }.joined()
+        return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func validScopeHash(_ value: String) -> Bool {
+        value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    private struct StateAnimationAuthorization: Equatable {
+        let scope: String
+        let fingerprint: String
+        let registration: MuseWakePhraseRegistrationScope
+    }
+
+    private func stateAnimationAuthorization() -> StateAnimationAuthorization? {
+        guard let fingerprint = stateAnimationPairingFingerprint?(), Self.validScopeHash(fingerprint),
+              let registration = stateAnimationRegistration?(),
+              let scope = reactionScope, Self.validScopeHash(scope),
+              scope == SHA256.hash(data: Data("\(registration.node)\u{0}\(registration.vm)".utf8))
+                  .map({ String(format: "%02x", $0) }).joined() else { return nil }
+        return .init(scope: scope, fingerprint: fingerprint, registration: registration)
+    }
+
+    private func stateAnimationURL(scope: String, fingerprint: String, dark: Bool, state: MuseAvatarState) -> URL {
+        root.appendingPathComponent("state-overrides", isDirectory: true)
+            .appendingPathComponent(scope, isDirectory: true)
+            .appendingPathComponent(fingerprint, isDirectory: true)
+            .appendingPathComponent(dark ? "dark" : "light", isDirectory: true)
+            .appendingPathComponent(state.rawValue + ".mp4")
+    }
+
+    private func stateAnimationAppearance(_ appearance: String) -> Bool? {
+        switch appearance {
+        case "current": return currentActiveDark
+        case "light": return false
+        case "dark": return true
+        default: return nil
+        }
+    }
+
+    /// Select the validated named reaction as a local loop by taking an independent copy.
+    /// Later edits of the reaction cache do not silently replace an installed standard state.
+    /// Mutation is scoped to the exact live registration, and to the locally paired account.
+    func setStateAnimation(state rawState: String, name: String, appearance: String = "current",
+                           completion: @escaping (CommandResult) -> Void) {
+        guard let state = MuseAvatarState(rawValue: rawState), let dark = stateAnimationAppearance(appearance),
+              Self.validReactionName(name) else {
+            completion(.init(success: false, value: ["error": "invalid_state_animation"])); return
+        }
+        guard let auth = stateAnimationAuthorization() else {
+            completion(.init(success: false, value: ["error": "not_connected"])); return
+        }
+        reactionQueue.async { [weak self] in
+            guard let self, self.stateAnimationAuthorization() == auth else {
+                completion(.init(success: false, value: ["error": "interrupted"])); return
+            }
+            let source = self.reactionDirectory(auth.scope).appendingPathComponent(name + ".mp4")
+            guard self.reactionNames(auth.scope).contains(name),
+                  let size = try? source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                  size.isRegularFile == true, let bytes = size.fileSize, (9...Self.maxFileBytes).contains(bytes),
+                  let data = try? Data(contentsOf: source), data.count == bytes,
+                  data[4..<8] == Data("ftyp".utf8), let duration = Self.reactionDuration(source) else {
+                completion(.init(success: false, value: ["error": "invalid_silent_video"])); return
+            }
+            let destination = self.stateAnimationURL(scope: auth.scope, fingerprint: auth.fingerprint,
+                                                     dark: dark, state: state)
+            do {
+                try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                guard self.stateAnimationAuthorization() == auth else {
+                    completion(.init(success: false, value: ["error": "interrupted"])); return
+                }
+                // No runtime callbacks while holding this lock: VM selection can use the same lock.
+                self.storeLock.lock()
+                let wrote: Bool
+                do {
+                    if self.index?.current == auth.scope {
+                        try data.write(to: destination, options: .atomic)
+                        wrote = true
+                    } else { wrote = false }
+                } catch {
+                    self.storeLock.unlock()
+                    throw error
+                }
+                self.storeLock.unlock()
+                guard wrote else {
+                    completion(.init(success: false, value: ["error": "interrupted"])); return
+                }
+                var excluded = destination
+                var values = URLResourceValues(); values.isExcludedFromBackup = true
+                try? excluded.setResourceValues(values)
+                Self.post(.museAvatarChanged, nil)
+                completion(.init(success: true, value: [
+                    "state": state.rawValue, "appearance": dark ? "dark" : "light", "name": name,
+                    "duration_ms": Int((duration * 1000).rounded()), "local_only": true
+                ]))
+            } catch {
+                completion(.init(success: false, value: ["error": "save_failed"]))
+            }
+        }
+    }
+
+    /// Remove only an explicitly installed state loop. The original server clip remains untouched.
+    func clearStateAnimation(state rawState: String, appearance: String = "current",
+                             completion: @escaping (CommandResult) -> Void) {
+        guard let state = MuseAvatarState(rawValue: rawState), let dark = stateAnimationAppearance(appearance) else {
+            completion(.init(success: false, value: ["error": "invalid_state_animation"])); return
+        }
+        guard let auth = stateAnimationAuthorization() else {
+            completion(.init(success: false, value: ["error": "not_connected"])); return
+        }
+        reactionQueue.async { [weak self] in
+            guard let self, self.stateAnimationAuthorization() == auth else {
+                completion(.init(success: false, value: ["error": "interrupted"])); return
+            }
+            let destination = self.stateAnimationURL(scope: auth.scope, fingerprint: auth.fingerprint,
+                                                     dark: dark, state: state)
+            self.storeLock.lock()
+            guard self.index?.current == auth.scope else {
+                self.storeLock.unlock()
+                completion(.init(success: false, value: ["error": "interrupted"])); return
+            }
+            do {
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    try FileManager.default.removeItem(at: destination)
+                }
+                self.storeLock.unlock()
+                Self.post(.museAvatarChanged, nil)
+                completion(.init(success: true, value: [
+                    "state": state.rawValue, "appearance": dark ? "dark" : "light", "local_only": true
+                ]))
+            } catch {
+                self.storeLock.unlock()
+                completion(.init(success: false, value: ["error": "clear_failed"]))
+            }
+        }
+    }
+
     // The VM owns the manifest; these are cached media only, never identity assets.
     var repertoireScope: String? { reactionScope }
     private var reactionScope: String? {
@@ -715,7 +860,22 @@ final class MuseVMImageService {
     }
 
     func avatarVideoFiles() -> [String: URL] {
-        activeStore.videoFiles()
+        // Snapshot the selected theme and VM together. Render overrides only when the local
+        // pairing still matches the fingerprint under which they were explicitly installed.
+        storeLock.lock()
+        let dark = activeDark
+        let store = activeCache.theme(dark: dark)
+        let scope = index?.current
+        storeLock.unlock()
+        var files = store.videoFiles()
+        guard !UserDefaults.standard.bool(forKey: Self.syncOffKey),
+              let scope, Self.validScopeHash(scope),
+              let fingerprint = stateAnimationPairingFingerprint?(), Self.validScopeHash(fingerprint) else { return files }
+        for state in MuseAvatarState.allCases {
+            let override = stateAnimationURL(scope: scope, fingerprint: fingerprint, dark: dark, state: state)
+            if FileManager.default.fileExists(atPath: override.path) { files[state.rawValue] = override }
+        }
+        return files
     }
 
     func buildAvatarVideos(in targetStore: MuseAvatarStore? = nil) {
@@ -1111,5 +1271,256 @@ final class MuseDocumentStore {
     func remove(_ url: URL) {
         guard url.deletingLastPathComponent().standardizedFileURL == directory.standardizedFileURL else { return }
         try? FileManager.default.removeItem(at: url)
+    }
+}
+
+#if os(macOS)
+private extension Notification.Name {
+    static let palRepertoireChanged = Notification.Name("PalAgain.repertoireChanged")
+}
+#endif
+
+// MARK: - Shared workspace attachments for the native iOS and macOS chat views
+
+struct MuseSandboxAttachment: Equatable, Identifiable {
+    let vmPath: String
+    let displayName: String
+    let isImage: Bool
+
+    var id: String { vmPath }
+    var isAudio: Bool {
+        !isImage && Self.audioExtensions.contains((vmPath as NSString).pathExtension.lowercased())
+    }
+
+    private static let audioExtensions: Set<String> = ["wav", "mp3", "m4a", "aac", "aif", "aiff", "caf"]
+}
+
+struct MuseSandboxMarkup: Equatable {
+    let text: String
+    let attachments: [MuseSandboxAttachment]
+
+    private static let imageExtensions: Set<String> = [
+        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "tiff", "tif"
+    ]
+
+    static func vmPath(from rawURLString: String) -> String? {
+        var raw = rawURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = raw.lowercased()
+        if lower.hasPrefix("sandbox:") {
+            raw.removeFirst("sandbox:".count)
+            while raw.hasPrefix("/") { raw.removeFirst() }
+        } else if lower.hasPrefix("/workspace/") || lower.hasPrefix("workspace/") {
+            while raw.hasPrefix("/") { raw.removeFirst() }
+        } else {
+            return nil
+        }
+        if let queryIndex = raw.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            raw = String(raw[..<queryIndex])
+        }
+        let decoded = raw.removingPercentEncoding ?? raw
+        var cleaned = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleaned.hasPrefix("/") { cleaned.removeFirst() }
+
+        // Strip common container home prefixes such as home/<user>/workspace/... -> workspace/...
+        let parts = cleaned.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        if parts.count >= 3, parts[0] == "home" {
+            cleaned = parts.dropFirst(2).joined(separator: "/")
+        } else if parts.count >= 2, parts[0] == "root" {
+            cleaned = parts.dropFirst(1).joined(separator: "/")
+        }
+        guard MuseVMImageService.isValidVMPath(cleaned) else { return nil }
+        return cleaned
+    }
+
+    static func parse(_ source: String) -> MuseSandboxMarkup {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"(!?)\[([^\]]*)\]\(((?:sandbox:|/?workspace/)[^)\s]+)\)|(?<![A-Za-z0-9_:/])(sandbox://?/?workspace/[^\s\)\]\x60"'>]+)"#,
+            options: [.caseInsensitive]
+        ) else { return MuseSandboxMarkup(text: source, attachments: []) }
+        let fullRange = NSRange(source.startIndex..., in: source)
+        let matches = regex.matches(in: source, range: fullRange)
+        guard !matches.isEmpty else { return MuseSandboxMarkup(text: source, attachments: []) }
+
+        var attachments: [MuseSandboxAttachment] = []
+        var seen = Set<String>()
+        var rewritten = source
+
+        for match in matches.reversed() {
+            guard let wholeRange = Range(match.range, in: rewritten) else { continue }
+            let explicitLink = match.range(at: 3).location != NSNotFound
+            var isBang = false
+            var label = ""
+            let urlText: String
+            if explicitLink,
+               let bangRange = Range(match.range(at: 1), in: rewritten),
+               let labelRange = Range(match.range(at: 2), in: rewritten),
+               let urlRange = Range(match.range(at: 3), in: rewritten) {
+                isBang = !rewritten[bangRange].isEmpty
+                label = String(rewritten[labelRange]).trimmingCharacters(in: .whitespacesAndNewlines)
+                urlText = String(rewritten[urlRange])
+            } else if let urlRange = Range(match.range(at: 4), in: rewritten) {
+                urlText = String(rewritten[urlRange])
+                // Never fetch arbitrary prose paths; a card is created only for filenames.
+                guard !(urlText as NSString).pathExtension.isEmpty else { continue }
+            } else { continue }
+            guard let vmPath = vmPath(from: urlText) else { continue }
+
+            let fileName = (vmPath as NSString).lastPathComponent
+            let ext = (fileName as NSString).pathExtension.lowercased()
+            let isImage = imageExtensions.contains(ext) || (isBang && !["wav", "mp3", "m4a", "aac", "aif", "aiff", "caf"].contains(ext))
+            let displayName = (!isImage && !label.isEmpty && label.count <= 80) ? label : fileName
+
+            if seen.insert(vmPath).inserted {
+                attachments.append(MuseSandboxAttachment(vmPath: vmPath, displayName: displayName, isImage: isImage))
+            }
+
+            // A link presented on its own line already has a labeled attachment card.
+            // Suppress only that redundant text; preserve surrounding prose and inline labels.
+            let lineStart = rewritten[..<wholeRange.lowerBound].lastIndex(of: "\n")
+                .map { rewritten.index(after: $0) } ?? rewritten.startIndex
+            let lineEnd = rewritten[wholeRange.upperBound...].firstIndex(of: "\n") ?? rewritten.endIndex
+            let standalone = rewritten[lineStart..<wholeRange.lowerBound].trimmingCharacters(in: .whitespaces).isEmpty
+                && rewritten[wholeRange.upperBound..<lineEnd].trimmingCharacters(in: .whitespaces).isEmpty
+            if isBang || standalone {
+                rewritten.replaceSubrange(wholeRange, with: "")
+            } else {
+                // Keep inline prose readable without leaving a broken sandbox:// URL in the text.
+                let replacement = label.isEmpty ? fileName : label
+                rewritten.replaceSubrange(wholeRange, with: replacement)
+            }
+        }
+
+        attachments.reverse()
+        let compact = rewritten
+            .replacingOccurrences(of: #"\n[ \t]*\n[ \t]*\n+"#, with: "\n\n", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return MuseSandboxMarkup(text: compact, attachments: attachments)
+    }
+}
+
+
+// One explicit, user-initiated chat file at a time. Nothing autoplays upon
+// receipt, history sync or cache restore; never replace the live Muse voice.
+final class MuseChatAudioPlayback: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    static let shared = MuseChatAudioPlayback()
+
+    @Published private(set) var activeID: String?
+    @Published private(set) var isPlaying = false
+    @Published private(set) var elapsed: TimeInterval = 0
+    @Published private(set) var duration: TimeInterval = 0
+    @Published private(set) var failedID: String?
+
+    private var player: AVAudioPlayer?
+    private var timer: Timer?
+    #if os(iOS)
+    private let leaseID = UUID()
+    private var ownsLease = false
+    private var interruption: NSObjectProtocol?
+    #endif
+
+    private override init() {
+        super.init()
+        #if os(iOS)
+        interruption = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+                self?.stop()
+            }
+        }
+        #endif
+    }
+
+    func toggle(id: String, url: URL) {
+        if activeID == id, let player, player.isPlaying {
+            player.pause()
+            isPlaying = false
+            timer?.invalidate(); timer = nil
+            releaseSession()
+            return
+        }
+        if activeID != id || player == nil {
+            stop()
+            do {
+                let next = try AVAudioPlayer(contentsOf: url)
+                guard next.duration.isFinite, next.duration > 0 else { failedID = id; return }
+                player = next
+                next.delegate = self
+                duration = next.duration
+                activeID = id
+            } catch { failedID = id; return }
+        }
+        guard let player else { return }
+        #if os(iOS)
+        // Preserve the existing wake-word audio route when it occupies the
+        // session; do not acquire or reconfigure over a live call.
+        let coordinator = MuseAudioSessionCoordinator.shared
+        let highest = coordinator.activeHighestLease
+        guard highest != .call else { stop(); failedID = id; return }
+        if highest == nil {
+            do {
+                try coordinator.acquire(id: leaseID, kind: .speech) {
+                    try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+                }
+                ownsLease = coordinator.hasLease(id: leaseID)
+            } catch {
+                coordinator.release(id: leaseID, deactivateIfLast: true)
+                stop(); failedID = id; return
+            }
+        }
+        #endif
+        failedID = nil
+        player.prepareToPlay()
+        if player.currentTime >= player.duration { player.currentTime = 0 }
+        guard player.play() else { stop(); failedID = id; return }
+        isPlaying = true
+        elapsed = player.currentTime
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            guard let self, let player = self.player else { return }
+            self.elapsed = player.currentTime
+        }
+    }
+
+    func stop(id: String? = nil) {
+        guard id == nil || activeID == id else { return }
+        player?.stop(); player = nil
+        timer?.invalidate(); timer = nil
+        activeID = nil; isPlaying = false; elapsed = 0; duration = 0; failedID = nil
+        releaseSession()
+    }
+
+    private func releaseSession() {
+        #if os(iOS)
+        if ownsLease {
+            ownsLease = false
+            MuseAudioSessionCoordinator.shared.release(id: leaseID, deactivateIfLast: true)
+        }
+        #endif
+    }
+
+    func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.player === player else { return }
+            self.timer?.invalidate(); self.timer = nil
+            self.isPlaying = false
+            self.elapsed = flag ? player.duration : player.currentTime
+            if !flag { self.failedID = self.activeID }
+            player.currentTime = 0
+            self.releaseSession()
+        }
+    }
+
+    func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.player === player else { return }
+            let id = self.activeID
+            self.stop()
+            self.failedID = id
+        }
+    }
+
+    static func clock(_ seconds: TimeInterval) -> String {
+        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let value = Int(min(seconds, 86_400_000))
+        return String(format: "%d:%02d", value / 60, value % 60)
     }
 }

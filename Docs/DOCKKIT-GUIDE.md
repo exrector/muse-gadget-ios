@@ -21,9 +21,9 @@ The setting is available on iPhone with iOS 17 or later. Muse commands for DockK
 | Stand | Observed | Limits |
 | --- | --- | --- |
 | Belkin Auto-Tracking Stand Pro, MMA008dq05BK, firmware 2.10.8 | Physical pause and resume events, angle readings, about 14° of pan and 8.5° of tilt | Motorized portrait/landscape rotation through DockKit was not confirmed. Do not assume the Flow sweep results apply to Belkin. |
-| Insta360 Flow 2 Pro, firmware 5.50.80 | Angle and speed readings, hardware pause, and experimental portrait/landscape rotation. In build 64, the stand reached +60.33° and −60.10° and found a person in about 9 seconds. | Centering was not confirmed in that run, and the camera tilted above the horizon at the sweep edges. Vendor-specific commands are Debug-only. |
+| Insta360 Flow 2 Pro, firmware 5.50.80 | Angle and speed readings, hardware pause, and experimental portrait/landscape rotation. In build 64, the stand reached +60.33° and −60.10° and found a person in about 9 seconds. | Centering was not confirmed in that run, and the camera tilted above the horizon at the sweep edges. Additional compatible Flow-specific motion controls are experimental alpha features. |
 
-The test phone was an iPhone 15 Pro Max. Firmware versions refer to the units tested. The new switch behavior still needs a hardware check on both models. See [test history](DOCKKIT-TESTS.md), [telemetry and measurements (Russian)](DOCKKIT-TELEMETRY.ru.md), and [model comparison (Russian)](DOCKKIT-CAPTURE-PLAN.ru.md).
+The test phone was an iPhone 15 Pro Max. Firmware versions refer to the units tested. Behavior and specific capability availability vary by model and firmware. See [test history](DOCKKIT-TESTS.md), [telemetry and measurements (Russian)](DOCKKIT-TELEMETRY.ru.md), and [model comparison (Russian)](DOCKKIT-CAPTURE-PLAN.ru.md).
 
 ## Muse commands
 
@@ -79,7 +79,7 @@ Use `dock.library` to save a fragment, then `dock.sequence` to compose, save and
 
 Debug recipes use 2–3 signed offsets from the start, ending at zero. Each change spans 3–180° yaw or 3–90° pitch in 0.3–10 seconds. For example, yaw `40,0` turns out and back with one move per target.
 
-**Debug only:** `dock.capabilities` lists registered tools. `dock.velocity_lab` runs explicit native DockKit turn/shake experiments in hold with either level portrait or landscape (yaw or pitch; degrees and optional speed_deg_s are strings). Its measured extrema, residual and rest confirmation are diagnostic, not a promise of exact positioning. It never changes firmware or stand limits. `dock.recipe` records and replays custom gestures; recording a gesture physically moves the stand. On Flow 2 Pro, `dock.flow_snapshot` pauses tracking temporarily to read Bluetooth state, and `dock.orientation` physically rotates the mount between portrait and landscape. If a rotation was not confirmed, check the mount before trying again.
+**Experimental alpha:** `dock.capabilities` describes available commands. `dock.recipe` records verified motion programs, `dock.orientation` rotates a compatible Flow 2 Pro mount explicitly, and `dock.sequence` supports qualified Roll and fast turn operations when the connected hardware permits it. Raw laboratory diagnostics are not available in the regular release.
 
 ## Limits and release checks
 

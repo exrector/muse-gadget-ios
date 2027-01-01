@@ -398,3 +398,120 @@ final class MuseChatPeerSync {
         DispatchQueue.main.async { self.onLog?(message) }
     }
 }
+
+#if DEBUG && os(iOS)
+/// Local, short-lived Wi-Fi coexistence probe. It cannot invoke commands or drive hardware.
+/// The test key is injected per launch via devicectl; never persisted or advertised.
+final class PalWiFiCoexistenceProbe {
+    private let key: SymmetricKey
+    private let status: () -> [String: Any]?
+    private var listener: NWListener?
+    private var client: NWConnection?
+    private var codec: MusePeerFrameCodec
+    private var received = 0
+    private var requests = 0
+    private var stopTimer: DispatchWorkItem?
+    private let infoURL: URL
+    private let peerToPeer: Bool
+
+    init?(status: @escaping () -> [String: Any]?) {
+        let env = ProcessInfo.processInfo.environment
+        guard let hex = env["PAL_WIFI_PROBE_KEY"], hex.utf8.count == 64 else { return nil }
+        var bytes = Data()
+        var cursor = hex.startIndex
+        for _ in 0..<32 {
+            let end = hex.index(cursor, offsetBy: 2)
+            guard let byte = UInt8(hex[cursor..<end], radix: 16) else { return nil }
+            bytes.append(byte)
+            cursor = end
+        }
+        let key = SymmetricKey(data: bytes)
+        self.key = key
+        self.codec = MusePeerFrameCodec(key: key)
+        self.status = status
+        self.peerToPeer = env["PAL_WIFI_PROBE_P2P"] == "1"
+        guard let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        infoURL = cache.appendingPathComponent("PalWiFiProbe.json")
+    }
+
+    func start() {
+        guard listener == nil else { return }
+        try? FileManager.default.removeItem(at: infoURL)
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .wifi
+        parameters.includePeerToPeer = peerToPeer
+        do {
+            let listener = try NWListener(using: parameters, on: .any)
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                guard let self, self.listener === listener else { return }
+                if case .ready = state, let port = listener?.port {
+                    let info: [String: Any] = ["port": Int(port.rawValue), "peer_to_peer": self.peerToPeer,
+                                               "uptime_s": ProcessInfo.processInfo.systemUptime]
+                    if let data = try? JSONSerialization.data(withJSONObject: info) {
+                        try? data.write(to: self.infoURL, options: .atomic)
+                    }
+                } else if case .failed = state { self.stop() }
+            }
+            listener.newConnectionHandler = { [weak self] connection in
+                guard let self, self.client == nil, self.status() != nil else {
+                    connection.cancel(); return
+                }
+                self.client = connection
+                self.codec = MusePeerFrameCodec(key: self.key)
+                connection.stateUpdateHandler = { [weak self, weak connection] state in
+                    guard let self, let connection, self.client === connection else { return }
+                    switch state {
+                    case .ready: self.read(connection)
+                    case .failed, .cancelled: self.stop()
+                    default: break
+                    }
+                }
+                connection.start(queue: .main)
+            }
+            self.listener = listener
+            listener.start(queue: .main)
+            let timeout = DispatchWorkItem { [weak self] in self?.stop() }
+            stopTimer = timeout
+            DispatchQueue.main.asyncAfter(deadline: .now()+90, execute: timeout)
+        } catch { stop() }
+    }
+
+    private func read(_ connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 512) { [weak self, weak connection] data, _, complete, error in
+            guard let self, let connection, self.client === connection else { return }
+            guard error == nil, !complete, let data, self.status() != nil else { self.stop(); return }
+            self.received += data.count
+            guard self.received <= 8192 else { self.stop(); return }
+            do {
+                let frames = try self.codec.open(data)
+                for nonce in frames {
+                    guard nonce.count == 16, self.requests < 80, let status = self.status() else {
+                        self.stop(); return
+                    }
+                    self.requests += 1
+                    let reply: [String: Any] = ["nonce":nonce.base64EncodedString(), "dock":status,
+                                                "uptime_s":ProcessInfo.processInfo.systemUptime]
+                    let payload = try JSONSerialization.data(withJSONObject: reply)
+                    let sealed = try self.codec.seal(payload)
+                    connection.send(content: sealed, completion: .contentProcessed { [weak self] error in
+                        if error != nil { self?.stop() }
+                    })
+                }
+            } catch { self.stop(); return }
+            self.read(connection)
+        }
+    }
+
+    func stop() {
+        stopTimer?.cancel()
+        stopTimer = nil
+        client?.stateUpdateHandler = nil
+        client?.cancel()
+        client = nil
+        listener?.stateUpdateHandler = nil
+        listener?.cancel()
+        listener = nil
+        try? FileManager.default.removeItem(at: infoURL)
+    }
+}
+#endif

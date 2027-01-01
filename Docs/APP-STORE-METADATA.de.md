@@ -34,6 +34,7 @@ WAS SIE KANN
 • Befehle für Muse: Kamera, Standort, Bewegungssensoren, Haptik, Taschenlampe, Bildschirmhelligkeit und Gerätestatus
 • Apple-Kurzbefehle und Geräte im lokalen Netzwerk — jede Aktion wird per Tipp bestätigt
 • Eine explizite Befehlsliste. iOS hat keine Shell, sodass Muse weder beliebigen Code ausführen noch beliebige Dateien lesen kann
+• Optionale DockKit-Steuerung mit kompatiblem motorisierten Stativ. Auf unterstützten iPhones kann Muse auf Anfrage die Entfernung zur Oberfläche direkt vor dem Gerät mit der TrueDepth-Kamera messen.
 
 Sprach- und Videoanrufe erfordern ein Muse-Konto mit aktivierter Anruffunktion. Fehlt die Anruftaste in der Muse-App, sind auch hier keine Anrufe möglich. Andere Funktionen bleiben verfügbar.
 

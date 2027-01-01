@@ -114,9 +114,9 @@ final class MuseDiagnostics: NSObject, ObservableObject {
         "app_launch", "app_foreground", "app_background", "diagnostics_consent",
         "gadget_chat", "pairing_state", "runtime_state", "pairing_start", "pairing_stop",
         "permission_request", "permission_result", "command_finish", "chat_send",
-        "photo_send", "document_send", "voice_record_start", "voice_record_finish",
+        "photo_send", "camera_delivery", "document_send", "voice_record_start", "voice_record_finish",
         "voice_send", "request_finish", "call", "shortcut", "history_sync", "reply_detached",
-        "late", "late_reply", "presentation", "chat_pruned", "wake_word"
+        "late", "late_reply", "presentation", "chat_pruned", "wake_word", "link"
     ]
     /// A call notes its microphone every 5 s, so 100 steps covered barely a minute of one.
     private static let maxBreadcrumbs = 400
@@ -234,6 +234,7 @@ final class MuseDiagnostics: NSObject, ObservableObject {
     }
 
     static func shouldUploadTelemetry(event: String, detail: String?) -> Bool {
+        if event == "camera_delivery" || event == "link" { return false }
         if event == "runtime_state", let detail {
             // Keep registered and all failure/retry states; drop normal intermediate churn.
             if detail == "fetchingVM" || detail == "connecting" || detail == "handshaking" || detail == "registering" {
