@@ -52,12 +52,16 @@ private final class MuseHostingController<Content: View>: UIHostingController<Co
         UIDevice.current.userInterfaceIdiom == .phone ? mask : .all
     }
 
+    // The runtime availability check is not enough when compiling against the
+    // iOS 18 SDK (Xcode 16): UIKit does not declare this override there.
+    #if compiler(>=6.2)
     @available(iOS 26.0, *)
     override var prefersInterfaceOrientationLocked: Bool {
         guard let scene = viewIfLoaded?.window?.windowScene,
               let pinned = PalScreenMode.pinned else { return false }
         return pinned == PalScreenMode.lockedMask(scene.interfaceOrientation.rawValue)
     }
+    #endif
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
@@ -131,7 +135,9 @@ private final class MuseHostingController<Content: View>: UIHostingController<Co
         let next = PalScreenMode.pinned ?? PalScreenMode.current.mask(docked: docked, physical: physical, previous: mask)
         mask = next
         if #available(iOS 16, *) {
+            #if compiler(>=6.2)
             if #available(iOS 26.0, *) { setNeedsUpdateOfPrefersInterfaceOrientationLocked() }
+            #endif
             setNeedsUpdateOfSupportedInterfaceOrientations()
             guard let scene = viewIfLoaded?.window?.windowScene else { return }
             if next != .allButUpsideDown {
