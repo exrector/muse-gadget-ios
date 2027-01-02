@@ -126,6 +126,8 @@ path = [
   "Docs/BUILDING.md",
   "Docs/COMMANDS.md",
   "Docs/COMMANDS.ru.md",
+  "Docs/VOICE-COMMANDS.md",
+  "Docs/VOICE-COMMANDS.ru.md",
   "Docs/DOCKKIT-APPLE-SENSORS.ru.md",
   "Docs/DOCKKIT-BELKIN-GATT.ru.md",
   "Docs/DOCKKIT-CAPTURE-PLAN.ru.md",
