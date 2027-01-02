@@ -5860,12 +5860,14 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
         if awaitingReturn && following { data["mode"] = "waiting" }
         data["places"] = places.keys.sorted()
         if !places.isEmpty {
-            data["places_deg"] = Dictionary(uniqueKeysWithValues: places.map { key, pose in
-                (key, [
-                    "yaw_deg": (pose.yaw * 1800 / .pi).rounded() / 10,
-                    "pitch_deg": (pose.pitch * 1800 / .pi).rounded() / 10
-                ])
-            })
+            // Give older Swift compilers the concrete dictionary and angle types.
+            var placesDegrees: [String: [String: Double]] = [:]
+            for (key, pose) in places {
+                let yawDegrees: Double = (pose.yaw * 1800 / Double.pi).rounded() / 10
+                let pitchDegrees: Double = (pose.pitch * 1800 / Double.pi).rounded() / 10
+                placesDegrees[key] = ["yaw_deg": yawDegrees, "pitch_deg": pitchDegrees]
+            }
+            data["places_deg"] = placesDegrees
         }
         if let dock = accessory {
             data["framing_mode"] = String(describing: dock.framingMode)
@@ -8159,9 +8161,12 @@ final class MuseDockController: NSObject, AVCaptureMetadataOutputObjectsDelegate
                 var fullBodyCount=0
                 if #available(iOS 17,*) {fullBodyCount=metadataObjects.filter{$0.type == .humanFullBody}.count}
                 var grouped=false
+                // AVMetadataObject.groupID was introduced in the iOS 26 SDK.
+                #if compiler(>=6.2)
                 if #available(iOS 26,*),let face=faces.first,face.groupID>=0 {
                     grouped=bodies.contains{$0.groupID==face.groupID}
                 }
+                #endif
                 PalDockUSBTrace.record("velocity_native_presence",["frame_uptime_s":stamp,"face_count":faces.count,
                     "body_count":bodies.count,"full_body_count":fullBodyCount,"salient_count":salient.count,
                     "face_body_grouped":grouped])
