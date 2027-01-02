@@ -64,11 +64,15 @@ final class PairingCoordinator: NSObject {
         didSet { DispatchQueue.main.async { self.onStateChange?(self.state) } }
     }
 
-    init(identity: DeviceIdentity, credentials: PairingStorage) {
+    init(identity: DeviceIdentity, credentials: PairingStorage, initialState: State? = nil) {
         self.identity = identity
         self.credentials = credentials
         super.init()
-        if credentials.loadDeviceCredentials() != nil { state = .paired }
+        if let initialState {
+            state = initialState
+        } else if credentials.loadDeviceCredentials() != nil {
+            state = .paired
+        }
     }
 
     func saveSDKToken(_ rawToken: String) throws {
@@ -90,7 +94,11 @@ final class PairingCoordinator: NSObject {
     #endif
 
     func start() {
-        guard let sdkToken = credentials.loadSDKToken(), !sdkToken.isEmpty else {
+        start(sdkToken: credentials.loadSDKToken())
+    }
+
+    func start(sdkToken: String?) {
+        guard let sdkToken, !sdkToken.isEmpty else {
             state = .needsSDKToken
             return
         }

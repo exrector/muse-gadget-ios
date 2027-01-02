@@ -9,6 +9,25 @@ enum MuseDocumentPath {
     static let root = "pal-again-documents"
     static let maxBytes = 1_048_576
 
+    /// Read only user-selected regular files, keeping the existing protocol limit
+    /// even when a provider supplies an inaccurate file size or the file grows.
+    static func readSelectedFile(_ url: URL, maxBytes: Int) throws -> Data {
+        guard maxBytes > 0, maxBytes <= 2 * 1024 * 1024,
+              try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+            throw MuseRuntimeError.payloadTooLarge
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var data = Data()
+        while data.count <= maxBytes {
+            let remaining = maxBytes + 1 - data.count
+            guard let chunk = try handle.read(upToCount: min(remaining, 64 * 1024)), !chunk.isEmpty else { break }
+            data.append(chunk)
+        }
+        guard !data.isEmpty, data.count <= maxBytes else { throw MuseRuntimeError.payloadTooLarge }
+        return data
+    }
+
     static func remotePath(_ raw: String) -> String? {
         var value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if value.hasPrefix(root + "/") { value.removeFirst(root.count + 1) }
@@ -533,29 +552,202 @@ final class MuseDuplexStream {
     }
 }
 
-/// Connection events kept in memory, as the SDK's ESP32 firmware keeps them (481743f): the newest 40
-/// go into `device.health` as `connectivity_events`, and each also goes to the diagnostics steps.
-/// Short codes only: never addresses, network names, tokens or content.
+/// Bounded, pairing-scoped connectivity history. Only fixed technical event codes
+/// are accepted; no URLs, addresses, chat data, credentials or device identifiers.
+/// Writes run off the runtime and UI queues. The owner UUID is generated locally
+/// and kept with the exact Keychain pairing, never included in health replies.
 final class MuseConnectivityLog {
     static let capacity = 128
+    private static let maxArchiveBytes = 64 * 1024
+    private static let disk = DispatchQueue(label: "MuseGadgetLegacy.connectivity-history")
+    private struct Event: Codable {
+        let at: Date
+        let code: String
+    }
+    private struct Archive: Codable {
+        var owner: UUID
+        var events: [Event] = []
+        var overwritten = 0
+        var rejected = 0
+    }
+    private final class StorageStatus {
+        private let lock = NSLock()
+        private var value = "memory_only"
+        func set(_ value: String) { lock.lock(); self.value = value; lock.unlock() }
+        func get() -> String { lock.lock(); defer { lock.unlock() }; return value }
+    }
     var onEvent: ((String) -> Void)?
     private let lock = NSLock()
-    private var events: [(at: Date, code: String)] = []
+    private let archiveURL: URL?
+    private var archive: Archive?
+    private var storage: StorageStatus?
+    private var shouldPersist = false
 
-    func note(_ code: String) {
-        let clean = String(code.unicodeScalars.filter { (0x20...0x7e).contains($0.value) }.map(Character.init).prefix(160))
-        lock.lock()
-        events.append((Date(), clean))
-        if events.count > Self.capacity { events.removeFirst(events.count - Self.capacity) }
-        lock.unlock()
-        onEvent?(clean)
+    static func defaultArchiveURL() -> URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("MuseConnectivity", isDirectory: true)
+            .appendingPathComponent("history-v1.json")
     }
 
+    init(archiveURL: URL? = MuseConnectivityLog.defaultArchiveURL()) {
+        self.archiveURL = archiveURL
+    }
+
+    /// Called in the runtime's serialized owner transition, before new events.
+    /// An unreadable archive is never exposed and a different scope replaces it.
+    func activate(owner: UUID, persistenceEnabled: Bool = true) {
+        lock.lock(); defer { lock.unlock() }
+        if archive?.owner == owner, shouldPersist == persistenceEnabled { return }
+        let status = StorageStatus()
+        self.storage = status
+        shouldPersist = persistenceEnabled
+        var next = Archive(owner: owner)
+        if persistenceEnabled, let url = archiveURL {
+            next = Self.disk.sync {
+                if let restored = Self.read(url), restored.owner == owner {
+                    status.set("persisted")
+                    return restored
+                }
+                let fresh = Archive(owner: owner)
+                status.set(Self.write(fresh, to: url) ? "persisted" : "write_failed")
+                return fresh
+            }
+        }
+        archive = next
+    }
+
+    /// Detach always hides the previous owner's in-memory health history.
+    /// Only explicit forget/reset purges the saved archive. A shutdown preserves it.
+    func deactivate(purge: Bool = false) {
+        lock.lock(); defer { lock.unlock() }
+        let oldOwner = archive?.owner
+        archive = nil
+        storage = nil
+        shouldPersist = false
+        if purge, let url = archiveURL, let oldOwner {
+            Self.disk.sync {
+                // Do not erase a newer pairing's file if another runtime activated meanwhile.
+                if Self.read(url)?.owner == oldOwner { try? FileManager.default.removeItem(at: url) }
+            }
+        }
+    }
+
+    /// Recognize the exact event vocabulary emitted by this runtime.
+    /// Fail closed on any unforeseen free-form text rather than persisting it.
+    private static func cleanCode(_ code: String) -> String? {
+        let fixed: Set<String> = [
+            "net_none", "net_wifi", "net_cellular", "net_wired", "net_other",
+            "internet_unreachable", "internet_ok", "widget_state_saved", "widget_state_failed",
+            "vm_fetch", "vm_lookup_start", "token_refresh", "vm_ok", "ws_upgrade_fast_retry",
+            "connect_timeout", "noise_ok", "chat_subscribe", "chat_dropped", "chat_closed",
+            "registered", "ping_timeout", "ws_error", "vm_wake"
+        ]
+        if fixed.contains(code) { return code }
+        for prefix in ["widget_state_http_", "chat_http_", "ws_http_"] where code.hasPrefix(prefix) {
+            let n = code.dropFirst(prefix.count)
+            if n.count == 3, n.allSatisfy({ $0.isASCII && $0.isNumber }),
+               let status = Int(n), (100...599).contains(status) { return code }
+        }
+        if code.hasPrefix("vm_lookup_"), code.hasSuffix("ms") {
+            let n = code.dropFirst("vm_lookup_".count).dropLast(2)
+            if !n.isEmpty, n.count <= 9, n.allSatisfy({ $0.isASCII && $0.isNumber }) { return code }
+        }
+        if code.hasPrefix("fail: ") {
+            let parts = code.dropFirst(6).components(separatedBy: " after=")
+            if (1...2).contains(parts.count), MuseRuntimeFailure(rawValue: parts[0]) != nil {
+                if parts.count == 1 { return code }
+                let n = parts[1].dropLast()
+                if parts[1].hasSuffix("s"), !n.isEmpty, n.count <= 10,
+                   n.allSatisfy({ $0.isASCII && $0.isNumber }) { return code }
+            }
+        }
+        return nil
+    }
+
+    func ownerSnapshot() -> UUID? {
+        lock.lock(); defer { lock.unlock() }; return archive?.owner
+    }
+
+    func note(_ code: String, now: Date = Date(), expectedOwner: UUID? = nil) {
+        let clean = Self.cleanCode(code)
+        lock.lock()
+        if let expectedOwner, archive?.owner != expectedOwner { lock.unlock(); return }
+        if var current = archive {
+            if let clean {
+                current.events.append(Event(at: now, code: clean))
+                if current.events.count > Self.capacity {
+                    let count = current.events.count - Self.capacity
+                    current.events.removeFirst(count)
+                    current.overwritten += count
+                }
+            } else {
+                current.rejected += 1
+            }
+            archive = current
+            if shouldPersist, let url = archiveURL, let storage {
+                let snapshot = current
+                Self.disk.async {
+                    // A late snapshot must not overwrite a freshly activated owner.
+                    guard Self.read(url)?.owner == snapshot.owner else {
+                        storage.set("write_unavailable"); return
+                    }
+                    storage.set(Self.write(snapshot, to: url) ? "persisted" : "write_failed")
+                }
+            }
+        }
+        let event = onEvent
+        lock.unlock()
+        if let clean { event?(clean) }
+    }
+
+    /// Bounded health view; the owner ID and the backing path are never exported.
     func recent(_ count: Int = 40) -> [[String: Any]] {
         lock.lock(); defer { lock.unlock() }
         let formatter = ISO8601DateFormatter()
-        return events.suffix(count).map { ["at": formatter.string(from: $0.at), "event": $0.code] }
+        return (archive?.events ?? []).suffix(max(0, count)).map { ["at": formatter.string(from: $0.at), "event": $0.code] }
     }
+
+    func summary(_ count: Int = 40) -> [String: Any] {
+        lock.lock(); defer { lock.unlock() }
+        let retained = archive?.events.count ?? 0
+        let omitted = max(0, retained - max(0, count))
+        return ["capacity": Self.capacity, "retained": retained, "overwritten": archive?.overwritten ?? 0,
+                "discarded_unknown_codes": archive?.rejected ?? 0, "omitted_in_reply": omitted,
+                "truncated": omitted > 0 || (archive?.overwritten ?? 0) > 0,
+                "storage": storage?.get() ?? "inactive"]
+    }
+
+    private static func read(_ url: URL) -> Archive? {
+        guard let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber,
+              size.intValue <= maxArchiveBytes,
+              let data = try? Data(contentsOf: url),
+              let value = try? JSONDecoder().decode(Archive.self, from: data),
+              value.events.count <= capacity, value.overwritten >= 0, value.rejected >= 0,
+              value.events.allSatisfy({ cleanCode($0.code) != nil }) else { return nil }
+        return value
+    }
+
+    private static func write(_ archive: Archive, to url: URL) -> Bool {
+        do {
+            let dir = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var excluded = dir
+            var values = URLResourceValues(); values.isExcludedFromBackup = true
+            try? excluded.setResourceValues(values)
+            let data = try JSONEncoder().encode(archive)
+            guard data.count <= maxArchiveBytes else { return false }
+            #if os(iOS)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            #else
+            try data.write(to: url, options: [.atomic])
+            #endif
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            return true
+        } catch { return false }
+    }
+
+    /// A deterministic barrier only for test or orderly shutdown use.
+    func flush() { Self.disk.sync {} }
 }
 
 struct MuseInvocation: Equatable {
@@ -906,11 +1098,13 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
     private func checkInternet(hosts: [String] = ["1.1.1.1", "8.8.8.8"]) {
         guard let host = hosts.first else { connectivity.note("internet_unreachable"); return }
         let connection = NWConnection(host: NWEndpoint.Host(host), port: 443, using: .tcp)
+        let ownerGeneration = generation
         var finished = false
         let finish: (Bool) -> Void = { [weak self] reachable in
             guard let self, !finished else { return }
             finished = true
             connection.cancel()
+            guard self.generation == ownerGeneration, self.credentials != nil else { return }
             if reachable { self.connectivity.note("internet_ok") }
             else { self.checkInternet(hosts: Array(hosts.dropFirst())) }
         }
@@ -927,11 +1121,13 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
 
     func start(credentials: DeviceCredentials) {
         queue.async {
-            guard let saved = self.credentialStore.loadDeviceCredentials(),
-                  saved.username == credentials.username else {
+            guard let saved = self.credentialStore.credentialsForStartup(requested: credentials) else {
                 self.log("Pairing changed or unavailable at startup")
                 return
             }
+            let persistedOwner = saved.connectivityPairingID
+            self.connectivity.activate(owner: persistedOwner ?? UUID(), persistenceEnabled: persistedOwner != nil)
+            if let path = self.lastPath { self.connectivity.note(path) }
             if self.credentials != saved {
                 self.wakeSchedule = MuseVMWakeSchedule()
                 self.lastRefreshAttempt = nil
@@ -965,8 +1161,13 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         }
     }
 
-    func stop() {
+    func stop() { stop(clearConnectivity: false) }
+
+    func stopForPairingRemoval() { stop(clearConnectivity: true) }
+
+    private func stop(clearConnectivity: Bool) {
         queue.async {
+            self.connectivity.deactivate(purge: clearConnectivity)
             self.credentials = nil
             self.wakeSchedule = MuseVMWakeSchedule()
             self.generation += 1
@@ -997,6 +1198,7 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         guard !sessionID.isEmpty, !selection.label.isEmpty else {
             completion(.failure(MuseRuntimeError.invalidResponse)); return
         }
+        let connectivityOwner = connectivity.ownerSnapshot()
         postChat([
             "message": selection.label,
             "output_modality": "text",
@@ -1004,14 +1206,14 @@ final class MuseRuntime: NSObject, MuseGadgetTransport {
         ], sessionID: sessionID) { [weak self] result in
             if case .success = result, let mutation = selection.stateMutation {
                 self?.requestJSON(method: "POST", path: "/widgets/state", fields: mutation) { [weak self] stateResult in
-                    guard let self else { return }
+                    guard let self, let connectivityOwner else { return }
                     switch stateResult {
                     case .success(let response) where (200..<300).contains(response.status):
-                        self.connectivity.note("widget_state_saved")
+                        self.connectivity.note("widget_state_saved", expectedOwner: connectivityOwner)
                     case .success(let response):
-                        self.connectivity.note("widget_state_http_\(response.status)")
+                        self.connectivity.note("widget_state_http_\(response.status)", expectedOwner: connectivityOwner)
                     case .failure:
-                        self.connectivity.note("widget_state_failed")
+                        self.connectivity.note("widget_state_failed", expectedOwner: connectivityOwner)
                     }
                 }
             }

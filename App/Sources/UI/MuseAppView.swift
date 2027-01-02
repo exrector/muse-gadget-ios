@@ -263,6 +263,26 @@ final class MuseChatAttachmentStore: ObservableObject {
         }
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    func seedUISmokeFixture() {
+        let note = Data("Synthetic QA attachment".utf8)
+        // Six seconds of silent PCM, not a recording or music.
+        let bytes = 6 * 8_000 * 2
+        var wav = Data("RIFF".utf8)
+        func u32(_ n: Int) { var v = UInt32(n).littleEndian; withUnsafeBytes(of: &v) { wav.append(contentsOf: $0) } }
+        func u16(_ n: Int) { var v = UInt16(n).littleEndian; withUnsafeBytes(of: &v) { wav.append(contentsOf: $0) } }
+        u32(36 + bytes); wav.append(Data("WAVEfmt ".utf8)); u32(16); u16(1); u16(1)
+        u32(8_000); u32(16_000); u16(2); u16(16)
+        wav.append(Data("data".utf8)); u32(bytes); wav.append(Data(count: bytes))
+        for (path, data) in [("workspace/qa-note.txt", note), ("workspace/qa-audio.wav", wav)] {
+            let url = cacheFileURL(for: path)
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url)
+            states[path] = .ready(url: url, image: nil)
+        }
+    }
+    #endif
+
     private func cacheFileURL(for vmPath: String) -> URL {
         let digest = SHA256.hash(data: Data(vmPath.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
         let rawName = (vmPath as NSString).lastPathComponent
@@ -392,8 +412,17 @@ final class MuseAppModel: ObservableObject {
     }
     @Published var diagnostics: [String] = []
     @Published var alertMessage: String?
+    private static var uiSmokeFixtureEnabled: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        return ProcessInfo.processInfo.arguments.contains("--pal-ui-smoke")
+        #else
+        return false
+        #endif
+    }
+    var usesUISmokeFixture: Bool { Self.uiSmokeFixtureEnabled }
     @Published var chatItems: [MuseChatItem] {
         didSet {
+            guard !usesUISmokeFixture else { return }
             environment.chatStore.scheduleSave(chatItems)
             environment.chatCloud.publish(chatItems)
             environment.chatPeers.publish(chatItems, clearedBefore: environment.chatCloud.clearedBefore)
@@ -819,6 +848,7 @@ final class MuseAppModel: ObservableObject {
     // Observe the first dock even when Settings is closed. No camera or motor access.
     @MainActor
     func discoverFirstDock() async {
+        guard !usesUISmokeFixture else { return }
         #if canImport(DockKit)
         guard #available(iOS 17, *), UIDevice.current.userInterfaceIdiom == .phone,
               !dockPreviouslyDetected, !dockTrackingEnabled else { return }
@@ -924,12 +954,13 @@ final class MuseAppModel: ObservableObject {
 
     init(environment: AppEnvironment) {
         self.environment = environment
-        let history = environment.chatStore.load()
+        let fixture = Self.uiSmokeFixtureEnabled
+        let history = fixture ? [] : environment.chatStore.load()
         chatItems = history
-        var savedSessions = Self.loadChatSessions()
+        var savedSessions = fixture ? [] : Self.loadChatSessions()
         Self.discoverChatSessions(in: history, sessions: &savedSessions)
         chatSessions = savedSessions
-        activeChatSessionID = UserDefaults.standard.string(forKey: Self.activeChatSessionKey)
+        activeChatSessionID = fixture ? nil : UserDefaults.standard.string(forKey: Self.activeChatSessionKey)
         for item in history {
             if let messageID = item.museMessageID { replyItemIDs[messageID] = item.id }
         }
@@ -939,8 +970,8 @@ final class MuseAppModel: ObservableObject {
         isPeerSyncEnabled = UserDefaults.standard.object(forKey: Self.peerSyncKey) as? Bool ?? false
         keepScreenAwake = UserDefaults.standard.object(forKey: Self.keepScreenAwakeKey) as? Bool ?? true
         notifyMuseOnTimerEnd = UserDefaults.standard.object(forKey: Self.notifyMuseOnTimerEndKey) as? Bool ?? true
-        let hasToken = environment.credentialStore.loadSDKToken() != nil
-        let hasPairing = environment.credentialStore.loadDeviceCredentials() != nil
+        let hasToken = !fixture && environment.credentialStore.loadSDKToken() != nil
+        let hasPairing = !fixture && environment.credentialStore.loadDeviceCredentials() != nil
         tokenSaved = hasToken
         isPaired = hasPairing
         #if DEBUG
@@ -969,6 +1000,28 @@ final class MuseAppModel: ObservableObject {
         runtimeState = environment.runtime.state
         networkName = CurrentWiFi.preferredSSID() ?? ""
         setupStep = hasToken ? 2 : 0
+
+        #if DEBUG && targetEnvironment(simulator)
+        if usesUISmokeFixture {
+            // Isolated simulator only: synthetic content, never bind runtime/cloud/peer services.
+            isPaired = true
+            if ProcessInfo.processInfo.arguments.contains("--pal-ui-connecting") { runtimeState = .connecting }
+            minimalMode = ProcessInfo.processInfo.arguments.contains("--pal-ui-modern")
+            activeChatSessionID = nil
+            chatSessions = [.init(id: "qa-side", title: "QA side chat", hasCustomTitle: true)]
+            chatItems = [
+                .init(author: .user, text: "QA synthetic user"),
+                .init(author: .muse, text: "QA synthetic reply [qa-note.txt](sandbox:/workspace/qa-note.txt) [qa-audio.wav](sandbox:/workspace/qa-audio.wav)"),
+                .init(author: .muse, text: "QA side-only reply", sessionID: "qa-side")
+            ]
+            chatAttachments.seedUISmokeFixture()
+            drawnImage = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 60)).image { ctx in
+                UIColor.red.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 60, height: 60))
+            }
+            return
+        }
+        #endif
 
         refreshPermissions()
         refreshVoiceOutbox()
@@ -1150,6 +1203,7 @@ final class MuseAppModel: ObservableObject {
         replyItemIDs = Dictionary(uniqueKeysWithValues: visibleChatItems.compactMap { item in
             item.museMessageID.map { ($0, item.id) }
         })
+        guard !usesUISmokeFixture else { return }
         environment.runtime.setChatSession(sessionID)
         if runtimeState == .registered && openChatExistsInMuse {
             syncServerHistory()
@@ -1195,8 +1249,7 @@ final class MuseAppModel: ObservableObject {
         guard !isTransferringDocument else { return }
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-              !data.isEmpty, data.count <= MuseDocumentPath.maxBytes,
+        guard let data = try? MuseDocumentPath.readSelectedFile(url, maxBytes: MuseDocumentPath.maxBytes),
               let remote = MuseDocumentPath.remotePath(url.lastPathComponent) else {
             documentStatus = PalL10n.text("Файл недоступен или больше 1 МБ."); return
         }
@@ -2015,8 +2068,7 @@ final class MuseAppModel: ObservableObject {
         environment.diagnostics.record("document_send")
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-              !data.isEmpty, data.count <= 2 * 1024 * 1024 else {
+        guard let data = try? MuseDocumentPath.readSelectedFile(url, maxBytes: 2 * 1024 * 1024) else {
             alertMessage = PalL10n.text("Документ недоступен или больше 2 МБ.")
             return
         }
@@ -2849,6 +2901,7 @@ final class MuseAppModel: ObservableObject {
     }
 
     private func syncHeyMuse(microphoneMuted: Bool? = nil) {
+        guard !usesUISmokeFixture else { return }
         if !heyMuseEnabled || (microphoneMuted ?? voiceCall.isMuted) || runtimeState != .registered ||
             isSettingsOpen || isRecordingVoice || !anyLiveCallEnabled {
             voiceCall.discardUnconfirmedWakeEndpoint()
@@ -3700,7 +3753,7 @@ struct MuseAppView: View {
         }
         .alert(PalL10n.text("Помочь улучшить Pal Again?"), isPresented: Binding(
             // Asked once the gadget is paired, not on top of the first setup steps.
-            get: { diagnostics.shouldAskForConsent && model.isPaired },
+            get: { diagnostics.shouldAskForConsent && model.isPaired && !model.usesUISmokeFixture },
             set: { _ in }
         )) {
             Button(PalL10n.text("Не сейчас"), role: .cancel) { diagnostics.setSharingEnabled(false) }
@@ -4604,6 +4657,7 @@ private struct MuseSettingsCover: View {
                         .padding(16)
                 }
                 .accessibilityLabel(PalL10n.text("Закрыть"))
+                .accessibilityIdentifier("settings.close")
             }
     }
 }
@@ -4713,6 +4767,7 @@ private struct MuseComposerField: View {
             .focused(isFocused)
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
+            .accessibilityIdentifier("classic.composer")
             .accessibilityLabel(PalL10n.text("Сообщение для Muse"))
         if #available(iOS 16.0, *) {
             field.scrollContentBackground(.hidden)
@@ -5279,6 +5334,7 @@ private struct MuseSettingsButton: View {
                     .accessibilityLabel(PalL10n.text("Настройки"))
             }
         }
+        .accessibilityIdentifier("classic.settings")
         .frame(maxWidth: fillsWidth ? .infinity : nil)
     }
 }
@@ -5425,6 +5481,7 @@ private struct MuseCompactChatTools: View {
                 toolIcon(call.isSpeakerMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                          color: call.isSpeakerMuted ? .red : MuseTheme.mint)
             }
+            .accessibilityIdentifier("classic.speaker")
             .accessibilityLabel(call.isSpeakerMuted ? PalL10n.text("Включить динамик") : PalL10n.text("Выключить динамик"))
 
             Button {
@@ -5874,25 +5931,32 @@ private struct MuseChatHeader: View {
             MuseAvatarFace(model: model)
                 .frame(width: 44, height: 44)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            // The dot alone says connected, which leaves a small screen's width to the name.
-            Circle()
-                .fill(model.runtimeState == .registered ? MuseTheme.mint : Color.orange)
-                .frame(width: 18, height: 18)
+                .overlay(alignment: .bottomTrailing) {
+                    // Keep the status visible without stealing a full control's
+                    // width from the title on 375pt/320pt iPhones.
+                    Circle()
+                        .fill(model.runtimeState == .registered ? MuseTheme.mint : Color.orange)
+                        .frame(width: 13, height: 13)
+                        .overlay(Circle().stroke(MuseTheme.bar, lineWidth: 2))
+                        .accessibilityHidden(true)
+                }
                 .accessibilityLabel(model.chatStatus)
-            // The status is offset rather than stacked, so the name stays put when it comes and goes.
-            ZStack(alignment: .leading) {
+            // A fixed two-line identity footprint keeps the name stable and
+            // prevents the baseline of a status from touching the divider.
+            VStack(alignment: .leading, spacing: 1) {
                 MuseAdaptiveName(
                     name: model.agentIdentity?.name.isEmpty == false ? model.agentIdentity!.name : "Muse",
                     pointSize: 17,
                     minimumScale: 0.55
                 )
-                if showsStatusLine {
-                    Text(status)
-                        .font(.caption2.weight(.medium))
-                        .foregroundColor(MuseTheme.secondary)
-                        .lineLimit(1)
-                        .offset(y: 17)
-                }
+                Text(status)
+                    .font(.caption2.weight(.medium))
+                    .foregroundColor(MuseTheme.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .allowsTightening(true)
+                    .opacity(showsStatusLine ? 1 : 0)
+                    .accessibilityHidden(!showsStatusLine)
             }
             .frame(maxWidth: card == nil ? .infinity : 140, alignment: .leading)
             if let card {
@@ -6050,11 +6114,12 @@ private struct MuseQuickLook: UIViewControllerRepresentable {
         let preview = QLPreviewController()
         preview.dataSource = context.coordinator
         preview.navigationItem.leftBarButtonItem = UIBarButtonItem(
-            title: PalL10n.text("Готово"),
+            title: PalL10n.text("Закрыть"),
             style: .done,
             target: context.coordinator,
             action: #selector(Coordinator.close)
         )
+        preview.navigationItem.leftBarButtonItem?.accessibilityIdentifier = "chat.preview.close"
         // Wrapping QLPreviewController in a UINavigationController restores Apple's native
         // QuickLook chrome: Share (Save to Files, Save Image, AirDrop, Print), Markup, and title.
         let nav = UINavigationController(rootViewController: preview)
@@ -6306,6 +6371,7 @@ private struct VoiceCallButton: View {
                 .opacity(model.isCallReady && !model.isRecordingVoice ? 1 : 0.4)
         }
         .disabled(!model.isCallReady || model.isRecordingVoice)
+        .accessibilityIdentifier("classic.call")
         .accessibilityLabel(PalL10n.text("Поговорить с Muse голосом"))
     }
 }
@@ -6887,6 +6953,7 @@ private struct VoiceRecordButton: View {
         case .tap:
             Button(action: model.toggleVoiceRecording) { face }
                 .disabled(!model.canRecordVoiceNote && !model.isRecordingVoice)
+                .accessibilityIdentifier("classic.voiceNote")
                 .accessibilityLabel(model.isRecordingVoice ? "Остановить и отправить" : "Записать голосовую заметку")
         case .hold:
             face
@@ -6907,6 +6974,7 @@ private struct VoiceRecordButton: View {
                     isHeld = false
                     model.endHeldVoiceRecording()
                 }
+                .accessibilityIdentifier("classic.voiceNote")
                 .accessibilityLabel("Удерживайте, чтобы записать голосовую заметку")
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { model.toggleVoiceRecording() }
@@ -7200,6 +7268,7 @@ private struct MuseChatAttachmentView: View {
         .buttonStyle(.plain)
         .disabled(!canPlayAudio || pendingPlayback)
         .accessibilityLabel(attachment.displayName)
+        .accessibilityValue(active ? timing : "")
         .accessibilityIdentifier("chat.attachment." + attachment.vmPath)
         .contextMenu {
             Button {
@@ -8010,6 +8079,7 @@ private struct MuseSettingsView: View {
                         Text(PalL10n.text("settings.interface.modern")).tag(true)
                     }
                     .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settings.interface")
                     .disabled(model.voiceCall.phase.isActive)
                     Text(PalL10n.text("settings.interface.hint"))
                         .font(.caption)
@@ -10513,6 +10583,7 @@ private struct MuseMinimalStageView: View {
                 .clipShape(Circle())
         }
         .disabled(!call.phase.isActive && !model.isCallReady)
+        .accessibilityIdentifier("modern.call")
         .opacity((!call.phase.isActive && !model.isCallReady) ? 0.45 : 1.0)
 
         // 2. Микрофон (Mute / Unmute)
@@ -10526,6 +10597,7 @@ private struct MuseMinimalStageView: View {
                 .background(call.isMuted ? Color.red.opacity(0.85) : Color.white.opacity(0.16))
                 .clipShape(Circle())
         }
+        .accessibilityIdentifier("modern.mic")
         .accessibilityLabel(PalL10n.text(call.isMuted ? "Включить микрофон" : "Выключить микрофон"))
 
         // 3. Hey Muse (голосовая активация)
@@ -10542,6 +10614,7 @@ private struct MuseMinimalStageView: View {
                     .foregroundColor(.white).padding(3).background(Color.purple, in: Circle())
             }
         }
+        .accessibilityIdentifier("modern.heyMuse")
         .accessibilityLabel(model.heyMuseLabel + (model.precallContextCollecting ? ". " + PalL10n.text("Local context active") : ""))
 
         // 4. Динамик (всегда видим, как на macOS; вне звонка задаёт состояние следующего звонка)
@@ -10555,6 +10628,7 @@ private struct MuseMinimalStageView: View {
                 .background(call.isSpeakerMuted ? Color.red.opacity(0.85) : Color.white.opacity(0.16))
                 .clipShape(Circle())
         }
+        .accessibilityIdentifier("modern.speaker")
         .accessibilityLabel(call.isSpeakerMuted ? PalL10n.text("Включить динамик") : PalL10n.text("Выключить динамик"))
 
         // 5. Плавающий / компактный оверлей чата поверх аватара
@@ -10597,6 +10671,7 @@ private struct MuseMinimalStageView: View {
                 .clipShape(Circle())
         }
         .accessibilityLabel(PalL10n.text("Настройки"))
+        .accessibilityIdentifier("modern.settings")
     }
 
     private var recentChatMedia: Bool {

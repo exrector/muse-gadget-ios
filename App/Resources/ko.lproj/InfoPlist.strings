@@ -1,5 +1,5 @@
 "CFBundleDisplayName" = "Pal Again";
-"NSBluetoothAlwaysUsageDescription" = "Bluetooth는 이 기기를 Muse 커뮤니티 가젯으로 페어링하는 동안에만 사용됩니다.";
+"NSBluetoothAlwaysUsageDescription" = "Bluetooth는 Muse와 페어링하고 선택 기능을 활성화했을 때 호환되는 모터 스탠드를 제어하는 데 사용됩니다.";
 "NSCameraUsageDescription" = "카메라 접근을 허용하면 사진을 보낼 수 있고, 이 앱이 화면에 열려 있는 동안 페어링된 Muse가 사진을 찍을 수 있습니다. 또한 iPhone이 전동 스탠드에 올려져 있을 때 기기 내 얼굴 인식만으로 사용자를 화면 안에 유지합니다. TrueDepth를 통한 기기 내 거리 측정에도 카메라를 사용합니다.";
 "NSLocalNetworkUsageDescription" = "로컬 네트워크 접근을 허용하면 이 기기가 Muse 가젯과 주변의 컴패니언 서비스를 검색하고 통신할 수 있습니다.";
 "NSLocationWhenInUseUsageDescription" = "위치는 페어링 중 현재 Wi-Fi 네트워크를 식별하는 데 사용되며, 이 앱이 화면에 열려 있는 동안 페어링된 Muse가 이 기기의 위치를 읽을 수 있게 합니다.";

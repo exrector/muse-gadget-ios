@@ -118,7 +118,7 @@ Pairing needs a Muse Gadget SDK Token. It is personal to one Muse account, and i
 
 PERMISSIONS
 Each one is asked for when it is first needed, and the app keeps working if it is denied.
-- Bluetooth: pairing only.
+- Bluetooth: Muse pairing and local control of a compatible motorized stand when the optional stand feature is enabled.
 - Local network: finding devices and sending requests the person allows.
 - Camera and microphone: photos and voice notes the person sends, commands from Muse while the app is open, and optional DockKit tracking and TrueDepth distance measurement.
 

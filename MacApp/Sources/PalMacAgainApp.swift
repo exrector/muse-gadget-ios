@@ -1546,6 +1546,7 @@ final class PalMacState: ObservableObject {
 
     let identity: DeviceIdentity
     let credentials = CredentialStore()
+    private var startupSDKToken: String?
     let pairing: PairingCoordinator
     let commands = MacCommandRegistry()
     let runtime: MuseRuntime
@@ -1605,7 +1606,42 @@ final class PalMacState: ObservableObject {
         }
     }
 
-    init() {
+    /// Security framework calls run here, before constructing AppKit-bound state, on a worker queue.
+    static func prepareStartup() throws -> MacCredentialStartup {
+        let defaults = UserDefaults.standard
+        let credentials = CredentialStore()
+        return try MacCredentialStartup.prepare(
+            readCredentials: credentials.readStartupCredentials,
+            readSDKToken: credentials.readStartupSDKToken,
+            readIdentityData: credentials.readStartupIdentityData,
+            readChatID: {
+                if let id = defaults.string(forKey: Self.gadgetChatKey), !id.isEmpty { return id }
+                return try Self.readChatSessionIDFromKeychain()
+            },
+            resolveIdentity: { data, allowCreate in
+                let store = DeviceIdentityStore(
+                    defaults: defaults,
+                    backupFileURL: DeviceIdentityStore.defaultBackupURL(),
+                    loadKeychainData: { data },
+                    saveKeychainData: { try credentials.saveDeviceIdentityData($0) }
+                )
+                return allowCreate ? store.loadOrCreate() : store.loadExisting()
+            },
+            resolveChatID: { existing in
+                if let existing {
+                    defaults.set(existing, forKey: Self.gadgetChatKey)
+                    return existing
+                }
+                let id = UUID().uuidString.lowercased()
+                Self.saveChatSessionIDToKeychain(id)
+                defaults.set(id, forKey: Self.gadgetChatKey)
+                defaults.set(true, forKey: Self.gadgetGreetingKey)
+                return id
+            }
+        )
+    }
+
+    init(startup: MacCredentialStartup) {
         let defaults = UserDefaults.standard
         if defaults.object(forKey: Self.showMenuBarKey) == nil {
             defaults.set(true, forKey: Self.showMenuBarKey)
@@ -1663,32 +1699,15 @@ final class PalMacState: ObservableObject {
         let savedSkinRaw = defaults.string(forKey: Self.selectedSkinKey) ?? ""
         self.selectedSkin = PalMacSkin(rawValue: savedSkinRaw) ?? .circuitGlass
 
-        let store = DeviceIdentityStore(
-            defaults: defaults,
-            backupFileURL: DeviceIdentityStore.defaultBackupURL(),
-            loadKeychainData: { CredentialStore().loadDeviceIdentityData() },
-            saveKeychainData: { try CredentialStore().saveDeviceIdentityData($0) }
-        )
-        let loadedIdentity = store.loadOrCreate()
+        let loadedIdentity = startup.identity
         self.identity = loadedIdentity
-        self.pairing = PairingCoordinator(identity: loadedIdentity, credentials: credentials)
+        self.pairing = PairingCoordinator(identity: loadedIdentity, credentials: credentials,
+                                          initialState: startup.credentials == nil ? .idle : .paired)
         let createdRuntime = MuseRuntime(identity: loadedIdentity, commands: commands, credentialStore: credentials)
         self.runtime = createdRuntime
         self.voiceCall = MuseVoiceCall(runtime: createdRuntime)
         self.voiceCall.video.removeCallBackground = MacHardwareCapabilities.supportsRealtimeCallCutout && defaults.bool(forKey: Self.removeCallBgKey)
-        let initialChatID: String
-        if let existingChat = defaults.string(forKey: Self.gadgetChatKey), !existingChat.isEmpty {
-            initialChatID = existingChat
-        } else if let keychainChat = Self.loadChatSessionIDFromKeychain(), !keychainChat.isEmpty {
-            initialChatID = keychainChat
-            defaults.set(keychainChat, forKey: Self.gadgetChatKey)
-        } else {
-            initialChatID = UUID().uuidString.lowercased()
-            defaults.set(initialChatID, forKey: Self.gadgetChatKey)
-            Self.saveChatSessionIDToKeychain(initialChatID)
-            defaults.set(true, forKey: Self.gadgetGreetingKey)
-        }
-        self.gadgetChatSessionID = initialChatID
+        self.gadgetChatSessionID = startup.chatID
         if let data = defaults.data(forKey: Self.connectedChatsKey),
            let chats = try? JSONDecoder().decode([MacConnectedChat].self, from: data) {
             self.connectedChats = chats
@@ -1697,9 +1716,10 @@ final class PalMacState: ObservableObject {
         self.pairingState = pairing.state
         self.wifiSSIDInput = CurrentWiFi.pairingSSID()
 
-        let savedToken = credentials.loadSDKToken()
+        let savedToken = startup.sdkToken
+        self.startupSDKToken = savedToken
         self.hasStoredToken = (savedToken?.isEmpty == false)
-        let savedCreds = credentials.loadDeviceCredentials()
+        let savedCreds = startup.credentials
         self.isPaired = (savedCreds != nil)
         self.pairedUsername = savedCreds?.username
         self.statusBadge = Self.badgeText(pairing: pairing.state, runtime: .idle, callPhase: .idle, isPaired: savedCreds != nil, hasToken: savedToken?.isEmpty == false)
@@ -1712,9 +1732,8 @@ final class PalMacState: ObservableObject {
         pairing.onStateChange = { [weak self] newState in
             guard let self else { return }
             self.pairingState = newState
-            let creds = self.credentials.loadDeviceCredentials()
-            self.isPaired = (creds != nil)
-            self.pairedUsername = creds?.username
+            // Initial pairing state came from the authorized worker read. New pairing
+            // credentials are supplied through onCredentialsStored; don't re-prompt here.
             self.refreshBadge()
         }
         pairing.onLog = { [weak self] line in
@@ -2375,8 +2394,19 @@ final class PalMacState: ObservableObject {
     }
 
     func reconnectRuntime() {
-        guard let creds = credentials.loadDeviceCredentials() else { return }
-        runtime.start(credentials: creds)
+        let store = credentials
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = Result { try store.readStartupCredentials() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let creds):
+                    if let creds, self.isPaired { self.runtime.start(credentials: creds) }
+                case .failure:
+                    self.appendLog("[Keychain] Access unavailable; existing pairing retained")
+                }
+            }
+        }
     }
 
     private var lastChatRepairAttemptAt: Date = .distantPast
@@ -2400,7 +2430,7 @@ final class PalMacState: ObservableObject {
         SecItemAdd(add as CFDictionary, nil)
     }
 
-    private static func loadChatSessionIDFromKeychain() -> String? {
+    private static func readChatSessionIDFromKeychain() throws -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: chatSessionKeychainService,
@@ -2409,10 +2439,12 @@ final class PalMacState: ObservableObject {
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var out: AnyObject?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess,
-              let data = out as? Data,
-              let str = String(data: data, encoding: .utf8),
-              !str.isEmpty else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &out)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw CredentialStoreError.keychain(status) }
+        guard let data = out as? Data, let str = String(data: data, encoding: .utf8), !str.isEmpty else {
+            throw CredentialStoreError.encoding
+        }
         return str
     }
 
@@ -2489,6 +2521,7 @@ final class PalMacState: ObservableObject {
         guard !trimmed.isEmpty else { return }
         do {
             try pairing.saveSDKToken(trimmed)
+            startupSDKToken = trimmed
             sdkTokenInput = ""
             hasStoredToken = true
             refreshBadge()
@@ -2509,7 +2542,7 @@ final class PalMacState: ObservableObject {
         checkMuseServer()
         startPairingCountdown(seconds: 600)
         onOpenPairingWindow?(false)
-        pairing.start()
+        pairing.start(sdkToken: startupSDKToken)
     }
 
     func checkMuseServer() {
@@ -2989,7 +3022,7 @@ final class PalMacState: ObservableObject {
         chatAttachmentRequests.removeAll()
         chatDownloadedFiles.removeAll()
         requests.forEach { $0(.failure(ChatAttachmentError.unavailable)) }
-        runtime.stop()
+        runtime.stopForPairingRemoval()
         try? pairing.forgetPairing()
         let newChat = UUID().uuidString.lowercased()
         UserDefaults.standard.set(newChat, forKey: Self.gadgetChatKey)
@@ -4018,10 +4051,9 @@ final class FloatingCharmPanel: NSPanel {
             y: defaults.double(forKey: originYKey)
         )
         let rect = NSRect(origin: point, size: size)
-        guard NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) else {
-            return nil
-        }
-        return point
+        guard let fallback = NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame else { return nil }
+        let visible = MacWindowGeometry.bestVisible(for: rect, screens: NSScreen.screens.map(\.visibleFrame), fallback: fallback)
+        return MacWindowGeometry.fit(rect, in: visible, minSize: size, maxSize: size, topOverflow: 18).origin
     }
 
     private func persistOrigin() {
@@ -4176,7 +4208,12 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         var isOpen: Bool
     }
 
-    private let state = PalMacState()
+    // AppKit state is constructed on the main thread only after the worker has
+    // read the Keychain. During the authorization dialog only the startup UI exists.
+    private var state: PalMacState!
+    private let startupQueue = DispatchQueue(label: "PalMacAgain.keychainStartup", qos: .userInitiated)
+    private var startupInProgress = false
+    private var startupWindow: NSWindow?
     private var panel: FloatingCharmPanel?
     private var captionPanel: CallCaptionPanel?
     private var captionSubscription: AnyCancellable?
@@ -4226,6 +4263,10 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     private var isAnimatingTransition = false
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard state != nil else {
+            startupWindow?.makeKeyAndOrderFront(nil)
+            return true
+        }
         if state.isMinimizedToEdge {
             expandFromEdge()
         } else {
@@ -4235,6 +4276,90 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        setupEditMenuForShortcuts()
+        beginCredentialStartup()
+    }
+
+    @objc private func beginCredentialStartup() {
+        guard state == nil, !startupInProgress else { return }
+        startupInProgress = true
+        if startupWindow != nil { showCredentialStartupWindow(error: nil) }
+        // Don't flash a progress panel for ordinary launches.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            guard let self, self.startupInProgress, self.state == nil else { return }
+            self.showCredentialStartupWindow(error: nil)
+        }
+        startupQueue.async { [weak self] in
+            let result = Result { try PalMacState.prepareStartup() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.startupInProgress = false
+                switch result {
+                case .success(let startup):
+                    self.startupWindow?.orderOut(nil)
+                    self.startupWindow = nil
+                    self.state = PalMacState(startup: startup)
+                    self.finishLaunching()
+                case .failure(let error):
+                    self.showCredentialStartupWindow(error: error)
+                }
+            }
+        }
+    }
+
+    private func showCredentialStartupWindow(error: Error?) {
+        let russian = (UserDefaults.standard.string(forKey: "PalMacAgain.appLanguage")
+                       ?? Locale.preferredLanguages.first ?? "").hasPrefix("ru")
+        let title: String
+        let detail: String
+        if let error {
+            title = russian ? "Не удалось открыть сохранённые данные" : "Could not open saved credentials"
+            if error is MacCredentialStartup.StartupError {
+                detail = russian
+                    ? "Сохранённое подключение найдено, но его идентификатор устройства недоступен. Ничего не сброшено. Восстановите прежние данные и повторите попытку."
+                    : "A saved pairing exists, but its device identity could not be restored. Nothing was reset. Restore the existing identity and try again."
+            } else if case CredentialStoreError.encoding = error {
+                detail = russian
+                    ? "Не удалось прочитать сохранённые данные. Они не удалены. Повторите попытку после восстановления данных."
+                    : "Saved data could not be decoded. It was not deleted. Try again after restoring the data."
+            } else {
+                detail = russian
+                    ? "Разблокируйте Связку ключей, разрешите Pal Again доступ в системном окне macOS и повторите попытку. Существующее подключение сохранено."
+                    : "Unlock your Keychain, authorize Pal Again in the macOS security dialog, then try again. Your existing pairing is preserved."
+            }
+        } else {
+            title = russian ? "Открытие Связки ключей…" : "Opening Keychain…"
+            detail = russian
+                ? "Если macOS запрашивает доступ Pal Again к сохранённым данным, подтвердите его в системном окне. Приложение ожидает вашего решения."
+                : "If macOS asks whether Pal Again may access its saved data, approve it in the system dialog. The app is waiting for your decision."
+        }
+        let win = startupWindow ?? NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 220),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        win.isReleasedWhenClosed = false
+        win.title = "Pal Again"
+        let text = NSTextField(wrappingLabelWithString: detail)
+        text.preferredMaxLayoutWidth = 392
+        let titleLabel = NSTextField(labelWithString: title)
+        titleLabel.font = .boldSystemFont(ofSize: 15)
+        let retry = NSButton(title: russian ? "Повторить" : "Retry", target: self, action: #selector(beginCredentialStartup))
+        retry.isEnabled = error != nil && !startupInProgress
+        let quit = NSButton(title: russian ? "Выйти" : "Quit", target: self, action: #selector(quitApp))
+        let buttons = NSStackView(views: [retry, quit])
+        let stack = NSStackView(views: [titleLabel, text, buttons])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 14
+        stack.edgeInsets = NSEdgeInsets(top: 22, left: 24, bottom: 22, right: 24)
+        win.contentView = stack
+        if startupWindow == nil { win.center() }
+        startupWindow = win
+        win.orderFrontRegardless()
+        if error != nil { NSApp.activate(ignoringOtherApps: true); win.makeKeyAndOrderFront(nil) }
+    }
+
+    private func finishLaunching() {
         // Shorten native AppKit tooltip delay for this app (default macOS delay is ~1000-1500ms).
         UserDefaults.standard.set(180, forKey: "NSInitialToolTipDelay")
         MacTelemetryService.shared.record("app_launch", detail: MacNativeCapabilities.isSandboxed ? "sandbox" : "direct")
@@ -4632,10 +4757,9 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             y: defaults.double(forKey: settingsOriginYKey)
         )
         let rect = NSRect(origin: point, size: size)
-        guard NSScreen.screens.contains(where: { $0.visibleFrame.intersects(rect) }) else {
-            return nil
-        }
-        return point
+        guard let fallback = NSScreen.main?.visibleFrame ?? NSScreen.screens.first?.visibleFrame else { return nil }
+        let visible = MacWindowGeometry.bestVisible(for: rect, screens: NSScreen.screens.map(\.visibleFrame), fallback: fallback)
+        return MacWindowGeometry.fit(rect, in: visible, minSize: size, maxSize: size).origin
     }
 
     private func persistSettingsOrigin(_ window: NSWindow) {
@@ -4722,7 +4846,7 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
             let leftX = orbFrame.minX - defaultSize.width - 12
             let chosenX = (rightX + defaultSize.width <= visible.maxX) ? rightX : max(visible.minX + 12, leftX)
             let chosenY = min(max(visible.minY + 12, orbFrame.midY - defaultSize.height * 0.5), visible.maxY - defaultSize.height - 12)
-            return NSRect(origin: NSPoint(x: chosenX, y: chosenY), size: defaultSize)
+            return MacWindowGeometry.chat(NSRect(origin: NSPoint(x: chosenX, y: chosenY), size: defaultSize), in: visible)
         }
         return NSRect(origin: NSPoint(x: 240, y: 240), size: defaultSize)
     }
@@ -4730,11 +4854,12 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
     /// Восстанавливает прямоугольник чата относительно текущего положения аватара с умным отражением,
     /// чтобы чат НИКОГДА не уходил за пределы видимой области монитора (например, если аватар сдвинули к краю экрана).
     private func resolvedChatFrame(from saved: SkinChatLayout) -> NSRect {
-        let width = min(max(CGFloat(saved.width), 300), 760)
-        let height = min(max(CGFloat(saved.height), 340), 960)
         let orb = panel?.frame ?? NSRect(x: 200, y: 200, width: 268, height: 268)
         let screen = panel?.screen ?? NSScreen.main
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let fitted = MacWindowGeometry.chat(NSRect(x: 0, y: 0, width: CGFloat(saved.width), height: CGFloat(saved.height)), in: visible)
+        let width = fitted.width
+        let height = fitted.height
         let gap: CGFloat = 10
 
         var x = orb.origin.x + CGFloat(saved.relX)
@@ -4757,21 +4882,13 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         }
 
         // Финальная страховка: гарантированно в пределах видимой области экрана
-        x = min(max(x, visible.minX + 6), visible.maxX - width - 6)
-        y = min(max(y, visible.minY + 6), visible.maxY - height - 6)
-        return NSRect(x: x, y: y, width: width, height: height)
+        return MacWindowGeometry.chat(NSRect(x: x, y: y, width: width, height: height), in: visible)
     }
 
     private func clampedChatFrame(_ raw: NSRect) -> NSRect {
-        let width = min(max(raw.width, 300), 760)
-        let height = min(max(raw.height, 340), 960)
-        let screens = NSScreen.screens
-        let visible = screens.first(where: { $0.visibleFrame.intersects(raw) })?.visibleFrame
-            ?? NSScreen.main?.visibleFrame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let x = min(max(raw.origin.x, visible.minX + 6), visible.maxX - width - 6)
-        let y = min(max(raw.origin.y, visible.minY + 6), visible.maxY - height - 6)
-        return NSRect(x: x, y: y, width: width, height: height)
+        let fallback = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let visible = MacWindowGeometry.bestVisible(for: raw, screens: NSScreen.screens.map(\.visibleFrame), fallback: fallback)
+        return MacWindowGeometry.chat(raw, in: visible)
     }
 
     private func ensureChatPanel(initialFrame: NSRect) -> FloatingChatPanel {
@@ -4782,7 +4899,9 @@ final class PalMacAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate
         chatWin.isReleasedWhenClosed = false
         chatWin.onFrameCommitted = { [weak self] newFrame in
             guard let self else { return }
-            self.persistChatLayout(for: self.state.selectedSkin, frame: newFrame, isOpen: self.state.isChatOpen)
+            let fitted = self.clampedChatFrame(newFrame)
+            if fitted != newFrame { self.chatPanel?.setFrame(fitted, display: true) }
+            self.persistChatLayout(for: self.state.selectedSkin, frame: fitted, isOpen: self.state.isChatOpen)
         }
         chatWin.contentView = NSHostingView(rootView: MacChatPanelView(state: state, onClose: { [weak self] in
             guard let self else { return }

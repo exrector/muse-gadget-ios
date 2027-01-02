@@ -1,5 +1,5 @@
 "CFBundleDisplayName" = "Pal Again";
-"NSBluetoothAlwaysUsageDescription" = "Bluetooth se usa solo al emparejar este dispositivo como gadget comunitario de Muse.";
+"NSBluetoothAlwaysUsageDescription" = "Bluetooth permite emparejar el dispositivo con Muse y controlar un soporte motorizado compatible cuando activas la función opcional.";
 "NSCameraUsageDescription" = "El acceso a la cámara te permite enviar una foto, permite que tu Muse emparejado haga una foto mientras esta app está abierta en pantalla y, mientras el iPhone está en un soporte motorizado, te mantiene en cuadro con detección de rostros solo en el dispositivo. La cámara también permite medir distancias localmente con TrueDepth.";
 "NSLocalNetworkUsageDescription" = "El acceso a la red local permite a este dispositivo detectar gadgets de Muse y servicios cercanos, y comunicarse con ellos.";
 "NSLocationWhenInUseUsageDescription" = "La ubicación identifica la red Wi-Fi actual durante el emparejamiento, y permite que tu Muse emparejado lea la ubicación de este dispositivo mientras esta app está abierta en pantalla.";

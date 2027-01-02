@@ -52,6 +52,42 @@ final class CredentialRotationTests: XCTestCase {
         XCTAssertEqual(rotated.apiURLV2, current.apiURLV2)
         XCTAssertEqual(rotated.noiseHost, current.noiseHost)
         XCTAssertEqual(rotated.preferredVMID, current.preferredVMID)
+        XCTAssertNotNil(current.connectivityPairingID)
+        XCTAssertEqual(rotated.connectivityPairingID, current.connectivityPairingID)
+    }
+
+    func testQueuedStartupCannotAdoptNewPairingWithSameAccount() throws {
+        let store = CredentialStore(service: "test.startup." + UUID().uuidString)
+        defer { try? store.clearPairing() }
+        let old = DeviceCredentials(accessToken: "a", refreshToken: "r", username: "same",
+                                    apiURL: "", apiURLV2: "", noiseHost: "", savedAt: Date())
+        try store.saveDeviceCredentials(old)
+        let rotated = old.rotatingTokens(accessToken: "b", refreshToken: "s")
+        try store.saveDeviceCredentials(rotated)
+        XCTAssertEqual(store.credentialsForStartup(requested: old), rotated)
+        let new = DeviceCredentials(accessToken: "c", refreshToken: "t", username: "same",
+                                    apiURL: "", apiURLV2: "", noiseHost: "", savedAt: Date())
+        try store.saveDeviceCredentials(new)
+        XCTAssertNil(store.credentialsForStartup(requested: old))
+        XCTAssertEqual(store.credentialsForStartup(requested: new), new)
+        try store.clearPairing()
+        XCTAssertNil(store.credentialsForStartup(requested: new))
+    }
+
+    func testLegacyStartupMigrationIsStableAndRejectsDifferentCredentials() throws {
+        let store = CredentialStore(service: "test.startup.legacy." + UUID().uuidString)
+        defer { try? store.clearPairing() }
+        let legacy = DeviceCredentials(accessToken: "a", refreshToken: "r", username: "same",
+                                       apiURL: "", apiURLV2: "", noiseHost: "", savedAt: Date(),
+                                       connectivityPairingID: nil)
+        try store.saveDeviceCredentials(legacy)
+        let migrated = try XCTUnwrap(store.credentialsForStartup(requested: legacy))
+        XCTAssertNotNil(migrated.connectivityPairingID)
+        XCTAssertEqual(store.credentialsForStartup(requested: legacy), migrated)
+        let rotated = migrated.rotatingTokens(accessToken: "b", refreshToken: "s")
+        try store.saveDeviceCredentials(rotated)
+        XCTAssertNil(store.credentialsForStartup(requested: legacy))
+        XCTAssertEqual(store.credentialsForStartup(requested: migrated), rotated)
     }
 
     func testInterruptedRotationSurvivesReloadAndNewPairClearsMarker() throws {
@@ -95,6 +131,81 @@ final class CredentialRotationTests: XCTestCase {
         try store.clearPairing()
         XCTAssertFalse(try store.replaceCredentials(marked, with: rotated))
         XCTAssertNil(store.loadDeviceCredentials())
+    }
+}
+
+final class ConnectivityHistoryTests: XCTestCase {
+    private func testURL() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory.appendingPathComponent("history.json")
+    }
+
+    func testPersistAcrossRestartAndKeepOnlyBoundedRecentCodes() throws {
+        let path = try testURL()
+        let owner = UUID()
+        let log = MuseConnectivityLog(archiveURL: path)
+        log.activate(owner: owner)
+        for i in 0..<135 { log.note("vm_lookup_\(i)ms") }
+        log.note("secret https://example.invalid/private")
+        log.flush()
+        XCTAssertEqual(log.summary()["retained"] as? Int, 128)
+        XCTAssertEqual(log.summary()["overwritten"] as? Int, 7)
+        XCTAssertEqual(log.summary()["discarded_unknown_codes"] as? Int, 1)
+        XCTAssertEqual(log.summary()["omitted_in_reply"] as? Int, 88)
+        XCTAssertEqual(log.summary()["truncated"] as? Bool, true)
+        XCTAssertEqual(log.recent(-1).count, 0)
+        log.deactivate()
+        XCTAssertTrue(log.recent().isEmpty)
+        let restored = MuseConnectivityLog(archiveURL: path)
+        restored.activate(owner: owner)
+        XCTAssertEqual(restored.recent(128).first?["event"] as? String, "vm_lookup_7ms")
+        XCTAssertEqual(restored.recent().last?["event"] as? String, "vm_lookup_134ms")
+        XCTAssertEqual(restored.summary()["overwritten"] as? Int, 7)
+        XCTAssertFalse(String(data: try Data(contentsOf: path), encoding: .utf8)!.contains("secret"))
+        XCTAssertNil(restored.summary()["owner"])
+        restored.deactivate(purge: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
+    }
+
+    func testNewOwnerAndLateSnapshotCannotLeakOldHistory() throws {
+        let path = try testURL()
+        let previous = UUID(), new = UUID()
+        let old = MuseConnectivityLog(archiveURL: path)
+        old.activate(owner: previous)
+        old.note("registered")
+        let current = MuseConnectivityLog(archiveURL: path)
+        current.activate(owner: new)
+        XCTAssertTrue(current.recent().isEmpty)
+        old.note("token_refresh")
+        old.flush()
+        current.note("ping_timeout", expectedOwner: previous)
+        current.note("vm_ok")
+        current.flush()
+        old.deactivate(purge: true)
+        let restored = MuseConnectivityLog(archiveURL: path)
+        restored.activate(owner: new)
+        XCTAssertEqual(restored.recent().compactMap { $0["event"] as? String }, ["vm_ok"])
+    }
+
+    func testCorruptArchiveAndLegacyPairingAreSafe() throws {
+        let path = try testURL()
+        try Data("bad JSON".utf8).write(to: path)
+        let log = MuseConnectivityLog(archiveURL: path)
+        let owner = UUID()
+        log.activate(owner: owner)
+        XCTAssertTrue(log.recent().isEmpty)
+        log.note("net_wifi")
+        log.flush()
+        let restored = MuseConnectivityLog(archiveURL: path)
+        restored.activate(owner: owner)
+        XCTAssertEqual(restored.recent().count, 1)
+        let legacy = DeviceCredentials(accessToken: "a", refreshToken: "b", username: "name",
+                                       apiURL: "", apiURLV2: "", noiseHost: "", savedAt: Date(),
+                                       connectivityPairingID: nil)
+        let decoded = try JSONDecoder().decode(DeviceCredentials.self, from: JSONEncoder().encode(legacy))
+        XCTAssertNil(decoded.connectivityPairingID)
     }
 }
 
@@ -145,3 +256,19 @@ final class PhonePairTests: XCTestCase {
     }
 }
 #endif
+
+final class SelectedDocumentReadTests: XCTestCase {
+    func testBoundedRegularFileReads() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("selected.bin")
+        let bytes = Data(repeating: 0x42, count: 65537)
+        try bytes.write(to: file)
+        XCTAssertEqual(try MuseDocumentPath.readSelectedFile(file, maxBytes: bytes.count), bytes)
+        XCTAssertThrowsError(try MuseDocumentPath.readSelectedFile(file, maxBytes: bytes.count - 1))
+        XCTAssertThrowsError(try MuseDocumentPath.readSelectedFile(directory, maxBytes: bytes.count))
+        try Data().write(to: file)
+        XCTAssertThrowsError(try MuseDocumentPath.readSelectedFile(file, maxBytes: bytes.count))
+    }
+}

@@ -204,6 +204,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             save()
         }
         #endif
+        // Runtime availability alone cannot hide SDK types from Xcode 16.x.
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
             let speechSupported = await SpeechTranscriber.supportedLocales
             let speechInstalled = await SpeechTranscriber.installedLocales
@@ -224,6 +226,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             ]
             save()
         }
+        #else
+        result["speech_transcriber"] = ["available":false,"reason":"sdk_unavailable"]
+        result["dictation_transcriber"] = ["available":false,"reason":"sdk_unavailable"]
+        save()
+        #endif
         #if canImport(Translation)
         if #available(iOS 18.0, *) {
             let availability = LanguageAvailability()
@@ -253,6 +260,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             }
         }
         #endif
+        #if compiler(>=6.2)
         if #available(iOS 26.0, *),
            ProcessInfo.processInfo.arguments.contains("--pal-offline-asr-fixture"),
            let dir = try? FileManager.default.url(for:.cachesDirectory,in:.userDomainMask,appropriateFor:nil,create:true) {
@@ -355,6 +363,11 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 save()
             }
         }
+        #else
+        if ProcessInfo.processInfo.arguments.contains("--pal-offline-asr-fixture") {
+            result["asr_fixture_error"] = "sdk_unavailable"
+        }
+        #endif
         result["complete"] = true
         save()
     }

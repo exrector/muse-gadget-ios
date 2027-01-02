@@ -66,6 +66,8 @@ final class MuseMediaSession {
         var rtcpInvalid = 0
         var srtpErrors = 0
         var decodeErrors = 0
+        var audioCallbackDrops = 0
+        var emptyAudioRTP = 0
         var sendErrors = 0
         var lateAudio = 0
         var audioSeqGaps = 0
@@ -123,7 +125,7 @@ final class MuseMediaSession {
     private var encoder: MuseOpusEncoder?
     private var sequence = UInt16.random(in: 0...UInt16.max)
     private var timestamp = UInt32.random(in: 0...UInt32.max)
-    private var audioSequence: UInt16?
+    private var audioOrder = MuseRTPAudioOrder()
     private var lastAudioArrivalUptime: TimeInterval = 0
     var onMediaAnomaly: ((String) -> Void)?
     private var lastConsentUptime: TimeInterval = ProcessInfo.processInfo.systemUptime
@@ -162,6 +164,11 @@ final class MuseMediaSession {
                 self.finishConnect(nil)
             }
         }
+    }
+
+    /// Called only from the receive callback on media.queue when its owner is stale.
+    func noteDroppedAudioCallback() {
+        stats.audioCallbackDrops += 1
     }
 
     /// Sends 20 ms of mono 48 kHz PCM16 as one Opus packet.
@@ -366,6 +373,11 @@ final class MuseMediaSession {
         switch packet.payloadType {
         case Self.opusPayloadType:
             stats.rtpAudio += 1
+            let admission = audioOrder.admit(packet)
+            if admission == .empty {
+                stats.emptyAudioRTP += 1
+                return
+            }
             let nowUptime = ProcessInfo.processInfo.systemUptime
             if lastAudioArrivalUptime > 0 {
                 let gapMS = Int(((nowUptime - lastAudioArrivalUptime) * 1_000).rounded())
@@ -374,25 +386,29 @@ final class MuseMediaSession {
             }
             lastAudioArrivalUptime = nowUptime
             // Over UDP a packet can arrive after a later one; play in order by dropping it.
-            if let last = audioSequence {
-                let delta = packet.sequence &- last
-                if delta >= 0x8000 {
-                    stats.lateAudio += 1
-                    onMediaAnomaly?("rtp_aud_late=seq:\(packet.sequence),last:\(last)")
-                    return
-                }
-                if delta > 1 {
-                    stats.audioSeqGaps += Int(delta - 1)
-                    onMediaAnomaly?("rtp_aud_seq_gap=\(delta - 1)")
+            switch admission {
+            case .empty:
+                return
+            case .late(let last):
+                stats.lateAudio += 1
+                onMediaAnomaly?("rtp_aud_late=seq:\(packet.sequence),last:\(last)")
+                return
+            case .media(let missing):
+                if missing > 0 {
+                    stats.audioSeqGaps += missing
+                    onMediaAnomaly?("rtp_aud_seq_gap=\(missing)")
                 }
             }
-            audioSequence = packet.sequence
             guard let decoder, let pcm = try? decoder.decode(packet.payload) else {
                 stats.decodeErrors += 1
                 onMediaAnomaly?("opus_decode_err")
                 return
             }
-            onAudio?(pcm)
+            if let onAudio {
+                onAudio(pcm)
+            } else {
+                stats.audioCallbackDrops += 1
+            }
         case Self.h264PayloadType:
             stats.rtpVideo += 1
             for ordered in videoReorder.push(packet) {

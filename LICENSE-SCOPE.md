@@ -67,6 +67,7 @@ The following material **does not switch to the Pal Again license**:
 | [Muse Gadget SDK](https://github.com/facebookincubator/muse-gadget-sdk), referenced by `Vendor/muse-gadget-sdk` | Upstream Apache-2.0 and accompanying notices |
 | [Vendored portable implementation](Vendor/mlkem-native-v6/UPSTREAM.md) | The licenses and notices documented in the vendored directory |
 | Meta-derived ports: `MuseCallJoin.swift`, `MuseH264.swift`, `MuseMediaSession.swift`, `MuseSRTP.swift`, and `MuseSTUN.swift` in `App/Sources/Protocol/` | [Apache-2.0](LICENSES/Apache-2.0.txt); this exception covers the listed files in full |
+| TinyASR diagnostic header in `App/Diagnostics/TinyASR/` | Its unmodified [Apache-2.0 license](App/Diagnostics/TinyASR/LICENSE); the header remains third-party material |
 | Other third-party contributions, assets and dependencies, including any with separate notices | Their existing terms; The Pal Again license grants no rights in those materials and does not replace their notices |
 
 File-level licensing metadata is recorded in [REUSE.toml](REUSE.toml).

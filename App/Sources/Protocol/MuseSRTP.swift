@@ -263,7 +263,13 @@ struct MuseRTPPacket {
             offset += 4 + 4 * extLen
         }
         var end = count
-        if b0 & 0x20 != 0 { end -= Int(data[base + count - 1]) }
+        if b0 & 0x20 != 0 {
+            let padding = Int(data[base + count - 1])
+            guard padding > 0, offset <= count, padding <= count - offset else {
+                throw MuseSRTPError.malformed("bad RTP padding")
+            }
+            end -= padding
+        }
         guard offset <= end else { throw MuseSRTPError.malformed("bad RTP lengths") }
         let b1 = data[base + 1]
         let seq = UInt16(data[base + 2]) << 8 | UInt16(data[base + 3])
@@ -285,5 +291,46 @@ struct MuseRTPPacket {
     /// RTCP picture loss indication: asks Muse for a keyframe.
     static func pictureLossIndication(sender: UInt32, media: UInt32) -> Data {
         Data([0x81, 206]) + MuseSTUN.be16(2) + MuseSTUN.be32(sender) + MuseSTUN.be32(media)
+    }
+}
+
+
+// Padding-only Opus packets use RTP sequence numbers but carry no media. Respect the
+// SDK #1061 receive-path fix: do not advance playback order or invoke the decoder.
+// Keep only known empty sequence numbers in the forward half of the 16-bit sequence
+// space, so diagnostics do not mistake already received padding for missing audio.
+struct MuseRTPAudioOrder {
+    enum Admission: Equatable {
+        case empty
+        case late(last: UInt16)
+        case media(missing: Int)
+    }
+
+    private(set) var lastMediaSequence: UInt16?
+    private var emptySequences: Set<UInt16> = []
+
+    mutating func admit(_ packet: MuseRTPPacket) -> Admission {
+        let seq = packet.sequence
+        if packet.payload.isEmpty {
+            if let last = lastMediaSequence {
+                let delta = seq &- last
+                if delta > 0 && delta < 0x8000 { emptySequences.insert(seq) }
+            }
+            return .empty
+        }
+        guard let last = lastMediaSequence else {
+            lastMediaSequence = seq
+            return .media(missing: 0)
+        }
+        let delta = seq &- last
+        if delta >= 0x8000 { return .late(last: last) }
+        var missing = max(0, Int(delta) - 1)
+        if delta > 1 {
+            for step in 1..<delta {
+                if emptySequences.remove(last &+ step) != nil { missing -= 1 }
+            }
+        }
+        lastMediaSequence = seq
+        return .media(missing: missing)
     }
 }

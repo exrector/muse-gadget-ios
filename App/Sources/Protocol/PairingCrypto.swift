@@ -199,11 +199,10 @@ final class PairingSession {
             reset()
             throw PairingError.decrypt
         }
-        let ciphertext = try Base64URL.decode(envelope["ciphertext"])
-        let tag = try Base64URL.decode(envelope["tag"])
-        guard tag.count == 16 else { reset(); throw PairingError.decrypt }
-
         do {
+            let ciphertext = try Base64URL.decode(envelope["ciphertext"])
+            let tag = try Base64URL.decode(envelope["tag"])
+            guard tag.count == 16 else { throw PairingError.decrypt }
             let nonce = try AES.GCM.Nonce(data: recordNonce(direction: 0, counter: counter))
             let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
             let plaintext = try AES.GCM.open(box, using: key, authenticating: recordAAD(direction: 0, counter: counter))

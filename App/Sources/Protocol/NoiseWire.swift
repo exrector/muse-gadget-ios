@@ -86,8 +86,8 @@ private struct MuseProtoReader {
     mutating func delimited() throws -> Data {
         let length = try varint()
         guard length <= UInt64(Int.max) else { throw MuseWireError.oversized }
+        guard length <= UInt64(data.count - offset) else { throw MuseWireError.malformed }
         let end = offset + Int(length)
-        guard end >= offset, end <= data.count else { throw MuseWireError.malformed }
         defer { offset = end }
         return data.subdata(in: offset..<end)
     }
@@ -271,7 +271,10 @@ enum MuseNoiseWire {
         while reader.offset < data.count {
             let (field, wire) = try reader.key()
             switch field {
-            case 1 where wire == 0: status = Int(try reader.varint())
+            case 1 where wire == 0:
+                let raw = try reader.varint()
+                guard raw <= UInt64(Int.max) else { throw MuseWireError.malformed }
+                status = Int(raw)
             case 2 where wire == 2: headers.append(try decodeHTTPHeader(reader.delimited()))
             case 3 where wire == 2: body = try reader.delimited()
             case 4 where wire == 0: end = try reader.varint() != 0

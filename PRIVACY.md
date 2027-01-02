@@ -1,6 +1,6 @@
 # Pal Again Privacy Policy
 
-Last updated: November 15, 2026
+Last updated: January 2, 2027
 
 Pal Again is an independent iOS and iPadOS client. Its source is publicly available under the terms described in the [licensing scope](LICENSE-SCOPE.md). It contains no advertising SDK and does not track people across apps or websites.
 
@@ -16,6 +16,7 @@ Testing events are sent in small batches to a developer-operated Cloudflare Work
 
 - Your Muse Gadget SDK Token and pairing credentials are stored in the iOS Keychain.
 - Chat history and selected preferences are stored on the device.
+- A bounded connectivity journal stores fixed technical event codes, counts and timestamps for the current pairing locally to help diagnose connection issues. It does not store chat, tokens, network addresses or audio. Only the technical summary is included in a requested health/status reply; the backing file and pairing marker are not sent. Removing the pairing clears its local journal.
 - If you enable iCloud chat sync, chat text is stored in your private iCloud key-value store under your Apple ID.
 - Photos stay on the device where they were selected or captured unless you explicitly send them to Muse.
 - The front TrueDepth camera can measure distance to a surface in the center of the frame for a paired Muse request while using a compatible stand. Depth frames are processed on-device; the command returns numeric distance and measurement metadata, not a photo, depth map, or facial identity data. Optional local perception processes camera/depth frames on-device; only numeric observations can be shared when telemetry sharing is enabled.
@@ -36,7 +37,7 @@ This information is sent to Muse services through the authenticated gadget conne
 
 ## Permissions
 
-Bluetooth and Local Network access support pairing and discovery. Camera, microphone, location and motion access are requested separately and can be denied or revoked in iOS Settings. Pal Again continues to expose only the features allowed by the permissions you grant.
+Bluetooth and Local Network access support pairing and discovery. On a supported iPhone, Bluetooth can also control a compatible motorized stand when you enable the optional stand feature. Camera, microphone, location and motion access are requested separately and can be denied or revoked in iOS Settings. Pal Again continues to expose only the features allowed by the permissions you grant.
 
 ## Local network and Shortcuts
 

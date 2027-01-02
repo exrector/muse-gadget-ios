@@ -5691,3 +5691,88 @@ final class DebugInputMediaCanaryTests: XCTestCase {
     }
 }
 #endif
+
+
+final class MusePCMObservationTests: XCTestCase {
+    func testEmptyZeroAndNonzeroAreDistinct() {
+        var counters = MusePCMObservationCounts()
+        counters.observe(Data())
+        counters.observe(Data(count: 1_920))
+        counters.observe(Data([1, 0])) // Quiet but not zero-filled.
+        counters.observe(Data([0, 128])) // A negative PCM16 sample is not silence.
+        XCTAssertEqual(counters.empty, 1)
+        XCTAssertEqual(counters.zeroFilled, 1)
+        XCTAssertEqual(counters.nonzero, 2)
+    }
+}
+
+final class MuseRTPPaddingTests: XCTestCase {
+    private func packet(_ sequence: UInt16, payload: [UInt8] = [42]) -> Data {
+        MuseRTPPacket.build(payloadType: 111, sequence: sequence, timestamp: 960, ssrc: 200, payload: Data(payload))
+    }
+
+    private func padding(_ sequence: UInt16) -> Data {
+        var data = packet(sequence, payload: [0, 2])
+        data[0] |= 0x20
+        return data
+    }
+
+    func testAuthenticatedPaddingDoesNotDiscardEarlierMediaOrCreateFalseGap() throws {
+        let key = Data(repeating: 0x42, count: 30)
+        let sender = try MuseSRTPSession(keyAndSalt: key)
+        let receiver = try MuseSRTPSession(keyAndSalt: key)
+        // Send in sequence order; simulate reordering only after authenticating each packet.
+        let voice10 = try sender.protectRTP(packet(10))
+        let voice11 = try sender.protectRTP(packet(11))
+        let padding12 = try sender.protectRTP(padding(12))
+        let voice13 = try sender.protectRTP(packet(13))
+        var order = MuseRTPAudioOrder()
+        var decoded: [UInt16] = []
+        var missing = 0
+        var late = 0
+        var empty = 0
+        for protected in [voice10, padding12, voice11, voice13] {
+            let packet = try MuseRTPPacket.parse(try receiver.unprotectRTP(protected))
+            switch order.admit(packet) {
+            case .empty:
+                XCTAssertTrue(packet.payload.isEmpty)
+                XCTAssertEqual(order.lastMediaSequence, 10)
+                empty += 1
+            case .late: late += 1
+            case .media(let count):
+                decoded.append(packet.sequence)
+                missing += count
+            }
+        }
+        XCTAssertEqual(decoded, [10, 11, 13])
+        XCTAssertEqual(empty, 1)
+        XCTAssertEqual(late, 0)
+        XCTAssertEqual(missing, 0)
+    }
+
+    func testPaddingAcrossWrapStillCountsActualMissingSequence() throws {
+        var order = MuseRTPAudioOrder()
+        XCTAssertEqual(order.admit(try MuseRTPPacket.parse(packet(65_534))), .media(missing: 0))
+        XCTAssertEqual(order.admit(try MuseRTPPacket.parse(padding(0))), .empty)
+        XCTAssertEqual(order.admit(try MuseRTPPacket.parse(packet(1))), .media(missing: 1))
+        XCTAssertEqual(order.admit(try MuseRTPPacket.parse(packet(65_535))), .late(last: 1))
+        XCTAssertEqual(order.admit(try MuseRTPPacket.parse(padding(65_535))), .empty)
+        XCTAssertEqual(order.admit(try MuseRTPPacket.parse(packet(2))), .media(missing: 0))
+    }
+
+    func testValidPaddedPayloadAndMalformedPadding() throws {
+        var padded = packet(10, payload: [0x42, 0, 2])
+        padded[0] |= 0x20
+        XCTAssertEqual(try MuseRTPPacket.parse(padded).payload, Data([0x42]))
+        var zero = packet(10, payload: [0])
+        zero[0] |= 0x20
+        XCTAssertThrowsError(try MuseRTPPacket.parse(zero))
+        var excess = packet(10, payload: [2])
+        excess[0] |= 0x20
+        XCTAssertThrowsError(try MuseRTPPacket.parse(excess))
+        var noPaddingBytes = packet(200, payload: [])
+        noPaddingBytes[0] |= 0x20
+        XCTAssertThrowsError(try MuseRTPPacket.parse(noPaddingBytes))
+        XCTAssertTrue(try MuseRTPPacket.parse(packet(10, payload: [])).payload.isEmpty)
+    }
+}

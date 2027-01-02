@@ -17,6 +17,7 @@ that the actual rights holder provides.
 | App and Mac icons, PalLogo | Project branding; original portions only, subject to [brand guidelines](TRADEMARKS.md). Verify source files and any generator terms before separate reuse. |
 | cognitiveMark assets | Separately review original source and applicable terms; no blanket ownership or independent redistribution grant. |
 | Call cue WAV files | Added to the project in commit `bbf428b`; source and any upstream sound rights require separate verification. |
+| Debug synthetic input fixture (`DebugSyntheticInputFixture.swift`) | Diagnostic code includes an embedded synthetic spoken recording produced with a third-party system voice; no blanket grant of independent recording or voice rights. |
 | Documentation photographs, screenshots and videos | Demonstration and documentation context; independently owned elements remain excluded. |
 | Themed procedural skins | Original implementation remains covered; referenced third-party marks, characters and distinctive designs are not licensed by the project. |
 

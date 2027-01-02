@@ -58,7 +58,8 @@ final class DeviceIdentityStore {
         self.saveKeychainData = saveKeychainData ?? { _ in }
     }
 
-    func loadOrCreate() -> DeviceIdentity {
+    /// Restore a known stable identity, or return nil without creating a replacement.
+    func loadExisting() -> DeviceIdentity? {
         if let identity = decodeValid(defaults.data(forKey: key)) {
             let normalized = normalizeLegacyIfNeeded(identity)
             if normalized != identity, let encoded = try? JSONEncoder().encode(normalized) {
@@ -82,6 +83,11 @@ final class DeviceIdentityStore {
             return normalized
         }
 
+        return nil
+    }
+
+    func loadOrCreate() -> DeviceIdentity {
+        if let existing = loadExisting() { return existing }
         var bytes = [UInt8](repeating: 0, count: 6)
         precondition(SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess)
         bytes[0] = (bytes[0] & 0xFC) | 0x02

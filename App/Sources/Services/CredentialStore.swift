@@ -13,6 +13,8 @@ struct DeviceCredentials: Codable, Equatable {
     // Stored in the same Keychain item as the exact pair it describes. Replacing the
     // credentials atomically removes the journal, including on a new provisioning.
     var rotationStartedAt: Date?
+    /// Local, opaque pairing generation for bounded diagnostic history. Never sent to Muse.
+    var connectivityPairingID: UUID?
 
     func canRotate(at now: Date) -> Bool {
         guard let rotationStartedAt else { return true }
@@ -26,7 +28,8 @@ struct DeviceCredentials: Codable, Equatable {
 
     init(
         accessToken: String, refreshToken: String, username: String, apiURL: String,
-        apiURLV2: String, noiseHost: String, savedAt: Date, preferredVMID: String = ""
+        apiURLV2: String, noiseHost: String, savedAt: Date, preferredVMID: String = "",
+        connectivityPairingID: UUID? = UUID()
     ) {
         self.accessToken = accessToken
         self.refreshToken = refreshToken
@@ -36,6 +39,7 @@ struct DeviceCredentials: Codable, Equatable {
         self.noiseHost = noiseHost
         self.savedAt = savedAt
         self.preferredVMID = preferredVMID
+        self.connectivityPairingID = connectivityPairingID
     }
 
     init(from decoder: Decoder) throws {
@@ -47,6 +51,7 @@ struct DeviceCredentials: Codable, Equatable {
         apiURLV2 = try c.decode(String.self, forKey: .apiURLV2)
         noiseHost = try c.decode(String.self, forKey: .noiseHost)
         rotationStartedAt = try c.decodeIfPresent(Date.self, forKey: .rotationStartedAt)
+        connectivityPairingID = try c.decodeIfPresent(UUID.self, forKey: .connectivityPairingID)
         savedAt = try c.decode(Date.self, forKey: .savedAt)
         preferredVMID = try c.decodeIfPresent(String.self, forKey: .preferredVMID) ?? ""
     }
@@ -66,7 +71,8 @@ struct DeviceCredentials: Codable, Equatable {
             apiURLV2: apiURLV2,
             noiseHost: noiseHost,
             savedAt: savedAt,
-            preferredVMID: preferredVMID
+            preferredVMID: preferredVMID,
+            connectivityPairingID: connectivityPairingID
         )
     }
 }
@@ -151,6 +157,32 @@ final class CredentialStore {
         return true
     }
 
+    /// Resolve a queued startup against the current pairing, rather than an account name.
+    /// An account may provision a new gadget while the previous startup is still queued.
+    /// A rotated token for the same opaque pairing is current; a legacy request must
+    /// match the complete old record, ignoring only the diagnostic migration/rotation marker.
+    func credentialsForStartup(requested: DeviceCredentials) -> DeviceCredentials? {
+        Self.pairingLock.lock()
+        defer { Self.pairingLock.unlock() }
+        guard var current = loadDeviceCredentials(),
+              current.username == requested.username else { return nil }
+        if let requestedID = requested.connectivityPairingID {
+            guard current.connectivityPairingID == requestedID else { return nil }
+        } else {
+            var comparable = current
+            comparable.connectivityPairingID = nil
+            comparable.rotationStartedAt = requested.rotationStartedAt
+            guard comparable == requested else { return nil }
+        }
+        if current.connectivityPairingID == nil {
+            var upgraded = current
+            upgraded.connectivityPairingID = UUID()
+            // Journal migration is optional. A storage error must not block connectivity.
+            if (try? writeCredentials(upgraded)) != nil { current = upgraded }
+        }
+        return current
+    }
+
     private func writeCredentials(_ credentials: DeviceCredentials) throws {
         guard let data = try? JSONEncoder().encode(credentials) else {
             throw CredentialStoreError.encoding
@@ -162,6 +194,28 @@ final class CredentialStore {
         guard let data = load(account: deviceCredentialsAccount) else { return nil }
         return try? JSONDecoder().decode(DeviceCredentials.self, from: data)
     }
+
+    #if os(macOS)
+    /// Startup must distinguish a missing item from a pending/denied Keychain ACL.
+    /// Call on a worker queue: Security may wait for the system's authorization dialog.
+    func readStartupCredentials() throws -> DeviceCredentials? {
+        guard let data = try read(account: deviceCredentialsAccount) else { return nil }
+        do { return try JSONDecoder().decode(DeviceCredentials.self, from: data) }
+        catch { throw CredentialStoreError.encoding }
+    }
+
+    func readStartupSDKToken() throws -> String? {
+        guard let data = try read(account: sdkTokenAccount) else { return nil }
+        guard let token = String(data: data, encoding: .utf8), !token.isEmpty else {
+            throw CredentialStoreError.encoding
+        }
+        return token
+    }
+
+    func readStartupIdentityData() throws -> Data? {
+        try read(account: deviceIdentityAccount)
+    }
+    #endif
 
     func loadOrCreateVoiceOutboxKey() throws -> Data {
         if let key = load(account: voiceOutboxKeyAccount) {
@@ -217,12 +271,19 @@ final class CredentialStore {
     }
 
     private func load(account: String) -> Data? {
+        try? read(account: account)
+    }
+
+    private func read(account: String) throws -> Data? {
         var query = baseQuery(account: account)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
-        return result as? Data
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw CredentialStoreError.keychain(status) }
+        guard let data = result as? Data else { throw CredentialStoreError.encoding }
+        return data
     }
 
     private func baseQuery(account: String) -> [String: Any] {
@@ -233,6 +294,40 @@ final class CredentialStore {
         ]
     }
 }
+
+#if os(macOS)
+/// Read all required startup records before creating any missing local identity or chat.
+/// A failed read is not an unpaired installation. Closures allow testing without Keychain.
+struct MacCredentialStartup {
+    enum StartupError: Error {
+        case missingIdentityForExistingPairing
+    }
+
+    let credentials: DeviceCredentials?
+    let sdkToken: String?
+    let identity: DeviceIdentity
+    let chatID: String
+
+    static func prepare(
+        readCredentials: () throws -> DeviceCredentials?,
+        readSDKToken: () throws -> String?,
+        readIdentityData: () throws -> Data?,
+        readChatID: () throws -> String?,
+        resolveIdentity: (Data?, Bool) -> DeviceIdentity?,
+        resolveChatID: (String?) -> String
+    ) throws -> MacCredentialStartup {
+        let credentials = try readCredentials()
+        let token = try readSDKToken()
+        let identityData = try readIdentityData()
+        let existingChatID = try readChatID()
+        guard let identity = resolveIdentity(identityData, credentials == nil) else {
+            throw StartupError.missingIdentityForExistingPairing
+        }
+        return MacCredentialStartup(credentials: credentials, sdkToken: token,
+                                    identity: identity, chatID: resolveChatID(existingChatID))
+    }
+}
+#endif
 
 #if os(iOS)
 enum MuseVoiceOutboxStoreError: Error {

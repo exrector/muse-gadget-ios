@@ -201,6 +201,15 @@ path = [
   "MacApp/Sources/SkinCoreAndAudio.swift",
   "MacApp/Sources/WastelandCRT.metal",
   "MacApp/Sources/WastelandTerminalSkin.swift",
+  "MacApp/Sources/MacWindowGeometry.swift",
+  "MacApp/Tests/MacWindowGeometryTests.swift",
+  "MacApp/Tests/README.md",
+  "MuseGadgetLegacy.xcodeproj/xcshareddata/xcschemes/PalPhysicalUISmoke.xcscheme",
+  "MuseGadgetLegacy.xcodeproj/xcshareddata/xcschemes/PalUISmoke.xcscheme",
+  "UITests/PalPhysicalUISmokeTests.swift",
+  "UITests/PalUISmokeTests.swift",
+  "Docs/BASELINE-2027-01.md",
+  "MacApp/Tests/MacStartupCredentialTests.swift",
   "MacApp/USER-GUIDE.md",
   "MuseGadgetLegacy.xcodeproj/project.pbxproj",
   "MuseGadgetLegacy.xcodeproj/xcshareddata/xcodecloud/manifest.json",
@@ -313,6 +322,17 @@ precedence = "closest"
 SPDX-FileCopyrightText = "The mlkem-native project authors"
 SPDX-License-Identifier = "Apache-2.0 OR ISC OR MIT"
 
+# TinyASR diagnostic header and its original license, kept unmodified.
+# The supplied upstream license does not identify a specific copyright holder.
+[[annotations]]
+path = [
+  "App/Diagnostics/TinyASR/LICENSE",
+  "App/Diagnostics/TinyASR/tinyasr.h",
+]
+precedence = "closest"
+SPDX-FileCopyrightText = "NOASSERTION"
+SPDX-License-Identifier = "Apache-2.0"
+
 # Unverified or mixed media: notice only, no new rights asserted.
 [[annotations]]
 path = [
@@ -321,6 +341,7 @@ path = [
   "App/Resources/call_end.wav",
   "App/Resources/call_listening.wav",
   "App/Resources/call_start.wav",
+  "App/Sources/Services/DebugSyntheticInputFixture.swift",
   "Docs/images/ad_pal_again.gif",
   "Docs/images/ad_pal_again.mp4",
   "Docs/images/dockkit/flow-2-pro-demo.jpg",

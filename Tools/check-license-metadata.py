@@ -53,7 +53,9 @@ def main() -> int:
             wanted = "Apache-2.0 OR ISC OR MIT"
         elif p in META_PORTS or p.startswith("Vendor/mlkem-native-v6/"):
             wanted = "Apache-2.0"
-        elif Path(p).suffix.lower() in MEDIA_SUFFIXES:
+        elif p in {"App/Diagnostics/TinyASR/LICENSE", "App/Diagnostics/TinyASR/tinyasr.h"}:
+            wanted = "Apache-2.0"
+        elif p == "App/Sources/Services/DebugSyntheticInputFixture.swift" or Path(p).suffix.lower() in MEDIA_SUFFIXES:
             wanted = MEDIA
         else:
             # Mixed/provenance-sensitive files may have an explicit separate

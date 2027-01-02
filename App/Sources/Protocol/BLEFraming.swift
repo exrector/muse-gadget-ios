@@ -12,18 +12,16 @@ enum BLEFraming {
         let usable = notifyMax - headerBytes
         guard usable > 0 else { throw BLEFramingError.invalidMTU }
 
-        let fragments: [Data]
-        if data.isEmpty {
-            fragments = [Data()]
-        } else {
-            fragments = stride(from: 0, to: data.count, by: usable).map {
-                data.subdata(in: $0..<min($0 + usable, data.count))
-            }
-        }
-        guard fragments.count <= maxChunks else { throw BLEFramingError.tooLarge }
-
-        return fragments.enumerated().map { index, fragment in
-            Data([magic, UInt8(index), UInt8(fragments.count)]) + fragment
+        // Reject messages before allocating fragments. Both the upstream and local
+        // receivers bound assembled messages at maxMessageBytes; sending a larger
+        // one would only consume BLE credits and be discarded on receipt.
+        guard data.count <= maxMessageBytes else { throw BLEFramingError.tooLarge }
+        let count = data.isEmpty ? 1 : (data.count - 1) / usable + 1
+        guard count <= maxChunks else { throw BLEFramingError.tooLarge }
+        return (0..<count).map { index in
+            let start = data.startIndex + index * usable
+            let end = min(start + usable, data.endIndex)
+            return Data([magic, UInt8(index), UInt8(count)]) + data[start..<end]
         }
     }
 }

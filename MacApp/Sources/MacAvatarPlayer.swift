@@ -66,14 +66,36 @@ final class MacAvatarPlayerView: NSView {
         let player: AVQueuePlayer
         let looper: AVPlayerLooper
         let layer: AVPlayerLayer
-        let output: AVPlayerItemVideoOutput
+        private var output: AVPlayerItemVideoOutput?
+        private weak var outputItem: AVPlayerItem?
         var maskCache: [Int: CIImage] = [:]
 
-        init(player: AVQueuePlayer, looper: AVPlayerLooper, layer: AVPlayerLayer, output: AVPlayerItemVideoOutput) {
+        init(player: AVQueuePlayer, looper: AVPlayerLooper, layer: AVPlayerLayer) {
             self.player = player
             self.looper = looper
             self.layer = layer
-            self.output = output
+        }
+
+        // AVPlayerLooper queues replicas, not the original template item.
+        // Each item owns its own video output; never attach one output to two items.
+        func videoOutput(for item: AVPlayerItem) -> AVPlayerItemVideoOutput {
+            if outputItem === item, let output { return output }
+            detachVideoOutput()
+            let next = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
+            ])
+            item.add(next)
+            output = next
+            outputItem = item
+            return next
+        }
+
+        func detachVideoOutput() {
+            if let item = outputItem, let output, item.outputs.contains(where: { $0 === output }) {
+                item.remove(output)
+            }
+            output = nil
+            outputItem = nil
         }
     }
 
@@ -88,6 +110,7 @@ final class MacAvatarPlayerView: NSView {
     private var renderTimer: Timer?
     private let renderQueue = DispatchQueue(label: "PalMacAgain.avatarCutout", qos: .userInteractive)
     private var isRenderingFrame = false
+    private var renderEpoch = MacAvatarRenderEpoch()
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -141,9 +164,10 @@ final class MacAvatarPlayerView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        renderEpoch.invalidate()
         if window == nil {
             stopRenderTimer()
-            tracks.values.forEach { $0.player.pause() }
+            tracks.values.forEach { $0.player.pause(); $0.detachVideoOutput() }
         } else {
             resume()
         }
@@ -157,11 +181,6 @@ final class MacAvatarPlayerView: NSView {
 
     private func addTrack(_ key: String, url: URL) {
         let item = AVPlayerItem(asset: AVURLAsset(url: url))
-        let output = AVPlayerItemVideoOutput(pixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)
-        ])
-        item.add(output)
-
         let player = AVQueuePlayer()
         player.isMuted = true
         player.preventsDisplaySleepDuringVideoPlayback = false
@@ -173,16 +192,18 @@ final class MacAvatarPlayerView: NSView {
         playerLayer.isHidden = true
         layer?.insertSublayer(playerLayer, below: cutoutLayer)
 
-        tracks[key] = Track(player: player, looper: looper, layer: playerLayer, output: output)
+        tracks[key] = Track(player: player, looper: looper, layer: playerLayer)
     }
 
     private func removeTrack(_ key: String) {
         guard let track = tracks.removeValue(forKey: key) else { return }
         track.player.pause()
+        track.detachVideoOutput()
         track.layer.removeFromSuperlayer()
     }
 
     private func removeTracks() {
+        renderEpoch.invalidate()
         stopRenderTimer()
         Array(tracks.keys).forEach(removeTrack)
         current = nil
@@ -209,20 +230,25 @@ final class MacAvatarPlayerView: NSView {
         prepareNamedMovement(name)
         guard let next = tracks[name] else { return }
 
+        renderEpoch.invalidate()
         let cutout = useCutoutPipeline
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let current, current != name, let previous = tracks[current] {
             previous.layer.isHidden = true
             previous.player.pause()
+            previous.detachVideoOutput()
         }
-        next.layer.isHidden = cutout
-        cutoutLayer.isHidden = !cutout
+        if !cutout { next.detachVideoOutput() }
+        // Keep the original video visible until this selection has a valid mask.
+        next.layer.isHidden = false
+        cutoutLayer.contents = nil
+        cutoutLayer.isHidden = true
         CATransaction.commit()
 
         let switchedTrack = (current != name)
         current = name
-        if switchedTrack {
+        if switchedTrack && MuseAvatarState(rawValue: name) == nil {
             next.player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
         }
         if window != nil {
@@ -259,24 +285,24 @@ final class MacAvatarPlayerView: NSView {
             return
         }
 
-        // Привязываем videoOutput к текущему AVPlayerItem внутри AVPlayerLooper, если looper создал копию
-        if !activeItem.outputs.contains(where: { $0 === track.output }) {
-            activeItem.add(track.output)
-        }
+        let output = track.videoOutput(for: activeItem)
 
         let itemTime = activeItem.currentTime()
         guard itemTime.isValid, itemTime.isNumeric,
-              track.output.hasNewPixelBuffer(forItemTime: itemTime),
-              let pixelBuffer = track.output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else {
+              itemTime.seconds.isFinite, itemTime.seconds >= 0, itemTime.seconds < Double(Int.max / 24),
+              output.hasNewPixelBuffer(forItemTime: itemTime),
+              let pixelBuffer = output.copyPixelBuffer(forItemTime: itemTime, itemTimeForDisplay: nil) else {
             return
         }
 
         // Квантуем время по 12 кадров/с для кэширования масок короткой петли (3-5 сек -> ~48 масок)
         let bucket = max(0, Int((itemTime.seconds * 12.0).rounded()))
         isRenderingFrame = true
+        let ticket = renderEpoch.value
 
-        renderQueue.async { [weak self, weak track] in
-            guard let self, let track else { return }
+        // Strongly retain the selected track until the completion clears the in-flight flag.
+        renderQueue.async { [weak self, track] in
+            guard let self else { return }
             let source = CIImage(cvPixelBuffer: pixelBuffer)
             let mask: CIImage?
             if let cached = track.maskCache[bucket] {
@@ -300,10 +326,13 @@ final class MacAvatarPlayerView: NSView {
 
             DispatchQueue.main.async {
                 self.isRenderingFrame = false
-                guard self.useCutoutPipeline, self.current == current, let cgImage else { return }
+                guard self.window != nil, self.useCutoutPipeline, self.current == current,
+                      self.renderEpoch.accepts(ticket), self.tracks[current] === track else { return }
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
                 self.cutoutLayer.contents = cgImage
+                self.cutoutLayer.isHidden = cgImage == nil
+                track.layer.isHidden = cgImage != nil
                 CATransaction.commit()
             }
         }

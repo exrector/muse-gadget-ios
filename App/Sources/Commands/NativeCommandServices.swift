@@ -15,6 +15,7 @@ import UserNotifications
 final class NativeCommandServices {
     /// The newest connection events, for `device.health`.
     var connectivityEvents: (() -> [[String: Any]])?
+    var connectivityHistory: (() -> [String: Any])?
     private let permissions: PermissionCenter
     /// Call state is owned by MuseAppModel. These closures let protocol commands use
     /// the same live call instance as the UI and Hey Muse.
@@ -79,7 +80,8 @@ final class NativeCommandServices {
             "foreground": UIApplication.shared.applicationState == .active,
             "permissions": permissions,
             "call": callStatusProvider?() ?? ["in_call": false],
-            "connectivity_events": connectivityEvents?() ?? []
+            "connectivity_events": connectivityEvents?() ?? [],
+            "connectivity_history": connectivityHistory?() ?? [:]
         ]
     }
 

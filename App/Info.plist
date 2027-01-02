@@ -41,7 +41,7 @@
 		<true/>
 	</dict>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Bluetooth is used only while pairing this device as a Muse community gadget.</string>
+	<string>Bluetooth supports pairing with Muse and controlling a compatible motorized stand when you enable the optional stand feature.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_pal-local-permission._tcp</string>

@@ -254,6 +254,25 @@ final class MuseChatTimeline {
             return []
         }
         if holding {
+            // A subscription replay of a user row must not exhaust the held-event
+            // budget while /chat/stream is waiting for its acknowledgement. Never
+            // deduplicate text deltas (equal adjacent text can be legitimate), and
+            // keep distinct IDs even when their spoken/typed words match.
+            if eventName == "message.user", let id = Self.userEventID(event, payload: payload),
+               let index = pending.firstIndex(where: { held in
+                   guard held["event"] as? String == "message.user",
+                         let heldPayload = held["payload"] as? [String: Any] else { return false }
+                   let heldSession = (heldPayload["session_id"] as? String) ?? (held["session_id"] as? String)
+                   return heldSession == eventSession && Self.userEventID(held, payload: heldPayload) == id
+               }) {
+                // Preserve a correction to the row rather than discard it, but
+                // never replace a valid row with a textless duplicate. Keep different
+                // session scopes separate until acknowledgement can resolve ownership.
+                if let text = Self.userEventText(payload),
+                   let heldPayload = pending[index]["payload"] as? [String: Any],
+                   text != Self.userEventText(heldPayload) { pending[index] = event }
+                return []
+            }
             if pending.count < Self.maxPendingEvents { pending.append(event) }
             return []
         }
@@ -285,14 +304,17 @@ final class MuseChatTimeline {
         }
     }
 
+    private static func userEventID(_ event: [String: Any], payload: [String: Any]) -> String? {
+        nonEmpty(payload["message_id"]) ?? nonEmpty(event["message_id"]) ?? nonEmpty(payload["id"])
+    }
+
+    private static func userEventText(_ payload: [String: Any]) -> String? {
+        nonEmpty(payload["display_text"]) ?? nonEmpty(payload["text"]) ?? nonEmpty(payload["content"])
+    }
+
     private func userMessage(event: [String: Any], payload: [String: Any], eventSession: String?) -> [MuseChatUpdate] {
-        guard let messageID = Self.nonEmpty(payload["message_id"])
-                ?? Self.nonEmpty(event["message_id"])
-                ?? Self.nonEmpty(payload["id"]) else { return [] }
-        let rawText = Self.nonEmpty(payload["display_text"])
-            ?? Self.nonEmpty(payload["text"])
-            ?? Self.nonEmpty(payload["content"])
-        guard let rawText else { return [] }
+        guard let messageID = Self.userEventID(event, payload: payload),
+              let rawText = Self.userEventText(payload) else { return [] }
         let clean = MuseReplyText.clean(rawText).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return [] }
         let text = Self.safeTruncateUTF8(clean, maxBytes: Self.maxTextBytes)

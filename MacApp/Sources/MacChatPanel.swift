@@ -298,6 +298,7 @@ final class FloatingChatPanel: NSPanel {
     }
 
     private var activeResizeEdges: ResizeEdges = []
+    private var showingResizeCursor = false
     private var resizeStartMouse: NSPoint = .zero
     private var resizeStartFrame: NSRect = .zero
     var onFrameCommitted: ((NSRect) -> Void)?
@@ -378,8 +379,9 @@ final class FloatingChatPanel: NSPanel {
         switch event.type {
         case .mouseMoved:
             let hit = edges(at: event.locationInWindow)
-            if !hit.isEmpty {
+            if !hit.isEmpty || showingResizeCursor {
                 updateCursor(for: hit)
+                showingResizeCursor = !hit.isEmpty
             }
             super.sendEvent(event)
         case .leftMouseDown:
@@ -421,6 +423,7 @@ final class FloatingChatPanel: NSPanel {
         case .leftMouseUp:
             if !activeResizeEdges.isEmpty {
                 activeResizeEdges = []
+                showingResizeCursor = false
                 NSCursor.arrow.set()
                 onFrameCommitted?(frame)
                 return
@@ -851,9 +854,15 @@ struct MacChatPanelView: View {
                 }
             }
             .onAppear {
-                proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                // A new session must start at its own newest message, not
+                // inherit the previous conversation's absolute scroll offset.
+                // Schedule once after SwiftUI installs the new lazy stack.
+                DispatchQueue.main.async {
+                    proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
+                }
             }
         }
+        .id(state.chatSessionMode.rawValue + ":" + (state.activeChatSessionID ?? ""))
     }
 
     // MARK: Staged Attachments Confirmation Bar (just like iOS)

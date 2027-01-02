@@ -167,7 +167,7 @@ final class AppEnvironment {
         self.pairing = pairing
         self.runtime = runtime
         pairingLifecycle = PairingLifecycleCoordinator(
-            stopRuntime: runtime.stop, clearOutbox: voiceOutbox.clear, removeCredentials: pairing.forgetPairing
+            stopRuntime: runtime.stopForPairingRemoval, clearOutbox: voiceOutbox.clear, removeCredentials: pairing.forgetPairing
         )
 
         importStagedSDKTokenIfPresent()
@@ -178,6 +178,7 @@ final class AppEnvironment {
         vmImages.buildAvatarVideos()
         runtime.onRegistered = { vmImages.syncFromVM() }
         nativeServices.connectivityEvents = { [weak runtime] in runtime?.connectivity.recent() ?? [] }
+        nativeServices.connectivityHistory = { [weak runtime] in runtime?.connectivity.summary() ?? [:] }
         if NativeCommandServices.nativeMuseVoiceEnabled {
             nativeServices.museSpeechProvider = { [weak runtime] text, completion in
                 guard let runtime else { completion(.failure(MuseRuntimeError.notConnected)); return }

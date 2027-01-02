@@ -1286,6 +1286,11 @@ final class MuseVoiceCall: ObservableObject {
     private var profLastUtilLagMS = -1
     private var profLastMediaLagMS = -1
     private var profMicCallbacks = 0
+    private var profMicEmptyReads = 0
+    private var profMicPCM = MusePCMObservationCounts()
+    private var profPlayPCM = MusePCMObservationCounts()
+    private var profPlayEngineDrops = 0
+    private var profPlayFencedDrops = 0
     private var profMicSent = 0
     private var profMicRMSSum: Double = 0
     private var profMicRMSCount = 0
@@ -1938,11 +1943,14 @@ final class MuseVoiceCall: ObservableObject {
             media.onMediaAnomaly = { detail in
                 MuseCallProfiler.shared.event(cat: "media", name: "anomaly", detail: detail)
             }
-            media.onAudio = { [weak self] pcm48 in
+            media.onAudio = { [weak self, weak media] pcm48 in
                 // Feed the real-time 48 kHz ring buffer directly on `media.queue` — zero
                 // downsampling, zero DispatchQueue.main hop, uninterrupted in background.
-                guard self?.callID == expectedCallID else { return }
-                self?.playMediaAudio48k(pcm48)
+                guard let self, self.callID == expectedCallID else {
+                    media?.noteDroppedAudioCallback()
+                    return
+                }
+                self.playMediaAudio48k(pcm48)
             }
             media.onVideo = { [weak self] unit in
                 guard self?.callID == expectedCallID else { return }
@@ -2112,7 +2120,7 @@ final class MuseVoiceCall: ObservableObject {
         finishStartCueBeforeInput()
         if let media {
             let stats = media.stats
-            trace("media_total[transport=\(stats.transport),in=\(stats.bytesIn),audio=\(stats.rtpAudio),video=\(stats.rtpVideo),rtcp=\(stats.rtcp),srtp_errors=\(stats.srtpErrors),decode_errors=\(stats.decodeErrors),late=\(stats.lateAudio),sent=\(stats.audioSent),units=\(stats.videoUnits)]")
+            trace("media_total[transport=\(stats.transport),in=\(stats.bytesIn),audio=\(stats.rtpAudio),audio_empty=\(stats.emptyAudioRTP),video=\(stats.rtpVideo),rtcp=\(stats.rtcp),srtp_errors=\(stats.srtpErrors),decode_errors=\(stats.decodeErrors),late=\(stats.lateAudio),sent=\(stats.audioSent),units=\(stats.videoUnits)]")
             media.close()
             self.media = nil
         }
@@ -3051,14 +3059,20 @@ final class MuseVoiceCall: ObservableObject {
     /// Runs on the audio thread: sends native 48 kHz frames for media calls (zero double-resampling)
     /// or 40 ms 24 kHz frames for realtime voice calls.
     private func capture(_ buffer: AVAudioPCMBuffer) {
-        withGate { profMicCallbacks += 1 }
+        withGate {
+            profMicCallbacks += 1
+            if buffer.frameLength == 0 { profMicEmptyReads += 1 }
+        }
         let startup = withGate { (gateMedia, gateWakePhrase.collecting, gateWakePhraseEpoch) }
         if let media = startup.0 {
-            captureForMedia48k(resampler48.convert(buffer), media: media)
+            let pcm = resampler48.convert(buffer)
+            observeMicPCM(pcm)
+            captureForMedia48k(pcm, media: media)
             return
         }
         if startup.1 {
             let pcm48 = resampler48.convert(buffer)
+            observeMicPCM(pcm48)
             // The SRTP gate can become ready during conversion. Route this exact sample
             // block either to startup storage or to the newly ready capture path, not both.
             let media = withGate { () -> MuseMediaSession? in
@@ -3073,6 +3087,7 @@ final class MuseVoiceCall: ObservableObject {
             return
         }
         let pcm = resampler.convert(buffer)
+        observeMicPCM(pcm)
         var frames: [Data] = []
         var shouldBargeIn = false
         let capture: (stream: MuseDuplexStream, epoch: UInt64)? = withGate {
@@ -3174,6 +3189,18 @@ final class MuseVoiceCall: ObservableObject {
                 capture.stream.send(batch)
             }
         }
+    }
+
+    private func observeMicPCM(_ pcm: Data) {
+        #if DEBUG
+        var observation = MusePCMObservationCounts()
+        observation.observe(pcm)
+        withGate {
+            profMicPCM.empty += observation.empty
+            profMicPCM.zeroFilled += observation.zeroFilled
+            profMicPCM.nonzero += observation.nonzero
+        }
+        #endif
     }
 
     /// The video-call capture path: slices native 48 kHz PCM16 straight into 20 ms (1,920-byte)
@@ -3411,15 +3438,25 @@ final class MuseVoiceCall: ObservableObject {
             }
             profLastPlayUptime = nowUptime
             profPlayCallbacks += 1
-            guard gateEngineRunning, !pcm48.isEmpty else { return false }
+            #if DEBUG
+            profPlayPCM.observe(pcm48)
+            #endif
+            guard gateEngineRunning, !pcm48.isEmpty else {
+                if !pcm48.isEmpty { profPlayEngineDrops += 1 }
+                return false
+            }
             if gateFenced {
                 if audible {
                     gateFenceQuietSince = nil
+                    profPlayFencedDrops += 1
                     return false
                 }
                 let quietSince = gateFenceQuietSince ?? nowUptime
                 gateFenceQuietSince = quietSince
-                guard nowUptime - quietSince >= 0.5 else { return false }
+                guard nowUptime - quietSince >= 0.5 else {
+                    profPlayFencedDrops += 1
+                    return false
+                }
                 gateFenced = false
                 gateFenceQuietSince = nil
             }
@@ -3473,25 +3510,45 @@ final class MuseVoiceCall: ObservableObject {
     /// Legacy realtime voice-only playback path (24 kHz PCM16 from NDJSON events on main queue).
     private func play(_ pcm: Data) {
         let nowUptime = uptime()
+        var firstPCM = false
         withGate {
+            if !pcm.isEmpty, !gateFirstIncomingPCM {
+                gateFirstIncomingPCM = true
+                firstPCM = true
+            }
             if profLastPlayUptime > 0 {
                 let gapMS = Int((nowUptime - profLastPlayUptime) * 1_000)
                 if gapMS > profPlayMaxGapMS { profPlayMaxGapMS = gapMS }
             }
             profLastPlayUptime = nowUptime
             profPlayCallbacks += 1
+            #if DEBUG
+            profPlayPCM.observe(pcm)
+            #endif
         }
-        guard engineRunning, !pcm.isEmpty else { return }
+        if firstPCM { MuseCallProfiler.shared.event(cat: "audio", name: "first_incoming_pcm") }
+        guard engineRunning, !pcm.isEmpty else {
+            if !pcm.isEmpty { withGate { profPlayEngineDrops += 1 } }
+            return
+        }
         let rms = Self.rms(pcm)
         let audible = rms >= Self.audibleRMS
-        guard !withGate({ gateFenced }) else { return }
+        guard !withGate({ gateFenced }) else {
+            withGate { profPlayFencedDrops += 1 }
+            return
+        }
+        var firstAudible = false
         withGate {
-            if audible { audibleIn += 1 } else { quietIn += 1 }
+            if audible {
+                audibleIn += 1
+                if !gateFirstAudiblePCM { gateFirstAudiblePCM = true; firstAudible = true }
+            } else { quietIn += 1 }
             #if os(macOS)
             gateLastOutRMS = rms
             gateLastOutUptime = nowUptime
             #endif
         }
+        if firstAudible { MuseCallProfiler.shared.event(cat: "audio", name: "first_audible_pcm") }
         let snap = ringBuffer.enqueuePCM16(pcm, sampleRate: MuseVoiceEvents.sampleRate, audible: audible, keepSilence: replyAudioOpen)
         if audible {
             if firstAudioOfTurn {
@@ -3572,6 +3629,11 @@ final class MuseVoiceCall: ObservableObject {
         stopProfilerTimer()
         withGate {
             profMicCallbacks = 0
+            profMicEmptyReads = 0
+            profMicPCM = MusePCMObservationCounts()
+            profPlayPCM = MusePCMObservationCounts()
+            profPlayEngineDrops = 0
+            profPlayFencedDrops = 0
             profMicSent = 0
             profMicRMSSum = 0
             profMicRMSCount = 0
@@ -3637,7 +3699,8 @@ final class MuseVoiceCall: ObservableObject {
         let renderDeltaMS = hasEngine ? Int((Double(renderDeltaSamples) / Double(MuseAudioRingBuffer.sampleRate)) * 1_000) : -1
         let renderSR = hasEngine ? MuseAudioRingBuffer.sampleRate : 0
 
-        let gateSnap: (micCB: Int, micSent: Int, micRMS: Int, pacerSil: Int, pacerQ: Int, untilMS: Int, playCB: Int, playMaxGapMS: Int) = withGate {
+        let gateSnap: (micCB: Int, micSent: Int, micRMS: Int, pacerSil: Int, pacerQ: Int, untilMS: Int, playCB: Int, playMaxGapMS: Int, micEmptyReads: Int, micPCM: MusePCMObservationCounts,
+                       playPCM: MusePCMObservationCounts, playEngineDrops: Int, playFencedDrops: Int) = withGate {
             let rms = profMicRMSCount > 0 ? Int(profMicRMSSum / Double(profMicRMSCount)) : 0
             let snap = (
                 micCB: profMicCallbacks,
@@ -3647,9 +3710,19 @@ final class MuseVoiceCall: ObservableObject {
                 pacerQ: mediaOutQueue.count,
                 untilMS: Int(max(0, gatePlayingUntil - now) * 1_000),
                 playCB: profPlayCallbacks,
-                playMaxGapMS: profPlayMaxGapMS
+                playMaxGapMS: profPlayMaxGapMS,
+                micEmptyReads: profMicEmptyReads,
+                micPCM: profMicPCM,
+                playPCM: profPlayPCM,
+                playEngineDrops: profPlayEngineDrops,
+                playFencedDrops: profPlayFencedDrops
             )
             profMicCallbacks = 0
+            profMicEmptyReads = 0
+            profMicPCM = MusePCMObservationCounts()
+            profPlayPCM = MusePCMObservationCounts()
+            profPlayEngineDrops = 0
+            profPlayFencedDrops = 0
             profMicSent = 0
             profMicRMSSum = 0
             profMicRMSCount = 0
@@ -3714,6 +3787,15 @@ final class MuseVoiceCall: ObservableObject {
             "pacer_q": gateSnap.pacerQ,
             "pacer_sil_d": gateSnap.pacerSil,
             "mic_cb_d": gateSnap.micCB,
+            "mic_empty_read_d": gateSnap.micEmptyReads,
+            "mic_pcm_empty_d": gateSnap.micPCM.empty,
+            "mic_pcm_zero_d": gateSnap.micPCM.zeroFilled,
+            "mic_pcm_nonzero_d": gateSnap.micPCM.nonzero,
+            "play_pcm_empty_d": gateSnap.playPCM.empty,
+            "play_pcm_zero_d": gateSnap.playPCM.zeroFilled,
+            "play_pcm_nonzero_d": gateSnap.playPCM.nonzero,
+            "play_engine_drop_d": gateSnap.playEngineDrops,
+            "play_fenced_drop_d": gateSnap.playFencedDrops,
             "mic_sent_d": gateSnap.micSent,
             "mic_rms": gateSnap.micRMS,
             "rtp_aud_d": rtpAudD,
@@ -3726,6 +3808,8 @@ final class MuseVoiceCall: ObservableObject {
             "max_aud_gap_ms": stats.maxAudioGapMS,
             "late_aud": stats.lateAudio,
             "dec_err": stats.decodeErrors,
+            "audio_callback_drop": stats.audioCallbackDrops,
+            "rtp_aud_empty": stats.emptyAudioRTP,
             "srtp_err": stats.srtpErrors,
             "media_age_ms": mediaAgeMS,
             "transport": stats.transport,
@@ -4024,6 +4108,23 @@ final class MuseAudioSessionCoordinator {
     }
 }
 #endif
+
+/// Observes PCM blocks without retaining samples or affecting audio delivery.
+struct MusePCMObservationCounts {
+    var empty = 0
+    var zeroFilled = 0
+    var nonzero = 0
+
+    mutating func observe(_ pcm: Data) {
+        if pcm.isEmpty {
+            empty += 1
+        } else if pcm.allSatisfy({ $0 == 0 }) {
+            zeroFilled += 1
+        } else {
+            nonzero += 1
+        }
+    }
+}
 
 /// High-resolution per-call NDJSON trace writer (`PalAgainDiagnostics/call-trace.ndjson`)
 /// and bounded in-memory RTAI-style timeline inspector with redacted details and opaque correlation IDs.
