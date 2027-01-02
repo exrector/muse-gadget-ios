@@ -184,6 +184,7 @@ Please [report device compatibility](https://github.com/exrector/muse-gadget-ios
 | [User guide (iOS/iPadOS)](Docs/USER-GUIDE.md) ([на русском](Docs/USER-GUIDE.ru.md)) | Setting up and using Pal Again on iPhone & iPad |
 | [User guide (macOS)](MacApp/USER-GUIDE.md) ([на русском](MacApp/README.md)) | Setting up and using Pal Again for macOS |
 | [Building and installing](Docs/BUILDING.md) | Getting the app onto your device |
+| [What to say to Muse](Docs/VOICE-COMMANDS.md) ([на русском](Docs/VOICE-COMMANDS.ru.md)) | Voice/text examples, what Pal Again does, platform and permission requirements |
 | [Command reference](Docs/COMMANDS.md) | Supported commands, parameters and errors |
 | [Changelog](CHANGELOG.md) | Version changes |
 | [Security](SECURITY.md) | Secrets, command boundaries and pairing limits |

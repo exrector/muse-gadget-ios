@@ -1,5 +1,7 @@
 # User guide
 
+> **What can I ask Muse to do?** See the [voice and text command guide](VOICE-COMMANDS.md) for examples and platform requirements.
+
 Muse Gadget turns an iPhone or iPad you no longer use every day into a gadget for your Muse: a screen, microphone, speaker, camera and set of sensors that Muse can use, plus a chat you can type or talk into.
 
 Pal Again follows the language and Light/Dark appearance selected in iOS. Version 2.2 includes English, Russian, Spanish, Japanese, Simplified and Traditional Chinese, Korean, German, French, Brazilian Portuguese and Italian; you can override the language for Pal Again in iOS Settings without changing the language of the whole device. [Руководство на русском](USER-GUIDE.ru.md).

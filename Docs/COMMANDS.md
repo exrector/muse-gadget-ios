@@ -1,5 +1,7 @@
 # Command reference
 
+> For everyday requests, use [What to say to Muse](VOICE-COMMANDS.md). This technical reference is for tool parameters and implementation details.
+
 These are the commands the gadget registers with Muse through `link.register`. Muse calls them with `link.invoke` and gets the answer in `link.result`.
 
 The set is an explicit allowlist, defined in [`IOSCommandRegistry.swift`](../App/Sources/Commands/IOSCommandRegistry.swift). There is deliberately no `system.run`, `file.read` or `file.write`: iOS has no shell, and App Store rules forbid running downloaded code.

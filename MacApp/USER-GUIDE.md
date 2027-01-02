@@ -1,5 +1,7 @@
 # Pal Mac Again (Pre-Alpha) — User Guide (macOS)
 
+> **What can I ask Muse to do?** See the [voice and text command guide](../Docs/VOICE-COMMANDS.md), including Mac and Direct Edition commands.
+
 > [!WARNING]
 > **Pre-Alpha release:** Pal Mac Again is currently in a very early **Pre-Alpha** stage. It is still a raw build under active development—expect bugs, unfinished details, and breaking changes between TestFlight updates.
 
