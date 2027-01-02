@@ -1816,7 +1816,13 @@ struct FlowPulse {
     var validatedRollVelocity:Bool {
         guard [2,4].contains(rates.count),(0.15...0.4).contains(seconds),
               rates.allSatisfy({abs($0)<=25 && abs($0)*seconds<=10.0001}) else{return false}
-        return zip(rates,rates.dropFirst()).allSatisfy { $0*$1<0 && abs($0+$1)<0.0001 }
+        // Explicit intermediate Double values avoid an older Swift type-checker timeout.
+        for (previous, next) in zip(rates, rates.dropFirst()) {
+            let product: Double = previous * next
+            let sum: Double = previous + next
+            guard product < 0, abs(sum) < 0.0001 else { return false }
+        }
+        return true
     }
 
     /// A return to the start does not establish that the requested velocity ran.
